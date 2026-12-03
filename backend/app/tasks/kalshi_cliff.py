@@ -1217,10 +1217,18 @@ async def run_cliff_drain(
         "cliff drain: terminal=%s fetched=%s remaining=%s convergence=%s "
         "(%s/run) at_risk_ahead=%s expiring=%s hist_only=%s cutoff=%s (%s) "
         "snapshots=%d skipped_dup=%d in %.1fs",
-        summary["terminal"], summary["fetched"], remaining.get("count"),
-        conv.get("verdict"), conv.get("per_run"), at_risk.get("ahead"),
-        expiring, historical_only, historical_cutoff.date().isoformat(),
-        cutoff_source, run["snapshots_created"], run["snapshots_skipped_duplicate"],
+        summary["terminal"],
+        summary["fetched"],
+        _format_capped_count(remaining.get("count"), bool(remaining.get("capped"))),
+        conv.get("verdict"),
+        conv.get("per_run"),
+        _format_capped_count(at_risk.get("ahead"), bool(at_risk.get("ahead_capped"))),
+        _format_capped_count(expiring, bool(at_risk.get("expiring_capped"))),
+        _format_capped_count(historical_only, bool(at_risk.get("historical_capped"))),
+        historical_cutoff.date().isoformat(),
+        cutoff_source,
+        run["snapshots_created"],
+        run["snapshots_skipped_duplicate"],
         duration,
     )
     if include_diagnostics:
@@ -1229,16 +1237,16 @@ async def run_cliff_drain(
             "cliff drain diagnostics: age_bands=[0-%d:%s, %d-%d:%s, %d-%d:%s, %d-%d:%s] "
             "crossed_7d=[total=%s saved=%s zero_vol=%s pos_vol=%s unknown_vol=%s]",
             AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS,
-            (bands_map.get("young") or {}).get("count"),
+            _format_band_count(bands_map, "young"),
             AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS,
             AT_RISK_AGE_DAYS,
-            (bands_map.get("early_look") or {}).get("count"),
+            _format_band_count(bands_map, "early_look"),
             AT_RISK_AGE_DAYS,
             PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
-            (bands_map.get("at_risk_non_expiring") or {}).get("count"),
+            _format_band_count(bands_map, "at_risk_non_expiring"),
             PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
             PROVABLY_PURGED_AGE_DAYS,
-            (bands_map.get("at_risk_expiring") or {}).get("count"),
+            _format_band_count(bands_map, "at_risk_expiring"),
             crossed_7d.get("total_crossed"),
             crossed_7d.get("saved_history"),
             crossed_7d.get("unsaved_zero_volume"),
@@ -1248,6 +1256,19 @@ async def run_cliff_drain(
     for note in notes:
         logger.warning("cliff drain: %s", note)
     return summary
+
+
+def _format_capped_count(count: Any, capped: bool) -> Any:
+    """Render ``<count>+`` when a bounded count query stopped at its cap."""
+    if count is None or not capped:
+        return count
+    return f"{count}+"
+
+
+def _format_band_count(bands_map: dict[str, Any], band: str) -> Any:
+    """Format an age-band entry with ``+`` when its count reached its cap."""
+    entry = bands_map.get(band) or {}
+    return _format_capped_count(entry.get("count"), bool(entry.get("capped")))
 
 
 def _terminal(
@@ -1822,6 +1843,15 @@ async def _drain_one(
     for i in range(0, len(new_batch), 100):
         stmt = pg_insert(FuturesOddsSnapshot).values(new_batch[i : i + 100])
         await session.execute(stmt.on_conflict_do_nothing())
+
+    if new_batch:
+        from app.services.futures_chart_cache import mark_futures_chart_cache_dirty
+
+        await mark_futures_chart_cache_dirty(
+            session,
+            [outcome_id],
+            earliest_ts=min(v["captured_at"] for v in new_batch),
+        )
 
     run["snapshots_created"] = run.get("snapshots_created", 0) + len(new_batch)
     run["snapshots_skipped_duplicate"] = run.get("snapshots_skipped_duplicate", 0) + (

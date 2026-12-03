@@ -1366,6 +1366,12 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         onOpenDetails={atlasEnabled ? () => setDetailsSheetOpen(true) : undefined}
       />
 
+      {!isResolved && market.lone_quote_withheld_outcome_id != null && (
+        <p className="text-sm text-text-secondary" data-testid="futures-lone-quote-withheld">
+          {ATLAS_STATE_COPY.noRecentPrice}
+        </p>
+      )}
+
       {atlasEnabled && (
         <AtlasDetailsSheet
           open={detailsSheetOpen}
@@ -1908,27 +1914,6 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         </div>
       )}
 
-      {/* Games This Week — withheld on a settled market (#8282) and on a
-          withdrawn one (#1541); a duel's price is its one contest's, so its
-          rows print none (#2553) */}
-      <GamesThisWeek
-        events={relatedEvents}
-        marketResolved={isResolved || isWithdrawn}
-        marketIsDuel={marketShape === SHAPE_DUEL}
-      />
-
-      {/* More from this category (default non-atlas placement) */}
-      {!atlasEnabled && market?.llm_sport_category && (
-        <RelatedByTag
-          tags={[`sport:${market.llm_sport_category}`]}
-          excludeId={market.id}
-          excludeType="futures"
-          limit={4}
-          title={`More ${toTitleCaseAcronymSafe(market.llm_sport_category)}`}
-          atlas={false}
-        />
-      )}
-
       {/* #883 blend-only: per-source SourceAggregationBlock removed — the blend
           is the product; source divergence is an upstream data-quality bug, not a
           surface to expose. Users see ONE clean number. */}
@@ -2096,18 +2081,23 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
       </div>
       )}
 
-      {/* #883 Step F4: under ?atlas=1, RelatedByTag ("Keep exploring") sits
-          after the market's own outcomes/results block and immediately above the
-          attribution footer, matching the atlas contract section order
-          (headline -> journey -> body -> all outcomes -> related -> attribution). */}
-      {atlasEnabled && market?.llm_sport_category && (
+      {/* #14341 + #883 Step F4: late-arriving auxiliary sections sit AFTER All Outcomes
+          (headline -> journey -> body -> all outcomes -> related games/markets -> attribution)
+          so resolving `relatedEvents` or `RelatedByTag` never shifts All Outcomes below. */}
+      <GamesThisWeek
+        events={relatedEvents}
+        marketResolved={isResolved || isWithdrawn}
+        marketIsDuel={marketShape === SHAPE_DUEL}
+      />
+
+      {market?.llm_sport_category && (
         <RelatedByTag
           tags={[`sport:${market.llm_sport_category}`]}
           excludeId={market.id}
           excludeType="futures"
           limit={4}
           title={`More ${toTitleCaseAcronymSafe(market.llm_sport_category)}`}
-          atlas
+          atlas={atlasEnabled}
         />
       )}
 

@@ -93,6 +93,79 @@ final class WatchFuturesRectangle14339Tests: XCTestCase {
         XCTAssertEqual(question.primaryLine(preferCompact: true, at: now), "Yes 68%")
     }
 
+    func testWatchShorteningFollowUp14365PeopleSurnamesAndNoHangingHeaderWords() {
+        let sindarov = WatchRectangularReading(
+            version: 1,
+            eventID: 143651,
+            kind: .futureForecast,
+            homeName: "Will Bitcoin be above $100k on Dec 31?",
+            awayName: "Javokhir Sindarov",
+            home: nil,
+            away: nil,
+            homePercent: 95,
+            homeScore: nil,
+            awayScore: nil,
+            commenceTime: nil,
+            stateLabel: "Market",
+            observedAt: obs,
+            scoreObservedAt: nil
+        )
+        let btcHeader = sindarov.headerLine(preferCompact: true)
+        XCTAssertLessThanOrEqual(btcHeader.count, WatchRectangularReading.maxCompactFutureHeaderCharacters)
+        XCTAssertTrue(btcHeader.contains("$100k"), "Expected threshold kept in \(btcHeader)")
+        XCTAssertFalse(btcHeader.hasSuffix(" above"), "Must not end on hanging word: \(btcHeader)")
+        XCTAssertEqual(sindarov.primaryLine(preferCompact: true, at: now), "Sindarov 95%")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("Javokhir Sindarov", percentText: "95%", limit: 12), "Sindarov")
+
+        let smith = WatchRectangularReading(
+            version: 1,
+            eventID: 143652,
+            kind: .futureForecast,
+            homeName: "2026 Heisman Trophy Winner",
+            awayName: "Jeremiah Smith",
+            home: nil,
+            away: nil,
+            homePercent: 95,
+            homeScore: nil,
+            awayScore: nil,
+            commenceTime: nil,
+            stateLabel: "Market",
+            observedAt: obs,
+            scoreObservedAt: nil
+        )
+        XCTAssertEqual(smith.primaryLine(preferCompact: true, at: now), "Smith 95%")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("Jeremiah Smith", percentText: "95%", limit: 10), "Smith")
+
+        // Non-person multi-word outcomes preserve their distinctive leading words instead of keeping a shared trailing noun.
+        let dem = WatchRectangularReading.compactFutureOutcome("Democratic Party", percentText: "63%", limit: 17)
+        let rep = WatchRectangularReading.compactFutureOutcome("Republican Party", percentText: "63%", limit: 17)
+        XCTAssertNotEqual(dem, rep)
+        XCTAssertEqual(dem, "Democratic")
+        XCTAssertEqual(rep, "Republican")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("Before November", percentText: "45%", limit: 14), "Before")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("No change", percentText: "52%", limit: 12), "No")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("Rate cut", percentText: "52%", limit: 11), "Rate")
+
+        // Never end a shortened header on a hanging preposition, article, or infinitive.
+        let hangingCases: [(header: String, limit: Int, forbiddenSuffix: String)] = [
+            ("Will Bitcoin be above $1,000,000 before Dec 31?", 15, " above"),
+            ("Will inflation cool before November election?", 22, " before"),
+            ("Will rates drop by December FOMC meeting?", 16, " by"),
+            ("Will Ethereum be below $2,500 by June 30?", 16, " be"),
+            ("Who wins the Championship Finals MVP award?", 14, " the"),
+            ("President of the United States before 2030", 18, " of"),
+            ("Will Fed decide to cut rates in December?", 16, " to"),
+            ("Will Lakers win the Western Conference title?", 16, " win"),
+        ]
+        for testCase in hangingCases {
+            let trimmed = WatchRectangularReading.compactFutureHeader(testCase.header, limit: testCase.limit)
+            XCTAssertFalse(trimmed.lowercased().hasSuffix(testCase.forbiddenSuffix), "Ended on hanging word \(testCase.forbiddenSuffix): \(trimmed)")
+        }
+        let ethHeader = WatchRectangularReading.compactFutureHeader("Will Ethereum be below $2,500 by June 30?", limit: 22)
+        XCTAssertTrue(ethHeader.contains("$2,500"), "Expected non-Bitcoin threshold preserved in \(ethHeader)")
+        XCTAssertEqual(WatchRectangularReading.compactFutureHeader("Yankees win it all before October?", limit: 11), "Yankees")
+    }
+
     func testFuturesRectangleSourceNeverEntersWrappingFallbackCard() throws {
         let watchSource = try String(
             contentsOf: URL(fileURLWithPath: #filePath)

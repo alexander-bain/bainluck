@@ -1099,7 +1099,7 @@ enum TeamShortName {
     /// `namesSomething`. Those three want "is this word a club-type designator",
     /// not "is this word too short to identify anybody": a leading "Le" is not a
     /// designator, and `abbreviation("Le Mans FC")` must stay `LEM`.
-    private static func isNonDistinctiveToken<S: StringProtocol>(_ token: S) -> Bool {
+    static func isNonDistinctiveToken<S: StringProtocol>(_ token: S) -> Bool {
         let bare = String(token.filter { $0.isASCII && ($0.isLetter || $0.isNumber) })
         if bare.count <= 2 { return true }
         let lower = bare.lowercased()

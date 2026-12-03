@@ -5027,6 +5027,131 @@ def enforce_first_page_quality_floor(
     return new_window + final_tail, meta
 
 
+DISCOVER_VISIBLE_REASON_FLOOR_WINDOW = 60
+
+_DEADLINE_ONLY_HEATMAP_LINE_RE = re.compile(
+    r"^(?:<\s*)?\d+(?:\.\d+)?\+?\s*% chance by .+",
+    re.IGNORECASE,
+)
+
+
+def _is_deadline_only_heatmap_card(item: dict) -> bool:
+    """True when a futures card prints only ``<pct>% chance by <date>`` (#13093)."""
+    if item.get("type") != "futures":
+        return False
+    data = item.get("data") if isinstance(item.get("data"), dict) else {}
+    if (
+        item.get("status") == "open"
+        or data.get("status") == "open"
+    ) and data.get("field_price_coverage_incomplete") is True:
+        return False
+    if str(item.get("headline") or "").strip():
+        return False
+    if str(data.get("hook_description") or item.get("hook_description") or "").strip():
+        return False
+    spoken = [str(item.get(k) or "").strip() for k in ("context_summary", "reason")]
+    non_empty = [text for text in spoken if text]
+    return bool(non_empty) and all(
+        _DEADLINE_ONLY_HEATMAP_LINE_RE.match(text) for text in non_empty
+    )
+
+
+def enforce_discover_scroll_reason_floor(
+    items: list[dict],
+    *,
+    preserve_prefix: int = 20,
+    window_size: int = DISCOVER_VISIBLE_REASON_FLOOR_WINDOW,
+) -> tuple[list[dict], dict]:
+    """Keep silent and deadline-only cards off Discover Pages 2–3 (#13093).
+
+    Runs on the canonical Discover list right after
+    :func:`enforce_first_page_quality_floor`, leaving ``items[:preserve_prefix]``
+    untouched. Offenders in ``items[preserve_prefix:window_size]`` — cards that
+    fail ``is_wholly_silent_card`` (including stripped-to-empty cards) or
+    ``_is_deadline_only_heatmap_card`` — trade slots with clean cards from
+    ``items[window_size:]``. Preserves card count and reports shortfalls loudly.
+    """
+    total = len(items)
+    effective_prefix = max(0, min(preserve_prefix, total))
+    effective_window = min(window_size, total)
+    if effective_window <= effective_prefix:
+        return list(items), {
+            "offenders_in_window": 0,
+            "silent_in_window": 0,
+            "deadline_only_in_window": 0,
+            "demoted": 0,
+            "unreplaced": 0,
+            "clean_replacements_available": 0,
+            "window_size": effective_window,
+            "preserve_prefix": effective_prefix,
+        }
+
+    scroll_slice = items[effective_prefix:effective_window]
+    silent_flags = [is_wholly_silent_card(it) for it in scroll_slice]
+    deadline_flags = [
+        (not silent_flags[i]) and _is_deadline_only_heatmap_card(it)
+        for i, it in enumerate(scroll_slice)
+    ]
+    offender_rel_indices = [
+        i
+        for i in range(len(scroll_slice))
+        if silent_flags[i] or deadline_flags[i]
+    ]
+
+    tail = list(items[effective_window:])
+    clean_tail_count = sum(
+        1
+        for cand in tail
+        if not is_wholly_silent_card(cand)
+        and not _is_deadline_only_heatmap_card(cand)
+    )
+    meta = {
+        "offenders_in_window": len(offender_rel_indices),
+        "silent_in_window": sum(1 for flag in silent_flags if flag),
+        "deadline_only_in_window": sum(1 for flag in deadline_flags if flag),
+        "demoted": 0,
+        "unreplaced": 0,
+        "clean_replacements_available": clean_tail_count,
+        "window_size": effective_window,
+        "preserve_prefix": effective_prefix,
+    }
+    if not offender_rel_indices:
+        return list(items), meta
+
+    new_scroll = list(scroll_slice)
+    new_tail = list(tail)
+    used_tail_indices: set[int] = set()
+    demoted = 0
+
+    for rel_idx in offender_rel_indices:
+        pick: Optional[int] = None
+        for t_idx, cand in enumerate(new_tail):
+            if t_idx in used_tail_indices:
+                continue
+            if (
+                not is_wholly_silent_card(cand)
+                and not _is_deadline_only_heatmap_card(cand)
+            ):
+                pick = t_idx
+                break
+        if pick is None and silent_flags[rel_idx]:
+            for t_idx, cand in enumerate(new_tail):
+                if t_idx in used_tail_indices:
+                    continue
+                if not is_wholly_silent_card(cand):
+                    pick = t_idx
+                    break
+        if pick is None:
+            continue
+        new_scroll[rel_idx], new_tail[pick] = new_tail[pick], new_scroll[rel_idx]
+        used_tail_indices.add(pick)
+        demoted += 1
+
+    meta["demoted"] = demoted
+    meta["unreplaced"] = len(offender_rel_indices) - demoted
+    return list(items[:effective_prefix]) + new_scroll + new_tail, meta
+
+
 _DISCOVER_TAIL_RECALL_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
     ("survivor", re.compile(r"\bsurvivor\b", re.IGNORECASE), 88),
     ("music_charts", re.compile(r"\b(spotify|billboard)\b", re.IGNORECASE), 88),

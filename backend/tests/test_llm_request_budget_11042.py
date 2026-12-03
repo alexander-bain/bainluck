@@ -372,10 +372,13 @@ async def test_cancelling_the_awaiter_does_not_free_the_slot_while_the_call_runs
 # --------------------------------------------------------------------------
 
 
-def _calls(predicate):
+def _calls(predicate, *, needles: tuple[str, ...] = ()):
     out = []
     for path in sorted(APP.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text())):
+        text = path.read_text()
+        if needles and not any(needle in text for needle in needles):
+            continue
+        for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.Call) and predicate(node):
                 out.append((str(path.relative_to(APP.parent)), node.lineno))
     return out
@@ -392,8 +395,11 @@ def test_every_openai_client_is_built_without_sdk_retries():
         value = _kw(node, "max_retries")
         return not (isinstance(value, ast.Constant) and value.value == 0)
 
-    assert _calls(lambda n: ast.unparse(n.func) in {"OpenAI", "openai.OpenAI"}), "the walk found no client"
-    assert _calls(bad) == []
+    assert _calls(
+        lambda n: ast.unparse(n.func) in {"OpenAI", "openai.OpenAI"},
+        needles=("OpenAI",),
+    ), "the walk found no client"
+    assert _calls(bad, needles=("OpenAI",)) == []
 
 
 def test_no_with_options_reintroduces_sdk_retries():
@@ -402,7 +408,7 @@ def test_no_with_options_reintroduces_sdk_retries():
             _kw(node, "max_retries") is not None
         )
 
-    assert _calls(bad) == []
+    assert _calls(bad, needles=("with_options",)) == []
 
 
 def test_the_static_guards_bite_on_the_old_shapes(tmp_path, monkeypatch):

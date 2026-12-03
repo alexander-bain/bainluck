@@ -197,6 +197,24 @@ _NON_EXCLUSIVE_TARGET_DENSE_SQL = text(
           AND captured_at <= :upper_bound
           AND probability IS NOT NULL
     ),
+    lagged AS (
+        SELECT
+            id,
+            outcome_id,
+            bookmaker,
+            captured_at,
+            probability,
+            yes_bid,
+            LAG(probability) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS prev_p,
+            LAG(reading_count) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS prev_rc
+        FROM raw_rows
+    ),
     per_instant AS MATERIALIZED (
         SELECT
             captured_at,
@@ -207,7 +225,7 @@ _NON_EXCLUSIVE_TARGET_DENSE_SQL = text(
             min(probability) AS min_p,
             max(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_max_p,
             min(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_min_p
-        FROM raw_rows
+        FROM lagged
         GROUP BY captured_at
     ),
     kept_ts AS MATERIALIZED (
@@ -230,6 +248,12 @@ _NON_EXCLUSIVE_TARGET_DENSE_SQL = text(
                 (array_agg(captured_at ORDER BY sup_min_p ASC NULLS LAST, captured_at ASC))[1]
             ]) AS ts
             FROM per_instant
+            UNION
+            SELECT captured_at AS ts
+            FROM lagged
+            WHERE COALESCE(prev_rc, 1) > 1
+              AND prev_p IS NOT NULL
+              AND probability <> prev_p
         ) u
         WHERE ts IS NOT NULL
     )
@@ -292,7 +316,11 @@ def _build_dense_single_pass_sql(*, omit_over_sum_cap: bool):
             LAG(probability) OVER (
                 PARTITION BY outcome_id, COALESCE(bookmaker, '')
                 ORDER BY captured_at ASC, id ASC
-            ) AS prev_p
+            ) AS prev_p,
+            LAG(reading_count) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS prev_rc
         FROM raw_rows
     ),
     running_field AS (
@@ -301,6 +329,8 @@ def _build_dense_single_pass_sql(*, omit_over_sum_cap: bool):
             captured_at,
             probability,
             yes_bid,
+            prev_p,
+            prev_rc,
             sum(probability - COALESCE(prev_p, 0.0)) OVER (
                 PARTITION BY book
                 ORDER BY captured_at ASC
@@ -316,6 +346,8 @@ def _build_dense_single_pass_sql(*, omit_over_sum_cap: bool):
             captured_at,
             probability,
             yes_bid,
+            prev_p,
+            prev_rc,
             field_sum,
             probability / NULLIF(field_sum, 0.0) AS ratio,
             CASE{omit_branch}
@@ -336,11 +368,11 @@ def _build_dense_single_pass_sql(*, omit_over_sum_cap: bool):
             min(probability) AS min_p,
             max(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_max_p,
             min(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_min_p,
-            avg(ratio) AS avg_ratio,
-            avg(est_printed) AS avg_est_printed,
-            avg(est_printed) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_avg_est_printed,
-            max(field_sum) AS max_field_sum,
-            min(field_sum) AS min_field_sum
+            round(avg(ratio)::numeric, 9)::float8 AS avg_ratio,
+            round(avg(est_printed)::numeric, 9)::float8 AS avg_est_printed,
+            round((avg(est_printed) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0))::numeric, 9)::float8 AS sup_avg_est_printed,
+            round(max(field_sum)::numeric, 9)::float8 AS max_field_sum,
+            round(min(field_sum)::numeric, 9)::float8 AS min_field_sum
         FROM target_with_field
         GROUP BY captured_at
     ),
@@ -368,6 +400,12 @@ def _build_dense_single_pass_sql(*, omit_over_sum_cap: bool):
                 (array_agg(captured_at ORDER BY min_field_sum ASC NULLS LAST, captured_at ASC))[1]
             ]) AS ts
             FROM per_instant
+            UNION
+            SELECT captured_at AS ts
+            FROM target_with_field
+            WHERE COALESCE(prev_rc, 1) > 1
+              AND prev_p IS NOT NULL
+              AND probability <> prev_p
             UNION
             SELECT generate_series(
                 r.captured_at,

@@ -24,6 +24,18 @@
       "path": "/api/telemetry/anonymous-counts/summary",
       "templates": [],
       "description": "Read-only summary of daily anonymous pre-consent lifecycle counts (534: A, #14106)."
+    },
+    {
+      "name": "ranking_label_batches",
+      "path": "/api/admin/ranking/label/batches",
+      "templates": [],
+      "description": "Read-only list of unified labeling batches and total counts (#11996, 247: A)."
+    },
+    {
+      "name": "ranking_label_summary",
+      "path": "/api/admin/ranking/label/summary",
+      "templates": [],
+      "description": "Read-only aggregate summary of recorded labels across batches (#11996, 247: A)."
     }
   ]
 }

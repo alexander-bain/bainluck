@@ -588,6 +588,8 @@ class TestBeatScheduleCompleteness:
         "propose-uncovered-containers-nightly",
         # #13102 — 09:25 UTC (1:25 AM PST) loud missing-scout watchdog on `heavy`.
         "discover-fun-scout-watchdog-daily",
+        # #14002 Order #3 (517: A) — 30-min stored-chart cache coordinator & prune.
+        "maintain-futures-chart-cache",
     }
 
     def test_no_missing_entries(self):

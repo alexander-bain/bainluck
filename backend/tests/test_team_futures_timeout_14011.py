@@ -623,73 +623,71 @@ async def test_warm_open_fk_index_l1_also_warms_award_cache_safely(monkeypatch):
     assert id(sync_eng) not in user_route._award_outcomes_cache
 
 
+def _over_sum_kalshi_with_fillers(
+    mid: int, ext_id: str, outs: list[SimpleNamespace], *, now: datetime
+) -> SimpleNamespace:
+    """Build a liquid over-sum Kalshi board (>1.60 field sum) so _many_winner_series_key returns its series."""
+    base_rank = len(outs) + 1
+    fillers = [
+        _outcome(mid * 100 + 91, mid, "Field A", 0.90, stamp=now, team_id=None, rank=base_rank, bid=0.89, ask=0.91),
+        _outcome(mid * 100 + 92, mid, "Field B", 0.90, stamp=now, team_id=None, rank=base_rank + 1, bid=0.89, ask=0.91),
+    ]
+    m = _market(mid, f"Prop {ext_id}", [*outs, *fillers], updated_at=now, source="kalshi")
+    m.external_id = ext_id
+    return m
+
+
+def _team_ns(tid: int, name: str, espn_id: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=tid,
+        name=name,
+        sport_id=1,
+        espn_id=espn_id,
+        logo_url_small=None,
+        logo_url=None,
+        primary_color=None,
+        alternate_names=None,
+        roster_players=None,
+    )
+
+
 @pytest.mark.asyncio
-async def test_query_team_futures_wave_series_unscreened_higher_rung_and_shared_lower_rung_14011():
-    """#14011 PR 3: never skip an unscreened higher rung when a lower rung survived, or a shared 2-team lower rung."""
+async def test_query_team_futures_wave_series_unscreened_higher_rung_order_guard_14101():
+    """#14101: order guard (`won_ser_idx < idx`) keeps an unscreened higher rung when a lower rung won in Wave 1."""
     now = datetime.now(timezone.utc)
-
-    def _ser_kalshi(mid: int, ext_id: str, outs: list[SimpleNamespace]) -> SimpleNamespace:
-        m = _market(mid, f"Prop {ext_id}", outs, updated_at=now, source="kalshi")
-        m.external_id = ext_id
-        return m
-
-    t1 = SimpleNamespace(
-        id=1,
-        name="Los Angeles Rams",
-        sport_id=1,
-        espn_id="14",
-        logo_url_small=None,
-        logo_url=None,
-        primary_color=None,
-        alternate_names=None,
-        roster_players=None,
-    )
-    t2 = SimpleNamespace(
-        id=2,
-        name="Arizona Cardinals",
-        sport_id=1,
-        espn_id="22",
-        logo_url_small=None,
-        logo_url=None,
-        primary_color=None,
-        alternate_names=None,
-        roster_players=None,
-    )
+    t1 = _team_ns(1, "Los Angeles Rams", "14")
+    t2 = _team_ns(2, "Arizona Cardinals", "22")
     orig_wave = user_route._SCREEN_WAVE_SIZE
     try:
-        # Case A: Unscreened higher rung (8000, KXSERIESA-1) MUST NOT be skipped even when lower rung (8001, KXSERIESA-2)
-        # was already screened in Wave 1 via Team 2.
-        m_t2_extra = _ser_kalshi(
+        # Both t1 (primary: 8090, 8000) and t2 (primary: 8091, 8001) use liquid over-sum Kalshi boards (>1.60 sum).
+        # Wave 1 (size 3) screens 8091 (t2), 8090 (t1), and 8001 (t2's 2nd slot), leaving 8000 unscreened.
+        # In 8001, t1 (0.80) ranks ahead of t2 (0.79), so sim_seen_mids attributes KXSERIESA at won_ser_idx > idx(8000) to t1.
+        m_t2_extra = _over_sum_kalshi_with_fillers(
             8091,
             "KXOTHER2-1",
-            [
-                _outcome(80911, 8091, "Arizona Cardinals", 0.89, stamp=now, team_id=2, bid=0.88, ask=0.90),
-                _outcome(80912, 8091, "Field", 0.60, stamp=now, team_id=None, rank=2, bid=0.59, ask=0.61),
-            ],
+            [_outcome(80911, 8091, "Arizona Cardinals", 0.89, stamp=now, team_id=2, bid=0.88, ask=0.90)],
+            now=now,
         )
-        m_top_t1 = _ser_kalshi(
+        m_top_t1 = _over_sum_kalshi_with_fillers(
             8090,
             "KXTOP1-1",
-            [
-                _outcome(80901, 8090, "Los Angeles Rams", 0.88, stamp=now, team_id=1, bid=0.87, ask=0.89),
-                _outcome(80902, 8090, "Field", 0.60, stamp=now, team_id=None, rank=2, bid=0.59, ask=0.61),
-            ],
+            [_outcome(80901, 8090, "Los Angeles Rams", 0.88, stamp=now, team_id=1, bid=0.87, ask=0.89)],
+            now=now,
         )
-        m_high_rung = _ser_kalshi(
+        m_high_rung = _over_sum_kalshi_with_fillers(
             8000,
             "KXSERIESA-1",
-            [
-                _outcome(80001, 8000, "Los Angeles Rams", 0.85, stamp=now, team_id=1, bid=0.84, ask=0.86),
-                _outcome(80002, 8000, "Field", 0.60, stamp=now, team_id=None, rank=2, bid=0.59, ask=0.61),
-            ],
+            [_outcome(80001, 8000, "Los Angeles Rams", 0.85, stamp=now, team_id=1, bid=0.84, ask=0.86)],
+            now=now,
         )
-        m_low_rung_shared = _ser_kalshi(
+        m_low_rung_shared = _over_sum_kalshi_with_fillers(
             8001,
             "KXSERIESA-2",
             [
-                _outcome(80011, 8001, "Arizona Cardinals", 0.87, stamp=now, team_id=2, bid=0.86, ask=0.88),
-                _outcome(80012, 8001, "Los Angeles Rams", 0.80, stamp=now, team_id=1, rank=2, bid=0.79, ask=0.81),
+                _outcome(80011, 8001, "Los Angeles Rams", 0.80, stamp=now, team_id=1, rank=1, bid=0.79, ask=0.81),
+                _outcome(80012, 8001, "Arizona Cardinals", 0.79, stamp=now, team_id=2, rank=2, bid=0.78, ask=0.80),
             ],
+            now=now,
         )
         mkts_a = [m_t2_extra, m_top_t1, m_high_rung, m_low_rung_shared]
         fk_a = [
@@ -703,68 +701,72 @@ async def test_query_team_futures_wave_series_unscreened_higher_rung_and_shared_
             teams=[t1, t2], fk_rows=fk_a, markets=mkts_a, fleet_stamp=now
         )
         user_route._SCREEN_WAVE_SIZE = 3
-        res_a = await user_route._query_team_futures([1, 2], db_a, limit=4)
+        res_a = await user_route._query_team_futures([1, 2], db_a, limit=3)
         assert len(wave_calls_a) == 2
         assert any(8000 in w for w in wave_calls_a)
-        assert {it["market_id"] for it in res_a["items"]} == {8091, 8090, 8001, 8000}
+        assert {it["market_id"] for it in res_a["items"]} == {8091, 8090, 8000}
+    finally:
+        user_route._SCREEN_WAVE_SIZE = orig_wave
 
-        # Case B: A lower rung matching TWO teams (8301, matched to both t1 and t2) MUST NOT be skipped by t1's series win at 8300.
-        m_c1 = _ser_kalshi(
+
+@pytest.mark.asyncio
+async def test_query_team_futures_wave_series_shared_lower_rung_two_team_guard_14101():
+    """#14101: two-team guard (`len(teams_by_mid) == 1`) keeps an unscreened lower rung shared by t1 and t2."""
+    now = datetime.now(timezone.utc)
+    t1 = _team_ns(1, "Los Angeles Rams", "14")
+    t2 = _team_ns(2, "Arizona Cardinals", "22")
+    orig_wave = user_route._SCREEN_WAVE_SIZE
+    try:
+        # Both 8300 (KXSERIESC-1, screened in Wave 1) and 8301 (KXSERIESC-2, unscreened shared t1+t2)
+        # carry liquid over-sum Kalshi filler outcomes so ser="KXSERIESC" at the cutoff guard.
+        m_c1 = _over_sum_kalshi_with_fillers(
             8300,
             "KXSERIESC-1",
-            [
-                _outcome(83001, 8300, "Los Angeles Rams", 0.88, stamp=now, team_id=1, bid=0.87, ask=0.89),
-                _outcome(83002, 8300, "Field", 0.60, stamp=now, team_id=None, rank=2, bid=0.59, ask=0.61),
-            ],
+            [_outcome(83001, 8300, "Los Angeles Rams", 0.88, stamp=now, team_id=1, bid=0.87, ask=0.89)],
+            now=now,
         )
-        m_c2_shared = _ser_kalshi(
+        m_c2_shared = _over_sum_kalshi_with_fillers(
             8301,
             "KXSERIESC-2",
             [
                 _outcome(83011, 8301, "Los Angeles Rams", 0.80, stamp=now, team_id=1, bid=0.79, ask=0.81),
                 _outcome(83012, 8301, "Arizona Cardinals", 0.40, stamp=now, team_id=2, rank=2, bid=0.39, ask=0.41),
             ],
+            now=now,
         )
-        m_other_t1 = _ser_kalshi(
+        m_other_t1 = _over_sum_kalshi_with_fillers(
             8305,
             "KXD-1",
-            [
-                _outcome(83051, 8305, "Los Angeles Rams", 0.60, stamp=now, team_id=1, bid=0.59, ask=0.61),
-                _outcome(83052, 8305, "Field", 0.60, stamp=now, team_id=None, rank=2, bid=0.59, ask=0.61),
-            ],
+            [_outcome(83051, 8305, "Los Angeles Rams", 0.60, stamp=now, team_id=1, bid=0.59, ask=0.61)],
+            now=now,
         )
-        m_t2_1 = _ser_kalshi(
+        m_t2_1 = _over_sum_kalshi_with_fillers(
             8390,
             "KXE-1",
-            [
-                _outcome(83901, 8390, "Arizona Cardinals", 0.70, stamp=now, team_id=2, bid=0.69, ask=0.71),
-                _outcome(83902, 8390, "Field", 0.60, stamp=now, team_id=None, rank=2, bid=0.59, ask=0.61),
-            ],
+            [_outcome(83901, 8390, "Arizona Cardinals", 0.70, stamp=now, team_id=2, bid=0.69, ask=0.71)],
+            now=now,
         )
-        m_t2_2 = _ser_kalshi(
+        m_t2_2 = _over_sum_kalshi_with_fillers(
             8391,
             "KXF-1",
-            [
-                _outcome(83911, 8391, "Arizona Cardinals", 0.65, stamp=now, team_id=2, bid=0.64, ask=0.66),
-                _outcome(83912, 8391, "Field", 0.60, stamp=now, team_id=None, rank=2, bid=0.59, ask=0.61),
-            ],
+            [_outcome(83911, 8391, "Arizona Cardinals", 0.65, stamp=now, team_id=2, bid=0.64, ask=0.66)],
+            now=now,
         )
-        m_t2_tail = _ser_kalshi(
+        m_t2_tail = _over_sum_kalshi_with_fillers(
             8395,
             "KXG-1",
-            [
-                _outcome(83951, 8395, "Arizona Cardinals", 0.30, stamp=now, team_id=2, bid=0.29, ask=0.31),
-                _outcome(83952, 8395, "Field", 0.60, stamp=now, team_id=None, rank=2, bid=0.59, ask=0.61),
-            ],
+            [_outcome(83951, 8395, "Arizona Cardinals", 0.30, stamp=now, team_id=2, bid=0.29, ask=0.31)],
+            now=now,
         )
         mkts_b = [m_c1, m_c2_shared, m_other_t1, m_t2_1, m_t2_2, m_t2_tail]
+        # Match production SQL `ORDER BY current_probability DESC`: 0.88, 0.80, 0.70, 0.65, 0.60, 0.40, 0.30.
         fk_b = [
             (m_c1.outcomes[0], m_c1, "americanfootball_nfl"),
             (m_c2_shared.outcomes[0], m_c2_shared, "americanfootball_nfl"),
-            (m_c2_shared.outcomes[1], m_c2_shared, "americanfootball_nfl"),
-            (m_other_t1.outcomes[0], m_other_t1, "americanfootball_nfl"),
             (m_t2_1.outcomes[0], m_t2_1, "americanfootball_nfl"),
             (m_t2_2.outcomes[0], m_t2_2, "americanfootball_nfl"),
+            (m_other_t1.outcomes[0], m_other_t1, "americanfootball_nfl"),
+            (m_c2_shared.outcomes[1], m_c2_shared, "americanfootball_nfl"),
             (m_t2_tail.outcomes[0], m_t2_tail, "americanfootball_nfl"),
         ]
         db_b, _, wave_calls_b = _build_pg_session(

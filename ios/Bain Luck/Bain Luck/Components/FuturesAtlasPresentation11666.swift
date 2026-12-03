@@ -894,6 +894,28 @@ enum FuturesAtlasPresentation11666 {
         }
     }
 
+    /// #14373 — First-screen inline chart only plots the headline contenders (<= 4).
+    /// Request `top = 10` instead of `50` whenever all headline contenders sit inside
+    /// the top 10 by probability, avoiding a 6.5x slower 50-outcome timeline rebuild.
+    nonisolated static func firstScreenTimelineTop192A(
+        market: FuturesMarketDetail,
+        headlineRows: [ContenderRow]
+    ) -> Int {
+        guard !headlineRows.isEmpty else { return 10 }
+        let top10Ids = Set(
+            market.outcomes
+                .sorted { lhs, rhs in
+                    let lp = lhs.probability ?? -1
+                    let rp = rhs.probability ?? -1
+                    if abs(lp - rp) > 1e-9 { return lp > rp }
+                    return lhs.id < rhs.id
+                }
+                .prefix(10)
+                .map(\.id)
+        )
+        return headlineRows.allSatisfy { top10Ids.contains($0.id) } ? 10 : 50
+    }
+
     nonisolated static func allFieldLinkLabel192A(
         market: FuturesMarketDetail,
         body: BodyModel
@@ -1062,7 +1084,11 @@ struct FuturesAtlasPageView11666: View {
                     referenceNow: referenceNow,
                     onTimelineOutcomesLoaded: { outcomes in
                         loadedTimelineOutcomes = outcomes
-                    }
+                    },
+                    firstScreenOutcomeLimit192A: FuturesAtlasPresentation11666.firstScreenTimelineTop192A(
+                        market: market,
+                        headlineRows: headlineRows
+                    )
                 )
             }
 

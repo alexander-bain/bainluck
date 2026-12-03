@@ -280,6 +280,12 @@ from app.utils.explicit_search import explicit_search
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
 from app.utils.search_cache import (
     SEARCH_CACHE_HEADER,
+    SEARCH_HEAD_WARMER_TTL_SECONDS,
+    SEARCH_LAST_GOOD_TTL_SECONDS,
+    SEARCH_THIN_RESPONSE_TTL_SECONDS,
+    THIN_FUTURES_OUTCOME_ARM_STATES,
+    is_complete_search_answer,
+    search_last_good_cache_key,
     search_response_cache_enabled,
     search_response_cache_key,
     search_response_ttl_seconds,
@@ -4323,6 +4329,39 @@ def _insert_window_cut_contender(page, rows, expanded, dedup_key) -> list:
     return page
 
 
+def _unpriced_outcome_matches_last(
+    markets: list,
+    low: list[tuple[str, str | None]],
+) -> list:
+    """#11653: outcome-only boards where every matching option is unpriced yield
+    to boards where a matching option carries a probability (so a player search
+    does not lead with award cards that list five other players and omit him).
+    """
+    if not low or len(markets) < 2:
+        return markets
+    priced_or_non_outcome = []
+    unpriced_only = []
+    for m in markets:
+        outcomes = getattr(m, "outcomes", None) or []
+        matched = [
+            o
+            for o in outcomes
+            if all(
+                (t in (getattr(o, "name", None) or "").lower())
+                or (e and e in (getattr(o, "name", None) or "").lower())
+                for t, e in low
+            )
+        ]
+        has_priced_match = any(
+            getattr(o, "current_probability", None) is not None for o in matched
+        )
+        if matched and not has_priced_match:
+            unpriced_only.append(m)
+        else:
+            priced_or_non_outcome.append(m)
+    return priced_or_non_outcome + unpriced_only
+
+
 def _rerank_search_futures(
     markets: list,
     expanded: list[tuple[str, str | None]],
@@ -4382,6 +4421,9 @@ def _rerank_search_futures(
     # sat behind all of them. The contender rule is the headline lane's own
     # (whole-word outcome, >=5%, >=$10k) minus its tier clause, so `lebron` keeps
     # its name matches over the presidential fields that list him at 0.05%.
+    # #11653: an outcome-only board whose matched option has no price cannot show
+    # the searched entity on its card, so it yields to boards where he is priced.
+    outcome_only = _unpriced_outcome_matches_last(outcome_only, low)
     # #8726: a board with no open question left yields to one that has one,
     # inside each partition so a name match still leads every outcome-only row.
     ordered = _decided_boards_last(name_matches) + _decided_boards_last(outcome_only)
@@ -5465,7 +5507,13 @@ async def _fetch_futures_window(
     elif split_arms:
         _split_state = "shed"
         split_bound_ms = _search_outcome_arm_bound_ms(deadline)
-        if split_bound_ms is not None:
+        if split_bound_ms is None:
+            _log_search_partial_part(
+                part="futures_split_arm",
+                reason="shed",
+                elapsed_ms=0,
+            )
+        else:
             await _apply_search_statement_timeout(db, deadline, bound_ms=split_bound_ms)
             _split_stmt = window_query(candidates_in([*tier1_arms, *split_arms]))
             if tier1_limit is not None:
@@ -5477,12 +5525,18 @@ async def _fetch_futures_window(
                     (await db.execute(_split_stmt)).scalars().unique().all()
                 )
             except Exception as exc:  # noqa: BLE001 — re-raised unless it is the bound
+                _split_elapsed_ms = round((time.perf_counter() - _arm_t0) * 1000)
                 await split_savepoint.rollback()
                 if not _is_query_timeout(exc):
                     raise
                 logger.warning(
                     "search futures split arms exceeded their %d ms budget — "
                     "keeping the %d tier<=1 rows", split_bound_ms, len(tier1_rows),
+                )
+                _log_search_partial_part(
+                    part="futures_split_arm",
+                    reason="budget_exceeded",
+                    elapsed_ms=_split_elapsed_ms,
                 )
                 _split_state = "budget_exceeded"
             else:
@@ -5514,6 +5568,11 @@ async def _fetch_futures_window(
         # Nothing left worth starting — an honest "we ran out of time" rather than
         # a statement issued in order to be cancelled. A distinct state from
         # `budget_exceeded`: this arm never touched the database (gotcha #53).
+        _log_search_partial_part(
+            part="futures_outcome_arm",
+            reason="shed",
+            elapsed_ms=0,
+        )
         return (
             [*tier1_rows, *_untraded_tier1] if _untraded_tier1 else tier1_rows
         ), "shed"
@@ -5574,6 +5633,7 @@ async def _fetch_futures_window(
             _SEARCH_FUTURES_WINDOW,
         )
     except Exception as exc:  # noqa: BLE001 — re-raised below unless it is the bound
+        _outcome_elapsed_ms = round((time.perf_counter() - _arm_t0) * 1000)
         _arm_done("outcome")
         if not _is_query_timeout(exc):
             # A real error. Release the savepoint's aborted state before handing it
@@ -5590,6 +5650,11 @@ async def _fetch_futures_window(
         logger.warning(
             "search futures outcome arm exceeded its %d ms budget — keeping the "
             "%d name matches", bound_ms, len(tier1_rows),
+        )
+        _log_search_partial_part(
+            part="futures_outcome_arm",
+            reason="budget_exceeded",
+            elapsed_ms=_outcome_elapsed_ms,
         )
         try:
             await nested.rollback()
@@ -5770,9 +5835,15 @@ async def _fetch_sunk_slot_outcome_rows(
         return [], "absent"
     bound_ms = _search_outcome_arm_bound_ms(deadline)
     if bound_ms is None:
+        _log_search_partial_part(
+            part="futures_sunk_slot_arm",
+            reason="shed",
+            elapsed_ms=0,
+        )
         return [], "shed"
     await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
     nested = await db.begin_nested()
+    _sunk_t0 = time.perf_counter()
     try:
         rows = list(
             (
@@ -5787,6 +5858,7 @@ async def _fetch_sunk_slot_outcome_rows(
             .all()
         )
     except Exception as exc:  # noqa: BLE001 — re-raised below unless it is the bound
+        _sunk_elapsed_ms = round((time.perf_counter() - _sunk_t0) * 1000)
         if not _is_query_timeout(exc):
             with suppress(Exception):
                 await nested.rollback()
@@ -5796,6 +5868,11 @@ async def _fetch_sunk_slot_outcome_rows(
         logger.warning(
             "search sunk-slot outcome arm exceeded its %d ms budget — keeping "
             "the capped page", bound_ms,
+        )
+        _log_search_partial_part(
+            part="futures_sunk_slot_arm",
+            reason="budget_exceeded",
+            elapsed_ms=_sunk_elapsed_ms,
         )
         return [], "budget_exceeded"
     await nested.commit()
@@ -8514,10 +8591,8 @@ def _serve_stale_and_refresh(name: str, rebuild) -> bool:
     return True
 
 # In-memory cache for game-markets responses (roster queries are expensive).
-# Live/scheduled: 30s TTL. Completed: `game_markets_cache.payload_fresh_ttl` —
-# the hour, or 30s while the body still carries an open winner quote (#10610) —
-# the L2 tier's own decision, NOT "indefinitely", see #6355 and the note on
-# `_read_game_markets_memo`.
+# Live/scheduled: 30 s. Finals use the shared payload policy, including its
+# shorter TTL for a body that is still awaiting results.
 _game_markets_cache: dict[int, tuple[float, str, str, Any]] = {}
 # event_id → (timestamp, source_status, build_id, response | _CompressedGameMarketsMemo)
 _GAME_MARKETS_LIVE_TTL = 30
@@ -8532,7 +8607,7 @@ class _CompressedGameMarketsMemo:
     """Compact zlib-compressed UTF-8 JSON L1 entry for HTTP ``/game-markets`` (#14137)."""
 
     zbytes: bytes
-    has_open_winner_quote: bool
+    fresh_ttl: int
 
 
 def _current_build_id() -> str:
@@ -10132,18 +10207,32 @@ async def _typeahead_split_rows(db, stmt, deadline: float | None) -> tuple[list,
     )
     bound_ms = min(remaining_ms, _TYPEAHEAD_OUTCOME_ARM_TIMEOUT_MS)
     if bound_ms < _SEARCH_MIN_STAGE_TIMEOUT_MS:
+        _log_search_partial_part(
+            part="futures_split_arm",
+            reason="shed",
+            elapsed_ms=0,
+            endpoint="typeahead",
+        )
         return [], "shed"
     await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
     savepoint = await db.begin_nested()
+    _ta_split_t0 = time.perf_counter()
     try:
         rows = list((await db.execute(stmt)).scalars().unique().all())
     except Exception as exc:  # noqa: BLE001 — re-raised unless it is the bound
+        _ta_split_elapsed_ms = round((time.perf_counter() - _ta_split_t0) * 1000)
         await savepoint.rollback()
         if not _is_query_timeout(exc):
             raise
         logger.warning(
             "typeahead split arms exceeded their %d ms budget — answering "
             "without them", bound_ms,
+        )
+        _log_search_partial_part(
+            part="futures_split_arm",
+            reason="budget_exceeded",
+            elapsed_ms=_ta_split_elapsed_ms,
+            endpoint="typeahead",
         )
         await _apply_search_statement_timeout(db, deadline)
         return [], "budget_exceeded"
@@ -10596,6 +10685,93 @@ _suppress_search_log: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _force_search_cache_rebuild: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "bainluck_search_force_cache_rebuild", default=False
 )
+
+_SEARCH_WORKER_STARTED_AT: float = time.monotonic()
+_SEARCH_RESTART_WINDOW_SECONDS: float = 300.0
+_super_bowl_search_report: contextvars.ContextVar[dict[str, str] | None] = (
+    contextvars.ContextVar("_super_bowl_search_report", default=None)
+)
+
+
+def _search_worker_age_seconds() -> float:
+    """Seconds elapsed since this worker imported ``routes/events.py``."""
+    return max(0.0, time.monotonic() - _SEARCH_WORKER_STARTED_AT)
+
+
+def _log_search_partial_part(
+    *,
+    part: str,
+    reason: str,
+    elapsed_ms: int,
+    endpoint: str = "search",
+) -> None:
+    """Emit one structured single-line log when a search part sheds or blows budget (#14162).
+
+    Deliberately logs no query text so Heroku/Better Stack counts never carry user queries.
+    """
+    age_s = _search_worker_age_seconds()
+    within_5m = 1 if age_s <= _SEARCH_RESTART_WINDOW_SECONDS else 0
+    logger.warning(
+        "search_partial_part endpoint=%s part=%s reason=%s elapsed_ms=%d "
+        "worker_age_s=%.1f within_5m_of_restart=%d",
+        endpoint,
+        part,
+        reason,
+        max(0, int(elapsed_ms)),
+        age_s,
+        within_5m,
+    )
+
+
+def _log_search_partial_response(
+    *,
+    parts: list[str],
+    elapsed_ms: int,
+    endpoint: str = "search",
+    served_last_good: bool = False,
+) -> None:
+    """Emit one structured per-request line summarizing any partial search response (#14162)."""
+    age_s = _search_worker_age_seconds()
+    within_5m = 1 if age_s <= _SEARCH_RESTART_WINDOW_SECONDS else 0
+    parts_str = ",".join(parts) if parts else "unknown"
+    logger.warning(
+        "search_partial_response endpoint=%s parts=%s elapsed_ms=%d "
+        "worker_age_s=%.1f within_5m_of_restart=%d served_last_good=%d",
+        endpoint,
+        parts_str,
+        max(0, int(elapsed_ms)),
+        age_s,
+        within_5m,
+        1 if served_last_good else 0,
+    )
+
+
+def _partial_search_parts(
+    *,
+    degraded: list[str],
+    futures_outcome_arm: str,
+    futures_split_arm: str,
+    futures_sunk_slot_arm: str,
+    super_bowl_arm: str,
+) -> list[str]:
+    """Ordered unique list of search parts that were degraded, shed, or over budget."""
+    parts: list[str] = []
+    seen: set[str] = set()
+    for stage in degraded:
+        if stage and stage not in seen:
+            seen.add(stage)
+            parts.append(stage)
+    arm_pairs = (
+        ("futures_outcome_arm", futures_outcome_arm),
+        ("futures_split_arm", futures_split_arm),
+        ("futures_sunk_slot_arm", futures_sunk_slot_arm),
+        ("super_bowl_title", super_bowl_arm),
+    )
+    for label, state in arm_pairs:
+        if state in THIN_FUTURES_OUTCOME_ARM_STATES and label not in seen:
+            seen.add(label)
+            parts.append(label)
+    return parts
 
 
 #: The four arrays a `/search` answer can arrive in. Frozen as a literal rather
@@ -12348,6 +12524,7 @@ async def search_events(
 
     futures_query = _futures_window_query(_futures_candidate_filter)
 
+    _sb_report_dict: dict[str, str] = {"state": "not_fired"}
     _parallel_engine = None
     _parallel_futures_task = None
     _pf_phase_a_ready = None
@@ -12381,23 +12558,27 @@ async def search_events(
             _register_search_parallel_gate(_pf_phase_b_ready, _pf_phase_b_box)
             if not _can_resolved_team_rewrite_futures(terms, expanded):
                 _pf_phase_a_ready.set()
-            _parallel_futures_task = _register_search_parallel_task(
-                asyncio.create_task(
-                    _run_parallel_search_futures(
-                        async_engine=_parallel_engine,
-                        phase_a_ready=_pf_phase_a_ready,
-                        phase_a_box=_pf_phase_a_box,
-                        phase_b_ready=_pf_phase_b_ready,
-                        phase_b_box=_pf_phase_b_box,
-                        early_team_rows=_early_team_rows,
-                        expanded=expanded,
-                        q_identity=_q_identity,
-                        q_raw=q,
-                        deadline=_deadline,
-                    ),
-                    name="search-parallel-futures",
+            _sb_tok = _super_bowl_search_report.set(_sb_report_dict)
+            try:
+                _parallel_futures_task = _register_search_parallel_task(
+                    asyncio.create_task(
+                        _run_parallel_search_futures(
+                            async_engine=_parallel_engine,
+                            phase_a_ready=_pf_phase_a_ready,
+                            phase_a_box=_pf_phase_a_box,
+                            phase_b_ready=_pf_phase_b_ready,
+                            phase_b_box=_pf_phase_b_box,
+                            early_team_rows=_early_team_rows,
+                            expanded=expanded,
+                            q_identity=_q_identity,
+                            q_raw=q,
+                            deadline=_deadline,
+                        ),
+                        name="search-parallel-futures",
+                    )
                 )
-            )
+            finally:
+                _super_bowl_search_report.reset(_sb_tok)
 
     # Build base query - search both home and away team names
     query = (
@@ -13843,9 +14024,13 @@ async def search_events(
                 await _recover_search_session(db, _deadline)
                 futures_markets_raw = []
                 degraded.append("futures")
-        futures_markets_raw = await _route_super_bowl_search(
-            db, futures_markets_raw, q, _deadline
-        )
+        _sb_serial_tok = _super_bowl_search_report.set(_sb_report_dict)
+        try:
+            futures_markets_raw = await _route_super_bowl_search(
+                db, futures_markets_raw, q, _deadline
+            )
+        finally:
+            _super_bowl_search_report.reset(_sb_serial_tok)
     _mark("futures")
 
     # #7355: the teams stage runs HERE, between the futures window and its
@@ -15223,6 +15408,54 @@ async def search_events(
     # (gotcha #53). The write additionally excludes `degraded`, which the read
     # cannot know about in advance. Two different conditions, deliberately, and
     # `test_a_degraded_answer_is_never_written_to_the_cache` pins the write one.
+    # #14162: count every partial search response (degraded stage or shed /
+    # budget_exceeded arm) with structured logs (no search text), and serve the
+    # last COMPLETE answer on a partial post-restart build before falling back
+    # to caching the short-lived partial response.
+    for _deg_stage in degraded:
+        _log_search_partial_part(
+            part=_deg_stage,
+            reason="degraded",
+            elapsed_ms=_stage_ms.get(_deg_stage, _parallel_stage_ms.get(_deg_stage, 0)),
+        )
+    _partial_parts = _partial_search_parts(
+        degraded=degraded,
+        futures_outcome_arm=_futures_outcome_arm,
+        futures_split_arm=_futures_split_report["state"],
+        futures_sunk_slot_arm=_futures_sunk_slot_arm,
+        super_bowl_arm=_sb_report_dict["state"],
+    )
+    _is_complete_answer = is_complete_search_answer(
+        degraded=degraded,
+        futures_outcome_arm=_futures_outcome_arm,
+        futures_split_arm=_futures_split_report["state"],
+        futures_sunk_slot_arm=_futures_sunk_slot_arm,
+        super_bowl_arm=_sb_report_dict["state"],
+    )
+    _served_payload = _payload
+    _served_last_good = False
+    if (
+        not _is_complete_answer
+        and not debug_timing
+        and not _force_search_cache_rebuild.get()
+        and _search_worker_age_seconds() <= _SEARCH_RESTART_WINDOW_SECONDS
+    ):
+        _last_good = _read_search_last_good_answer(_search_cache_key)
+        if _last_good is not None:
+            _served_last_good = True
+            _served_payload, _live_refresh_status = await _refresh_live_search_results(
+                db, _last_good
+            )
+            response.headers[SEARCH_CACHE_HEADER] = "stale-fallback"
+            response.headers[LIVE_SEARCH_REFRESH_HEADER] = _live_refresh_status
+
+    if _partial_parts:
+        _log_search_partial_response(
+            parts=_partial_parts,
+            elapsed_ms=round((time.monotonic() - _search_wall_t0) * 1000),
+            served_last_good=_served_last_good,
+        )
+
     if not degraded and not debug_timing:
         try:
             from app.tasks.redis_state import get_redis_client as _get_rc
@@ -15232,7 +15465,10 @@ async def search_events(
                 # carries the title matches ALONE — for a player, none of the
                 # boards they are priced on. It lives SEARCH_THIN_RESPONSE_TTL_
                 # SECONDS, not the SEARCH_RESPONSE_TTL_SECONDS ceiling, so a slow
-                # moment cannot pin it for three minutes.
+                # moment cannot pin it for three minutes. When _served_last_good
+                # is True inside the cold-restart window, cache the served
+                # last-good body for that same thin TTL so repeat asks do not
+                # re-run the slow build.
                 _get_rc().setex(
                     _search_cache_key,
                     search_response_ttl_seconds(
@@ -15240,11 +15476,21 @@ async def search_events(
                         warmer_rebuild=_force_search_cache_rebuild.get(),
                         # #10024: a team + competition answer is the split arm's.
                         futures_split_arm=_futures_split_report["state"],
+                        futures_sunk_slot_arm=_futures_sunk_slot_arm,
+                        super_bowl_arm=_sb_report_dict["state"],
                     ),
-                    json.dumps(_payload, default=str),
+                    json.dumps(_served_payload, default=str),
                 )
         except Exception:  # noqa: BLE001 — a cache write never breaks a response
             pass
+        if _is_complete_answer and not _served_last_good:
+            _write_search_last_good_answer(
+                _search_cache_key,
+                _payload,
+                warmer_rebuild=_force_search_cache_rebuild.get(),
+            )
+    elif _served_last_good and not debug_timing:
+        _publish_last_good_fallback_answer(_search_cache_key, _served_payload)
     elif (
         _shed_ttl := shed_answer_ttl_seconds(degraded, _payload, debug_timing=debug_timing)
     ) is not None:
@@ -15252,6 +15498,8 @@ async def search_events(
         # headline lane that sheds on EVERY build (`chi`) made its term
         # uncacheable. See `SEARCH_CACHEABLE_SHED_STAGES` for why only those stages.
         _publish_shed_search_answer(_search_cache_key, _payload, _shed_ttl)
+    if _served_last_good:
+        _payload = _served_payload
 
     # #239 Item 4 / LAT-P090: the SECOND of this function's two exits, and both
     # of them count. See `_record_search_query` for why the guard and the count
@@ -15265,6 +15513,50 @@ async def search_events(
     if _force_search_cache_rebuild.get():
         return _payload
     return await attach_search_collections(db, _payload)
+
+
+def _read_search_last_good_answer(cache_key: str) -> dict | None:
+    """Read the last complete ``/search`` answer from Redis when present (#14162)."""
+    try:
+        from app.tasks.redis_state import get_redis_client as _get_rc
+
+        if not search_response_cache_enabled():
+            return None
+        raw = _get_rc().get(search_last_good_cache_key(cache_key))
+        data = json.loads(raw) if raw else None
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 — fail open
+        return None
+
+
+def _write_search_last_good_answer(
+    cache_key: str, payload: dict, *, warmer_rebuild: bool = False
+) -> None:
+    """Persist the latest complete non-empty ``/search`` answer to a sibling key (#14162)."""
+    try:
+        from app.tasks.redis_state import get_redis_client as _get_rc
+
+        if not search_response_cache_enabled():
+            return
+        if not any(payload.get(k) for k in ("results", "futures", "teams", "event_concepts")):
+            return
+        ttl = (
+            SEARCH_HEAD_WARMER_TTL_SECONDS
+            if warmer_rebuild
+            else SEARCH_LAST_GOOD_TTL_SECONDS
+        )
+        _get_rc().setex(
+            search_last_good_cache_key(cache_key),
+            ttl,
+            json.dumps(payload, default=str),
+        )
+    except Exception:  # noqa: BLE001 — fail open
+        pass
+
+
+def _publish_last_good_fallback_answer(cache_key: str, payload: dict) -> None:
+    """Publish a cold-restart last-good fallback onto the live key at thin TTL (#14162)."""
+    _publish_shed_search_answer(cache_key, payload, SEARCH_THIN_RESPONSE_TTL_SECONDS)
 
 
 def _publish_shed_search_answer(key: str, payload: dict, ttl: int) -> None:
@@ -16980,6 +17272,12 @@ async def typeahead_search(
         # attribute the arm's whole cost to the label that says it SUCCEEDED.
         if _ta_outcome_ids is None:
             _ta_mark("futures_outcome_arm_SHED")
+            _log_search_partial_part(
+                part="outcome_names",
+                reason="shed",
+                elapsed_ms=_typeahead_outcome_arm_budget_ms(),
+                endpoint="typeahead",
+            )
             logger.error(
                 "typeahead outcome arm SHED for %r after %dms — the dropdown is "
                 "answering without its outcome-name matches, but WITH its market "
@@ -27938,11 +28236,7 @@ async def get_game_markets(
 
     Serve order, fastest first:
 
-      L1  in-memory dict  — same process. 30 s for a live game, and since #6355
-                            `gmc.FRESH_TTL_FINAL` for a finished one rather than
-                            forever. Kept because it is faster than a Redis round
-                            trip; it was not the #1587 defect, but its unbounded
-                            final entry was half of #6355's.
+      L1  in-memory dict  — same process, using the shared TTL for the payload.
       L2  Redis primary   — SHARED across every worker and dyno. This is the new
                             one, and it is what makes the second person to open
                             a game anywhere not pay for it.
@@ -27977,8 +28271,7 @@ async def get_game_markets(
             response.headers["Cache-Control"] = "no-store"
         return _game_markets_http_or_dict(request, response, body)
 
-    # L1 — in-memory. Live 30 s, completed `gmc.FRESH_TTL_FINAL` (#6355), and a
-    # miss whenever the entry was built by another release.
+    # L1 — in-memory, with the same freshness policy as Redis.
     if request is not None:
         cached_http_bytes = _read_game_markets_http_bytes(event_id)
         if cached_http_bytes is not None:
@@ -27997,12 +28290,13 @@ async def get_game_markets(
 
         if request is not None:
             raw_bytes = encode_json_bytes(body)
+            source_status = gmc.source_status_of(body)
             _write_game_markets_http_memo(
                 event_id,
-                gmc.source_status_of(body),
+                source_status,
                 raw_bytes,
                 stamped_ts=_memo_stamp(body),
-                has_open_winner_quote=gmc.holds_open_winner_quote(body),
+                fresh_ttl=gmc.payload_fresh_ttl(source_status, body),
             )
             return _game_markets_http_or_dict(request, response, body, raw_bytes)
         raw_bytes = None
@@ -28050,11 +28344,7 @@ def _game_markets_memo_ttl(cached_status: str, cached_response: Any, gmc_mod) ->
     if cached_status not in ("completed", "closed"):
         return _GAME_MARKETS_LIVE_TTL
     if isinstance(cached_response, _CompressedGameMarketsMemo):
-        return (
-            gmc_mod.FRESH_TTL_LIVE
-            if cached_response.has_open_winner_quote
-            else gmc_mod.fresh_ttl(cached_status)
-        )
+        return cached_response.fresh_ttl
     return gmc_mod.payload_fresh_ttl(cached_status, cached_response)
 
 
@@ -28096,18 +28386,9 @@ def _read_game_markets_memo(event_id: int):
     (`_GAME_MARKETS_MAX_SIZE = 30`, oldest-first) or the process dying, and
     neither of those is a clock: it could not be waited out.
 
-    That was never a decision — it is what a dict with no expiry does, and
-    `game_markets_cache.FRESH_TTL_FINAL` already records what the tier thinks a
-    finished game's payload is worth (an hour: a final game's markets stop
-    moving except for winner backfill, which runs every 6h). L1 now uses that
-    same number, so the two tiers agree instead of one of them pinning.
-
-    #10610: and a finished body whose `open_winner_quote` is still non-null has
-    NOT stopped moving — a venue contract is trading after the final. L1 asks
-    `gmc.payload_fresh_ttl` with the cached body itself, the one decision L2's
-    write, read and mirror use, so that body gets 30 s here too rather than the
-    hour a status-only rule would hand back. The age is still measured from the
-    original build (`_memo_stamp`, #6394), never from the L2→L1 promotion.
+    L1 uses the same payload TTL as Redis, including the short TTL while
+    results are pending (#10610, #14368). Age is measured from the original
+    build (`_memo_stamp`, #6394), including after L2-to-L1 promotion.
 
     The build check is here too. A per-process dict is usually emptied by the
     release anyway — this covers the case where a worker outlives the deploy
@@ -28204,7 +28485,7 @@ def _write_game_markets_http_memo(
     raw_bytes: bytes,
     *,
     stamped_ts: float,
-    has_open_winner_quote: bool,
+    fresh_ttl: int,
 ) -> None:
     """Store zlib-compressed JSON bytes in L1 for HTTP callers instead of full Python dicts."""
     from app.utils import game_markets_cache as gmc
@@ -28215,7 +28496,7 @@ def _write_game_markets_http_memo(
     zbytes = zlib.compress(raw_bytes, 1)
     memo = _CompressedGameMarketsMemo(
         zbytes=zbytes,
-        has_open_winner_quote=has_open_winner_quote,
+        fresh_ttl=fresh_ttl,
     )
     _game_markets_cache[event_id] = (
         stamped_ts,
@@ -28279,7 +28560,7 @@ async def _publish_game_markets(
                 source_status,
                 served_bytes,
                 stamped_ts=_memo_stamp(served),
-                has_open_winner_quote=gmc.holds_open_winner_quote(served),
+                fresh_ttl=gmc.payload_fresh_ttl(source_status, served),
             )
         else:
             _write_game_markets_memo(cache_id, source_status, served)
@@ -28614,6 +28895,7 @@ async def _build_game_markets(
     Everything below this line is the pre-LAT-P121 route body, moved unchanged.
     """
     from app.models import FuturesOddsSnapshot
+    from app.utils.game_markets_cache import mark_pending_results_refresh
     from app.utils.game_market_stream_envelope import game_market_stream_envelope
 
     # 1. Load event with sport
@@ -30673,7 +30955,10 @@ async def _build_game_markets(
     from app.utils.game_prop_sources import blend_nba_prop_rows
 
     player_props = blend_nba_prop_rows(
-        player_props, markets=market_map, sport_key=sport_key,
+        player_props,
+        markets=market_map,
+        sport_key=sport_key,
+        is_live=_during_prop_candidates is not None,
     )
 
     # 9. Filter out boring player props where neither side is interesting
@@ -31431,6 +31716,7 @@ async def _build_game_markets(
                 commence_time=event.commence_time,
                 home_team=event.home_team_name,
                 away_team=event.away_team_name,
+                sport_key=sport_key,
             )
             if _during_prop_candidates is not None
             else None
@@ -31464,6 +31750,10 @@ async def _build_game_markets(
         resolve_outcome_name=resolve_binary_matchup_outcome_name,
         normalize_probs=normalize_display_probs,
     ))
+    if event_is_finished:
+        mark_pending_results_refresh(
+            response, getattr(event, "completed_at", None), now=_gm_now
+        )
     _expunge_orm_rows(db, markets)
     _expunge_orm_rows(db, outcomes)
     return response, event.status or "", market_ids
@@ -41346,6 +41636,32 @@ async def _warm_roster_index_on_startup() -> str:
         return "error"
 
 
+async def _warm_futures_outcome_arm_on_startup() -> str:
+    """Pre-warm the futures outcome-arm query plan & Super Bowl board at startup (#14162)."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services.database import engine as _app_engine
+
+    sync_eng = getattr(_app_engine, "sync_engine", None)
+    dialect_name = getattr(getattr(sync_eng, "dialect", None), "name", None)
+    if dialect_name != "postgresql":
+        return "skipped"
+    try:
+        async with AsyncSession(bind=_app_engine, expire_on_commit=False) as s:
+            await s.execute(text("SET LOCAL statement_timeout = '1500ms'"))
+            await s.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.status == "open")
+                .where(_market_has_outcome(FuturesOutcome.name.ilike("%celtics%")))
+                .limit(1)
+            )
+            await _load_current_2027_super_bowl(s)
+        return "ok"
+    except Exception:  # noqa: BLE001 — fail open at boot
+        return "error"
+
+
 async def warm_search_process_caches(
     timeout_seconds: float = 5.0,
 ) -> dict[str, str]:
@@ -41353,8 +41669,9 @@ async def warm_search_process_caches(
 
     Bounded and fail-open: concurrently warms ``_ei_cache``, ``_team_cache``
     (via Redis L2 or Postgres), the sync Redis connection pool, 3 idle Postgres
-    pool connections, the process roster index, and schedules a non-blocking
-    refresh of stale/missing ``search_suggestions``. Never raises.
+    pool connections, the process roster index, the futures outcome-arm /
+    Super Bowl lookup path, and schedules a non-blocking refresh of
+    stale/missing ``search_suggestions``. Never raises.
     """
     import asyncio
     from contextlib import suppress
@@ -41380,6 +41697,9 @@ async def warm_search_process_caches(
     async def _run_roster() -> str:
         return await _warm_roster_index_on_startup()
 
+    async def _run_outcome_arm() -> str:
+        return await _warm_futures_outcome_arm_on_startup()
+
     tasks: dict[str, asyncio.Task[str]] = {
         "ei": asyncio.create_task(_run_ei(), name="startup-warm-ei"),
         "team": asyncio.create_task(_run_team(), name="startup-warm-team"),
@@ -41389,6 +41709,9 @@ async def warm_search_process_caches(
         ),
         "pg_pool": asyncio.create_task(_run_pg_pool(), name="startup-warm-pg-pool"),
         "roster": asyncio.create_task(_run_roster(), name="startup-warm-roster"),
+        "outcome_arm": asyncio.create_task(
+            _run_outcome_arm(), name="startup-warm-outcome-arm"
+        ),
     }
     _done, pending = await asyncio.wait(tasks.values(), timeout=max(0.05, float(timeout_seconds)))
     for task in pending:
@@ -41418,13 +41741,14 @@ async def warm_search_process_caches(
 
     elapsed_ms = round((time.perf_counter() - started) * 1000)
     logger.info(
-        "startup search cache warm-up: ei=%s team=%s redis=%s suggestions=%s pg_pool=%s roster=%s elapsed_ms=%d",
+        "startup search cache warm-up: ei=%s team=%s redis=%s suggestions=%s pg_pool=%s roster=%s outcome_arm=%s elapsed_ms=%d",
         outcomes.get("ei"),
         outcomes.get("team"),
         outcomes.get("redis"),
         outcomes.get("suggestions"),
         outcomes.get("pg_pool"),
         outcomes.get("roster"),
+        outcomes.get("outcome_arm"),
         elapsed_ms,
     )
     return outcomes
@@ -45925,22 +46249,41 @@ async def _route_super_bowl_search(
     canonical = next(
         (m for m in markets if _is_current_2027_super_bowl(m)), None
     )
+    _sb_rep = _super_bowl_search_report.get()
     if canonical is None:
         if time.monotonic() >= deadline:
+            if _sb_rep is not None:
+                _sb_rep["state"] = "shed"
+            _log_search_partial_part(
+                part="super_bowl_title",
+                reason="shed",
+                elapsed_ms=0,
+            )
             return markets
         savepoint = await db.begin_nested()
+        _sb_t0 = time.perf_counter()
         try:
-            bound_ms = min(250, max(1, int((deadline - time.monotonic()) * 1000)))
+            bound_ms = min(500, max(1, int((deadline - time.monotonic()) * 1000)))
             await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
             canonical = await _load_current_2027_super_bowl(db)
         except Exception as exc:
+            _sb_elapsed_ms = round((time.perf_counter() - _sb_t0) * 1000)
             await savepoint.rollback()
             if not _is_query_timeout(exc):
                 raise
             logger.warning("2027 Super Bowl search lookup timed out")
+            if _sb_rep is not None:
+                _sb_rep["state"] = "budget_exceeded"
+            _log_search_partial_part(
+                part="super_bowl_title",
+                reason="budget_exceeded",
+                elapsed_ms=_sb_elapsed_ms,
+            )
             return markets
         else:
             await savepoint.commit()
+            if _sb_rep is not None:
+                _sb_rep["state"] = "merged"
             await _apply_search_statement_timeout(db, deadline)
     if canonical is None:
         return markets

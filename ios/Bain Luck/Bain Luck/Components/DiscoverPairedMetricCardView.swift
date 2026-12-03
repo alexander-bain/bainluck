@@ -348,8 +348,14 @@ struct DiscoverPairedMetricCardView: View {
         colorScheme == .dark ? Color(white: 0.62) : DS.textSecondary
     }
 
-    private var greenReadableInk: Color {
+    /// #14411 — footer links and stage-2 callouts need >= 4.5:1 on Light cards (`DS.greenReadable`, 5.49:1)
+    /// while preserving `DS.emerald` (6.79:1+) on Dark cards.
+    static func readableGreenInk(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? DS.emerald : DS.greenReadable
+    }
+
+    private var greenReadableInk: Color {
+        Self.readableGreenInk(for: colorScheme)
     }
 
     init(
@@ -525,7 +531,7 @@ struct DiscoverPairedMetricCardView: View {
     private func marketFooterLink(marketId: Int, title: String, identifier: String, wraps: Bool = false) -> some View {
         let label = Text(title)
             .font(.system(size: effectiveKickerSize, weight: .semibold))
-            .foregroundStyle(DS.emerald)
+            .foregroundStyle(greenReadableInk)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: !wraps, vertical: wraps)
         if let onOpenMarket {
@@ -552,7 +558,7 @@ struct DiscoverPairedMetricCardView: View {
         let identifier = isOscars ? "discover.pairedMetric.allOscarsCategories" : "discover.pairedMetric.collectionLink"
         let label = Text(title)
             .font(.system(size: effectiveKickerSize, weight: .semibold))
-            .foregroundStyle(DS.emerald)
+            .foregroundStyle(greenReadableInk)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: !wraps, vertical: wraps)
         if let onOpenCollection {

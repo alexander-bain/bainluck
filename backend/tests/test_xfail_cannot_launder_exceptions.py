@@ -32,6 +32,7 @@ TWO HALVES, AND THE SECOND IS THE ONE THAT WAS MISSING
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 import subprocess
 import sys
 import textwrap
@@ -84,12 +85,28 @@ def _names_in(node: ast.AST) -> set[str]:
     return out
 
 
-def _xfail_violations(path: Path) -> list[str]:
+@lru_cache(maxsize=1)
+def _repo_test_trees() -> tuple[tuple[Path, ast.AST | None, SyntaxError | None], ...]:
+    """Parse every real test module once per process so the three census checks share it."""
+    entries: list[tuple[Path, ast.AST | None, SyntaxError | None]] = []
+    for path in _test_modules():
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            entries.append((path, tree, None))
+        except SyntaxError as exc:  # pragma: no cover
+            entries.append((path, None, exc))
+    return tuple(entries)
+
+
+def _xfail_violations(path: Path, *, tree: ast.AST | None = None, error: SyntaxError | None = None) -> list[str]:
     """Every ``xfail`` in this module that admits something other than KnownFailure."""
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except SyntaxError as exc:  # pragma: no cover - a broken test file is its own alarm
-        return [f"{_label(path)}: unparseable ({exc})"]
+    if error is not None:  # pragma: no cover
+        return [f"{_label(path)}: unparseable ({error})"]
+    if tree is None:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError as exc:  # pragma: no cover - a broken test file is its own alarm
+            return [f"{_label(path)}: unparseable ({exc})"]
 
     # This module names the banned constructs in prose and in its own fixtures, so
     # it is the one file that cannot be its own subject. Every OTHER file is.
@@ -120,14 +137,15 @@ def _xfail_violations(path: Path) -> list[str]:
     return out
 
 
-def _bare_xfail_calls(path: Path) -> list[str]:
+def _bare_xfail_calls(path: Path, *, tree: ast.AST | None = None) -> list[str]:
     """Imperative ``pytest.xfail()`` — xfails at runtime, admitting everything after it."""
     if path.resolve() == Path(__file__).resolve():
         return []
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except SyntaxError:  # pragma: no cover
-        return []
+    if tree is None:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError:  # pragma: no cover
+            return []
     out = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -151,8 +169,8 @@ def _bare_xfail_calls(path: Path) -> list[str]:
 class TestTheCensus:
     def test_every_xfail_in_the_test_tree_admits_only_known_failure(self):
         violations: list[str] = []
-        for path in _test_modules():
-            violations.extend(_xfail_violations(path))
+        for path, tree, error in _repo_test_trees():
+            violations.extend(_xfail_violations(path, tree=tree, error=error))
         assert not violations, (
             "xfail may admit ONLY `KnownFailure` (backend/tests/known_failure.py).\n"
             "Use `call_under_test(...)` for the code under test and "
@@ -162,15 +180,17 @@ class TestTheCensus:
 
     def test_no_imperative_pytest_xfail_calls(self):
         violations: list[str] = []
-        for path in _test_modules():
-            violations.extend(_bare_xfail_calls(path))
+        for path, tree, _ in _repo_test_trees():
+            if tree is not None:
+                violations.extend(_bare_xfail_calls(path, tree=tree))
         assert not violations, "\n  ".join(violations)
 
     def test_the_census_is_not_vacuous(self):
         """It must actually find things — over a real parse, not a claim."""
         seen = 0
-        for path in _test_modules():
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for _, tree, error in _repo_test_trees():
+            if error is not None:
+                raise error
             seen += sum(1 for n in ast.walk(tree) if _is_xfail_call(n))
         assert seen >= 4, (
             f"only {seen} xfail call sites found across the test tree — the "

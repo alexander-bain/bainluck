@@ -489,7 +489,7 @@ async def anonymous_counts_summary(
     with zero device or person columns, bounded to 1..365 UTC days and at most
     ``MAX_ANONYMOUS_SUMMARY_ROWS`` (500) rows.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     cutoff_day = _utc_today() - timedelta(days=days - 1)
     result = await db.execute(

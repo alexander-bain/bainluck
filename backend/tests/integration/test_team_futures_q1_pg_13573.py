@@ -314,14 +314,34 @@ async def _verify_14011_chunking_bitmap_and_timeout_503(q1_pg_session, now: date
 
         user_route._team_futures_cache.clear()
         sc_mod.clear_team_futures_shared_cache()
+        # #14426: trigger deterministic 50ms PG timeouts inside _pg_capped_tx (outer caller 5s)
+        # across 20 cycles so savepoint rollback never races a 1ms subtransaction cancellation.
         async with q1_pg_session() as db:
-            await db.execute(text("SET LOCAL statement_timeout = '1ms'"))
-            with patch.object(user_route, "_TEAM_FUTURES_PG_QUERY_TIMEOUT_MS", 1):
-                with pytest.raises(HTTPException) as exc_info:
-                    await user_route.get_team_futures(limit=100, user=fake_user, db=db)
-            assert exc_info.value.status_code == 503
-            assert isinstance(exc_info.value.detail, str) and exc_info.value.detail
-            assert (await db.execute(text("SELECT 1"))).scalar_one() == 1
+            await db.execute(text("SET LOCAL statement_timeout = '5000ms'"))
+            orig_exec = db.execute
+
+            async def timeout_spy_exec(stmt, *a, **k):
+                sql_text = str(stmt)
+                if "futures_outcomes" in sql_text or "futures_markets" in sql_text:
+                    return await orig_exec(text("SELECT pg_sleep(0.2)"), *a, **k)
+                return await orig_exec(stmt, *a, **k)
+
+            db.execute = timeout_spy_exec  # type: ignore[method-assign]
+            try:
+                with patch.object(user_route, "_TEAM_FUTURES_PG_QUERY_TIMEOUT_MS", 50):
+                    for _ in range(20):
+                        user_route._team_futures_cache.clear()
+                        sc_mod.clear_team_futures_shared_cache()
+                        with pytest.raises(HTTPException) as exc_info:
+                            await user_route.get_team_futures(limit=100, user=fake_user, db=db)
+                        assert exc_info.value.status_code == 503
+                        assert isinstance(exc_info.value.detail, str) and exc_info.value.detail
+                        assert (await orig_exec(text("SELECT 1"))).scalar_one() == 1
+                        assert (
+                            await orig_exec(text("SHOW statement_timeout"))
+                        ).scalar_one() == "5s"
+            finally:
+                db.execute = orig_exec  # type: ignore[method-assign]
 
 
 async def _verify_14011_open_fk_index_parity(q1_pg_session, now: datetime) -> None:
