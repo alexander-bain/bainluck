@@ -1476,7 +1476,7 @@ def test_labeling_candidates_firebase_admin_not_shortcircuited(monkeypatch):
     def _raise_secret(secret=None, **kw):
         raise HTTPException(status_code=403, detail="Invalid admin secret")
 
-    async def _admin_ok(secret, request, db):
+    async def _admin_ok(secret, request, db, **_kw):
         return True
 
     monkeypatch.setattr(admin_judgments, "_check_admin_secret", _raise_secret)

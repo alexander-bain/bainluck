@@ -900,9 +900,25 @@ struct FirstRunFollowStepView364A: View {
     @Environment(\.followManager295A) private var followManager
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var trimmedQuery: String {
         vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func followPill(picked: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: picked ? "checkmark" : "plus")
+                .font(.caption2.weight(.bold))
+                .accessibilityHidden(true)
+            Text(picked ? "Following" : "Follow")
+                .font(.caption.weight(.bold))
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .foregroundStyle(picked ? solidButtonForeground : DS.blueReadable)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(picked ? DS.textPrimary : DS.trackBg, in: Capsule())
     }
 
     private var solidButtonForeground: Color {
@@ -1052,36 +1068,42 @@ struct FirstRunFollowStepView364A: View {
                                 Button {
                                     vm.toggleSuggestion(item, followManager: followManager)
                                 } label: {
-                                    HStack(spacing: 10) {
-                                        ChecklistThumbnail364A(
-                                            urlString: item.logoUrl,
-                                            sfSymbol: FirstRunCard212A.sfSymbol(forCategory: item.affinityCategory ?? item.sportOrCategoryLabel, isSports: item.sportKey != nil),
-                                            accentHex: item.primaryColorHex ?? "#005CC2",
-                                            size: 32
-                                        )
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.name)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(DS.textPrimary)
-                                                .multilineTextAlignment(.leading)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                            Text(item.rowSubtitleText)
-                                                .font(.caption)
-                                                .foregroundStyle(DS.textSecondaryReadable)
-                                                .fixedSize(horizontal: false, vertical: true)
+                                    let thumbnail = ChecklistThumbnail364A(
+                                        urlString: item.logoUrl,
+                                        sfSymbol: FirstRunCard212A.sfSymbol(forCategory: item.affinityCategory ?? item.sportOrCategoryLabel, isSports: item.sportKey != nil),
+                                        accentHex: item.primaryColorHex ?? "#005CC2",
+                                        size: 32
+                                    )
+                                    let textColumn = VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DS.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text(item.rowSubtitleText)
+                                            .font(.caption)
+                                            .foregroundStyle(DS.textSecondaryReadable)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Group {
+                                        if dynamicTypeSize.isAccessibilitySize {
+                                            VStack(alignment: .leading, spacing: 10) {
+                                                HStack(alignment: .top, spacing: 10) {
+                                                    thumbnail
+                                                    textColumn
+                                                    Spacer(minLength: 0)
+                                                }
+                                                followPill(picked: picked)
+                                            }
+                                        } else {
+                                            HStack(spacing: 10) {
+                                                thumbnail
+                                                textColumn
+                                                Spacer(minLength: 8)
+                                                followPill(picked: picked)
+                                            }
                                         }
-                                        Spacer(minLength: 8)
-                                        HStack(spacing: 4) {
-                                            Image(systemName: picked ? "checkmark" : "plus")
-                                                .font(.caption2.weight(.bold))
-                                                .accessibilityHidden(true)
-                                            Text(picked ? "Following" : "Follow")
-                                                .font(.caption.weight(.bold))
-                                        }
-                                        .foregroundStyle(picked ? solidButtonForeground : DS.blueReadable)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(picked ? DS.textPrimary : DS.trackBg, in: Capsule())
                                     }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 10)

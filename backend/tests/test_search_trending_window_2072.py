@@ -385,12 +385,17 @@ async def test_the_public_trending_endpoint_serves_the_window():
     st.record_query(rc, "too old", now=T0 - 30 * HOUR)
     st.record_query(rc, "recent", now=T0 - 2 * HOUR)
 
+    async def _identity_resolve(_db, rows, *, limit=5):
+        return [(query, int(score)) for query, score in rows[:limit]]
+
     # `_now` is pinned as well as the fake's clock: the route has no clock to
     # hand down, so it calls `read_window` without `now=` and would otherwise
-    # sum the buckets around the real wall clock (gotcha #44).
+    # sum the buckets around the real wall clock (gotcha #44). Entity filtering
+    # is tested separately in `test_search_trending_entities_14324.py`.
     with patch("app.tasks.redis_state.get_redis_client", lambda *a, **kw: rc), \
-            patch.object(st, "_now", lambda: T0):
-        payload = await get_trending_searches()
+            patch.object(st, "_now", lambda: T0), \
+            patch("app.utils.search_trending_resolver.resolve_trending_rows", _identity_resolve):
+        payload = await get_trending_searches(db=object())
 
     assert [row["query"] for row in payload["trending"]] == ["recent"]
     assert payload["trending"][0]["count"] == 1

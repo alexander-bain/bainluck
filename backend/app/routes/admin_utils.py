@@ -40,6 +40,20 @@ def bearer_credentials(request: Request | None) -> str:
     return credentials.strip()
 
 
+#: Minimum length for ``ADMIN_READONLY_TOKEN`` (#11996, Ruling 552).
+#: Unset, empty, or shorter values are treated as disabled so a placeholder
+#: or weak value never authorizes read-only access.
+READONLY_TOKEN_MIN_LENGTH = 32
+
+
+def _valid_readonly_token() -> str | None:
+    """Return configured ``ADMIN_READONLY_TOKEN`` if non-empty and >= 32 chars."""
+    raw = (os.getenv("ADMIN_READONLY_TOKEN") or "").strip()
+    if len(raw) < READONLY_TOKEN_MIN_LENGTH:
+        return None
+    return raw
+
+
 def _tokens_match(presented: str | None, expected: str | None) -> bool:
     """Constant-time token equality.
 
@@ -120,13 +134,19 @@ def _check_admin_secret(
     *,
     request: Request | None = None,
     allow_account: bool = True,
+    allow_readonly: bool = False,
 ) -> bool:
     """Verify the caller's admin authorization for protected endpoints.
 
-    Two credentials are accepted, both via ``Authorization: Bearer <token>``:
+    Credentials accepted, all via ``Authorization: Bearer <token>``:
 
     1. **The machine token** (``ADMIN_TOKEN``) — lanes, scripts, the bus.
-    2. **A signed-in admin account** (#5952) — the Google account Alex is
+    2. **The read-only key** (``ADMIN_READONLY_TOKEN``, #11996 / Ruling 552) —
+       accepted ONLY when ``allow_readonly=True`` is opted in at the call site
+       AND ``request.method`` is ``GET`` or ``HEAD`` AND the configured secret
+       is at least 32 characters. Any write method or non-opted-in route is
+       rejected ``403``.
+    3. **A signed-in admin account** (#5952) — the Google account Alex is
        already signed into Bain Luck with. The token is verified and resolved to
        a ``User`` row by ``admin_account_identity``, the router-level dependency
        on every admin router, which leaves the result on ``request.state``. This
@@ -140,6 +160,8 @@ def _check_admin_secret(
     ``allow_account=False`` restricts the check to the machine token alone. It
     exists for ``_check_admin_destructive``, whose docstring asked for exactly
     this decision to be made deliberately rather than discovered — see there.
+    (Note ``allow_readonly`` also defaults to ``False`` so destructive and
+    mutating routes never accept the read-only key.)
 
     SECURITY (Queue #252 Item 3): the legacy ``?secret=`` query-parameter path is
     REMOVED. A secret in the URL leaks through browser history, the Referer
@@ -153,10 +175,27 @@ def _check_admin_secret(
     from fastapi import HTTPException
 
     expected = os.getenv("ADMIN_TOKEN") or os.getenv("ADMIN_SECRET")
+    presented = bearer_credentials(request)
 
     # Authorization header is the ONLY accepted transport.
-    if expected and _tokens_match(bearer_credentials(request), expected):
+    if expected and _tokens_match(presented, expected):
         return True
+
+    # #11996 (Ruling 552): scoped read-only bearer token, fail-closed on method,
+    # explicit route opt-in, and minimum configured token length.
+    if allow_readonly and request is not None:
+        try:
+            method = (getattr(request, "method", "") or "").upper()
+        except (KeyError, AttributeError):
+            method = ""
+        readonly_expected = _valid_readonly_token()
+        if (
+            method in ("GET", "HEAD")
+            and readonly_expected
+            and _tokens_match(presented, readonly_expected)
+        ):
+            audit_admin_call(request, kind="readonly")
+            return True
 
     # #5952: a verified, allowlisted account session. Checked before the
     # "not configured" refusal below so that an admin account still works on a
@@ -282,14 +321,22 @@ def _admin_user_emails() -> set[str]:
     return values
 
 
-async def _check_admin_auth(secret: str | None, request: Request, db=None) -> bool:
+async def _check_admin_auth(
+    secret: str | None,
+    request: Request,
+    db=None,
+    *,
+    allow_readonly: bool = False,
+) -> bool:
     # 1. ADMIN_TOKEN via Authorization: Bearer header. Queue #252 Item 4: this
     #    must work even when no ?secret= query value is present — identity-aware
     #    endpoints previously only tried this when `secret` was truthy, so the
     #    preferred header form was rejected. _check_admin_secret raises on
     #    mismatch, so guard it and fall through to the identity check.
     try:
-        if _check_admin_secret(secret, request=request):
+        if _check_admin_secret(
+            secret, request=request, allow_readonly=allow_readonly
+        ):
             return True
     except Exception:
         pass
@@ -397,6 +444,9 @@ async def _stamp_account_admin(request: Request, db=None) -> str | None:
         return None
     expected = os.getenv("ADMIN_TOKEN") or os.getenv("ADMIN_SECRET")
     if expected and _tokens_match(token, expected):
+        return None
+    readonly_expected = _valid_readonly_token()
+    if readonly_expected and _tokens_match(token, readonly_expected):
         return None
 
     try:

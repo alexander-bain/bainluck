@@ -161,24 +161,22 @@ def _run_wait_full(repo: Path, base: str, head: str, base_status: str = "resolve
     return proc.stdout.strip()
 
 
-def test_394a_deploy_waits_only_for_quick_gate_and_release_required_while_full_runs():
+def test_394a_deploy_waits_for_full_suite_under_ruling_553():
     jobs = _workflow()["jobs"]
-    deploy = jobs["deploy"]
-    assert deploy["needs"] == ["change-scope", "fast-gate", "release-required"]
+    assert "deploy" not in jobs
+    deploy_full = jobs["deploy-after-full"]
     for full_job in ("backend-tests", "shard-completeness", "database-integration", "frontend-build", "e2e-contract"):
-        assert full_job not in deploy["needs"]
+        assert full_job in deploy_full["needs"]
 
-    # Normal server change releases on merge via `deploy` AND still runs every full-suite job beside it.
+    # Normal server change releases after the full suite finishes when required == 'true'.
     sim = _simulate_master_push(scope="full", required="true", wait_full="false")
-    for expected in ("deploy", "post-deploy-smoke", "backend-tests", "shard-completeness", "database-integration", "search-recall", "frontend-build", "e2e-contract"):
+    for expected in ("deploy-after-full", "post-deploy-smoke", "backend-tests", "shard-completeness", "database-integration", "search-recall", "frontend-build", "e2e-contract"):
         assert expected in sim["ran"], (expected, sim["ran"])
-    assert "deploy-after-full" not in sim["ran"]
 
-    # Even if the parallel backend shards fail, `deploy` does not depend on them (Ruling 394a vs d).
+    # If a parallel backend shard fails, nothing deploys (553: A).
     sim_red_beside = _simulate_master_push(scope="full", required="true", wait_full="false", fail_jobs=("backend-tests",))
-    assert "deploy" in sim_red_beside["ran"]
-    assert sim_red_beside["states"]["deploy"] == "success"
     assert "deploy-after-full" not in sim_red_beside["ran"]
+    assert sim_red_beside["states"]["deploy-after-full"] == "skipped"
 
 
 def test_394b_migration_proves_wait_full_and_deploy_after_full_blocks_until_full_suite(tmp_path: Path):
@@ -195,15 +193,13 @@ def test_394b_migration_proves_wait_full_and_deploy_after_full_blocks_until_full
     mv_head = move_and_commit("backend/alembic/versions/0001_init.py", "docs/moved_init.py")
     assert _run_wait_full(tmp_path, ini_head, mv_head) == "true"
 
-    # Graph proof: with wait_full=true, fast `deploy` skips and `deploy-after-full` waits for full suite.
+    # Graph proof: with wait_full=true, `deploy-after-full` waits for full suite.
     sim_mig = _simulate_master_push(scope="full", required="true", wait_full="true")
-    assert "deploy" not in sim_mig["ran"]
     assert "deploy-after-full" in sim_mig["ran"]
     assert "post-deploy-smoke" in sim_mig["ran"]
 
     # And if a backend shard fails when wait_full=true, NOTHING deploys!
     sim_mig_red = _simulate_master_push(scope="full", required="true", wait_full="true", fail_jobs=("backend-tests",))
-    assert "deploy" not in sim_mig_red["ran"]
     assert "deploy-after-full" not in sim_mig_red["ran"]
 
 
@@ -258,9 +254,9 @@ def test_394b_fails_closed_for_github_unclassifiable_and_unresolved_base(tmp_pat
     assert _run_wait_full(tmp_path, rel_head, srv_head, "resolved", scope_script=fallback_scope) == "true"
 
 
-def test_394c_post_deploy_smoke_runs_for_real_after_either_deploy_job():
+def test_394c_post_deploy_smoke_runs_for_real_after_deploy_after_full():
     smoke = _workflow()["jobs"]["post-deploy-smoke"]
-    assert smoke["needs"] == ["deploy", "deploy-after-full"]
+    assert smoke["needs"] == ["deploy-after-full"]
     assert smoke["permissions"] == {"contents": "read", "issues": "write"}
     step = smoke["steps"][-1]
     assert "--execute" in step["run"]
@@ -268,12 +264,18 @@ def test_394c_post_deploy_smoke_runs_for_real_after_either_deploy_job():
 
 
 def test_394d_master_red_alarm_holds_merges_and_names_run_and_release(monkeypatch):
+    post_ci_wf = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "post-ci-helpers.yml").read_text(encoding="utf-8"))
     wf = yaml.safe_load(RED_ALARM_YML.read_text(encoding="utf-8"))
     expected_issue = alarm.read_now_lines_issue()
     assert expected_issue > 0
     post_step = next(s for s in wf["jobs"]["alarm"]["steps"] if s.get("name") == "Post the stuck line")
     assert ".github/now-lines-issue.txt" in post_step["run"]
     assert "export NOW_LINES_ISSUE" in post_step["run"]
+    assert any(
+        "master_red_alarm.py" in str(s.get("run", ""))
+        and "workflow_run.conclusion == 'failure'" in str(s.get("if", ""))
+        for s in post_ci_wf["jobs"]["post-ci"]["steps"]
+    )
 
     posted = []
     reruns = []
@@ -325,14 +327,14 @@ def test_394d_master_red_alarm_holds_merges_and_names_run_and_release(monkeypatc
 
 def test_394_change1_deploy_boots_backend_before_release_on_merge():
     wf = _workflow()
-    for job_name in ("deploy", "deploy-after-full"):
-        steps = wf["jobs"][job_name]["steps"]
+    steps = wf["jobs"]["deploy-after-full"]["steps"]
+    if True:
         boot_idx, boot_step = next(
             (i, s) for i, s in enumerate(steps) if "Boot check for release" in s.get("name", "")
         )
         deploy_idx = next(i for i, s in enumerate(steps) if s.get("id") == "heroku_deploy")
-        assert boot_idx < deploy_idx, job_name
-        assert deploy_idx == len(steps) - 1, job_name
+        assert boot_idx < deploy_idx, "deploy-after-full"
+        assert deploy_idx == len(steps) - 1, "deploy-after-full"
         assert boot_step["working-directory"] == "backend"
         assert "python -m compileall -q app" in boot_step["run"]
         assert "python -m pytest tests/test_startup.py -q" in boot_step["run"]
@@ -353,14 +355,14 @@ def test_394_change1_deploy_boots_backend_before_release_on_merge():
 
 def test_394_change3_concurrent_master_merges_unblocked_and_superseded_search_recall_skips():
     wf = _workflow()
-    # Workflow-level master push concurrency is per-SHA so merges 2-4 never queue behind merge 1.
+    # #14175 + #14355 (553: A): per-SHA workflow-level master concurrency unblocks live-path merges immediately;
+    # superseded master commits skip heavy downstream jobs and deploys via ci-master-superseded.sh.
     wf_group = wf["concurrency"]["group"]
-    assert "refs/heads/master" in wf_group and "github.sha" in wf_group
-    for job_name in ("deploy", "deploy-after-full"):
-        assert wf["jobs"][job_name]["concurrency"] == {
-            "group": "heroku-deploy",
-            "cancel-in-progress": False,
-        }
+    assert "refs/heads/master" in wf_group and "ci-push-master-" in wf_group
+    assert wf["jobs"]["deploy-after-full"]["concurrency"] == {
+        "group": "heroku-deploy",
+        "cancel-in-progress": False,
+    }
     full_jobs = (
         "backend-tests",
         "shard-completeness",
@@ -378,7 +380,7 @@ def test_394_change3_concurrent_master_merges_unblocked_and_superseded_search_re
     sim_superseded = _simulate_master_push(
         scope="full", required="true", wait_full="false", superseded="true"
     )
-    for job_name in (*full_jobs, "deploy", "deploy-after-full"):
+    for job_name in (*full_jobs, "deploy-after-full"):
         assert sim_superseded["states"][job_name] == "skipped", job_name
         assert job_name not in sim_superseded["ran"], job_name
 

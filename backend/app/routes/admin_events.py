@@ -1198,7 +1198,7 @@ async def schedule_accuracy(
     request clock. The Correctness Console reads the saved copy instead
     (``/schedule/accuracy/cached``, #847).
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
     return await _compute_schedule_accuracy(db, days=days, now=datetime.now(timezone.utc))
 
 
@@ -1532,7 +1532,7 @@ async def schedule_accuracy_cached(
     503 — each with its own ``cache_state``/``reason``. Deliberately NO
     ``Depends(get_db)``, no ``days``/``refresh`` input and no inline fallback.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from fastapi.responses import JSONResponse
 

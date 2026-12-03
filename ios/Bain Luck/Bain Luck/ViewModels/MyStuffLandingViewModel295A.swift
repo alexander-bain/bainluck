@@ -148,6 +148,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     ]
 
     struct PreloadedSnapshot: Sendable {
+        var pinnedPins: [SavedPin] = []
         var liveEvents: [(event: FeedEventData, awayVerified: Bool)] = []
         var nextEvents: [(event: FeedEventData, awayVerified: Bool)] = []
         var nextMarkets: [MyStuffMarketItem295A] = []
@@ -180,6 +181,10 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     @Published private(set) var teamFuturesFailed: Bool = false
     @Published private(set) var teamFuturesRetrying: Bool = false
     @Published private(set) var hasSettledInitialLoad: Bool = false
+    @Published private(set) var sectionStabilityGuard = MyStuffSectionStabilityGuard14337()
+    @Published private(set) var committedPinnedPins: [SavedPin]? = nil
+
+    var isPreloadedSnapshot: Bool { isPreloaded }
 
     private let defaults: UserDefaults
     private let isPreloaded: Bool
@@ -190,6 +195,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     private let coldOpenSettleWindow: TimeInterval
     private var hasRotatedSession = false
     private var refreshGeneration: Int = 0
+    private var hasTopStripForNextRebuild = false
+    private var hasChecklistBannerForNextRebuild = false
 
     init(
         defaults: UserDefaults = .standard,
@@ -247,6 +254,95 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         applyPreloadedSnapshot(snapshot)
     }
 
+    /// Locks on-device header/Pinned slots on initial draw so sections below never
+    /// shift when async pin details finish loading or arrive later from the server (#14337).
+    func lockInitialPresentationIfNeeded(
+        savedPins: [SavedPin],
+        hasTopStrip: Bool,
+        hasChecklistBanner: Bool = false
+    ) {
+        guard !isPreloaded else { return }
+        hasTopStripForNextRebuild = hasTopStrip
+        hasChecklistBannerForNextRebuild = hasChecklistBanner
+        if committedPinnedPins == nil {
+            if sectionStabilityGuard.canDisplayAtNaturalPosition(.pinned) {
+                committedPinnedPins = savedPins
+            } else {
+                committedPinnedPins = []
+            }
+        }
+        var initialSlots: Set<MyStuffSectionSlot14337> = []
+        if hasChecklistBanner, sectionStabilityGuard.canDisplayAtNaturalPosition(.checklistBanner) {
+            initialSlots.insert(.checklistBanner)
+        }
+        if hasTopStrip, sectionStabilityGuard.canDisplayAtNaturalPosition(.topStrip) {
+            initialSlots.insert(.topStrip)
+        }
+        if !(committedPinnedPins ?? []).isEmpty,
+           sectionStabilityGuard.canDisplayAtNaturalPosition(.pinned) {
+            initialSlots.insert(.pinned)
+        }
+        sectionStabilityGuard.reserveInitialSlots(initialSlots)
+    }
+
+    /// Prepares the returning/refreshing screen's frame-1 `Pinned` slot reservation before
+    /// async reads resolve, so returning to the tab or pulling to refresh holds `0 pt` shift
+    /// while permitting natural section order on commit (#14337).
+    func prepareForExplicitReturn14337(
+        savedPins: [SavedPin],
+        hasTopStrip: Bool,
+        hasChecklistBanner: Bool = false
+    ) {
+        guard !isPreloaded else { return }
+        hasTopStripForNextRebuild = hasTopStrip
+        hasChecklistBannerForNextRebuild = hasChecklistBanner
+        guard let existing = committedPinnedPins else {
+            lockInitialPresentationIfNeeded(
+                savedPins: savedPins,
+                hasTopStrip: hasTopStrip,
+                hasChecklistBanner: hasChecklistBanner
+            )
+            return
+        }
+        guard existing != savedPins else { return }
+        committedPinnedPins = savedPins
+        if !savedPins.isEmpty {
+            if sectionStabilityGuard.canDisplayAtNaturalPosition(.pinned) {
+                sectionStabilityGuard.reserveInitialSlots([.pinned])
+            } else {
+                var rebuilding = sectionStabilityGuard.committedSections
+                rebuilding.insert(.pinned)
+                if hasTopStrip { rebuilding.insert(.topStrip) }
+                if hasChecklistBanner { rebuilding.insert(.checklistBanner) }
+                sectionStabilityGuard.resetForFreshPresentation()
+                sectionStabilityGuard.reserveInitialSlots(rebuilding)
+            }
+        }
+    }
+
+    func syncPinnedPinsOnExplicitReturn14337(
+        savedPins: [SavedPin],
+        hasTopStrip: Bool,
+        hasChecklistBanner: Bool = false
+    ) {
+        prepareForExplicitReturn14337(
+            savedPins: savedPins,
+            hasTopStrip: hasTopStrip,
+            hasChecklistBanner: hasChecklistBanner
+        )
+    }
+
+    func removeCommittedPin14337(_ pin: SavedPin) {
+        guard !isPreloaded else { return }
+        committedPinnedPins?.removeAll { $0 == pin }
+    }
+
+    func resetPresentationStabilityForAccountChange() {
+        guard !isPreloaded else { return }
+        committedPinnedPins = nil
+        sectionStabilityGuard.resetForFreshPresentation()
+    }
+
     /// Applies preloaded snapshots while enforcing the section contract: finished games
     /// belong in `"Moved since your last visit"`, never `"Next for you"`, and aged-out
     /// result-less `suspended` rows (>6h past start) stay off My Stuff's landing sections.
@@ -290,6 +386,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             }
         }
 
+        self.committedPinnedPins = snapshot.pinnedPins
         self.liveEvents = Self.sortLiveEvents(live)
         self.nextEvents = upcoming
         self.nextMarkets = snapshot.nextMarkets
@@ -299,6 +396,17 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         self.hydratingRemainingCount = snapshot.hydratingRemainingCount
         self.teamFuturesFailed = snapshot.teamFuturesFailed
         self.teamFuturesRetrying = snapshot.teamFuturesRetrying
+
+        var initialSlots: Set<MyStuffSectionSlot14337> = [.checklistBanner, .topStrip]
+        if !snapshot.pinnedPins.isEmpty { initialSlots.insert(.pinned) }
+        if snapshot.loadFailed { initialSlots.insert(.loadErrorBanner) }
+        if !snapshot.loadFailed && snapshot.teamFuturesFailed { initialSlots.insert(.teamFuturesBanner) }
+        if !self.liveEvents.isEmpty { initialSlots.insert(.liveNow) }
+        if !self.nextEvents.isEmpty || !self.nextMarkets.isEmpty { initialSlots.insert(.nextForYou) }
+        if !self.movedEntries.isEmpty { initialSlots.insert(.moved) }
+        if !self.discoverItems.isEmpty { initialSlots.insert(.fromDiscover) }
+        sectionStabilityGuard.resetForFreshPresentation()
+        _ = sectionStabilityGuard.admit(initialSlots)
     }
 
     /// Computes the moved-game banner line from the exact `CompactGameCard12616.currentOddsForCard`
@@ -497,44 +605,11 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             signedInItems: [FeedItem],
             signedInTeamFutures: TeamFuturesResponse?
         ) {
-            for pin in savedPins {
-                switch pinContent[pin] {
-                case .event(let e) where pin.type == "event":
-                    appendEvent(e)
-                case .market(let f) where pin.type == "future":
-                    if let top = f.topOutcomes?.first, let prob = top.probability {
-                        let key = "\(f.id):\(top.name.lowercased())"
-                        let delta24 = top.movement
-                        let prior = priorSnapshot["market:\(key)"]
-                        let moveInfo: (points: Int, text: String)? = {
-                            if let prior {
-                                return MyStuffVisitLedger295A.formatPointMove(deltaProbability: prob - prior, timeframe: .sinceLastVisit)
-                            }
-                            if let delta24 {
-                                return MyStuffVisitLedger295A.formatPointMove(deltaProbability: delta24, timeframe: .last24Hours)
-                            }
-                            return nil
-                        }()
-                        appendMarket(
-                            MyStuffMarketItem295A(
-                                id: key,
-                                marketId: f.id,
-                                marketTitle: f.name,
-                                outcomeLabel: top.name,
-                                subjectName: nil,
-                                logoUrl: nil,
-                                primaryColor: nil,
-                                probability: prob,
-                                changePoints: moveInfo?.points,
-                                movementNote: moveInfo?.text,
-                                sourceMark: top.sourceMark ?? f.sourceMark
-                            )
-                        )
-                    }
-                default:
-                    break
-                }
-            }
+            // #14337 — saved pins render in the dedicated fixed-height `Pinned`
+            // section from frame 1, so pin detail loads never mutate or reorder
+            // `Live now`, `Next for you`, or `Moved` after draw.
+            _ = savedPins
+            _ = pinContent
 
             for item in signedInItems {
                 if item.type == "event", let ev = item.event {
@@ -666,6 +741,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         from acc: RefreshAccumulator295A,
         discoverFeed: FeedResponse?,
         followedSubjects: [FollowedSubject295A] = [],
+        savedPins: [SavedPin] = [],
         now: Date = Date()
     ) -> PartitionedSections295A {
         // Merge any followed-team events returned on Discover if they missed team hydration / my-teams
@@ -788,12 +864,17 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         let boundedNextEvents = Array(nextFilteredEvents.prefix(8))
         let boundedNextMarkets = Array(unmovedMarkets.prefix(6))
 
-        // 4. From Discover (2–3 cards not already shown above, zero model-written text)
-        let shownEventIds = Set(live.map(\.event.id) + boundedNextEvents.map(\.event.id)).union(movedEventIds)
+        // 4. From Discover (2–3 cards not already shown above or pinned, zero model-written text)
+        let pinnedEventIds = Set(savedPins.filter { $0.type == "event" }.map(\.value))
+        let pinnedMarketIds = Set(savedPins.filter { $0.type == "future" }.map(\.value))
+        let shownEventIds = Set(live.map(\.event.id) + boundedNextEvents.map(\.event.id))
+            .union(movedEventIds)
+            .union(pinnedEventIds)
         let shownMarketIds = Set(boundedNextMarkets.map(\.marketId) + boundedMoved.compactMap { entry -> Int? in
             if case .market(let m) = entry.payload { return m.marketId }
             return nil
         })
+        .union(pinnedMarketIds)
 
         let rawDiscover = (discoverFeed?.items ?? []).filter { item in
             if let ev = item.event {
@@ -869,7 +950,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         } else {
             subjectsToHydrate = Self.prioritizeSubjectsForHydration(followedSubjects)
         }
-        hydratingRemainingCount = hadExistingSections ? subjectsToHydrate.count : 0
+        // #14337 — never insert a temporary inline spinner banner above already-drawn cards.
+        hydratingRemainingCount = 0
 
         var baselineAcc = RefreshAccumulator295A(priorSnapshot: priorSnapshot)
         baselineAcc.mergeBaseline(
@@ -883,6 +965,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             from: baselineAcc,
             discoverFeed: nil,
             followedSubjects: followedSubjects,
+            savedPins: savedPins,
             now: now()
         )
 
@@ -1020,6 +1103,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             from: finalAcc,
             discoverFeed: discoverFeed,
             followedSubjects: followedSubjects,
+            savedPins: savedPins,
             now: now()
         )
         let newFollowedSectionsEmpty = !finalPartition.hasFollowedContent
@@ -1033,6 +1117,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             && (anyHydrationFailed || discoverFailed || signedInTeamFeedFailed)
             && newFollowedSectionsEmpty
             && finalPartition.discover.isEmpty {
+            if !hadExistingSections {
+                _ = sectionStabilityGuard.admit([.loadErrorBanner])
+            }
             loadFailed = true
             loading = false
             hasSettledInitialLoad = true
@@ -1043,8 +1130,50 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             && (anyHydrationFailed || signedInTeamFeedFailed)
             && newFollowedSectionsEmpty
             && (!subjectsToHydrate.isEmpty || signedInTeamFeedFailed) {
-            loadFailed = true
             if !hadExistingSections {
+                var errorSlots: Set<MyStuffSectionSlot14337> = [.loadErrorBanner]
+                if !finalPartition.discover.isEmpty {
+                    errorSlots.insert(.fromDiscover)
+                }
+                let admitted = sectionStabilityGuard.admit(errorSlots)
+                if admitted.contains(.fromDiscover) || sectionStabilityGuard.committedSections.contains(.fromDiscover) {
+                    discoverItems = finalPartition.discover
+                }
+            }
+            loadFailed = true
+            loading = false
+            hasSettledInitialLoad = true
+            return
+        }
+
+        var candidateSlots: Set<MyStuffSectionSlot14337> = []
+        if teamFuturesDidFail { candidateSlots.insert(.teamFuturesBanner) }
+        if !finalPartition.live.isEmpty { candidateSlots.insert(.liveNow) }
+        if !finalPartition.nextEvents.isEmpty || !finalPartition.nextMarkets.isEmpty {
+            candidateSlots.insert(.nextForYou)
+        }
+        if !finalPartition.moved.isEmpty { candidateSlots.insert(.moved) }
+        if !finalPartition.discover.isEmpty { candidateSlots.insert(.fromDiscover) }
+
+        if userInitiated {
+            // Reader-initiated rebuild (pull-to-refresh, tab return, or follow/pin edit)
+            // re-admits all sections in natural top-to-bottom order (#14337).
+            committedPinnedPins = savedPins
+            sectionStabilityGuard.resetForFreshPresentation()
+            var rebuildSlots = candidateSlots
+            if hasChecklistBannerForNextRebuild { rebuildSlots.insert(.checklistBanner) }
+            if hasTopStripForNextRebuild || !followedSubjects.isEmpty || !savedPins.isEmpty {
+                rebuildSlots.insert(.topStrip)
+            }
+            if !savedPins.isEmpty { rebuildSlots.insert(.pinned) }
+            _ = sectionStabilityGuard.admit(rebuildSlots)
+
+            loadFailed = false
+            liveEvents = finalPartition.live
+            nextEvents = finalPartition.nextEvents
+            nextMarkets = finalPartition.nextMarkets
+            movedEntries = finalPartition.moved
+            if !discoverFailed || discoverItems.isEmpty {
                 discoverItems = finalPartition.discover
             }
             loading = false
@@ -1052,13 +1181,112 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             return
         }
 
+        let admitted = sectionStabilityGuard.admit(candidateSlots)
+        let allowLive = admitted.contains(.liveNow) || sectionStabilityGuard.committedSections.contains(.liveNow)
+        let allowNext = admitted.contains(.nextForYou) || sectionStabilityGuard.committedSections.contains(.nextForYou)
+        let allowMoved = admitted.contains(.moved) || sectionStabilityGuard.committedSections.contains(.moved)
+        let allowDiscover = admitted.contains(.fromDiscover) || sectionStabilityGuard.committedSections.contains(.fromDiscover)
+
         loadFailed = false
-        liveEvents = finalPartition.live
-        nextEvents = finalPartition.nextEvents
-        nextMarkets = finalPartition.nextMarkets
-        movedEntries = finalPartition.moved
-        if !discoverFailed || discoverItems.isEmpty {
-            discoverItems = finalPartition.discover
+
+        let unplacedLive: [(event: FeedEventData, awayVerified: Bool)]
+        if allowLive {
+            liveEvents = finalPartition.live
+            unplacedLive = []
+        } else {
+            liveEvents = []
+            unplacedLive = finalPartition.live
+        }
+
+        if allowNext {
+            // Keep already-drawn upcoming games at their current row indices even if they
+            // transition to `live` while `Live now` is suppressed above already-drawn content.
+            // Never drop a live game when `Live now` cannot be inserted above (#14337).
+            let freshNextByID = Dictionary(
+                finalPartition.nextEvents.map { ($0.event.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let freshLiveByID = Dictionary(
+                unplacedLive.map { ($0.event.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            var updatedNext: [(event: FeedEventData, awayVerified: Bool)] = []
+            var placedIDs = Set<Int>()
+            for existing in nextEvents {
+                if let livePair = freshLiveByID[existing.event.id], placedIDs.insert(livePair.event.id).inserted {
+                    updatedNext.append(livePair)
+                } else if let nextPair = freshNextByID[existing.event.id], placedIDs.insert(nextPair.event.id).inserted {
+                    updatedNext.append(nextPair)
+                }
+            }
+            for pair in finalPartition.nextEvents where placedIDs.insert(pair.event.id).inserted {
+                updatedNext.append(pair)
+            }
+            for pair in unplacedLive where placedIDs.insert(pair.event.id).inserted {
+                updatedNext.append(pair)
+            }
+            nextEvents = updatedNext
+            nextMarkets = finalPartition.nextMarkets
+            movedEntries = allowMoved ? finalPartition.moved : []
+            if !discoverFailed || discoverItems.isEmpty {
+                discoverItems = allowDiscover ? finalPartition.discover : discoverItems
+            }
+        } else {
+            nextEvents = []
+            nextMarkets = []
+            let unplacedGames = unplacedLive + finalPartition.nextEvents
+            if allowMoved {
+                var mergedMoved = finalPartition.moved
+                var existingMovedEventIDs = Set(mergedMoved.compactMap { entry -> Int? in
+                    if case .event(let ev, _) = entry.payload { return ev.id }
+                    return nil
+                })
+                for pair in unplacedGames where existingMovedEventIDs.insert(pair.event.id).inserted {
+                    mergedMoved.append(
+                        MyStuffMovedEntry295A(
+                            id: "preserved-\(pair.event.id)",
+                            movementSummary: EventState.section(of: pair.event, now: now()) == .live ? "Live" : "Upcoming",
+                            magnitudePoints: 0,
+                            payload: .event(pair.event, awayVerified: pair.awayVerified)
+                        )
+                    )
+                }
+                movedEntries = mergedMoved
+                if !discoverFailed || discoverItems.isEmpty {
+                    discoverItems = allowDiscover ? finalPartition.discover : discoverItems
+                }
+            } else {
+                movedEntries = []
+                if !discoverFailed || discoverItems.isEmpty {
+                    if allowDiscover {
+                        var mergedDiscover = finalPartition.discover
+                        var existingDiscoverIDs = Set(mergedDiscover.compactMap { $0.event?.id })
+                        for pair in unplacedGames where existingDiscoverIDs.insert(pair.event.id).inserted {
+                            mergedDiscover.append(
+                                FeedItem(
+                                    type: "event",
+                                    score: 0,
+                                    reason: nil,
+                                    headline: nil,
+                                    contextSummary: nil,
+                                    event: pair.event,
+                                    futures: nil,
+                                    tournament: nil,
+                                    concept: nil,
+                                    bundle: nil,
+                                    personalized: nil,
+                                    baseScore: nil,
+                                    multiplier: nil,
+                                    personalizationReasons: nil
+                                )
+                            )
+                        }
+                        discoverItems = mergedDiscover
+                    } else {
+                        discoverItems = discoverItems
+                    }
+                }
+            }
         }
         loading = false
         hasSettledInitialLoad = true

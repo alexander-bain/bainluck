@@ -367,4 +367,94 @@ nonisolated enum PairedMetricPresentation {
         let hash = set.setId.utf8.reduce(0) { ($0 &* 31) &+ Int($1) }
         return (abs(hash) % 2 == 0) ? .pairedBarsTop5Expandable : .podiumAndTiers
     }
+
+    // MARK: - Stage-Specific Source Sheet Labeling (#14326)
+
+    nonisolated enum PairedMetricStage: Equatable, Sendable {
+        case stage1
+        case stage2
+    }
+
+    nonisolated struct PairedSourceSheetContext: Equatable, Sendable {
+        let mark: SourceMark?
+        let number: Double?
+        let renderedPercent: Int?
+        let subject: String
+        let subtitle: String
+    }
+
+    private static let preservedUppercaseAcronyms: Set<String> = [
+        "NHL", "NBA", "NFL", "MLB", "MLS", "UFC", "PGA", "F1",
+        "WNBA", "NCAA", "ATP", "WTA", "US", "UK", "AI", "GDP", "CPI", "MVP"
+    ]
+
+    /// Formats an all-uppercase paired-card kicker into readable title case while preserving
+    /// league and category acronyms, leaving mixed-case kickers untouched.
+    static func formatSourceSheetKicker(_ rawKicker: String) -> String {
+        let trimmed = rawKicker.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard trimmed == trimmed.uppercased(), trimmed != trimmed.lowercased() else {
+            return trimmed
+        }
+        return trimmed
+            .split(whereSeparator: \.isWhitespace)
+            .map { token -> String in
+                let word = String(token)
+                if word == "·" || preservedUppercaseAcronyms.contains(word) {
+                    return word
+                }
+                return word.prefix(1).uppercased() + word.dropFirst().lowercased()
+            }
+            .joined(separator: " ")
+    }
+
+    /// Stage-specific subtitle for the `"Where this number comes from"` sheet (#14326).
+    /// Prefers the exact stage market name (`stage1Market.name` / `stage2Market.name`) and
+    /// falls back to the category kicker + stage label — never the whole-card `set.title`
+    /// narrative, which can cite a different stage's percentage.
+    static func sourceSheetSubtitle(for set: PairedMetricSet, stage: PairedMetricStage) -> String {
+        let stageMarket = (stage == .stage1) ? set.stage1Market : set.stage2Market
+        if let marketName = stageMarket?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !marketName.isEmpty {
+            return marketName
+        }
+        let kicker = formatSourceSheetKicker(set.kicker)
+        let stageLabel = (stage == .stage1 ? set.stage1Label : set.stage2Label)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !kicker.isEmpty && !stageLabel.isEmpty {
+            return "\(kicker) · \(stageLabel)"
+        }
+        return !kicker.isEmpty ? kicker : stageLabel
+    }
+
+    /// Resolves all fields needed to open `"Where this number comes from"` for a single stage row
+    /// on a paired card so the subtitle, headline figure, and rendered rounding match that stage.
+    static func sourceSheetContext(
+        for entry: PairedSubjectEntry,
+        in set: PairedMetricSet,
+        stage: PairedMetricStage
+    ) -> PairedSourceSheetContext {
+        switch stage {
+        case .stage1:
+            let mark = entry.stage1SourceMark
+            let isSettled = mark?.state == .settled
+            return PairedSourceSheetContext(
+                mark: mark,
+                number: isSettled ? nil : entry.stage1Probability,
+                renderedPercent: isSettled ? nil : (entry.stage1UnflooredPercent ?? entry.stage1RenderedPercent),
+                subject: entry.subject,
+                subtitle: sourceSheetSubtitle(for: set, stage: .stage1)
+            )
+        case .stage2:
+            let mark = entry.stage2SourceMark
+            let isSettled = mark?.state == .settled
+            return PairedSourceSheetContext(
+                mark: mark,
+                number: isSettled ? nil : entry.stage2Probability,
+                renderedPercent: isSettled ? nil : entry.stage2RenderedPercent,
+                subject: entry.subject,
+                subtitle: sourceSheetSubtitle(for: set, stage: .stage2)
+            )
+        }
+    }
 }

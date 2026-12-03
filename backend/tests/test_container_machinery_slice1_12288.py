@@ -788,7 +788,9 @@ async def test_admin_only_machinery_preview_blocks_public_and_serves_admin(
         url=SimpleNamespace(path="/api/containers/preview/machinery"),
     )
 
-    async def _fake_admin_auth(secret: Any, request: Any, db: Any = None) -> bool:
+    async def _fake_admin_auth(
+        secret: Any, request: Any, db: Any = None, **_kw: Any
+    ) -> bool:
         auth = (getattr(request, "headers", None) or {}).get("Authorization", "")
         return auth == "Bearer admin-ok"
 

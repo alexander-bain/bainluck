@@ -99,6 +99,7 @@ final class PreferencesViewModel: ObservableObject {
         prefs = response
         servedAffinities = response.sportAffinities
         sportAffinities = OnboardingSportsData.tileAffinities(fromServed: response.sportAffinities)
+        SportsInterestsCache14338.shared.saveTileAffinities(sportAffinities)
         // Reflect the server's stored value; opt-in default is false.
         morningDigestEnabled = response.pushPreferences?.morningDigest ?? false
         morningDigestError = nil
@@ -151,6 +152,7 @@ final class PreferencesViewModel: ObservableObject {
 
     func setAffinity(_ key: String, level: AffinityLevel) {
         sportAffinities[key] = level.rawValue
+        SportsInterestsCache14338.shared.saveTileAffinities(sportAffinities)
         debounceSaveAffinities()
     }
 

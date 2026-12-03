@@ -570,7 +570,16 @@ struct SavedLockCircle12466: View {
         if let headline = SavedLockScreenFit10875.ringHeadline(model.reading),
            let share = model.headlineShare, let figure = headline.figure {
             Gauge(value: min(max(share, 0), 1)) {
-                Text(model.isGame ? headline.shortLabel : "")
+                Text(LockScreenSmallSlotFit13430.circularSubjectLabel(
+                    headline.shortLabel,
+                    subject: model.reading.shortSubject,
+                    isGame: model.reading.isGame
+                ))
+                    .font(.system(size: 9, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.45)
+                    .allowsTightening(true)
+                    .frame(maxWidth: 26)
             } currentValueLabel: {
                 Text(figure).monospacedDigit().minimumScaleFactor(0.5)
             }

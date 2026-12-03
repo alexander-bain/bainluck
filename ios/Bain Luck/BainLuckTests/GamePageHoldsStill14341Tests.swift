@@ -1,0 +1,380 @@
+import SwiftUI
+import UIKit
+import XCTest
+@testable import Bain_Luck
+
+/// #14341 ("Screens hold still"): Game page layout-stability tests.
+///
+/// Proves both empirical late-arrival defects fixed on `EventSportHeadlineCard12472`
+/// and `OddsChartView`:
+/// 1. On a live game, stripping `sourceMark` when an SSE price frame / provisional
+///    preview arrives must not shift `ekg-heartbeat-button` horizontally (`dx = 30pt`
+///    before) or shrink `topBar` vertically (`dy = 3.7–3.8pt` across every row below).
+/// 2. On cold open with known blend sources, `OddsChartView` (`vm.loading == true`)
+///    must hold the same vertical height once `vm.history` lands (`expectsLegendWhileLoading`).
+@MainActor
+final class GamePageHoldsStill14341Tests: XCTestCase {
+
+    private let fixedNow = ISO8601DateFormatter().date(from: "2026-11-13T18:00:00Z")!
+
+    override class func setUp() {
+        super.setUp()
+        setAutomation(true)
+    }
+
+    override class func tearDown() {
+        setAutomation(false)
+        super.tearDown()
+    }
+
+    private static func setAutomation(_ enabled: Bool) {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(enabled ? 1 : 0)
+    }
+
+    private func decodeEvent(_ json: String) throws -> EventDetail {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(EventDetail.self, from: Data(json.utf8))
+    }
+
+    private func decodeHistory(_ json: String) throws -> EventHistoryResponse {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(EventHistoryResponse.self, from: Data(json.utf8))
+    }
+
+    private func nbaLiveEvent(includeSourceMark: Bool) throws -> EventDetail {
+        let markJSON = includeSourceMark ? """
+          ,"source_mark": {
+            "state": "blend",
+            "sources": [
+              { "key": "kalshi", "name": "Kalshi", "probability": 0.585, "observed_at": "2026-11-13T17:59:30Z" },
+              { "key": "polymarket", "name": "Polymarket", "probability": 0.59, "observed_at": "2026-11-13T17:59:20Z" },
+              { "key": "betting", "name": "Sportsbooks", "probability": 0.59, "count": 5, "observed_at": "2026-11-13T17:59:10Z" }
+            ]
+          }
+        """ : ""
+        return try decodeEvent("""
+        {
+          "id": 9143411,
+          "sport": "basketball_nba",
+          "home_team": "Oklahoma City Thunder",
+          "away_team": "Brooklyn Nets",
+          "commence_time": "2026-11-13T16:30:00Z",
+          "status": "live",
+          "home_score": 79,
+          "away_score": 84,
+          "home_team_data": { "slug": "oklahoma-city-thunder", "abbreviation": "OKC", "primary_color": "#007AC1", "record": "9-2" },
+          "away_team_data": { "slug": "brooklyn-nets", "abbreviation": "BKN", "primary_color": "#111111", "record": "4-7" },
+          "current_odds": {
+            "home_probability": 0.537,
+            "away_probability": 0.463,
+            "home_rendered_percent": 54,
+            "away_rendered_percent": 46,
+            "projected_home_score": 112.0,
+            "projected_away_score": 110.0,
+            "updated_at": "2026-11-13T17:59:58Z"
+          },
+          "prematch_odds": {
+            "home_probability": 0.82,
+            "away_probability": 0.18,
+            "home_rendered_percent": 82,
+            "away_rendered_percent": 18,
+            "projected_home_score": 118.0,
+            "projected_away_score": 106.0,
+            "source": "kalshi"
+          },
+          "hero_probability": 0.537,
+          "hero_probability_away": 0.463,
+          "hero_probability_source": "blend",
+          "hero_probability_observed_at": "2026-11-13T17:59:58Z",
+          "espn": { "period": "Q3", "game_clock": "1:28" },
+          "win_probability_sources": {
+            "betting": { "value": 0.54, "display_name": "Sportsbooks" },
+            "kalshi": { "value": 0.535, "display_name": "Kalshi" },
+            "polymarket": { "value": 0.537, "display_name": "Polymarket" }
+          }
+          \(markJSON)
+        }
+        """)
+    }
+
+    private func activeEkgTracker() -> EkgTracker {
+        let obs = EkgTracker.Observation(
+            eventId: 9143411,
+            transportOpen: true,
+            confirmedAt: fixedNow.addingTimeInterval(-1),
+            priceObservedAt: fixedNow.addingTimeInterval(-1),
+            activityAt: fixedNow.addingTimeInterval(-1)
+        )
+        let primed = EkgTracker().stepped(obs, now: fixedNow.addingTimeInterval(-2))
+        let obs2 = EkgTracker.Observation(
+            eventId: 9143411,
+            transportOpen: true,
+            confirmedAt: fixedNow,
+            priceObservedAt: fixedNow,
+            activityAt: fixedNow
+        )
+        return primed.stepped(obs2, now: fixedNow)
+    }
+
+    private func headlineCardView(
+        includeSourceMark: Bool,
+        activeEkg: Bool,
+        size: DynamicTypeSize = .large
+    ) throws -> some View {
+        let event = try nbaLiveEvent(includeSourceMark: includeSourceMark)
+        let model = EventSportHeadlines12472.resolve(
+            event: event,
+            awayFullName: event.awayTeam,
+            homeFullName: event.homeTeam,
+            liveStatusText: "Q3 1:28",
+            hasScore: true,
+            numberStreams: true,
+            ladderHome: 112.0,
+            ladderAway: 110.0,
+            gameMarkets: nil,
+            now: fixedNow
+        )
+        return EventSportHeadlineCard12472(
+            model: model,
+            colors: (away: .black, home: .blue),
+            ekgTracker: activeEkg ? activeEkgTracker() : .empty,
+            liveUpdateStatus: .live,
+            displayAsOf: fixedNow,
+            updateStream: LiveUpdateStream(),
+            showUpdateStream: .constant(false),
+            showProbabilityDetails: .constant(false),
+            priceStreamingEligible: true,
+            lastReceivedAt: fixedNow,
+            confirmedAt: fixedNow,
+            revealForecast: nil
+        )
+        .padding(.horizontal, 16)
+        .frame(width: 390)
+        .environment(\.dynamicTypeSize, size)
+    }
+
+    private func renderedHeight<V: View>(_ view: V, size: DynamicTypeSize = .large) throws -> CGFloat {
+        let renderer = rendererForMeasurement(view, at: size)
+        renderer.scale = 3
+        let image = try XCTUnwrap(renderer.uiImage)
+        return image.size.height
+    }
+
+    private func elementFrame(identifier: String, labelPrefix: String? = nil, in root: NSObject) -> CGRect? {
+        let ident = (root as? UIAccessibilityIdentification)?.accessibilityIdentifier
+            ?? {
+                let sel = NSSelectorFromString("accessibilityIdentifier")
+                guard root.responds(to: sel) else { return nil }
+                return root.perform(sel)?.takeUnretainedValue() as? String
+            }()
+        let matchesIdent = (ident == identifier)
+        let matchesLabel = labelPrefix.flatMap { prefix in
+            root.accessibilityLabel?.hasPrefix(prefix) == true
+        } ?? false
+        if matchesIdent || matchesLabel {
+            let frame = (root as? UIView).map { $0.convert($0.bounds, to: nil) } ?? root.accessibilityFrame
+            if !frame.isEmpty {
+                return frame
+            }
+        }
+        var children: [NSObject] = []
+        if let elements = root.accessibilityElements as? [NSObject] { children += elements }
+        let count = root.accessibilityElementCount()
+        if count != NSNotFound, count > 0 {
+            children += (0..<count).compactMap { root.accessibilityElement(at: $0) as? NSObject }
+        }
+        if let view = root as? UIView { children += view.subviews }
+        for child in children {
+            if let found = elementFrame(identifier: identifier, labelPrefix: labelPrefix, in: child) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func hostInWindow<V: View>(_ view: V) async throws -> (host: UIViewController, window: UIWindow, previous: UIWindow?) {
+        let deadline = Date().addingTimeInterval(5)
+        func findScene() -> UIWindowScene? {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            return scenes.first { $0.activationState == .foregroundActive }
+                ?? scenes.first { $0.activationState == .foregroundInactive }
+                ?? scenes.first
+        }
+        while findScene() == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let scene = try XCTUnwrap(findScene(), "Requires foreground UIWindowScene")
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let host = hostForMeasurement(
+            NavigationStack {
+                view
+            }
+            .environment(\.scenePhase, .active)
+            .environment(\.colorScheme, .light)
+        )
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let window = UIWindow(windowScene: scene)
+        window.frame = host.view.frame
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        for _ in 0..<6 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        return (host, window, previous)
+    }
+
+    func testLiveHeadlineHoldsStillAcrossSourceMarkAndEkgTransitions14341() async throws {
+        // 1. Height invariants at both default (.large) and expanded (.xxxLarge) across all 4 states
+        for size in [DynamicTypeSize.large, .xxxLarge] {
+            let hBoth = try renderedHeight(try headlineCardView(includeSourceMark: true, activeEkg: true, size: size), size: size)
+            let hEkgOnly = try renderedHeight(try headlineCardView(includeSourceMark: false, activeEkg: true, size: size), size: size)
+            let hMarkOnly = try renderedHeight(try headlineCardView(includeSourceMark: true, activeEkg: false, size: size), size: size)
+            let hNeither = try renderedHeight(try headlineCardView(includeSourceMark: false, activeEkg: false, size: size), size: size)
+
+            XCTAssertEqual(hBoth, hEkgOnly, accuracy: 0.5, "Headline height jumped at \(size) when sourceMark cleared")
+            XCTAssertEqual(hBoth, hMarkOnly, accuracy: 0.5, "Headline height jumped at \(size) when EKG transitioned")
+            XCTAssertEqual(hBoth, hNeither, accuracy: 0.5, "Headline height jumped at \(size) when both trailing controls toggled")
+        }
+
+        // 2. Hosted frame coordinates on Simulator window: ekg-heartbeat-button and team rows stay stationary
+        let s1 = try await hostInWindow(try headlineCardView(includeSourceMark: true, activeEkg: true, size: .large))
+        let ekgBefore = try XCTUnwrap(elementFrame(identifier: "ekg-heartbeat-button", labelPrefix: "Markets reporting:", in: s1.host.view))
+        let awayBefore = try XCTUnwrap(elementFrame(identifier: "headline-12472-away-team-link", labelPrefix: "Brooklyn Nets", in: s1.host.view))
+        let homeBefore = try XCTUnwrap(elementFrame(identifier: "headline-12472-home-team-link", labelPrefix: "Oklahoma City Thunder", in: s1.host.view))
+        let pregameBefore = try XCTUnwrap(elementFrame(identifier: "headline-12472-pregame-summary", labelPrefix: "Pregame,", in: s1.host.view))
+        XCTAssertNotNil(elementFrame(identifier: "source-mark-12581", labelPrefix: "Where this number comes from", in: s1.host.view))
+        s1.window.isHidden = true
+        s1.previous?.makeKeyAndVisible()
+
+        let s2 = try await hostInWindow(try headlineCardView(includeSourceMark: false, activeEkg: true, size: .large))
+        let ekgAfter = try XCTUnwrap(elementFrame(identifier: "ekg-heartbeat-button", labelPrefix: "Markets reporting:", in: s2.host.view))
+        let awayAfter = try XCTUnwrap(elementFrame(identifier: "headline-12472-away-team-link", labelPrefix: "Brooklyn Nets", in: s2.host.view))
+        let homeAfter = try XCTUnwrap(elementFrame(identifier: "headline-12472-home-team-link", labelPrefix: "Oklahoma City Thunder", in: s2.host.view))
+        let pregameAfter = try XCTUnwrap(elementFrame(identifier: "headline-12472-pregame-summary", labelPrefix: "Pregame,", in: s2.host.view))
+        XCTAssertNil(elementFrame(identifier: "source-mark-12581", labelPrefix: "Where this number comes from", in: s2.host.view), "Cleared sourceMark must not expose a tappable/accessibility element")
+        s2.window.isHidden = true
+        s2.previous?.makeKeyAndVisible()
+
+        XCTAssertEqual(ekgBefore.minX, ekgAfter.minX, accuracy: 0.5, "ekg-heartbeat-button shifted horizontally (was 30pt)")
+        XCTAssertEqual(ekgBefore.minY, ekgAfter.minY, accuracy: 0.5, "ekg-heartbeat-button shifted vertically")
+        XCTAssertEqual(awayBefore.minY, awayAfter.minY, accuracy: 0.5, "Away row shifted vertically")
+        XCTAssertEqual(homeBefore.minY, homeAfter.minY, accuracy: 0.5, "Home row shifted vertically")
+        XCTAssertEqual(pregameBefore.minY, pregameAfter.minY, accuracy: 0.5, "Pregame summary shifted vertically")
+    }
+
+    func testOddsChartLoadingToLoadedHoldsStillWhenLegendExpected14341() throws {
+        let loadingChart = OddsChartView(
+            eventId: 9143411,
+            commenceTime: "2026-11-13T16:30:00Z",
+            status: "live",
+            homeTeamName: "Oklahoma City Thunder",
+            awayTeamName: "Brooklyn Nets",
+            homeTeamAbbrev: "OKC",
+            awayTeamAbbrev: "BKN",
+            sportKey: "basketball_nba",
+            servedHomeProbability: 0.537,
+            servedAwayProbability: 0.463,
+            preloadedHistory: nil,
+            preloadedHistoryGeneration: 0,
+            expectsLegendWhileLoading: true
+        )
+        .frame(width: 390)
+
+        let loadedHistory = try decodeHistory("""
+        {
+          "event_id": 9143411,
+          "home_team": "Oklahoma City Thunder",
+          "away_team": "Brooklyn Nets",
+          "status": "live",
+          "history": [],
+          "aggregate_line": [
+            { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.78 },
+            { "timestamp": "2026-11-13T17:58:00Z", "home_probability": 0.537 }
+          ],
+          "win_prob_history": {
+            "betting": [
+              { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.79 },
+              { "timestamp": "2026-11-13T17:58:00Z", "home_probability": 0.54 }
+            ],
+            "kalshi": [
+              { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.76 },
+              { "timestamp": "2026-11-13T17:58:00Z", "home_probability": 0.535 }
+            ]
+          },
+          "win_prob_sources": {
+            "betting": { "display_name": "Sportsbooks", "weight": 3.0 },
+            "kalshi": { "display_name": "Kalshi", "weight": 0.8 }
+          }
+        }
+        """)
+
+        let loadedChart = OddsChartView(
+            eventId: 9143411,
+            commenceTime: "2026-11-13T16:30:00Z",
+            status: "live",
+            homeTeamName: "Oklahoma City Thunder",
+            awayTeamName: "Brooklyn Nets",
+            homeTeamAbbrev: "OKC",
+            awayTeamAbbrev: "BKN",
+            sportKey: "basketball_nba",
+            servedHomeProbability: 0.537,
+            servedAwayProbability: 0.463,
+            preloadedHistory: loadedHistory,
+            preloadedHistoryGeneration: 1,
+            expectsLegendWhileLoading: true
+        )
+        .frame(width: 390)
+
+        for size in [DynamicTypeSize.large, .xxxLarge] {
+            let loadingH = try renderedHeight(loadingChart, size: size)
+            let loadedH = try renderedHeight(loadedChart, size: size)
+            XCTAssertEqual(loadingH, loadedH, accuracy: 1.0,
+                           "OddsChartView jumped from loading (\(loadingH)pt) to loaded (\(loadedH)pt) at \(size)")
+        }
+    }
+
+    func testRenderLiveHeadlineBeforeAndAfterSourceMark390LightDark14341() throws {
+        let outDir = URL(fileURLWithPath: "/tmp/renders_14341", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let configs: [(name: String, size: DynamicTypeSize, scheme: ColorScheme)] = [
+            ("large-light", .large, .light),
+            ("large-dark", .large, .dark),
+            ("xxxLarge-light", .xxxLarge, .light),
+            ("xxxLarge-dark", .xxxLarge, .dark),
+        ]
+
+        for cfg in configs {
+            let beforeView = try headlineCardView(includeSourceMark: true, activeEkg: true, size: cfg.size)
+                .padding(.vertical, 12)
+                .background(cfg.scheme == .dark ? Color.black : Color(uiColor: .systemGroupedBackground))
+                .environment(\.colorScheme, cfg.scheme)
+            let afterView = try headlineCardView(includeSourceMark: false, activeEkg: true, size: cfg.size)
+                .padding(.vertical, 12)
+                .background(cfg.scheme == .dark ? Color.black : Color(uiColor: .systemGroupedBackground))
+                .environment(\.colorScheme, cfg.scheme)
+
+            let r1 = rendererForMeasurement(beforeView, at: cfg.size)
+            r1.scale = 3
+            let img1 = try XCTUnwrap(r1.uiImage)
+            let png1 = try XCTUnwrap(img1.pngData())
+            try png1.write(to: outDir.appendingPathComponent("after-14341-before-clear-\(cfg.name)-390.png"))
+
+            let r2 = rendererForMeasurement(afterView, at: cfg.size)
+            r2.scale = 3
+            let img2 = try XCTUnwrap(r2.uiImage)
+            let png2 = try XCTUnwrap(img2.pngData())
+            try png2.write(to: outDir.appendingPathComponent("after-14341-after-clear-\(cfg.name)-390.png"))
+
+            XCTAssertEqual(img1.size.width, img2.size.width, accuracy: 0.5, "Width drifted for \(cfg.name)")
+            XCTAssertEqual(img1.size.height, img2.size.height, accuracy: 0.5, "Height drifted for \(cfg.name)")
+        }
+    }
+}

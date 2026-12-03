@@ -1,4 +1,8 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+import Vision
+#endif
 import XCTest
 @testable import Bain_Luck
 
@@ -176,9 +180,36 @@ final class CategoryFollowAndSingleBubble14244Tests: XCTestCase {
             contentsOf: appRoot.appendingPathComponent("Views/GolfCategoryView.swift"),
             encoding: .utf8
         )
-        XCTAssertFalse(golfCategorySource.contains("FollowToolbarItem295A("))
-        XCTAssertFalse(golfCategorySource.contains("FollowButton295A("))
-        XCTAssertFalse(golfCategorySource.contains("GameAlertsInlinePageSlot295A(contextId: \"league:golf\")"))
+        let golfViewModelSource = try String(
+            contentsOf: appRoot.appendingPathComponent("ViewModels/GolfCategoryViewModel.swift"),
+            encoding: .utf8
+        )
+        for forbiddenGolfToken in [
+            "FollowToolbarItem295A",
+            "FollowButton295A",
+            "GameAlertsInlinePageSlot295A",
+            "+ Follow",
+            "✓ Following",
+            "isFollowing",
+            "Follow",
+        ] {
+            XCTAssertFalse(
+                golfCategorySource.contains(forbiddenGolfToken),
+                "GolfCategoryView.swift must not contain '\(forbiddenGolfToken)' (#14244 / #14304)."
+            )
+            XCTAssertFalse(
+                golfViewModelSource.contains(forbiddenGolfToken),
+                "GolfCategoryViewModel.swift must not contain '\(forbiddenGolfToken)' (#14244 / #14304)."
+            )
+        }
+        XCTAssertFalse(
+            golfCategorySource.localizedCaseInsensitiveContains("following"),
+            "GolfCategoryView.swift must not contain 'Following' follow controls."
+        )
+        XCTAssertFalse(
+            golfViewModelSource.localizedCaseInsensitiveContains("following"),
+            "GolfCategoryViewModel.swift must not carry 'Following' follow state."
+        )
 
         let sportCategorySource = try String(
             contentsOf: appRoot.appendingPathComponent("Views/SportCategoryView.swift"),
@@ -192,4 +223,113 @@ final class CategoryFollowAndSingleBubble14244Tests: XCTestCase {
         )
         XCTAssertTrue(myStuffLandingSource.contains("FollowSupportPolicy14244.isSupportedForMyStuff"))
     }
+
+    #if canImport(UIKit)
+    // MARK: - 4. Rendered GolfCategoryView shows zero follow controls at 390 Light & Dark (#14304)
+
+    func testGolfCategoryViewRendersZeroFollowPillsAt390LightAndDark() throws {
+        let json = """
+        [
+          {
+            "key": "masters",
+            "name": "Masters Tournament",
+            "slug": "the-masters",
+            "tour": "pga",
+            "schedule_status": "upcoming",
+            "golfers": [
+              {"name": "Scottie Scheffler", "probability": 0.16, "rendered_percent": 16, "rank": 1}
+            ]
+          },
+          {
+            "key": "bmw-pga",
+            "name": "BMW PGA Championship",
+            "slug": "bmw-pga-championship",
+            "tour": "dp_world",
+            "schedule_status": "upcoming",
+            "golfers": [
+              {"name": "Rory McIlroy", "probability": 0.14, "rendered_percent": 14, "rank": 1}
+            ]
+          }
+        ]
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try decoder.decode([GolfTournamentData].self, from: Data(json.utf8))
+        let sections = [
+            TourSection(tour: "pga", displayName: "PGA Tour", tournaments: [decoded[0]]),
+            TourSection(tour: "dp_world", displayName: "DP World Tour", tournaments: [decoded[1]]),
+        ]
+
+        for (scheme, fileName) in [(ColorScheme.light, "after-golf-390-light.png"),
+                                   (ColorScheme.dark, "after-golf-390-dark.png")] {
+            let screen = NavigationStack {
+                GolfCategoryView(preloadedTourSectionsForTest: sections)
+            }
+            .environment(\.colorScheme, scheme)
+            .frame(width: 390, height: 844)
+
+            let host = hostForMeasurement(screen, at: .large)
+            let uiStyle: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
+            host.overrideUserInterfaceStyle = uiStyle
+            host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+
+            let window: UIWindow
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                window = UIWindow(windowScene: scene)
+            } else {
+                window = UIWindow(frame: host.view.frame)
+            }
+            window.frame = host.view.frame
+            window.overrideUserInterfaceStyle = uiStyle
+            window.rootViewController = host
+            window.isHidden = false
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            let until = Date().addingTimeInterval(0.35)
+            repeat {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            } while Date() < until
+
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 3.0
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: fmt).image { ctx in
+                if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                    host.view.layer.render(in: ctx.cgContext)
+                }
+            }
+
+            if let renderDir = ProcessInfo.processInfo.environment["BAINLUCK_14304_RENDER_DIR"],
+               !renderDir.isEmpty {
+                let outDir = URL(fileURLWithPath: renderDir, isDirectory: true)
+                try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+                let data = try XCTUnwrap(image.pngData())
+                try data.write(to: outDir.appendingPathComponent(fileName))
+            }
+
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage), options: [:]).perform([req])
+            let recognized = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            let joined = recognized.joined(separator: "\n")
+
+            XCTAssertTrue(recognized.contains { $0.contains("Golf") }, "\(fileName): missing 'Golf' heading:\n\(joined)")
+            XCTAssertTrue(recognized.contains { $0.contains("PGA Tour") }, "\(fileName): missing 'PGA Tour':\n\(joined)")
+            XCTAssertTrue(recognized.contains { $0.contains("Masters Tournament") }, "\(fileName): missing 'Masters Tournament':\n\(joined)")
+            XCTAssertTrue(recognized.contains { $0.contains("DP World Tour") }, "\(fileName): missing 'DP World Tour':\n\(joined)")
+            XCTAssertFalse(
+                recognized.contains { $0.localizedCaseInsensitiveContains("follow") },
+                "\(fileName): unexpected follow control rendered on Golf page:\n\(joined)"
+            )
+            XCTAssertFalse(
+                joined.contains("…") || joined.contains("..."),
+                "\(fileName): unexpected text truncation:\n\(joined)"
+            )
+        }
+    }
+    #endif
 }

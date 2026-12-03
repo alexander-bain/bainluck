@@ -419,19 +419,24 @@ class TestDegradeIsNeverCached:
         db = _RecordingDB(
             results=[_rows_result([_team()])], raise_on_every_branch=True
         )
-        with patch.object(route, "get_client", return_value=rc):
+        with patch.object(route, "get_client", return_value=rc), patch(
+            "app.tasks.celery_app.send_task"
+        ) as send_task:
             body = await route.get_team_prop_families("kansas-city-chiefs", 400, db)
         assert body["total_families"] == 0
         assert rc.store.get(keys.primary) is None
         assert rc.store.get(keys.stale) is None
         # No envelope: a consumer can tell a timeout's empty from a real empty.
         assert "cache" not in body
+        assert send_task.call_count == 1
 
     async def test_degrade_serves_the_mirror_when_one_exists(self):
         rc = _FakeRedis()
         keys = route.prop_families_cache_keys(560, 400)
         db = _RecordingDB(results=[_rows_result([_team()])], raise_on=3)
-        with patch.object(route, "get_client", return_value=rc):
+        with patch.object(route, "get_client", return_value=rc), patch(
+            "app.tasks.celery_app.send_task"
+        ) as send_task:
             # Prime the mirror only AFTER the ladder's step-2 read, by making the
             # read return nothing the first time: simplest faithful way is to
             # place the mirror and drive the degrade through the build path.
@@ -439,8 +444,10 @@ class TestDegradeIsNeverCached:
             rc.setex(keys.stale, 86400, cache_mod.encode_payload(_stamped("rescued")))
             db2 = _RecordingDB(results=[_rows_result([_team()])], raise_on=3)
             body = await route.get_team_prop_families("kansas-city-chiefs", 400, db2)
-        # With a mirror present the ladder serves it at step 2 and never builds.
+        # With a mirror present the ladder serves it at step 2 and never builds;
+        # single-flight refresh lock from call 1 prevents duplicate dispatch.
         assert body["families"][0]["family_key"] == "rescued"
+        assert send_task.call_count == 1
 
     async def test_build_returns_the_degraded_flag(self):
         (payload, degraded), _db = await _build(

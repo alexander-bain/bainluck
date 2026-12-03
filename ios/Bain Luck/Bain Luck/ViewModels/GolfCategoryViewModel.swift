@@ -17,9 +17,23 @@ final class GolfCategoryViewModel: ObservableObject {
     // backend sends (lower-cased, underscore-delimited). Display names come
     // from the shared `golfTourDisplayName` mapper so we never leak raw enums.
     private static let tourOrder = ["pga", "dp_world", "euro", "liv", "korn_ferry", "kft", "lpga", "opp", "americas"]
+    private let skipInitialLoad: Bool
+
+    init() {
+        self.skipInitialLoad = false
+    }
+
+    #if DEBUG
+    init(preloadedTourSections: [TourSection]) {
+        self.skipInitialLoad = true
+        self.tourSections = preloadedTourSections
+        self.state = .loaded
+    }
+    #endif
 
     @MainActor
     func load() async {
+        guard !skipInitialLoad else { return }
         do {
             let response = try await APIClient.shared.fetchGolfLanding()
 
@@ -41,7 +55,6 @@ final class GolfCategoryViewModel: ObservableObject {
                 sections.append(TourSection(
                     tour: key,
                     displayName: golfTourDisplayName(for: key),
-                    isFollowing: key == "pga", // Default: PGA Tour followed
                     tournaments: grouped[key] ?? []
                 ))
             }
@@ -51,7 +64,6 @@ final class GolfCategoryViewModel: ObservableObject {
                 sections.append(TourSection(
                     tour: key,
                     displayName: golfTourDisplayName(for: key),
-                    isFollowing: false,
                     tournaments: grouped[key] ?? []
                 ))
             }

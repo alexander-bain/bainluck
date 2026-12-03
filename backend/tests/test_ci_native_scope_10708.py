@@ -285,7 +285,7 @@ def test_the_omitted_jobs_skip_on_native_and_only_on_native():
     for name in OMITTED:
         condition = str(jobs[name]["if"])
         assert NOT_NATIVE in condition, (name, condition)
-    for name in ("fast-gate", "e2e-contract", "release-required", "deploy", "change-scope"):
+    for name in ("fast-gate", "e2e-contract", "release-required", "deploy-after-full", "change-scope"):
         assert "native" not in str(jobs[name].get("if", "")), name
 
 
@@ -310,7 +310,7 @@ def test_the_native_job_runs_the_computed_set_and_feeds_every_backend_leg():
 
 
 def test_the_deploy_gate_is_untouched():
-    deploy = _jobs()["deploy"]
+    deploy = _jobs()["deploy-after-full"]
     assert "native-backend-readers" not in deploy["needs"]
     assert "native" not in deploy["if"]
 

@@ -27,8 +27,11 @@ struct MyStuffView: View {
     /// boolean an `onAppear` refire could desync — is what lets a same-row-ID
     /// refresh emit its new generation while a stale re-appear cannot double-emit.
     @State private var lastEmittedRenderGenerationId: Int?
+    @State private var hasLeftMyStuffTab14337 = false
+    @State private var lastAppliedFollowRevision14337: Int = -1
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
@@ -76,6 +79,18 @@ struct MyStuffView: View {
         _vm = StateObject(wrappedValue: MyStuffViewModel())
         _pinContent = StateObject(wrappedValue: SavedPinContentViewModel())
         _landingVM = StateObject(wrappedValue: MyStuffLandingViewModel295A(preloaded: preloadedLandingForTest))
+        _path = State(initialValue: NavigationPath())
+    }
+
+    init(
+        landingVMForTest: MyStuffLandingViewModel295A,
+        pinContentForTest: SavedPinContentViewModel
+    ) {
+        self.macPlace = nil
+        self.forceTeamFeedForTest = false
+        _vm = StateObject(wrappedValue: MyStuffViewModel(autoRefreshEnabled: false))
+        _pinContent = StateObject(wrappedValue: pinContentForTest)
+        _landingVM = StateObject(wrappedValue: landingVMForTest)
         _path = State(initialValue: NavigationPath())
     }
     #endif
@@ -128,15 +143,52 @@ struct MyStuffView: View {
         return false
     }
 
+    private var supportedFollowSubjects14337: [FollowedSubject295A] {
+        followManager.subjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+    }
+
     private var landingRefreshKey295A: String {
-        let pins = pinManager.savedPins.map(\.id).joined(separator: ",")
-        let pinLoadedCount = landingVM.hasSettledInitialLoad ? pinManager.savedPins.count : pinContent.content.count
+        // #14337 — never key landing refresh on pin loading state (`pinContent.content`),
+        // late background pin sync, or post-settle 15s polling so rendered sections stay put.
         let authKey = "\(authManager.isLoading)|\(authManager.isAuthenticated)|\(authManager.activeFeedUserId ?? "anon")"
-        let feedReadyKey = authManager.isAuthenticated
-            ? "\(vm.loading)|\(vm.items.count)|\(vm.error != nil)"
-            : "anon"
+        let feedReadyKey: String = {
+            guard authManager.isAuthenticated else { return "anon" }
+            if landingVM.hasSettledInitialLoad { return "settled" }
+            return "\(vm.loading)|\(vm.items.count)|\(vm.error != nil)"
+        }()
         let followKey = "\(followManager.userActionRevision)|\(followManager.subjects.isEmpty)"
-        return "\(followKey)|\(pins)|\(pinLoadedCount)|\(authKey)|\(feedReadyKey)"
+        return "\(followKey)|\(authKey)|\(feedReadyKey)"
+    }
+
+    private func handleExplicitReturnToMyStuffTab14337() {
+        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
+        let pinsToReload = pinManager.savedPins
+        landingVM.prepareForExplicitReturn14337(
+            savedPins: pinsToReload,
+            hasTopStrip: hasStrip,
+            hasChecklistBanner: checklistStore.state.showsInMyStuff
+        )
+        if !isWaitingForInitialSessionOrFeed295A && !landingVM.isPreloadedSnapshot {
+            Task {
+                if !pinsToReload.isEmpty {
+                    await pinContent.load(pinsToReload, retryFailed: true)
+                }
+                await landingVM.refresh(
+                    followedSubjects: followManager.subjects,
+                    savedPins: pinsToReload,
+                    pinContent: pinContent.content,
+                    signedInItems: authManager.isAuthenticated ? vm.items : [],
+                    signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
+                    signedInTeamFeedFailed: authManager.isAuthenticated && vm.error != nil,
+                    signedInTeamFuturesFailed: authManager.isAuthenticated && vm.teamFuturesFailed,
+                    signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading,
+                    authLoading: authManager.isLoading,
+                    signedInTeamFeedLoading: authManager.isAuthenticated && vm.loading,
+                    signedInFeedLoaded: authManager.isAuthenticated && !vm.loading && vm.error == nil,
+                    userInitiated: true
+                )
+            }
+        }
     }
 
     @ViewBuilder
@@ -187,14 +239,20 @@ struct MyStuffView: View {
                         onOpenDiscover: { navCoordinator.selectedTab = .discover },
                         onManagePins: { showPinManagement = true },
                         onRefresh: {
-                            async let pins: Void = pinContent.load(pinManager.savedPins, refresh: true)
+                            let pinsToRefresh = pinManager.savedPins
+                            let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinsToRefresh.isEmpty
+                            landingVM.prepareForExplicitReturn14337(
+                                savedPins: pinsToRefresh,
+                                hasTopStrip: hasStrip,
+                                hasChecklistBanner: checklistStore.state.showsInMyStuff
+                            )
+                            async let pins: Void = pinContent.load(pinsToRefresh, refresh: true)
                             if authManager.isAuthenticated {
                                 await vm.startLoad()
                             }
-                            await pins
                             await landingVM.refresh(
                                 followedSubjects: followManager.subjects,
-                                savedPins: pinManager.savedPins,
+                                savedPins: pinsToRefresh,
                                 pinContent: pinContent.content,
                                 signedInItems: authManager.isAuthenticated ? vm.items : [],
                                 signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
@@ -206,6 +264,7 @@ struct MyStuffView: View {
                                 signedInFeedLoaded: authManager.isAuthenticated && !vm.loading && vm.error == nil,
                                 userInitiated: true
                             )
+                            await pins
                         },
                         onRetryTeamFutures: {
                             if authManager.isAuthenticated {
@@ -215,9 +274,10 @@ struct MyStuffView: View {
                                     await vm.retryTeamFutures()
                                 }
                             } else {
+                                let lockedPins = landingVM.committedPinnedPins ?? pinManager.savedPins
                                 await landingVM.refresh(
                                     followedSubjects: followManager.subjects,
-                                    savedPins: pinManager.savedPins,
+                                    savedPins: lockedPins,
                                     pinContent: pinContent.content,
                                     signedInItems: [],
                                     signedInTeamFutures: nil,
@@ -233,8 +293,42 @@ struct MyStuffView: View {
                         onAppleSignIn212A: { authManager.signInWithApple() },
                         onGoogleSignIn212A: { authManager.signInWithGoogle() },
                         showsChecklistBanner364A: true,
-                        onOpenChecklistRow364A: { checklistStepToOpen364A = $0 }
+                        onOpenChecklistRow364A: { checklistStepToOpen364A = $0 },
+                        pinContent: pinContent,
+                        signedInItemsForPins14337: authManager.isAuthenticated ? vm.items : [],
+                        onRetryPins14337: {
+                            let pinsToRetry = landingVM.committedPinnedPins ?? pinManager.savedPins
+                            await pinContent.load(pinsToRetry, retryFailed: true)
+                        },
+                        onRemovePin14337: { pin in
+                            pinManager.togglePin(type: pin.type, id: pin.value)
+                            landingVM.removeCommittedPin14337(pin)
+                        }
                     )
+                    .onAppear {
+                        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
+                        if hasLeftMyStuffTab14337 {
+                            hasLeftMyStuffTab14337 = false
+                            handleExplicitReturnToMyStuffTab14337()
+                        } else {
+                            landingVM.lockInitialPresentationIfNeeded(
+                                savedPins: pinManager.savedPins,
+                                hasTopStrip: hasStrip,
+                                hasChecklistBanner: checklistStore.state.showsInMyStuff
+                            )
+                        }
+                    }
+                    .onDisappear {
+                        hasLeftMyStuffTab14337 = true
+                    }
+                    .onChange(of: navCoordinator.selectedTab) { oldTab, newTab in
+                        if oldTab == .myStuff && newTab != .myStuff {
+                            hasLeftMyStuffTab14337 = true
+                        } else if oldTab != .myStuff && newTab == .myStuff {
+                            hasLeftMyStuffTab14337 = false
+                            handleExplicitReturnToMyStuffTab14337()
+                        }
+                    }
                     .task(id: Self.signedInLoadTaskKey(
                         isAuthenticated: authManager.isAuthenticated,
                         activeFeedUserId: authManager.activeFeedUserId
@@ -244,10 +338,22 @@ struct MyStuffView: View {
                         await vm.startLoad()
                     }
                     .task(id: landingRefreshKey295A) {
+                        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
+                        landingVM.lockInitialPresentationIfNeeded(
+                            savedPins: pinManager.savedPins,
+                            hasTopStrip: hasStrip,
+                            hasChecklistBanner: checklistStore.state.showsInMyStuff
+                        )
                         guard !isWaitingForInitialSessionOrFeed295A else { return }
+                        let isExplicitFollowChange = landingVM.hasSettledInitialLoad
+                            && followManager.userActionRevision != lastAppliedFollowRevision14337
+                        lastAppliedFollowRevision14337 = followManager.userActionRevision
+                        let pinsForRefresh = isExplicitFollowChange
+                            ? pinManager.savedPins
+                            : (landingVM.committedPinnedPins ?? pinManager.savedPins)
                         await landingVM.refresh(
                             followedSubjects: followManager.subjects,
-                            savedPins: pinManager.savedPins,
+                            savedPins: pinsForRefresh,
                             pinContent: pinContent.content,
                             signedInItems: authManager.isAuthenticated ? vm.items : [],
                             signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
@@ -257,7 +363,7 @@ struct MyStuffView: View {
                             authLoading: authManager.isLoading,
                             signedInTeamFeedLoading: authManager.isAuthenticated && vm.loading,
                             signedInFeedLoaded: authManager.isAuthenticated && !vm.loading && vm.error == nil,
-                            userInitiated: landingVM.hasSettledInitialLoad
+                            userInitiated: isExplicitFollowChange
                         )
                     }
                     .onChange(of: vm.teamFuturesFailed) { _, _ in
@@ -329,7 +435,14 @@ struct MyStuffView: View {
             }
             .navigationDestination(for: Route.self) { RouteDestination(route: $0) }
         }
-        .sheet(isPresented: $showPinManagement) {
+        .sheet(isPresented: $showPinManagement, onDismiss: {
+            let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
+            landingVM.syncPinnedPinsOnExplicitReturn14337(
+                savedPins: pinManager.savedPins,
+                hasTopStrip: hasStrip,
+                hasChecklistBanner: checklistStore.state.showsInMyStuff
+            )
+        }) {
             PinManagementView().environmentObject(pinManager)
         }
         .sheet(item: $checklistStepToOpen364A) { row in
@@ -354,15 +467,18 @@ struct MyStuffView: View {
         .onAppear {
             vm.setHasPins(hasPins)
             AnalyticsService.trackScreen(name: "my_stuff", type: "my_stuff")
-            checklistStore.syncFollowCount(followManager.subjects.count)
+            checklistStore.syncFollowCount(followManager.subjects.count, markFollowCompleted: !followManager.subjects.isEmpty)
             checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
             checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
         }
         .onChange(of: followManager.subjects.count) { _, newCount in
-            checklistStore.syncFollowCount(newCount)
+            checklistStore.syncFollowCount(newCount, markFollowCompleted: newCount > 0)
         }
         .onChange(of: authManager.isAuthenticated) { _, authed in
             checklistStore.syncAuthState(isAuthenticated: authed)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .gameAlertsPreferenceDidChange13083)) { _ in
+            checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
         }
         .task {
             predictionStats = try? await APIClient.shared.fetchPredictionStats()
@@ -382,6 +498,7 @@ struct MyStuffView: View {
         // new session even for a frame, then load under the new principal.
         .onChange(of: authManager.activeFeedUserId) { _, _ in
             lastEmittedRenderGenerationId = nil
+            landingVM.resetPresentationStabilityForAccountChange()
             vm.resetForIdentityChange()
             Task { await vm.startLoad() }
         }
@@ -706,57 +823,96 @@ struct MyStuffView: View {
 
     private var hasPins: Bool { !pinManager.savedPins.isEmpty }
 
-    /// #10011 — every saved pin, not only the ones the team feed happens to
-    /// carry. Build 33 drew `vm.items.filter(savedIDs)`, so a pinned market or
-    /// another sport's game was invisible in My Stuff.
-    private var pinnedSection: (items: [FeedItem], fallbacks: [SavedPin]) {
-        SavedPinContent.section(pins: pinManager.savedPins, feed: vm.items, content: pinContent.content)
+    private var landingCardSurface14337: Color {
+        colorScheme == .dark ? Color.cardBackground : DS.cardBg
     }
 
-    /// The Pinned section for a `List`: real cards first, then any pin whose
-    /// content has not loaded, is gone, or failed — each still removable.
+    private var landingCardBorder14337: Color {
+        colorScheme == .dark ? HeadlineStyleTable199.cardBorderInk : DS.border
+    }
+
+    @ViewBuilder
+    private func pinnedSlotCard14337(for pin: SavedPin) -> some View {
+        let state = MyStuffPinnedSlotState14337.resolve(
+            pin: pin,
+            feed: vm.items,
+            content: pinContent.content
+        )
+        MyStuffPinnedSlotCard14337(
+            pin: pin,
+            state: state,
+            cardSurface: landingCardSurface14337,
+            cardBorder: landingCardBorder14337,
+            onOpenEvent: { id in path.append(Route.eventDetail(id: id)) },
+            onOpenMarket: { id in path.append(Route.futuresDetail(id: id)) },
+            onRetry: { Task { await pinContent.load(pinManager.savedPins, retryFailed: true) } },
+            onRemove: { pinManager.togglePin(type: pin.type, id: pin.value) }
+        )
+    }
+
+    /// The Pinned section for a `List`: every pin sits in a fixed-height slot from
+    /// frame 1 so loading, slow, and failed transitions never move rows below (#14337).
     @ViewBuilder
     private func pinnedListSections(twoColumns: Bool) -> some View {
-        let pinned = pinnedSection
-        if !pinned.items.isEmpty {
-            feedSection(title: "Pinned", systemImage: "bookmark.fill", imageColor: .orange,
-                        items: pinned.items, count: pinManager.savedPins.count, twoColumns: twoColumns)
-        }
-        if !pinned.fallbacks.isEmpty {
+        let pins = pinManager.savedPins
+        if !pins.isEmpty {
             Section {
-                ForEach(pinned.fallbacks) { pin in pinFallbackRow(pin) }
-            } header: {
-                if pinned.items.isEmpty {
-                    Label("Pinned", systemImage: "bookmark.fill")
-                        .foregroundStyle(.orange)
-                        .font(.subheadline.weight(.semibold))
-                        .textCase(nil)
+                if twoColumns {
+                    let masonryColumns = DiscoverMasonry.columns(
+                        cardCount: pins.count,
+                        columnCount: 2
+                    )
+                    let rankOrder = (0..<(masonryColumns.map(\.count).max() ?? 0)).flatMap { row in
+                        masonryColumns.compactMap { row < $0.count ? $0[row] : nil }
+                    }
+                    TwoColumnMasonryLayout108(spacing: DiscoverMasonry.listCardSpacing) {
+                        ForEach(Array(rankOrder.enumerated()), id: \.element) { rank, idx in
+                            let pin = pins[idx]
+                            pinnedSlotCard14337(for: pin)
+                                .accessibilitySortPriority(RegularWidthTwoColumnGrid108.sortPriority(index: rank))
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                } else {
+                    ForEach(pins) { pin in
+                        pinnedSlotCard14337(for: pin)
+                            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button {
+                                    pinManager.togglePin(type: pin.type, id: pin.value)
+                                } label: {
+                                    Label("Unpin", systemImage: "bookmark.slash")
+                                }
+                                .tint(.gray)
+                            }
+                    }
                 }
+            } header: {
+                SectionBandHeaderView(
+                    title: "Pinned",
+                    systemImage: "bookmark.fill",
+                    imageColor: .orange,
+                    count: pins.count
+                )
             }
         }
     }
 
-    /// The same Pinned content for the signed-out and onboarding screens, which
-    /// are scroll views rather than lists.
+    /// The same fixed-height Pinned content for the signed-out and onboarding screens,
+    /// which are scroll views rather than lists.
     @ViewBuilder
     private var pinnedStack: some View {
-        let pinned = pinnedSection
         if hasPins {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: MyStuffPinnedSlotLayout14337.slotSpacing) {
                 Label("Pinned", systemImage: "bookmark.fill")
                     .foregroundStyle(.orange)
                     .font(.subheadline.weight(.semibold))
-                ForEach(pinned.items) { item in
-                    feedRow(item)
-                        .padding(12)
-                        .background(Color.cardBackgroundDark)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .contextMenu { pinContextMenu(item) }
-                }
-                ForEach(pinned.fallbacks) { pin in
-                    pinFallbackRow(pin)
-                        .padding(12)
-                        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                ForEach(pinManager.savedPins) { pin in
+                    pinnedSlotCard14337(for: pin)
                 }
             }
             .padding(.horizontal, 16)
@@ -764,43 +920,6 @@ struct MyStuffView: View {
             .frame(maxWidth: .infinity)
             .accessibilityIdentifier("myStuffPinnedContent")
         }
-    }
-
-    private func pinFallbackRow(_ pin: SavedPin) -> some View {
-        let metadata = pinContent.content[pin]?.metadata
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(pin.displayTitle(for: metadata)).font(.subheadline.weight(.medium))
-                switch metadata {
-                case .unavailable:
-                    Text("You can remove this pin.")
-                        .font(.caption).foregroundStyle(.secondary)
-                case .failed:
-                    Text("Couldn't load this pin.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("Retry") { Task { await pinContent.load(pinManager.savedPins, retryFailed: true) } }
-                        .font(.caption)
-                        .buttonStyle(.borderless)
-                        .noteReviewPromptTrouble12304()
-                default:
-                    Text("Loading…").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 0)
-            Button {
-                pinManager.togglePin(type: pin.type, id: pin.value)
-            } label: {
-                if pinManager.isSaving(type: pin.type, id: pin.value) {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text("Remove")
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(pinManager.isSaving(type: pin.type, id: pin.value))
-            .accessibilityLabel(pin.removeLabel(for: metadata))
-        }
-        .accessibilityIdentifier("pinnedFallback.\(pin.id)")
     }
 
     @ViewBuilder
@@ -1260,9 +1379,19 @@ enum MyStuffTeamTextColour {
     /// it is standing in for.
     static let fallbackHex = "#6b7280"
 
+    /// `DS.cardBg` dark (`#1A1D24`) sits slightly above `darkSurfaceLuminance` (`0.012`),
+    /// so we pass `0.0125` luminance alongside WCAG AA (`4.5:1`).
+    private static let darkCardSurfaceLuminance: Double = 0.0125
+
     /// The team's colour when it is readable against the active card surface.
     static func probabilityHex(_ primaryColor: String?, colorScheme: ColorScheme = .light) -> String {
-        TeamTextContrast.textHexOnSurface(primaryColor, fallback: fallbackHex, colorScheme: colorScheme)
+        TeamTextContrast.textHexOnSurface(
+            primaryColor,
+            fallback: fallbackHex,
+            colorScheme: colorScheme,
+            darkSurfaceLuminance: darkCardSurfaceLuminance,
+            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
+        )
     }
 
     /// #7036, fourth arm — the crest circle beside those same rows, and on the
@@ -1283,7 +1412,13 @@ enum MyStuffTeamTextColour {
     /// Same rule and same default as `probabilityHex`, named separately so the
     /// wiring test can anchor on the site rather than on the rule.
     static func logoTintHex(_ primaryColor: String?, colorScheme: ColorScheme = .light) -> String {
-        TeamTextContrast.textHexOnSurface(primaryColor, fallback: fallbackHex, colorScheme: colorScheme)
+        TeamTextContrast.textHexOnSurface(
+            primaryColor,
+            fallback: fallbackHex,
+            colorScheme: colorScheme,
+            darkSurfaceLuminance: darkCardSurfaceLuminance,
+            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
+        )
     }
 
     /// #7036, sixth arm — the playoff-journey card's probability CAPSULE.
