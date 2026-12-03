@@ -20,6 +20,7 @@ import urllib.parse
 from model import build, instant, iso, public_title, PACIFIC, TRUSTED
 from builder_summaries import add_builder_summaries
 from ci_queue import machine_queue
+from wait_history import read_test_wait
 from crew import add_crew_week, add_day_replay
 from daily_picture import (
     DAILY_PICTURE_ENABLED, asset_label, asset_name, gallery, metered_picture,
@@ -965,6 +966,8 @@ def read_published(api):
             cache = payload.get("pulls", {})
         if "crew_week" in payload:
             cache["crew_week"] = payload["crew_week"]
+        if "test_wait" in payload:
+            cache["test_wait"] = payload["test_wait"]
     return release, previous, cache
 
 
@@ -1026,6 +1029,8 @@ def main():
         cache = cache_file.get("pulls", {})
         if "crew_week" in cache_file:
             cache["crew_week"] = cache_file["crew_week"]
+        if "test_wait" in cache_file:
+            cache["test_wait"] = cache_file["test_wait"]
         release, summaries = None, None
         if args.publish:
             release, previous, cache = read_published(api)
@@ -1070,6 +1075,9 @@ def main():
         add_signs(result, snapshot, previous)
         add_builder_summaries(result, snapshot)
         result["signals"]["checks_queue"] = machine_queue(api, REPO, datetime.now(timezone.utc))
+        result["test_wait"], test_wait_cache = read_test_wait(
+            api, REPO, instant(result["generated_at"]), cache.get("test_wait")
+        )
 
         result["notes"], note_stats = make_notes(
             result, snapshot["pulls"], previous.get("notes") or {}, budget, key
@@ -1121,6 +1129,7 @@ def main():
             "generated_at": result["generated_at"],
             "pulls": {str(p["number"]): p for p in snapshot["pulls"]},
             "crew_week": crew_week,
+            "test_wait": test_wait_cache,
         }
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, separators=(",", ":")) + "\n")

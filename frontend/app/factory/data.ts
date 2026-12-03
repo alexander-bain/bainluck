@@ -1,4 +1,4 @@
-import { builderLanes, factoryEventKinds, factoryMoods, isBuilder, type Change, type ChecksQueue, type CrewHabits, type FactoryData, type FactoryPicture, type FloorEvent, type ServerDockSignal } from "./types";
+import { builderLanes, factoryEventKinds, factoryMoods, isBuilder, type Change, type ChecksQueue, type CrewHabits, type FactoryData, type FactoryPicture, type FloorEvent, type ServerDockSignal, type TestWaitDay } from "./types";
 import { pacificDay, recentLaneUpdate, stationNames, stations, transferId } from "./activity";
 
 export const FACTORY_DATA_URL =
@@ -40,6 +40,20 @@ function verifiedChecksQueue(queue?: ChecksQueue): ChecksQueue | undefined {
   }
   const { machines_busy: busy, ...reading } = queue;
   return isCount(busy) ? queue : reading;
+}
+
+function verifiedTestWait(history: TestWaitDay[] | undefined, publishedAt: string) {
+  if (!Array.isArray(history) || history.length !== 8) return;
+  const noon = Date.parse(pacificDay(publishedAt) + "T12:00:00Z");
+  const isCount = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  if (!history.every((row, index) => row &&
+    row.day === new Date(noon - index * 86_400_000).toISOString().slice(0, 10) &&
+    (row.runs === null || isCount(row.runs)) &&
+    (row.runs ? isCount(row.median_minutes) : row.median_minutes === null) &&
+    (row.last_known === undefined || (row.last_known === true && row.runs !== null))
+  )) return;
+  return history;
 }
 
 function verifiedServerDock(dock: ServerDockSignal | undefined, publishedAt: string) {
@@ -324,6 +338,7 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
     (typeof oldestCI === "string" && Date.parse(oldestCI) <= Date.parse(payload.generated_at))
     ? oldestCI : undefined;
   const checksQueue = verifiedChecksQueue(rawQueue);
+  const testWait = verifiedTestWait(payload.test_wait, payload.generated_at);
   const serverDock = verifiedServerDock(rawDock, payload.generated_at);
   const testFlight = postedBuild && Number.isSafeInteger(postedBuild.build) && postedBuild.build > 0 &&
     /^[a-f0-9]{40}$/.test(postedBuild.commit) && Date.parse(postedBuild.at) <= Date.parse(payload.generated_at)
@@ -347,6 +362,7 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
     ...(laneUpdates ? { lane_updates: laneUpdates } : {}),
     ...(pictures?.length ? { pictures } : {}),
     ...(payload.injury_clock ? { injury_clock: payload.injury_clock } : {}),
+    ...(testWait ? { test_wait: testWait } : {}),
     ...(payload.stops ? { stops: payload.stops } : {}),
     ...(notes ? { notes } : {}),
     ...(speech ? { speech } : {}),
