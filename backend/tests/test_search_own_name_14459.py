@@ -166,3 +166,94 @@ class TestReaderNameRerankAndQueryMatch:
                 [prior_offices, inaug], expanded
             )
             assert reranked[0].id == PRESIDENTIAL_INAUGURATION_2029_ID
+
+
+class TestFinishLineTwoEightNamedMarkets:
+    """#14459 Finish Line 2: all 8 markets named by Fable must resolve in top 3
+    when searched by exact name, with all 8 named explicitly in tests."""
+
+    def test_clean_search_terms_strips_trailing_question_marks_preserving_internal_punct(self):
+        # 113448: "Ukraine agrees to limit size of armed forces?" -> DB name ends in "by...?"
+        cleaned_ukr = events_route._strip_search_scaffolding(
+            events_route._clean_search_terms(
+                "Ukraine agrees to limit size of armed forces?".split()
+            )
+        )
+        assert cleaned_ukr == ["Ukraine", "agrees", "limit", "size", "armed", "forces"]
+
+        # 114210: "US military action against Cuba?" -> DB name ends in "by...?"
+        cleaned_cuba = events_route._strip_search_scaffolding(
+            events_route._clean_search_terms("US military action against Cuba?".split())
+        )
+        assert cleaned_cuba == ["US", "military", "action", "against", "Cuba"]
+
+        # Preserves internal punctuation like O/U and 2.5
+        assert events_route._clean_search_terms(["Games", "Total:", "O/U", "2.5"]) == [
+            "Games",
+            "Total",
+            "O/U",
+            "2.5",
+        ]
+        # Empty after stripping falls back cleanly
+        assert events_route._clean_search_terms(["???"]) == ["???"]
+
+    def test_exact_name_markets_lead_higher_volume_competitors_in_top_three(self):
+        # 8: "NHL Championship Winner" vs NHL awards
+        nhl_champ = _dummy_market(8, "NHL Championship Winner", source="odds_api", volume=0.0, tier=1)
+        nhl_pres = _dummy_market(61461622, "NHL Presidents' Trophy Winner", volume=250_000.0, tier=2)
+        nhl_hart = _dummy_market(62878237, "NHL Hart Memorial Trophy Winner", volume=180_000.0, tier=2)
+
+        # 6: "The Open Winner" vs Australian / French Open
+        the_open = _dummy_market(6, "The Open Winner", source="odds_api", volume=0.0, tier=1)
+        aus_open = _dummy_market(73539797, "Capital.com Australian Open Winner", volume=300_000.0, tier=2)
+        french_open = _dummy_market(61064201, "French Open Men's Singles Winner", volume=200_000.0, tier=2)
+
+        # 363886: "CPI in November" vs YoY / Core November CPI markets
+        cpi_nov = _dummy_market(363886, "CPI in November", source="kalshi", volume=10_000.0, tier=2)
+        cpi_yoy = _dummy_market(52756026, "Inflation in November 2026 (CPI YoY)", volume=500_000.0, tier=2)
+        cpi_core = _dummy_market(52756027, "Core inflation in November 2026 (Core CPI YoY)", volume=400_000.0, tier=2)
+
+        for target, pool in (
+            (nhl_champ, [nhl_pres, nhl_hart, nhl_champ]),
+            (the_open, [aus_open, french_open, the_open]),
+            (cpi_nov, [cpi_yoy, cpi_core, cpi_nov]),
+        ):
+            terms = events_route._clean_search_terms(target.name.split())
+            terms = events_route._strip_search_scaffolding(terms)
+            expanded = events_route._apply_search_synonyms(expand_search_terms(terms))
+            ranked = events_route._rerank_search_futures(pool, expanded, raw_query=target.name)
+            assert ranked[0].id == target.id
+
+    def test_exact_name_markets_win_dedup_slot_against_higher_volume_twins(self):
+        # 109658: Dec 2026 vs 61461525 Dec 2027 (same dedup key after year strip)
+        fed_2026 = _dummy_market(109658, "Fed funds rate after Dec 2026 meeting?", source="kalshi", volume=5_000.0)
+        fed_2027 = _dummy_market(61461525, "Fed funds rate after Dec 2027 meeting?", source="kalshi", volume=900_000.0)
+
+        # 113320: Polymarket vs 109490 Kalshi (same cross-venue question)
+        musk_pm = _dummy_market(113320, "Musk out as Tesla CEO before 2027?", source="polymarket", volume=2_000.0)
+        musk_kalshi = _dummy_market(109490, "Elon Musk out as Tesla CEO before 2027?", source="kalshi", volume=800_000.0)
+
+        # 72106000: DataGolf ("Hero World Challenge - Winner") vs 73333060 Kalshi ("Hero World Challenge Winner")
+        hero_dg = _dummy_market(72106000, "Hero World Challenge - Winner", source="datagolf", volume=0.0, tier=1)
+        hero_kalshi = _dummy_market(73333060, "Hero World Challenge Winner", source="kalshi", volume=150_000.0, tier=1)
+        hero_pm = _dummy_market(72434060, "PGA Tour: Hero World Challenge Winner", source="polymarket", volume=90_000.0, tier=1)
+
+        for target, pool in (
+            (fed_2026, [fed_2027, fed_2026]),
+            (musk_pm, [musk_kalshi, musk_pm]),
+            (hero_dg, [hero_kalshi, hero_pm, hero_dg]),
+        ):
+            terms = events_route._clean_search_terms(target.name.split())
+            terms = events_route._strip_search_scaffolding(terms)
+            expanded = events_route._apply_search_synonyms(expand_search_terms(terms))
+            ranked = events_route._rerank_search_futures(pool, expanded, raw_query=target.name)
+            seen_keys: set[str] = set()
+            kept_sources: dict[str, set] = {}
+            kept_boards: list = []
+            admitted = [
+                m
+                for m in ranked
+                if events_route._admit_search_future(m, seen_keys, kept_sources, kept_boards)
+            ]
+            assert admitted[0].id == target.id
+
