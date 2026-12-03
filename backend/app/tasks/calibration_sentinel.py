@@ -253,13 +253,18 @@ def severity_for(mce: float, is_new_format: bool) -> str:
 #: would be the loudest possible false all-clear.
 PUBLISHED_MIN_N = 200
 
-#: The four dispositions. Named as verbs about the EXCLUSION, because that is
+#: The five dispositions. Named as verbs about the EXCLUSION, because that is
 #: the thing whose behaviour the pair of numbers actually describes.
 DISP_EXCLUSION_WORKING = "exclusion_working"
 DISP_REAL_BREAK = "real_break"
 DISP_EXCLUSION_HARMS = "exclusion_harms"
 DISP_PUBLISHED_UNKNOWN = "published_unknown"
-#: CAL-P067. Not a fifth sibling of the four above — a disposition that
+#: #12492 / #12611: the cohort has a canonical evaluation, and either it has
+#: zero surviving rows on the published curve or its published cell sits under
+#: `/calibration`'s minimum-outcome publish bar (default 1,000), so readers do
+#: not see this cohort on `/calibration`.
+DISP_UNPUBLISHED = "unpublished_below_publish_bar"
+#: CAL-P067. Not a sibling of the dispositions above — a disposition that
 #: OUTRANKS all of them, because it is about whether the pair of numbers means
 #: anything, not about what the pair says.
 DISP_NOT_PROVABLE = "not_provable_selection_biased"
@@ -288,13 +293,32 @@ def published_basis(provenance: str | None) -> str:
     published). Its parity with the curve's SQL is executed, not asserted:
     ``tests/integration/test_calibration_sentinel_events_parity_1911_pg.py``.
     Futures: the scan's six classes are a strict subset of the canonical
-    gates, so its survivors are a limited mask, not what users see.
+    gates, so its survivors are a limited mask unless evaluated through
+    ``_calibration_population_ctes()`` directly (#12492/#12611).
     """
     return (
         PUBLISHED_BASIS_CANONICAL
         if provenance == "events"
         else PUBLISHED_BASIS_LIMITED_MASK
     )
+
+
+def should_file_cohort(cohort: dict, *, suppress_known: bool = True) -> bool:
+    """Whether a flagged cohort should file a GitHub issue (#12492 / #12611).
+
+    In live mode (``suppress_known=True``), only cohorts with a measured break
+    on the published curve users actually see (``real_break`` or
+    ``exclusion_harms``) file. Cohorts already covered by a shipped exclusion,
+    cohorts absent or below the curve's publish bar (``unpublished_below_publish_bar``),
+    unverified comparisons (``published_unknown``), and selection-biased cohorts
+    (``not_provable_selection_biased``) stay visible in durable findings without
+    filing broken-curve alerts for rows hidden from `/calibration`.
+    """
+    if not suppress_known:
+        return True
+    if bool(cohort.get("explained_by")):
+        return False
+    return cohort.get("disposition") in (DISP_REAL_BREAK, DISP_EXCLUSION_HARMS)
 
 
 def raw_vs_published(
@@ -307,6 +331,8 @@ def raw_vs_published(
     basis: str = PUBLISHED_BASIS_CANONICAL,
     mask_mce: float | None = None,
     mask_n: int = 0,
+    publish_bar: int | None = None,
+    published_cell_n: int | None = None,
 ) -> tuple[str, str]:
     """``(disposition, why)`` from the RAW and PUBLISHED miscalibration pair.
 
@@ -358,6 +384,15 @@ def raw_vs_published(
             f"own limited exclusion mask leaves {mask}; that is not what users see "
             f"(the published curve applies further gates the scan does not count)",
         )
+    if publish_bar is not None:
+        cell_n = published_cell_n if published_cell_n is not None else published_n
+        if published_n == 0 or cell_n < publish_bar or published_n < PUBLISHED_MIN_N:
+            return (
+                DISP_UNPUBLISHED,
+                f"no published cell clears the {publish_bar}-outcome publish bar "
+                f"(cohort canonical n={published_n}, cell n={cell_n}) — readers "
+                f"do not see this cohort on /calibration",
+            )
     if published_mce is None:
         return (
             DISP_PUBLISHED_UNKNOWN,
@@ -1341,6 +1376,18 @@ def _published_statement(cohort: dict) -> tuple[str, str | None]:
             f"surviving the shipped exclusions",
             None,
         )
+    if (
+        cohort.get("disposition") == DISP_UNPUBLISHED
+        and cohort.get("published_cell_n") is not None
+        and cohort.get("publish_bar") is not None
+    ):
+        return (
+            f"not published on /calibration — {cohort.get('published_n', 0)} "
+            f"canonical outcomes in this cohort, {cohort.get('published_cell_n', 0)} "
+            f"in its published cell (publish bar {cohort.get('publish_bar')}). "
+            f"An ABSENT number, not a clean one.",
+            None,
+        )
     return (
         f"not computable — only {cohort.get('published_n', 0)} outcomes survive the "
         f"shipped exclusions (floor {PUBLISHED_MIN_N}). An ABSENT number, not a "
@@ -1888,6 +1935,253 @@ async def _mine_capture_cohorts(session, prev_baseline: dict | None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Canonical published population helpers (#12492 / #12611)
+# ---------------------------------------------------------------------------
+CANONICAL_CHUNK_MARKETS = 2000
+
+
+def _resolve_publish_bar() -> int:
+    """Resolve `/calibration`'s category minimum-outcome publish bar."""
+    from app.tasks.precompute_calibration import (
+        _DEFAULT_MIN_CATEGORY_OUTCOMES,
+        _get_min_category_outcomes,
+    )
+
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        return _get_min_category_outcomes(get_redis_client())
+    except Exception:
+        return _DEFAULT_MIN_CATEGORY_OUTCOMES
+
+
+def build_canonical_futures_roster_sql(*, filter_sources: bool = False) -> str:
+    """Build Stage A roster query over `_calibration_population_ctes()` verbatim."""
+    from app.tasks.precompute_calibration import _calibration_population_ctes
+
+    where_clause = (
+        "\n        WHERE vm.source = ANY(CAST(:sources AS text[]))"
+        if filter_sources
+        else ""
+    )
+    return (
+        "WITH "
+        + _calibration_population_ctes()
+        + f"""
+        SELECT
+            vm.market_id,
+            vm.source,
+            vm.vm_id,
+            vm.is_grouped,
+            COALESCE(fm.llm_sport_category, 'unknown') AS category,
+            CASE WHEN vm.source IN ('kalshi', 'datagolf')
+                 THEN split_part(fm.external_id, '-', 1)
+                 ELSE COALESCE(fm.llm_sport_category, 'unknown')
+            END AS ext_prefix
+        FROM virtual_market vm
+        JOIN futures_markets fm ON fm.id = vm.market_id{where_clause}
+        ORDER BY vm.market_id
+        """
+    )
+
+
+def build_canonical_futures_chunk_sql() -> str:
+    """Build frozen-vm chunk query over `_calibration_population_ctes()` verbatim."""
+    from app.tasks.precompute_calibration import (
+        VM_ROSTER_MARKET_INFO_EXTRA,
+        _calibration_population_ctes,
+    )
+
+    ctes = _calibration_population_ctes(
+        market_info_extra=VM_ROSTER_MARKET_INFO_EXTRA,
+        frozen_vm_roster=True,
+    )
+    band_sources = _in_list(_PLACEHOLDER_BAND_SOURCES)
+    band_predicate = _band_predicate("d.adj_opening_probability")
+    return (
+        "WITH "
+        + ctes
+        + f""",
+        deduped_outcome_counts AS (
+            SELECT fo2.market_id, COUNT(*) AS n_outcomes
+            FROM futures_outcomes fo2
+            WHERE fo2.market_id IN (SELECT DISTINCT market_id FROM deduped)
+            GROUP BY fo2.market_id
+        )
+        SELECT
+            'futures' AS provenance,
+            d.source AS source,
+            COALESCE(fm.llm_sport_category, 'unknown') AS category,
+            CASE WHEN d.source IN ('kalshi', 'datagolf')
+                 THEN split_part(fm.external_id, '-', 1)
+                 ELSE COALESCE(fm.llm_sport_category, 'unknown')
+            END AS series_family,
+            CASE WHEN oc.n_outcomes = 2 THEN 'binary'
+                 WHEN fm.mutually_exclusive AND oc.n_outcomes >= 3 THEN 'mex_multi'
+                 WHEN oc.n_outcomes >= 3 THEN 'multi_nonmex'
+                 ELSE 'single' END AS structure_class,
+            LEAST(FLOOR(d.adj_opening_probability * 10)::int, 9) AS bucket,
+            CASE WHEN d.source IN {band_sources} AND {band_predicate}
+                 THEN '{PRICE_BAND_PLACEHOLDER}' END AS price_band,
+            COUNT(*) AS pub_n,
+            SUM(CASE WHEN d.is_winner THEN 1 ELSE 0 END) AS pub_winners,
+            SUM(d.adj_opening_probability::float) AS pub_sum_prob
+        FROM deduped d
+        JOIN futures_markets fm ON fm.id = d.market_id
+        JOIN deduped_outcome_counts oc ON oc.market_id = d.market_id
+        GROUP BY 1, 2, 3, 4, 5, 6, 7
+        """
+    )
+
+
+def _partition_vm_chunks(
+    roster_rows: list[dict], chunk_markets: int = CANONICAL_CHUNK_MARKETS
+) -> list[list[dict]]:
+    """Group roster rows by `vm_id` and pack whole `vm_id` groups into chunks."""
+    by_vm: dict[str, list[dict]] = {}
+    for r in roster_rows:
+        by_vm.setdefault(str(r["vm_id"]), []).append(r)
+
+    chunks: list[list[dict]] = []
+    cur: list[dict] = []
+    for vm_id in sorted(by_vm):
+        group = by_vm[vm_id]
+        if cur and len(cur) + len(group) > chunk_markets:
+            chunks.append(cur)
+            cur = []
+        cur.extend(group)
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def fold_canonical_published_rows(rows: list[dict]) -> dict[str, Any]:
+    """Fold canonical chunk rows into cohort buckets plus category/source totals."""
+    by_cohort_key: dict[tuple, dict[str, Any]] = {}
+    category_n: dict[str, int] = {}
+    source_n: dict[str, int] = {}
+    series_categories: dict[tuple[str, str], set[str]] = {}
+
+    for raw in rows:
+        src = raw["source"]
+        cat = raw["category"]
+        fam = series_family(raw["series_family"])
+        pub_n = int(raw.get("pub_n") or 0)
+        pub_w = int(raw.get("pub_winners") or 0)
+        pub_p = float(raw.get("pub_sum_prob") or 0.0)
+        bucket_idx = int(raw["bucket"])
+
+        row_view = dict(raw)
+        row_view["provenance"] = "futures"
+        row_view["series_family"] = fam
+
+        if pub_n > 0:
+            category_n[cat] = category_n.get(cat, 0) + pub_n
+            source_n[src] = source_n.get(src, 0) + pub_n
+            series_categories.setdefault((src, fam), set()).add(cat)
+
+        for ck in _cohort_views(row_view):
+            entry = by_cohort_key.get(ck)
+            if entry is None:
+                entry = {"buckets": _empty_buckets(), "pub_n": 0}
+                by_cohort_key[ck] = entry
+            b = entry["buckets"][bucket_idx]
+            b["n"] += pub_n
+            b["winners"] += pub_w
+            b["sum_prob"] += pub_p
+            entry["pub_n"] += pub_n
+
+    return {
+        "by_cohort_key": by_cohort_key,
+        "category_n": category_n,
+        "source_n": source_n,
+        "series_categories": series_categories,
+    }
+
+
+async def _evaluate_canonical_published_futures(
+    session,
+    flagged_futures: list[dict],
+) -> dict[str, Any] | None:
+    """Evaluate canonical published `/calibration` counts for flagged futures cohorts."""
+    from app.tasks.precompute_calibration import (
+        VM_ROSTER_IS_GROUPED_PARAM,
+        VM_ROSTER_MARKET_IDS_PARAM,
+        VM_ROSTER_VM_IDS_PARAM,
+    )
+
+    all_source_cohorts = {
+        c["dims"]["source"]
+        for c in flagged_futures
+        if "source" in c["dims"]
+        and "category" not in c["dims"]
+        and "series" not in c["dims"]
+    }
+    needed_cats = {
+        c["dims"]["category"] for c in flagged_futures if "category" in c["dims"]
+    }
+    needed_series = {
+        (c["dims"].get("source"), c["dims"]["series"])
+        for c in flagged_futures
+        if "series" in c["dims"] and "source" in c["dims"]
+    }
+
+    if not all_source_cohorts and not needed_cats and not needed_series:
+        return fold_canonical_published_rows([])
+
+    filter_sources = bool(all_source_cohorts) and not needed_cats and not needed_series
+    if filter_sources:
+        roster_sql = build_canonical_futures_roster_sql(filter_sources=True)
+        roster_params: dict[str, Any] = {"sources": sorted(all_source_cohorts)}
+    else:
+        roster_sql = build_canonical_futures_roster_sql(filter_sources=False)
+        roster_params = {}
+
+    roster_res = await session.execute(text(roster_sql), roster_params)
+    all_roster = [dict(r) for r in roster_res.mappings()]
+    if not all_roster:
+        return fold_canonical_published_rows([])
+
+    # Include any category touched by a flagged series so category_n is complete
+    # for series-level publish-bar checks.
+    series_cats = set(needed_cats)
+    if needed_series:
+        for r in all_roster:
+            fam = series_family(r["ext_prefix"])
+            if (r["source"], fam) in needed_series:
+                series_cats.add(r["category"])
+
+    selected_vms = set()
+    for r in all_roster:
+        src = r["source"]
+        cat = r["category"]
+        fam = series_family(r["ext_prefix"])
+        if (
+            src in all_source_cohorts
+            or cat in series_cats
+            or (src, fam) in needed_series
+        ):
+            selected_vms.add(str(r["vm_id"]))
+
+    if not selected_vms:
+        return fold_canonical_published_rows([])
+
+    filtered_roster = [r for r in all_roster if str(r["vm_id"]) in selected_vms]
+    chunk_sql = text(build_canonical_futures_chunk_sql())
+    all_chunk_rows: list[dict] = []
+    for chunk in _partition_vm_chunks(filtered_roster, CANONICAL_CHUNK_MARKETS):
+        params = {
+            VM_ROSTER_MARKET_IDS_PARAM: [int(r["market_id"]) for r in chunk],
+            VM_ROSTER_VM_IDS_PARAM: [str(r["vm_id"]) for r in chunk],
+            VM_ROSTER_IS_GROUPED_PARAM: [bool(r["is_grouped"]) for r in chunk],
+        }
+        res = await session.execute(chunk_sql, params)
+        all_chunk_rows.extend(dict(row) for row in res.mappings())
+
+    return fold_canonical_published_rows(all_chunk_rows)
+
+
+# ---------------------------------------------------------------------------
 # Runtime threshold overrides (Redis, no-deploy tuning)
 # ---------------------------------------------------------------------------
 def _load_overrides() -> None:
@@ -1922,6 +2216,7 @@ async def _run_calibration_sentinel(
     file_issues: bool = True,
     suppress_known: bool = True,
     deadline_seconds: float = 600.0,
+    publish_bar: int | None = None,
 ) -> dict[str, Any]:
     """Mine cohorts, build evidence packs, and (in a live run) file deduped issues.
 
@@ -1931,6 +2226,9 @@ async def _run_calibration_sentinel(
       cohort tagged with the known class it maps to — the honest rediscovery test.
     """
     _load_overrides()
+    effective_publish_bar = (
+        publish_bar if publish_bar is not None else _resolve_publish_bar()
+    )
     start = _time.monotonic()
     now_ts = _time.time()
 
@@ -1942,11 +2240,13 @@ async def _run_calibration_sentinel(
             "new_n_floor": SENTINEL_NEW_N_FLOOR,
             "new_mce_threshold": SENTINEL_NEW_MCE_THRESHOLD,
             "coverage_threshold": SENTINEL_COVERAGE_THRESHOLD,
+            "publish_bar": effective_publish_bar,
         },
         "fine_rows": 0,
         "cohorts_evaluated": 0,
         "flagged": 0,
         "explained": 0,
+        "unpublished": 0,
         "unexplained": 0,
         "filed": [],
         "findings": [],
@@ -1954,6 +2254,8 @@ async def _run_calibration_sentinel(
     }
 
     cohorts: dict[tuple, dict] = {}
+    events_category_pub_n: dict[str, int] = {}
+    events_source_pub_n: dict[str, int] = {}
     capture_findings_objs: list = []
 
     async with get_task_session() as session:
@@ -1968,6 +2270,17 @@ async def _run_calibration_sentinel(
                     # KXNBA2026 and KXNBA2025 collapse to one series.
                     row["series_family"] = series_family(row["series_family"])
                     stats["fine_rows"] += 1
+                    if label == "events":
+                        pub_n = int(row.get("pub_n") or 0)
+                        if pub_n > 0:
+                            cat = row["category"]
+                            src = row["source"]
+                            events_category_pub_n[cat] = (
+                                events_category_pub_n.get(cat, 0) + pub_n
+                            )
+                            events_source_pub_n[src] = (
+                                events_source_pub_n.get(src, 0) + pub_n
+                            )
                     for ck in _cohort_views(row):
                         c = cohorts.get(ck)
                         if c is None:
@@ -1991,6 +2304,25 @@ async def _run_calibration_sentinel(
                 flagged.append(c)
         flagged.sort(key=lambda c: (c["mce"] or 0) * (1 if not c["is_new_format"] else 1.5), reverse=True)
         stats["flagged"] = len(flagged)
+
+        # --- Canonical `/calibration` evaluation BEFORE bounded evidence loop ---
+        canon: dict[str, Any] | None = None
+        flagged_futures = [c for c in flagged if c.get("provenance") == "futures"]
+        if flagged_futures:
+            try:
+                canon = await _evaluate_canonical_published_futures(
+                    session, flagged_futures
+                )
+            except Exception as exc:
+                logger.warning("Canonical futures evaluation failed: %s", exc)
+                stats["errors"].append(
+                    {"scan": "canonical_futures", "error": str(exc)[:200]}
+                )
+                try:
+                    await session.rollback()
+                except Exception:
+                    pass
+                canon = None
 
         # --- Evidence census (bounded) + classification (every flagged cohort) ---
         # #1911: the deadline bounds ONLY the snapshot-touching evidence census.
@@ -2042,6 +2374,65 @@ async def _run_calibration_sentinel(
                 c["dims"], c["overlap_fractions"], evidence
             )
 
+            # #12492 / #12611: populate canonical `/calibration` metrics and cell
+            # publish-bar count when available so futures verdicts reflect what
+            # `/calibration` actually publishes.
+            dims = c["dims"]
+            published_cell_n: int | None = None
+            if c.get("provenance") == "futures" and canon is not None:
+                cb = canon["by_cohort_key"].get(c["cohort_key"])
+                pub_n = int(cb["pub_n"]) if cb is not None else 0
+                c["published_basis"] = PUBLISHED_BASIS_CANONICAL
+                c["published_n"] = pub_n
+                c["published_mce"] = (
+                    _compute_horizon_mce(cb["buckets"], weighted=True)
+                    if cb is not None and pub_n >= PUBLISHED_MIN_N
+                    else None
+                )
+                if "category" in dims:
+                    cat = dims["category"]
+                    published_cell_n = canon["category_n"].get(
+                        cat, 0
+                    ) + events_category_pub_n.get(cat, 0)
+                elif "series" in dims:
+                    if pub_n == 0:
+                        published_cell_n = 0
+                    else:
+                        cats = canon["series_categories"].get(
+                            (dims.get("source"), dims["series"]), ()
+                        )
+                        published_cell_n = max(
+                            (
+                                canon["category_n"].get(cat, 0)
+                                + events_category_pub_n.get(cat, 0)
+                                for cat in cats
+                            ),
+                            default=pub_n,
+                        )
+                elif "source" in dims:
+                    src = dims["source"]
+                    published_cell_n = canon["source_n"].get(
+                        src, 0
+                    ) + events_source_pub_n.get(src, 0)
+                else:
+                    published_cell_n = pub_n
+            elif c.get("provenance") == "events":
+                if "category" in dims:
+                    cat = dims["category"]
+                    published_cell_n = events_category_pub_n.get(cat, 0) + (
+                        canon["category_n"].get(cat, 0) if canon is not None else 0
+                    )
+                else:
+                    src = dims.get("source")
+                    published_cell_n = (
+                        events_source_pub_n.get(src, 0)
+                        if src is not None
+                        else (c.get("published_n") or 0)
+                    )
+
+            c["published_cell_n"] = published_cell_n
+            c["publish_bar"] = effective_publish_bar
+
             # #1911 — the published curve, beside the raw number that flagged.
             # Deliberately computed AFTER classify_coverage and kept separate
             # from it: coverage is a statement about the rows removed, this is
@@ -2056,10 +2447,15 @@ async def _run_calibration_sentinel(
                 basis=c.get("published_basis", PUBLISHED_BASIS_LIMITED_MASK),
                 mask_mce=c.get("mask_survivor_mce"),
                 mask_n=c.get("mask_survivor_n") or 0,
+                publish_bar=effective_publish_bar,
+                published_cell_n=published_cell_n,
             )
             c["disposition"] = disposition
             c["disposition_why"] = disposition_why
-            if disposition == DISP_EXCLUSION_WORKING:
+            if disposition == DISP_UNPUBLISHED:
+                stats["unpublished"] += 1
+                stats["explained"] += 1
+            elif disposition == DISP_EXCLUSION_WORKING:
                 stats["explained"] += 1
             else:
                 stats["unexplained"] += 1
@@ -2079,6 +2475,8 @@ async def _run_calibration_sentinel(
                     if c.get("published_mce") is not None else None
                 ),
                 "published_n": c.get("published_n"),
+                "published_cell_n": published_cell_n,
+                "publish_bar": effective_publish_bar,
                 # #1911 parity: what the pair above is, and the mask beside it.
                 "published_basis": c.get("published_basis"),
                 "mask_survivor_mce": (
@@ -2123,27 +2521,12 @@ async def _run_calibration_sentinel(
         stats["capture"] = capture
 
     # --- Filing (outside the session; httpx calls) ---
-    # Suppress cohorts explained by a shipped exclusion in a live run so the
-    # sentinel doesn't re-file known work; still surface them in the findings.
-    # #1911: a cohort whose PUBLISHED curve is under threshold must not file.
-    # That is the #1142 case — 21.33pp raw, 3.69pp published, filed as a P1
-    # against a cell the shipped exclusion already fixes. It is suppressed for
-    # the same reason an `explained_by` cohort is (do not re-file known work),
-    # and like that one it still SURFACES in `findings` carrying both numbers,
-    # so a working exclusion becomes visible rather than invisible.
-    #
-    # `exclusion_harms` and `published_unknown` deliberately still file: the
-    # first is a defect nothing else looks for, and the second means the
-    # published number could not be computed, which is not permission to
-    # assume it is fine.
-    def _suppressed(c: dict) -> bool:
-        if not suppress_known:
-            return False
-        return bool(c.get("explained_by")) or (
-            c.get("disposition") == DISP_EXCLUSION_WORKING
-        )
-
-    candidates = [c for c in flagged if not _suppressed(c)]
+    # #12492 / #12611: only cohorts with a verified break on the published
+    # `/calibration` curve (`real_break` or `exclusion_harms`) and not already
+    # covered by a shipped exclusion file in live mode.
+    candidates = [
+        c for c in flagged if should_file_cohort(c, suppress_known=suppress_known)
+    ]
     candidates.sort(
         key=lambda c: (
             # An exclusion that makes the curve WORSE outranks everything: it

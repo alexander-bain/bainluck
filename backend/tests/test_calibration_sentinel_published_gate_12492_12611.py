@@ -1,0 +1,564 @@
+"""#12492 / #12611 — Calibration Sentinel only files breaks the published curve sees.
+
+Pillar: TRUTH. Ship: the Calibration Sentinel skips cohorts that have no
+published cell on `/calibration` (excluded or below the publish bar) and
+suppresses unverified (`published_unknown`) cohorts, while genuinely broken
+published cohorts (`real_break` / `exclusion_harms`) still file.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from types import SimpleNamespace
+
+import pytest
+
+import app.services.durable_snapshots as durable_snapshots
+import app.tasks.calibration_sentinel as cs
+import app.utils.durable_state as durable_state
+from app.tasks.calibration_sentinel import (
+    DISP_EXCLUSION_HARMS,
+    DISP_EXCLUSION_WORKING,
+    DISP_NOT_PROVABLE,
+    DISP_PUBLISHED_UNKNOWN,
+    DISP_REAL_BREAK,
+    DISP_UNPUBLISHED,
+    PUBLISHED_BASIS_CANONICAL,
+    PUBLISHED_BASIS_LIMITED_MASK,
+    PUBLISHED_MIN_N,
+    build_canonical_futures_chunk_sql,
+    build_canonical_futures_roster_sql,
+    build_issue_body,
+    build_reobservation_comment,
+    fold_canonical_published_rows,
+    raw_vs_published,
+    should_file_cohort,
+)
+
+THRESHOLD = 5.0
+PUBLISH_BAR = 1000
+
+
+def _futures_row(
+    *,
+    source: str = "kalshi",
+    category: str = "energy",
+    series_family: str = "KXWTIH",
+    structure_class: str = "binary",
+    bucket: int = 9,
+    n: int = 1500,
+    winners: int = 300,
+    cp: float = 0.92,
+    pub_n: int = 0,
+    pub_winners: int = 0,
+) -> dict:
+    return {
+        "provenance": "futures",
+        "source": source,
+        "category": category,
+        "series_family": series_family,
+        "structure_class": structure_class,
+        "bucket": bucket,
+        "price_band": None,
+        "n": n,
+        "winners": winners,
+        "sum_prob": cp * n,
+        "malformed_binary_n": 0,
+        "esports_bundle_n": 0,
+        "mex_norm_n": 0,
+        "void_n": 0,
+        "heuristic_n": 0,
+        "kalshi_prop_threshold_n": 0,
+        "golf_round_price_unanchored_n": 0,
+        "any_known_n": 0,
+        "pub_n": pub_n,
+        "pub_winners": pub_winners,
+        "pub_sum_prob": cp * pub_n,
+        "min_created_at": None,
+    }
+
+
+def _drive(
+    monkeypatch,
+    *,
+    raw_futures_rows: list[dict],
+    canonical_rows: list[dict] | None,
+    events_rows: list[dict] | None = None,
+    publish_bar: int = PUBLISH_BAR,
+):
+    filed: list[dict] = []
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def mappings(self):
+            return iter(self._rows)
+
+    class _FakeSession:
+        async def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if sql == cs._FUTURES_MINING_SQL:
+                return _Result([dict(r) for r in raw_futures_rows])
+            if sql == cs._EVENTS_MINING_SQL:
+                return _Result([dict(r) for r in (events_rows or [])])
+            return _Result([])
+
+        async def rollback(self):
+            return None
+
+    @contextlib.asynccontextmanager
+    async def _session():
+        yield _FakeSession()
+
+    async def _canon(session, flagged_futures):
+        if canonical_rows is None:
+            raise RuntimeError("canonical query failed")
+        return fold_canonical_published_rows(canonical_rows)
+
+    async def _placeholder(session, dims):
+        return None
+
+    async def _samples(session, dims, limit=12):
+        return []
+
+    async def _no_capture(session, prev):
+        return {"findings": []}
+
+    async def _publish(**kwargs):
+        return {"durable": "ok", "volatile": "ok"}
+
+    def _file(cohort, explained_by, coverage):
+        filed.append(cohort)
+        return {"fingerprint": cohort["fingerprint"], "action": "filed"}
+
+    monkeypatch.setattr(cs, "_load_overrides", lambda: None)
+    monkeypatch.setattr(cs, "get_task_session", _session)
+    monkeypatch.setattr(cs, "_evaluate_canonical_published_futures", _canon)
+    monkeypatch.setattr(cs, "_placeholder_fraction", _placeholder)
+    monkeypatch.setattr(cs, "_sample_rows", _samples)
+    monkeypatch.setattr(cs, "_read_capture_baseline", lambda: None)
+    monkeypatch.setattr(cs, "_write_capture_baseline", lambda snap: None)
+    monkeypatch.setattr(cs, "_mine_capture_cohorts", _no_capture)
+    monkeypatch.setattr(cs, "file_cohort_issue", _file)
+    monkeypatch.setattr(durable_snapshots, "publish_sentinel_evidence", _publish)
+    monkeypatch.setattr(
+        durable_state,
+        "evaluate_publication",
+        lambda **kw: SimpleNamespace(raise_if_failed=lambda label: None),
+    )
+
+    stats = asyncio.run(cs._run_calibration_sentinel(publish_bar=publish_bar))
+    return stats, filed
+
+
+class TestShouldFileCohort:
+    @pytest.mark.parametrize(
+        ("disposition", "expected"),
+        [
+            (DISP_REAL_BREAK, True),
+            (DISP_EXCLUSION_HARMS, True),
+            (DISP_EXCLUSION_WORKING, False),
+            (DISP_UNPUBLISHED, False),
+            (DISP_PUBLISHED_UNKNOWN, False),
+            (DISP_NOT_PROVABLE, False),
+        ],
+    )
+    def test_only_published_breaks_file_when_suppressed(self, disposition, expected):
+        cohort = {"disposition": disposition, "explained_by": None}
+        assert should_file_cohort(cohort, suppress_known=True) is expected
+
+    def test_explained_cohort_does_not_file_even_if_real_break(self):
+        cohort = {"disposition": DISP_REAL_BREAK, "explained_by": "mex_normalization"}
+        assert should_file_cohort(cohort, suppress_known=True) is False
+
+    def test_backtest_does_not_suppress_any_disposition(self):
+        for disposition in (
+            DISP_REAL_BREAK,
+            DISP_EXCLUSION_HARMS,
+            DISP_EXCLUSION_WORKING,
+            DISP_UNPUBLISHED,
+            DISP_PUBLISHED_UNKNOWN,
+            DISP_NOT_PROVABLE,
+        ):
+            assert should_file_cohort({"disposition": disposition}, suppress_known=False)
+
+
+class TestPublishBarBoundary:
+    @pytest.mark.parametrize("cell_n", [0, 24, 500, 999])
+    def test_cell_below_publish_bar_is_unpublished(self, cell_n):
+        pub_n = min(cell_n, 500) if cell_n >= PUBLISHED_MIN_N else cell_n
+        pub_mce = 25.0 if pub_n >= PUBLISHED_MIN_N else None
+        disp, why = raw_vs_published(
+            23.75,
+            pub_mce,
+            pub_n,
+            THRESHOLD,
+            basis=PUBLISHED_BASIS_CANONICAL,
+            publish_bar=PUBLISH_BAR,
+            published_cell_n=cell_n,
+        )
+        assert disp == DISP_UNPUBLISHED
+        assert str(PUBLISH_BAR) in why
+
+    def test_zero_canonical_rows_in_cohort_is_unpublished_even_when_cell_passes_bar(self):
+        disp, _ = raw_vs_published(
+            23.75,
+            None,
+            0,
+            THRESHOLD,
+            basis=PUBLISHED_BASIS_CANONICAL,
+            publish_bar=PUBLISH_BAR,
+            published_cell_n=5000,
+        )
+        assert disp == DISP_UNPUBLISHED
+
+    def test_exact_publish_bar_files_as_real_break(self):
+        disp, _ = raw_vs_published(
+            20.0,
+            14.5,
+            PUBLISH_BAR,
+            THRESHOLD,
+            basis=PUBLISHED_BASIS_CANONICAL,
+            publish_bar=PUBLISH_BAR,
+            published_cell_n=PUBLISH_BAR,
+        )
+        assert disp == DISP_REAL_BREAK
+
+    def test_sub_series_inside_published_category_vs_unpublished_category(self):
+        # Same series (n=300, MCE=14pp) sits inside politics (cell_n=1200 -> files)
+        # vs energy (cell_n=324 -> skipped as unpublished).
+        pub_disp, _ = raw_vs_published(
+            18.0,
+            14.0,
+            300,
+            THRESHOLD,
+            basis=PUBLISHED_BASIS_CANONICAL,
+            publish_bar=PUBLISH_BAR,
+            published_cell_n=1200,
+        )
+        unpub_disp, _ = raw_vs_published(
+            18.0,
+            14.0,
+            300,
+            THRESHOLD,
+            basis=PUBLISHED_BASIS_CANONICAL,
+            publish_bar=PUBLISH_BAR,
+            published_cell_n=324,
+        )
+        assert pub_disp == DISP_REAL_BREAK
+        assert unpub_disp == DISP_UNPUBLISHED
+
+    def test_healthy_published_curve_at_or_above_bar_is_exclusion_working(self):
+        disp, _ = raw_vs_published(
+            22.0,
+            1.8,
+            1200,
+            THRESHOLD,
+            basis=PUBLISHED_BASIS_CANONICAL,
+            publish_bar=PUBLISH_BAR,
+            published_cell_n=1200,
+        )
+        assert disp == DISP_EXCLUSION_WORKING
+
+    def test_harms_over_publish_bar_still_fires(self):
+        disp, _ = raw_vs_published(
+            2.1,
+            9.4,
+            1500,
+            THRESHOLD,
+            basis=PUBLISHED_BASIS_CANONICAL,
+            publish_bar=PUBLISH_BAR,
+            published_cell_n=1500,
+        )
+        assert disp == DISP_EXCLUSION_HARMS
+
+    def test_limited_mask_stays_published_unknown_and_never_files(self):
+        disp, _ = raw_vs_published(
+            23.75,
+            None,
+            0,
+            THRESHOLD,
+            basis=PUBLISHED_BASIS_LIMITED_MASK,
+            mask_mce=23.86,
+            mask_n=8919,
+            publish_bar=PUBLISH_BAR,
+            published_cell_n=0,
+        )
+        assert disp == DISP_PUBLISHED_UNKNOWN
+        assert should_file_cohort({"disposition": disp}, suppress_known=True) is False
+
+
+class TestSentinelEndToEndPublishFiltering:
+    def test_kxwtih_zero_published_and_energy_24_outcomes_file_nothing(self, monkeypatch):
+        raw_rows = [
+            _futures_row(
+                source="kalshi",
+                category="energy",
+                series_family="KXWTIH",
+                structure_class="binary",
+                bucket=9,
+                n=2000,
+                winners=1200,
+                cp=0.92,
+            )
+        ]
+        # Canonical /calibration carries 0 KXWTIH rows and only 24 healthy energy rows.
+        canonical_rows = [
+            _futures_row(
+                source="kalshi",
+                category="energy",
+                series_family="KXOTHERENERGY",
+                structure_class="binary",
+                bucket=5,
+                n=24,
+                winners=12,
+                cp=0.5,
+                pub_n=24,
+                pub_winners=12,
+            )
+        ]
+        stats, filed = _drive(
+            monkeypatch, raw_futures_rows=raw_rows, canonical_rows=canonical_rows
+        )
+        assert stats["flagged"] > 0
+        assert filed == []
+        assert all(f["disposition"] == DISP_UNPUBLISHED for f in stats["findings"])
+        assert all(f["published_basis"] == PUBLISHED_BASIS_CANONICAL for f in stats["findings"])
+
+    def test_published_politics_break_above_publish_bar_files(self, monkeypatch):
+        raw_rows = [
+            _futures_row(
+                source="polymarket",
+                category="politics",
+                series_family="politics",
+                structure_class="binary",
+                bucket=8,
+                n=1500,
+                winners=600,
+                cp=0.80,
+                pub_n=1200,
+                pub_winners=540,
+            )
+        ]
+        stats, filed = _drive(
+            monkeypatch, raw_futures_rows=raw_rows, canonical_rows=raw_rows
+        )
+        assert filed
+        assert all(c["disposition"] == DISP_REAL_BREAK for c in filed)
+        assert all(c["published_n"] == 1200 for c in filed)
+
+    def test_canonical_query_failure_fails_closed_without_filing(self, monkeypatch):
+        raw_rows = [
+            _futures_row(
+                source="kalshi",
+                category="energy",
+                series_family="KXWTIH",
+                structure_class="binary",
+                bucket=9,
+                n=2000,
+                winners=1200,
+                cp=0.92,
+            )
+        ]
+        stats, filed = _drive(
+            monkeypatch, raw_futures_rows=raw_rows, canonical_rows=None
+        )
+        assert stats["flagged"] > 0
+        assert filed == []
+        assert any(e.get("scan") == "canonical_futures" for e in stats["errors"])
+        assert all(f["disposition"] == DISP_PUBLISHED_UNKNOWN for f in stats["findings"])
+
+    def test_cross_source_category_counts_toward_publish_bar_when_one_source_flagged(
+        self, monkeypatch
+    ):
+        from app.tasks.precompute_calibration import VM_ROSTER_MARKET_IDS_PARAM
+
+        executed: list[tuple[str, dict]] = []
+        roster_rows = [
+            {
+                "market_id": 101,
+                "source": "kalshi",
+                "vm_id": "vm-k-1",
+                "is_grouped": False,
+                "category": "energy",
+                "ext_prefix": "KXWTIH",
+            },
+            {
+                "market_id": 201,
+                "source": "polymarket",
+                "vm_id": "vm-p-1",
+                "is_grouped": False,
+                "category": "energy",
+                "ext_prefix": "energy",
+            },
+            {
+                "market_id": 301,
+                "source": "polymarket",
+                "vm_id": "vm-p-weather",
+                "is_grouped": False,
+                "category": "weather",
+                "ext_prefix": "weather",
+            },
+        ]
+        chunk_rows = [
+            _futures_row(
+                source="kalshi",
+                category="energy",
+                series_family="KXWTIH",
+                structure_class="binary",
+                bucket=8,
+                n=400,
+                winners=160,
+                cp=0.80,
+                pub_n=400,
+                pub_winners=160,
+            ),
+            _futures_row(
+                source="polymarket",
+                category="energy",
+                series_family="energy",
+                structure_class="binary",
+                bucket=8,
+                n=800,
+                winners=640,
+                cp=0.80,
+                pub_n=800,
+                pub_winners=640,
+            ),
+        ]
+
+        class _MapResult:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def mappings(self):
+                return iter(self._rows)
+
+        class _StubSession:
+            async def execute(self, stmt, params=None):
+                sql = str(stmt)
+                executed.append((sql, dict(params or {})))
+                if len(executed) == 1:
+                    return _MapResult(roster_rows)
+                return _MapResult(chunk_rows)
+
+        flagged_kalshi_energy = {
+            "dims": {"provenance": "futures", "source": "kalshi", "category": "energy"},
+            "provenance": "futures",
+        }
+        canon = asyncio.run(
+            cs._evaluate_canonical_published_futures(
+                _StubSession(), [flagged_kalshi_energy]
+            )
+        )
+        assert len(executed) == 2
+        assert "WHERE vm.source = ANY" not in executed[0][0]
+        assert executed[0][1] == {}
+        assert set(executed[1][1][VM_ROSTER_MARKET_IDS_PARAM]) == {101, 201}
+        assert canon is not None
+        assert canon["category_n"]["energy"] == 1200
+
+        raw_rows = [
+            _futures_row(
+                source="kalshi",
+                category="energy",
+                series_family="KXWTIH",
+                structure_class="binary",
+                bucket=8,
+                n=1000,
+                winners=400,
+                cp=0.80,
+                pub_n=400,
+                pub_winners=160,
+            ),
+            _futures_row(
+                source="polymarket",
+                category="energy",
+                series_family="energy",
+                structure_class="binary",
+                bucket=8,
+                n=800,
+                winners=640,
+                cp=0.80,
+                pub_n=800,
+                pub_winners=640,
+            ),
+        ]
+        _, filed = _drive(
+            monkeypatch, raw_futures_rows=raw_rows, canonical_rows=chunk_rows
+        )
+        kalshi_energy_filed = [
+            f
+            for f in filed
+            if f["dims"] == {"provenance": "futures", "source": "kalshi", "category": "energy"}
+        ]
+        assert len(kalshi_energy_filed) == 1
+        assert kalshi_energy_filed[0]["disposition"] == DISP_REAL_BREAK
+        assert kalshi_energy_filed[0]["published_cell_n"] == 1200
+
+
+class TestCanonicalSqlReuseAndCopy:
+    def test_canonical_sql_reuses_calibration_population_ctes_verbatim(self):
+        from app.tasks.precompute_calibration import _calibration_population_ctes
+
+        canonical_body = _calibration_population_ctes()
+        roster_sql = build_canonical_futures_roster_sql()
+        chunk_sql = build_canonical_futures_chunk_sql()
+        assert canonical_body in roster_sql
+        assert "FROM deduped d" in chunk_sql
+        assert "KALSHI_WRITER_BAR_MET" not in cs_source_without_comments()
+
+    def test_unpublished_body_and_recurrence_say_not_published(self):
+        cohort = {
+            "dims": {"provenance": "futures", "source": "kalshi", "series": "KXWTIH"},
+            "cohort_key": (("provenance", "futures"), ("source", "kalshi"), ("series", "KXWTIH")),
+            "fingerprint": "ed4aee2efccc",
+            "mce": 23.75,
+            "total_n": 9034,
+            "published_mce": None,
+            "published_n": 0,
+            "published_cell_n": 24,
+            "publish_bar": 1000,
+            "published_basis": PUBLISHED_BASIS_CANONICAL,
+            "disposition": DISP_UNPUBLISHED,
+            "disposition_why": "no published cell clears the 1000-outcome publish bar",
+            "provenance": "futures",
+            "category": None,
+            "is_new_format": False,
+            "hook_signature": True,
+            "buckets": [{"bucket": i, "n": 0, "winners": 0, "sum_prob": 0.0} for i in range(10)],
+            "overlap_fractions": {},
+        }
+        body = build_issue_body(cohort, None, 0.0)
+        comment = build_reobservation_comment(cohort)
+        assert "not published on /calibration" in body
+        assert "publish bar 1000" in body
+        assert "not published on /calibration" in comment
+        assert "ABSENT" in comment
+
+    def test_partition_vm_chunks_keeps_vm_groups_whole(self):
+        roster = [
+            {"market_id": 1, "vm_id": "vm-b"},
+            {"market_id": 2, "vm_id": "vm-b"},
+            {"market_id": 3, "vm_id": "vm-b"},
+            {"market_id": 4, "vm_id": "vm-a"},
+            {"market_id": 5, "vm_id": "vm-c"},
+        ]
+        chunks = cs._partition_vm_chunks(roster, chunk_markets=2)
+        assert [sorted(r["market_id"] for r in c) for c in chunks] == [
+            [4],
+            [1, 2, 3],
+            [5],
+        ]
+
+
+def cs_source_without_comments() -> str:
+    import inspect
+
+    return "\n".join(
+        ln
+        for ln in inspect.getsource(cs).splitlines()
+        if not ln.lstrip().startswith("#")
+    )
