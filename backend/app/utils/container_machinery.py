@@ -80,10 +80,13 @@ __all__ = [
     "MACHINERY_FORM_IDS",
     "PRODUCER_KIND_CONTAINER_MACHINERY",
     "SubjectArtResolver",
+    "assert_clean_grouping_title",
     "build_container_machinery_producer",
     "choose_section_form",
+    "clean_common_thread_title",
     "compute_visual_diversity_report",
     "container_machinery_enabled",
+    "contains_percentage_in_title",
     "discover_machinery_candidate_paths",
     "evaluate_machinery_candidates_preview",
     "is_machinery_candidate_slug",
@@ -4826,366 +4829,65 @@ def _format_history_chance_clause(market_title: str, outcome_name: str) -> str:
     return f"The chance {raw_out} leads {phrase}"
 
 
+_TITLE_PERCENTAGE_RE = re.compile(
+    r"(?:%|\b\d+(?:\.\d+)?\s*percent\b)",
+    re.IGNORECASE,
+)
+
+
+def contains_percentage_in_title(title: Optional[str]) -> bool:
+    """Return True if a grouping title contains ``%`` or ``<number> percent`` (#14353)."""
+    if not title:
+        return False
+    return bool(_TITLE_PERCENTAGE_RE.search(str(title)))
+
+
+def assert_clean_grouping_title(title: str, *, slug: str = "") -> str:
+    """Reject any grouping title containing a percentage sign or ``<N> percent``."""
+    clean = " ".join(str(title or "").split()).strip()
+    if not clean:
+        raise ValueError(f"Grouping {slug or '<unknown>'} emitted an empty title")
+    if contains_percentage_in_title(clean):
+        raise ValueError(
+            f"Grouping title for {slug or '<unknown>'} must not contain a percentage: {clean!r}"
+        )
+    return clean
+
+
+def clean_common_thread_title(definition: Mapping[str, Any]) -> str:
+    """Return the simple, plain, common-thread title for a grouping (#14353)."""
+    raw_name = str(definition.get("name") or definition.get("slug") or "Round-Up").strip()
+    cleaned = raw_name.rstrip("?").strip() or raw_name
+    return assert_clean_grouping_title(
+        cleaned, slug=str(definition.get("slug") or "")
+    )
+
+
+def _build_card_subtitle_from_set(
+    definition: Mapping[str, Any],
+    card_sec: Mapping[str, Any],
+) -> str:
+    """Return the grouping's subheading (#14353 Rule 4: playful/cute copy lives here)."""
+    rule = definition.get("rule") if isinstance(definition.get("rule"), Mapping) else {}
+    return str(
+        definition.get("card_subtitle")
+        or rule.get("card_subtitle")
+        or card_sec.get("note")
+        or ""
+    ).strip()
+
+
 def _build_dynamic_title_from_set(
     definition: Mapping[str, Any],
     built_sections: Sequence[Mapping[str, Any]],
 ) -> str:
-    """Build a reader-facing title dynamically from the live set (Slice 3 Item 4).
+    """Return a simple, plain, percentage-free common-thread title (#14353 Rules 1–3).
 
-    Every number and name comes directly from ``built_sections``:
-    - Paired-stage ceremony: ``"<Leader> leads <Category> at <W>%, with <N> contenders at 75% or better to be nominated"``
-    - Event-led slate: ``"<Away> at <Home> headlines <Dates>, with <N> toss-up games"`` (never a week number)
-    - Duel + contender field: ``"<Leader> leads at <P>%, with <DuelLeader> at <D>%"``
-    - Scale / market set: ``"<LeadOutcome> leads <LeadTitle> at <P>%, with <SecondTitle> at <Lead2> (<P2>%)"``
+    Grouping titles describe what the members have in common and never carry ``%``
+    or ``<N> percent``. Playful or colorful hooks live on the subheading instead.
     """
-    if not built_sections:
-        return str(definition.get("name") or definition.get("slug") or "Round-Up")
-
-    # 1. Paired-stage lead (e.g. Oscars Best Picture)
-    for sec in built_sections:
-        vb = sec.get("visual_block") or {}
-        if vb.get("form_id") == "paired_stage_bars" and isinstance(vb.get("paired_metric_set"), Mapping):
-            pset = vb["paired_metric_set"]
-            entries = list(pset.get("entries") or ())
-            if entries:
-                top = entries[0]
-                leader_name = str(top.get("subject") or "").strip()
-                allocated = top.get("stage_2_rendered_percent")
-                win_pct = int(allocated) if allocated is not None else _half_up_pct(
-                    float(top.get("stage_2_probability") or 0.0)
-                )
-                strong_nom = sum(
-                    1
-                    for e in entries
-                    if isinstance(e.get("stage_1_probability"), (int, float))
-                    and float(e["stage_1_probability"]) >= 0.75
-                )
-                raw_sec_title = str(sec.get("title") or "Best Picture")
-                if leader_name and raw_sec_title.lower().startswith(leader_name.lower()):
-                    cat_label = str(
-                        (pset.get("stage_2_market") or {}).get("category_name")
-                        or "Best Picture"
-                    )
-                else:
-                    cat_label = re.sub(r":.*$", "", raw_sec_title).strip()
-                if strong_nom >= 2:
-                    return f"{leader_name} leads {cat_label} at {win_pct}%, with {strong_nom} contenders at 75% or better to be nominated"
-                return f"{leader_name} leads {cat_label} at {win_pct}%"
-
-    # 2. Event-led slate (e.g. NFL/NBA slate — named by biggest/closest game & dates, never week number)
-    # Ruling 253: A: count ONLY games inside the <=55% toss-up band shown on the card,
-    # and lead with the closest visible game; with fewer than 2 toss-ups, drop the clause.
-    rule_dict_ev = definition.get("rule") if isinstance(definition.get("rule"), Mapping) else {}
-    card_sec_key_ev = str(rule_dict_ev.get("card_section_key") or "").strip()
-    card_rows_limit_ev = max(1, int(rule_dict_ev.get("card_rows") or 3))
-    event_items: list[Mapping[str, Any]] = []
-    seen_event_ids: set[int] = set()
-    card_event_items: list[Mapping[str, Any]] = []
-    for sec in built_sections:
-        vb = sec.get("visual_block") or {}
-        if vb.get("form_id") in {"coin_flip_matchups", "matchup_slate"}:
-            its = [it for it in (vb.get("items") or ()) if isinstance(it, Mapping)]
-            sec_cls = str(sec.get("class") or "").strip()
-            if not card_event_items and (not card_sec_key_ev or sec_cls == card_sec_key_ev):
-                card_event_items = its[:card_rows_limit_ev]
-            for it in its:
-                eid = int(it.get("event_id") or 0)
-                if eid > 0 and eid in seen_event_ids:
-                    continue
-                if eid > 0:
-                    seen_event_ids.add(eid)
-                event_items.append(it)
-    if event_items:
-        visible_events = card_event_items or event_items[:card_rows_limit_ev]
-        tossup_count = sum(1 for it in visible_events if _is_event_toss_up(it))
-        lead_ev = min(
-            visible_events,
-            key=lambda it: (
-                float(it.get("closeness_to_50", abs(float(it.get("home_prob", 0.5)) - 0.5))),
-                str(it.get("commence_time") or ""),
-            ),
-        )
-        matchup = f"{lead_ev.get('away_short') or lead_ev.get('away_team')} at {lead_ev.get('home_short') or lead_ev.get('home_team')}"
-        span = _format_event_date_span(event_items)
-        span_clause = f" the {span} slate" if span else " this slate"
-        if tossup_count >= TOSS_UP_MIN_SECTION_COUNT:
-            return f"{matchup} headlines{span_clause}, with {tossup_count} toss-up games"
-        return f"{matchup} headlines{span_clause}"
-
-    # 3. Market-led sets (duel + contender field, numerical-scale rate set,
-    # benchmark strip, or sibling field grid)
-    duel_item: Optional[Mapping[str, Any]] = None
-    spotlight_item: Optional[Mapping[str, Any]] = None
-    sibling_items: list[Mapping[str, Any]] = []
-    benchmark_items: list[Mapping[str, Any]] = []
-    history_items: list[Mapping[str, Any]] = []
-    lead_sec_form = str((built_sections[0].get("visual_block") or {}).get("form_id") or "")
-    for sec in built_sections:
-        vb = sec.get("visual_block") or {}
-        fid = vb.get("form_id")
-        its = [it for it in (vb.get("items") or ()) if isinstance(it, Mapping)]
-        if fid == "duel_bar" and its and duel_item is None:
-            duel_item = its[0]
-        elif fid == "contender_spotlight" and its and spotlight_item is None:
-            spotlight_item = its[0]
-        elif fid == "sibling_fields_grid" and its:
-            sibling_items.extend(its)
-        elif fid == "benchmark_strip" and its:
-            benchmark_items.extend(its)
-        elif fid == "probability_history_chart" and its:
-            history_items.extend(its)
-
-    def _fav_outcome(m_item: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
-        outs = [
-            o
-            for o in (m_item.get("outcomes") or ())
-            if isinstance(o, Mapping)
-            and isinstance(o.get("probability"), (int, float))
-            and not isinstance(o.get("probability"), bool)
-        ]
-        if not outs:
-            return None
-        return max(outs, key=lambda o: float(o["probability"]))
-
-    if spotlight_item is None and duel_item is not None and lead_sec_form == "duel_bar":
-        d_outs_all = sorted(
-            [o for o in (duel_item.get("outcomes") or ()) if isinstance(o, Mapping)],
-            key=lambda o: -float(o.get("probability") or 0.0),
-        )
-        d_non_draw = [
-            o
-            for o in d_outs_all
-            if str(o.get("name") or "").strip().lower() not in _DUEL_DRAW_OUTCOME_NAMES
-        ]
-        d_outs = d_non_draw if len(d_non_draw) >= 2 else d_outs_all
-        if len(d_outs) >= 2:
-            lead_name = _prose_outcome_name(str(d_outs[0]["name"]))
-            trail_name = _prose_outcome_name(str(d_outs[1]["name"]))
-            lead_p = int(d_outs[0]["rendered_percent"])
-            trail_p = int(d_outs[1]["rendered_percent"])
-            du_phrase = _prose_market_phrase(str(duel_item["title"]))
-            sep = " to " if len(d_outs_all) >= 3 else "–"
-            return f"{lead_name} leads {trail_name} {lead_p}%{sep}{trail_p}% in {du_phrase}"
-
-    if history_items and (
-        lead_sec_form == "probability_history_chart"
-        or (spotlight_item is None and not sibling_items and not benchmark_items)
-    ):
-        lead_h = history_items[0]
-        best_net = 0
-        best_series: Optional[Mapping[str, Any]] = None
-        best_start_iso = str(lead_h.get("start_iso") or "")
-        best_range_span = 0
-        best_range_lo = 0
-        best_range_hi = 0
-        best_range_series: Optional[Mapping[str, Any]] = None
-        best_range_start_iso = str(lead_h.get("start_iso") or "")
-        for hs in lead_h.get("series") or ():
-            if not isinstance(hs, Mapping):
-                continue
-            pts_raw = [
-                pt
-                for pt in (hs.get("points") or ())
-                if isinstance(pt, Mapping) and isinstance(pt.get("pct"), (int, float))
-            ]
-            if len(pts_raw) >= 2:
-                pcts_vals = [int(pt["pct"]) for pt in pts_raw]
-                net = pcts_vals[-1] - pcts_vals[0]
-                if abs(net) > abs(best_net):
-                    best_net = net
-                    best_series = hs
-                    best_start_iso = str(pts_raw[0].get("t") or best_start_iso)
-                lo_v = min(pcts_vals)
-                hi_v = max(pcts_vals)
-                span_v = hi_v - lo_v
-                if span_v > best_range_span:
-                    best_range_span = span_v
-                    best_range_lo = lo_v
-                    best_range_hi = hi_v
-                    best_range_series = hs
-                    best_range_start_iso = str(pts_raw[0].get("t") or best_range_start_iso)
-        if best_series is not None and abs(best_net) >= 10:
-            start_label = _format_history_start_date(best_start_iso)
-            clause = _format_history_chance_clause(
-                str(lead_h.get("title") or ""),
-                str(best_series.get("name") or ""),
-            )
-            direction = "rose" if best_net > 0 else "fell"
-            since_suffix = f" since {start_label}" if start_label else ""
-            return f"{clause} {direction} {abs(best_net)} points{since_suffix}"
-        if best_range_series is not None and best_range_span >= 1:
-            start_label = _format_history_start_date(best_range_start_iso)
-            clause = _format_history_chance_clause(
-                str(lead_h.get("title") or ""),
-                str(best_range_series.get("name") or ""),
-            )
-            since_suffix = f" since {start_label}" if start_label else ""
-            return f"{clause} has ranged from {best_range_lo}% to {best_range_hi}%{since_suffix}"
-        start_label = _format_history_start_date(best_start_iso)
-        h_phrase = _prose_market_phrase(str(lead_h.get("title") or ""), capitalize_first=True)
-        since_suffix = f" since {start_label}" if start_label else ""
-        return f"The chance on {h_phrase} shifted{since_suffix}"
-
-    if spotlight_item is not None and duel_item is not None:
-        sp_fav = _fav_outcome(spotlight_item)
-        du_fav = _fav_outcome(duel_item)
-        if sp_fav and du_fav:
-            sp_phrase = _prose_market_phrase(str(spotlight_item["title"]))
-            du_name = _prose_outcome_name(str(du_fav["name"]))
-            return (
-                f"{_prose_outcome_name(str(sp_fav['name']))} leads {sp_phrase} at {sp_fav['rendered_percent']}%, "
-                f"with {du_name} at {du_fav['rendered_percent']}%"
-            )
-
-    if spotlight_item is not None:
-        sp_fav = _fav_outcome(spotlight_item)
-        if sp_fav and sibling_items:
-            sib_fav = _fav_outcome(sibling_items[0])
-            if sib_fav:
-                sp_phrase = _prose_market_phrase(str(spotlight_item["title"]))
-                sib_phrase = _prose_market_phrase(str(sibling_items[0]["title"]))
-                lead_outcome = _prose_rate_outcome(str(sp_fav["name"]), capitalize_first=True)
-                sib_outcome = _prose_rate_outcome(str(sib_fav["name"]), capitalize_first=False)
-                return (
-                    f"{lead_outcome} leads {sp_phrase} at {sp_fav['rendered_percent']}%, "
-                    f"with {sib_outcome} leading {sib_phrase} at {sib_fav['rendered_percent']}%"
-                )
-        if sp_fav:
-            sp_phrase = _prose_market_phrase(str(spotlight_item["title"]))
-            return f"{_prose_rate_outcome(str(sp_fav['name']), capitalize_first=True)} leads {sp_phrase} at {sp_fav['rendered_percent']}%"
-
-    def _sibling_headline() -> Optional[str]:
-        if not sibling_items:
-            return None
-        lead_sib = sibling_items[0]
-        lead_o = _fav_outcome(lead_sib)
-        if lead_o is None:
-            return None
-        lead_name = _prose_outcome_name(str(lead_o["name"]))
-        lead_title = str(lead_sib.get("title") or "").strip()
-        lead_p = int(lead_o["rendered_percent"])
-        _CASTING_ROLES = {
-            "james bond",
-            "m",
-            "q",
-            "moneypenny",
-            "bond girl",
-            "villain",
-            "main villain",
-        }
-        if len(sibling_items) >= 2:
-            sec_sib = sibling_items[1]
-            sec_o = _fav_outcome(sec_sib)
-            if sec_o is not None:
-                sec_name = _prose_outcome_name(str(sec_o["name"]))
-                sec_title = str(sec_sib.get("title") or "").strip()
-                sec_p = int(sec_o["rendered_percent"])
-                sec_verb = (
-                    "to play"
-                    if sec_title.lower() in _CASTING_ROLES
-                    else "leading"
-                )
-                return f"{lead_name} leads {lead_title} at {lead_p}%, with {sec_name} {sec_verb} {sec_title} at {sec_p}%"
-        return f"{lead_name} leads {lead_title} at {lead_p}%"
-
-    if sibling_items and lead_sec_form == "sibling_fields_grid":
-        sib_hl = _sibling_headline()
-        if sib_hl:
-            return sib_hl
-
-    if benchmark_items:
-        rule_dict = definition.get("rule") if isinstance(definition.get("rule"), Mapping) else {}
-        headline_pool = _filter_card_benchmark_items(benchmark_items, rule_dict)
-        if rule_dict.get("headline_exclude_date_rows"):
-            non_date = [it for it in headline_pool if not it.get("is_date_timing_row")]
-            if non_date:
-                headline_pool = non_date
-        lead_bm = headline_pool[0]
-        lead_o = _fav_outcome(lead_bm)
-        group_name = str(definition.get("name") or "").strip().rstrip("?")
-        rule_pred = str(rule_dict.get("headline_predicate") or "").strip()
-        rule_secs = rule_dict.get("sections")
-        first_sec = rule_secs[0] if isinstance(rule_secs, Sequence) and rule_secs else {}
-        item_noun = str((first_sec.get("item_noun") if isinstance(first_sec, Mapping) else None) or "categories").strip()
-        if lead_o is not None:
-            lead_phrase = str(lead_bm.get("headline_phrase") or "").strip().rstrip("?").strip()
-            lead_t = (lead_phrase or str(lead_bm.get("title") or "").strip()).rstrip("?").strip()
-            lead_p = int(lead_o["rendered_percent"])
-            verb = "lead" if " & " in lead_t else "leads"
-            if lead_phrase and "{pct}" in lead_phrase:
-                lead_clause = lead_phrase.replace("{pct}", str(lead_p))
-            elif lead_phrase:
-                lead_clause = f"{lead_phrase} is at {lead_p}%"
-            elif rule_pred:
-                lead_clause = f"{lead_t} {rule_pred} at {lead_p}%"
-            elif group_name:
-                lead_clause = f"{lead_t} {verb} {group_name} at {lead_p}%"
-            else:
-                lead_clause = f"{lead_t} {verb} at {lead_p}%"
-            if len(headline_pool) >= 2:
-                lead_ans_raw = str(lead_o.get("name") or "").strip()
-                lead_ans_key = _norm_key(lead_ans_raw)
-                lead_is_date_or_bool = lead_ans_key in {"yes", "no"} or bool(
-                    _PREP_DATE_OUTCOME_RE.match(lead_ans_raw)
-                    or _BARE_MONTH_DAY_RE.match(lead_ans_raw)
-                    or _BARE_MONTH_YEAR_OR_YEAR_RE.match(lead_ans_raw)
-                )
-                sec_bm = headline_pool[1]
-                sec_o = _fav_outcome(sec_bm)
-
-                def _sec_text_for(item_bm: Mapping[str, Any]) -> str:
-                    return (
-                        str(item_bm.get("headline_with_phrase") or "").strip()
-                        or str(item_bm.get("headline_phrase") or "").strip()
-                        or str(item_bm.get("title") or "").strip()
-                    ).rstrip("?").strip()
-
-                sec_t_initial = _sec_text_for(sec_bm)
-                repeats_lead_answer = bool(
-                    lead_ans_key
-                    and not lead_is_date_or_bool
-                    and len(lead_ans_raw) >= 3
-                    and lead_ans_raw.lower() in lead_clause.lower()
-                    and lead_ans_raw.lower() in sec_t_initial.lower()
-                )
-                if repeats_lead_answer:
-                    for cand_bm in headline_pool[1:]:
-                        cand_o = _fav_outcome(cand_bm)
-                        if cand_o is None:
-                            continue
-                        cand_sec_t = _sec_text_for(cand_bm)
-                        if (
-                            _norm_key(str(cand_o.get("name") or "")) != lead_ans_key
-                            and lead_ans_raw.lower() not in cand_sec_t.lower()
-                        ):
-                            sec_bm = cand_bm
-                            sec_o = cand_o
-                            break
-                    else:
-                        same_count = sum(
-                            1
-                            for it in headline_pool
-                            if (_fav_outcome(it) or {}).get("name")
-                            and _norm_key(str((_fav_outcome(it) or {})["name"])) == lead_ans_key
-                        )
-                        if same_count >= 2:
-                            if lead_phrase or not rule_pred:
-                                return f"{lead_phrase or lead_t} is at {lead_p}%, leading {same_count} of {len(headline_pool)} {item_noun}"
-                            return f"{lead_t} {rule_pred} at {lead_p}%, with {lead_ans_raw} leading {same_count} of {len(headline_pool)} {item_noun}"
-                if sec_o is not None:
-                    sec_t = _sec_text_for(sec_bm)
-                    sec_p = int(sec_o["rendered_percent"])
-                    if "{pct}" in sec_t:
-                        return f"{lead_clause}, and {sec_t.replace('{pct}', str(sec_p))}"
-                    return f"{lead_clause}, with {sec_t} at {sec_p}%"
-            return lead_clause
-
-    if sibling_items:
-        sib_hl = _sibling_headline()
-        if sib_hl:
-            return sib_hl
-
-    return str(definition.get("name") or definition.get("slug") or "Round-Up")
+    _ = built_sections
+    return clean_common_thread_title(definition)
 
 
 def _unify_grouping_diacritic_names(sections: Sequence[Mapping[str, Any]]) -> None:
@@ -6141,7 +5843,10 @@ async def produce_container_machinery(
 
     slug = str(definition["slug"])
     dest_href = f"/collections/{slug}"
-    dynamic_title = _build_dynamic_title_from_set(definition, built_sections)
+    dynamic_title = assert_clean_grouping_title(
+        _build_dynamic_title_from_set(definition, built_sections),
+        slug=slug,
+    )
 
     # Slice 6 Item 2a: a page's first section never repeats the page headline.
     first_sec = built_sections[0]
@@ -6262,6 +5967,7 @@ async def produce_container_machinery(
             vb["hero_image_source_page"] = card_image_source_page
 
     card_item_count, card_item_noun = _machinery_card_item_count_and_noun(vb)
+    card_subtitle = _build_card_subtitle_from_set(definition, card_sec)
     machinery_card: dict[str, Any] = {
         "slug": slug,
         "form_id": vb_form,
@@ -6269,7 +5975,7 @@ async def produce_container_machinery(
         "look": str(definition.get("look") or "bars"),
         "kicker": str(definition.get("kicker") or "ROUND-UP"),
         "title": dynamic_title,
-        "subtitle": str(card_sec.get("note") or ""),
+        "subtitle": card_subtitle,
         "footer": clean_footer,
         "scale_ordered": card_scale_ordered,
         "section_count": len(built_sections),
@@ -6303,6 +6009,8 @@ async def produce_container_machinery(
     if vb_form == "paired_stage_bars" and lead_paired_set is not None:
         card_paired_set = copy.deepcopy(lead_paired_set)
         card_paired_set["title"] = dynamic_title
+        if card_subtitle:
+            card_paired_set["subtitle"] = card_subtitle
         card_paired_set["entries"] = list(card_paired_set.get("entries") or ())[:card_rows_limit]
 
     return RoundupMembers(
@@ -6373,11 +6081,17 @@ def load_machinery_definition(path: Path | str) -> dict[str, Any]:
     validated = validate_roundup_definition(raw, path=path)
     if validated["rule"].get("producer") != PRODUCER_KIND_CONTAINER_MACHINERY:
         raise ValueError(f"Expected producer='container_machinery' at {path}")
+    assert_clean_grouping_title(
+        clean_common_thread_title(validated),
+        slug=str(validated.get("slug") or path),
+    )
     copy_fields: list[str] = [
         str(validated.get("name") or ""),
         str(validated.get("kicker") or ""),
         str(validated.get("section_title") or ""),
         str(validated.get("footer") or ""),
+        str(validated.get("card_subtitle") or ""),
+        str(validated["rule"].get("card_subtitle") or ""),
     ]
     for sec in validated["rule"].get("sections") or ():
         if isinstance(sec, Mapping):

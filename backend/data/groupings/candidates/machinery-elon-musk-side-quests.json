@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ODD · SIDE QUESTS",
-  "name": "Elon Musk's wildest side quests",
+  "name": "Elon Musk Ventures & Milestones",
   "category": "entertainment",
   "tag": "ODD",
   "section_title": "Side Quests on the Board",
@@ -53,6 +53,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Rockets, robots, airlines, and whatever else landed on his Tuesday whiteboard."
   }
 }

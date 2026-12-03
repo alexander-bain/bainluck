@@ -262,9 +262,9 @@ async def test_batch7_eight_sets_cover_all_eight_visual_forms_and_clean_copy() -
         card = feed_item["data"]["roundup"]["machinery_card"]
         seen_forms.add(card["form_id"])
         if card["form_id"] == "probability_history_chart":
-            assert card["title"] == "The chance OpenAI lists below $1T rose 15 points since Nov 17"
+            assert card["title"] == "Tech & Space Weekly Movers"
             assert card["subtitle"] == (
-                "Probabilities on SpaceX and OpenAI milestones shifted sharply over the past week."
+                "Seven days of rocket launches, AI headlines, and sharp swings on the board."
             )
             assert card["mini_chart"]["title"] == "OpenAI's IPO valuation"
             assert len(card["rows"]) == 3
@@ -272,7 +272,7 @@ async def test_batch7_eight_sets_cover_all_eight_visual_forms_and_clean_copy() -
             # 441: A (#13777): division race cards carry priced rows in `rows`/`outcomes`
             # and unpriced/eliminated teams in sibling `unpriced_outcomes` (four teams total).
             assert card["form_id"] == "sibling_fields_grid"
-            assert card["title"].startswith("Denver leads AFC West at 55%")
+            assert card["title"] == "AFC West Title Race"
             assert [r["name"] for r in card["rows"]] == [
                 "Denver",
                 "Kansas City",
@@ -296,15 +296,13 @@ async def test_batch7_eight_sets_cover_all_eight_visual_forms_and_clean_copy() -
                         for o in it["outcomes"]
                     )
         elif card["slug"] == "machinery-extreme-earth-2026":
-            assert card["title"] == (
-                "2026 is at 91% to be the hottest year on record, and 2°C of warming before 2050 is at 69%"
-            )
+            assert card["title"] == "2026 Climate & Storm Records"
             assert card.get("image_url", "").endswith("Top_of_Atmosphere.jpg")
         elif card["slug"] == "machinery-college-basketball-slate":
-            assert card["title"] == "Florida at Duke headlines the Nov 22–23 slate"
+            assert card["title"] == "College Basketball Slate"
         elif card["slug"] == "machinery-oscars-best-actor-2027":
-            assert "75%+" not in card["title"]
-            assert "75% or better" in card["title"]
+            assert card["title"] == "Oscars 2027 Best Actor"
+            assert "%" not in card["title"]
 
     assert seen_forms == set(MACHINERY_FORM_IDS) - {"duel_bar"}
 
@@ -382,7 +380,7 @@ async def test_batch7_fable_fixes_big_ten_college_slate_and_history_first_to_las
     assert ("UAB", "Rhode Island", 49, 51) in row_matchups
     assert ("Long Beach St", "Florida Int'l", 34, 66) in row_matchups
     assert all(max(r["away_pct"], r["home_pct"]) < 100 for r in card["rows"])
-    assert card["title"] == "UAB at Rhode Island headlines the Nov 22 slate"
+    assert card["title"] == "College Basketball Slate"
     assert "Golden" not in str(row_matchups)
     assert "toss-up" not in card["title"]
 
@@ -409,7 +407,7 @@ async def test_batch7_fable_fixes_big_ten_college_slate_and_history_first_to_las
         compose_roundup_feed_item(build_container_machinery_producer(tech_defn), ranged_res)
     )["data"]["roundup"]["machinery_card"]
     assert ranged_card["form_id"] == "probability_history_chart"
-    assert ranged_card["title"] == "The chance OpenAI lists below $1T has ranged from 27% to 40% since Nov 17"
+    assert ranged_card["title"] == "Tech & Space Weekly Movers"
     assert "rose" not in ranged_card["title"] and "fell" not in ranged_card["title"]
 
     # SpaceX Market Cap leading chart headline formats range naturally.
@@ -433,7 +431,7 @@ async def test_batch7_fable_fixes_big_ten_college_slate_and_history_first_to_las
         compose_roundup_feed_item(build_container_machinery_producer(tech_defn), spx_res)
     )["data"]["roundup"]["machinery_card"]
     assert spx_card["form_id"] == "probability_history_chart"
-    assert spx_card["title"] == "The chance SpaceX ends 2026 valued between $1.70T and $2.00T rose 15 points since Nov 17"
+    assert spx_card["title"] == "Tech & Space Weekly Movers"
     assert len(spx_card["rows"]) == 3
     assert len({int(r["market_id"]) for r in spx_card["rows"]}) == 3
 

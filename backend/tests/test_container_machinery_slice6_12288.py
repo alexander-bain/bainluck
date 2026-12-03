@@ -112,10 +112,9 @@ async def test_slice6_2b_member_page_number_parity_passes_all_four_and_fails_on_
         "visual_block"
     ]["items"][0]["outcomes"]
     assert [o["rendered_percent"] for o in pol_sec0_outs] == [67, 33]
-    assert (
-        "67%"
-        in by_slug["machinery-2028-presidential"]["container"]["container"]["name"]
-    )
+    pol_name = by_slug["machinery-2028-presidential"]["container"]["container"]["name"]
+    assert pol_name == "2028 Presidential Race"
+    assert "%" not in pol_name
 
     # Every grouping passes member_number_parity with 0 mismatches across card & page
     for it in items:

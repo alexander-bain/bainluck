@@ -922,15 +922,22 @@ async def test_slice3_all_four_groupings_pass_227a_and_direction_228() -> None:
     assert nfl_mix.get("props", 0) >= 2
     nfl_title = by_slug["machinery-nfl-week"]["container"]["container"]["name"]
     assert not re.search(r"\bweek\s+\d+\b", nfl_title, re.I)
-    assert "Oct 4" in nfl_title and "toss-up" in nfl_title
+    assert nfl_title == "NFL Slate"
 
-    # Slice 3 Item 4: dynamic set-built title updates when set numbers change
+    # Slice 3 Item 4 (#14353): grouping title stays clean/percentage-free while member rows reflect updated probabilities
     snap_shifted = copy.deepcopy(snap)
     snap_shifted["paired_sets"]["oscars-2027-best-picture"]["entries"][0]["stage_2_probability"] = 0.64
     shifted_items = await evaluate_machinery_candidates_preview(
         snap_shifted, slugs=["machinery-oscars-best-picture"], now=FIXED_NOW
     )
-    assert "64%" in shifted_items[0]["container"]["container"]["name"]
+    shifted_item = shifted_items[0]
+    assert shifted_item["container"]["container"]["name"] == "Oscars Best Picture"
+    assert (
+        shifted_item["feed_item"]["data"]["roundup"]["paired_metric_set"]["entries"][0][
+            "stage_2_probability"
+        ]
+        == 0.64
+    )
 
     # Direction 228 (#12885): Fed & Macro scale rows run ascending by value, never by probability
     fed_page = by_slug["machinery-fed-and-macro"]["container"]
@@ -996,18 +1003,16 @@ async def test_slice4_card_charts_own_headline_flat_line_is_not_picture_and_natu
     assert fed_card["mini_chart"]["market_id"] == 57574217
     assert "January" in fed_card["mini_chart"]["title"]
 
-    # 2. Natural prose market phrases in dynamic titles (no Title-Case market title dropped in capitals).
+    # 2. Clean common-thread titles with no percentages, jargon, or venue names.
     pol_title = by_slug["machinery-2028-presidential"]["container"]["container"]["name"]
-    assert "Presidential Election Winner" not in pol_title
-    assert "presidential race" in pol_title
-    assert "Democrats" in pol_title or "Republicans" in pol_title
+    assert pol_title == "2028 Presidential Race"
+    assert "%" not in pol_title
 
     fed_title = by_slug["machinery-fed-and-macro"]["container"]["container"]["name"]
-    assert "End-of-2026 Fed Rate" not in fed_title
-    assert "A quarter-point increase leads the January Fed decision" in fed_title
+    assert fed_title == "Fed Rates & U.S. Economy"
     assert "bps" not in fed_title.lower()
     assert "prices" not in fed_title.lower()
-    assert "end-of-2026 Fed rate" in fed_title
+    assert "%" not in fed_title
 
     # 3. A flat line is not a picture:
     #    (a) When all matched history markets are flat (opening_probability == probability),

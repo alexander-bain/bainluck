@@ -11,7 +11,7 @@
   ],
   "level": "member",
   "kicker": "ODD · SPACE ROCKS",
-  "name": "Meteor Strikes & Impact Odds",
+  "name": "Meteor Strikes & Cosmic Risks",
   "category": "odd",
   "tag": "ODD",
   "section_title": "Meteor Impact Odds Over 7 Days",
@@ -73,6 +73,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Keeping an eye on the night sky for five-kiloton space rocks and surprises."
   }
 }

@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "WEATHER · EARTH & CLIMATE",
-  "name": "Climate & Extreme Earth Benchmarks",
+  "name": "2026 Climate & Storm Records",
   "category": "weather",
   "tag": "WEATHER",
   "section_title": "Climate & Earth Benchmarks",
@@ -50,6 +50,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "The thermometers, storm trackers, and fault lines everybody keeps side-eyeing."
   }
 }

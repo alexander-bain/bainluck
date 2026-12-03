@@ -11,7 +11,7 @@
   ],
   "level": "member",
   "kicker": "WEATHER · CHRISTMAS",
-  "name": "White Christmas",
+  "name": "White Christmas in U.S. Cities",
   "category": "weather",
   "tag": "WEATHER",
   "section_title": "Snow on Christmas",
@@ -34,7 +34,10 @@
         "note": "Chance of measurable snow on Christmas Day across U.S. cities.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["snow", "christmas"],
+          "title_all_tokens": [
+            "snow",
+            "christmas"
+          ],
           "shape": "binary",
           "order_by": "lead_prob_desc",
           "min_items": 3,
@@ -43,6 +46,7 @@
           "initial_visible_limit": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "Rooting for snowflakes instead of rain boots across major American cities."
   }
 }

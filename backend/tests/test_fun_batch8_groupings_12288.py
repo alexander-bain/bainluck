@@ -284,7 +284,7 @@ async def test_batch8_eight_public_groupings_build_and_hit_mix(caplog: pytest.Lo
 
     # 2. AI Math & Data Centers: readable labels, "another" kept, nearest open date selected
     ai_card, ai_page = by_slug["machinery-ai-math-and-data-centers"][2], by_slug["machinery-ai-math-and-data-centers"][1]
-    assert "another AI Millennium" in ai_card["title"]
+    assert ai_card["title"] == "AI Math & Data Centers"
     ai_items = {int(it["market_id"]): it for it in ai_page["sections"][0]["visual_block"]["items"]}
     assert ai_items[60518652]["title"] == "AI solves another Millennium Prize by Dec 31, 2026"
     assert ai_items[60518652]["outcomes"][0]["rendered_percent"] == 71
@@ -309,7 +309,7 @@ async def test_batch8_eight_public_groupings_build_and_hit_mix(caplog: pytest.Lo
 
     # 4. TV & Late Night Races: leads with TV, zero GTA VI or esports, TV shoot image, 3/3 card & Section 1 faces
     tv_fi, tv_page, tv_card = by_slug["machinery-tv-and-gaming-2026"]
-    assert tv_card["title"].startswith("Matthew Rhys winning Critics Choice Comedy Series Actor")
+    assert tv_card["title"] == "TV & Late Night Races"
     assert "Stand_In_%28Unsplash%29.jpg" in str(tv_card.get("image_url") or "")
     assert len(tv_card["rows"]) == 3
     for r in tv_card["rows"]:
@@ -525,5 +525,7 @@ async def test_climate_melbourne_headline_keeps_full_october() -> None:
     }
     res = await produce_container_machinery(snap, defn, now=NOW)
     title = str(res.machinery_card["title"])
-    assert "October" in title, title
-    assert not title.startswith("Oct "), title
+    assert title == "Water, Rain & Climate Shifts"
+    assert "Oct " not in title
+    row0_label = str(res.machinery_card["rows"][0]["name"])
+    assert "October" in row0_label and "Oct " not in row0_label, row0_label

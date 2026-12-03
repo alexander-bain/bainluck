@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ECONOMICS · FEDERAL RESERVE",
-  "name": "Fed & U.S. Macro",
+  "name": "Fed Rates & U.S. Economy",
   "category": "economics",
   "tag": "ECONOMICS",
   "section_title": "January FOMC Decision",
@@ -35,8 +35,15 @@
         "note": "Probabilities along the policy-move scale from cut to hike.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["fed", "decision", "jan"],
-          "exclude_tokens": ["decisions", "oct-jan"],
+          "title_all_tokens": [
+            "fed",
+            "decision",
+            "jan"
+          ],
+          "exclude_tokens": [
+            "decisions",
+            "oct-jan"
+          ],
           "shape": "field",
           "order_by": "lead_prob_desc",
           "min_items": 1,
@@ -56,7 +63,13 @@
             "next fed rate cut",
             "fed rate cut by"
           ],
-          "exclude_tokens": ["minutes", "jan 2027", "january", "predicted", "hit"],
+          "exclude_tokens": [
+            "minutes",
+            "jan 2027",
+            "january",
+            "predicted",
+            "hit"
+          ],
           "shape": "field",
           "order_by": "movement_desc",
           "min_items": 1,
@@ -77,7 +90,11 @@
             "fed rate be at the end of 2026",
             "fed rate hikes in 2026"
           ],
-          "exclude_tokens": ["above", "below", "hit"],
+          "exclude_tokens": [
+            "above",
+            "below",
+            "hit"
+          ],
           "shape": "field",
           "order_by": "closeness_to_50",
           "min_items": 2,
@@ -91,9 +108,18 @@
         "note": "Yes-or-no market on official U.S. recession calls.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["recession"],
-          "any_tokens": ["recession in 2027", "us recession"],
-          "exclude_tokens": ["sweep", "which countries", "dem sweep"],
+          "title_all_tokens": [
+            "recession"
+          ],
+          "any_tokens": [
+            "recession in 2027",
+            "us recession"
+          ],
+          "exclude_tokens": [
+            "sweep",
+            "which countries",
+            "dem sweep"
+          ],
           "shape": "binary",
           "order_by": "lead_prob_desc",
           "min_items": 1,
@@ -136,6 +162,7 @@
           "hours": 168
         }
       }
-    ]
+    ],
+    "card_subtitle": "Waiting for the next rate cut like everybody else checks their weather app."
   }
 }

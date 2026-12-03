@@ -523,7 +523,7 @@ async def test_253a_zero_tossups_renames_section_drops_tag_and_headline_count(
     )
     assert isinstance(result, RoundupMembers)
     assert "toss-up" not in result.title.lower()
-    assert "Bears at Lions headlines the Nov 19–22 slate" == result.title
+    assert result.title == "NFL Slate"
 
     sec0 = result.sections[0]
     assert sec0["title"] == "Closest games"
@@ -570,7 +570,7 @@ async def test_253a_two_plus_tossups_counts_only_in_band_games(
         None, defn, now=datetime(2026, 11, 19, 1, 0, tzinfo=timezone.utc)
     )
     assert isinstance(result, RoundupMembers)
-    assert "with 2 toss-up games" in result.title
+    assert result.title == "NFL Slate"
     sec0 = result.sections[0]
     assert sec0["title"] == "Coin-Flip Matchups"
     assert sec0["visual_block"]["form_id"] == "coin_flip_matchups"

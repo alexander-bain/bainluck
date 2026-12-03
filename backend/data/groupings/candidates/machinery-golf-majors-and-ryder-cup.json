@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "SPORTS · GOLF",
-  "name": "Golf Majors & The Ryder Cup",
+  "name": "Golf Majors & Ryder Cup",
   "category": "golf",
   "tag": "GOLF",
   "section_title": "2027 Ryder Cup Showdown",
@@ -58,6 +58,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Whispered tee shots all spring, then Sunday team chaos in the autumn."
   }
 }
