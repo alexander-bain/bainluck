@@ -353,6 +353,15 @@ describe("the top screen: one plain answer, three pictures, each under its own l
     expect(scan.figuresOutsideScope).toEqual([]);
     expect(scan.figuresInPlanned).toEqual([]);
   });
+
+  it("shows the dated Kalshi NBA count on the coverage row", async () => {
+    const page = await mountPage();
+    const row = page.querySelector('[data-evals-program-row="at-least-once"]');
+    expect(row?.textContent).toContain("1,309 of 1,411 shown before tip-off");
+    expect(row?.textContent).toContain("1,411 held and linked");
+    expect(row?.textContent).toContain("Source Kalshi.");
+    expect(row?.querySelector('[data-truth-chip][data-truth="last_run"]')).not.toBeNull();
+  });
 });
 
 describe("each picture is drawn from its record", () => {

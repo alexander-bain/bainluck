@@ -5450,7 +5450,7 @@ async def _transition_event_statuses_impl() -> dict:
     not the history.
     """
     from app.tasks.base import get_task_session
-    from app.tasks.config import SPORT_MAX_DURATIONS
+    from app.tasks.config import MULTIDAY_SPORT_MAX_DURATIONS, SPORT_MAX_DURATIONS
     from app.utils.event_completion import (
         UNOBSERVED_MAX_HOURS,
         commence_time_is_a_reported_start,
@@ -6019,9 +6019,14 @@ async def _transition_event_statuses_impl() -> dict:
                 continue
             sport_key = event.sport.key if event.sport else ""
             max_hours = SPORT_MAX_DURATIONS.get("default", 4.0)
-            for prefix, duration in SPORT_MAX_DURATIONS.items():
-                if prefix != "default" and sport_key.startswith(prefix):
-                    max_hours = duration
+            for table in (MULTIDAY_SPORT_MAX_DURATIONS, SPORT_MAX_DURATIONS):
+                matched = False
+                for prefix, duration in table.items():
+                    if prefix != "default" and sport_key.startswith(prefix):
+                        max_hours = duration
+                        matched = True
+                        break
+                if matched:
                     break
 
             # #3946. A sport maximum is sized by the LONGEST format the sport

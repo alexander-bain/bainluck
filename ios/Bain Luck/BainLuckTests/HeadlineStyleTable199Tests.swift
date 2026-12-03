@@ -50,7 +50,10 @@ final class HeadlineStyleTable199Tests: XCTestCase {
         XCTAssertTrue(view.contains("varchanceHeader:String{phase==.before?\"Chance\":\"Now\"}"))
         XCTAssertFalse(view.contains("Asof"), "no 'As of' lines on Live Activity (#12999)")
         XCTAssertFalse(view.contains("taptorefresh"), "no 'tap to refresh' on Live Activity (#12999)")
-        XCTAssertFalse(view.contains("reading.singleChanceLabel"), "no second layout prose line (#12999)")
+        XCTAssertFalse(
+            view.contains("Text(singleChanceLabel") || view.contains("Text(reading.singleChanceLabel") || view.contains("GameActivitySingleChanceView"),
+            "no second layout prose line (#12999)"
+        )
         XCTAssertTrue(view.contains("snapshot.probabilityObservedAt!=nil"), "rule 14: Now shows a chance only with its time")
     }
 }

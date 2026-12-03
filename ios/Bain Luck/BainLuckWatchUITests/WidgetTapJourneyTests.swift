@@ -150,7 +150,7 @@ final class WidgetTapJourneyTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         let host = XCUIApplication(bundleIdentifier: "com.apple.Carousel")
         let reading = try mountLauncherOnFreshExactographFace(in: host)
-        XCTAssertTrue(reading.label.contains("64%"), "Corner complication must show the selected game probability")
+        XCTAssertTrue(reading.label.contains("64 percent"), "Corner complication must show the selected game probability")
         XCTAssertFalse(host.descendants(matching: .any)["watch.complication.corner.fallback"].firstMatch.exists)
         freshFaceCapture(host, name: "Actual configured Exactograph corner reading")
         try tapActualWidgetHostAndAssertWarmReturn(host: host, widget: reading, app: app,
@@ -184,7 +184,7 @@ final class WidgetTapJourneyTests: XCTestCase {
         let host = XCUIApplication(bundleIdentifier: "com.apple.Carousel")
         let widget = try mountLauncherOnFreshSiriModularFace(in: host)
         let reading = widget.descendants(matching: .any)["watch.complication.circular.reading"].firstMatch
-        try freshFaceRequire(reading.exists && reading.label.contains("64%") && reading.frame.width > 0 && reading.frame.height > 0,
+        try freshFaceRequire(reading.exists && reading.label.contains("64 percent") && reading.frame.width > 0 && reading.frame.height > 0,
                              "Configured circular slot lacks selected game reading", host: host)
         XCTAssertFalse(widget.descendants(matching: .any)["watch.complication.circular.fallback"].firstMatch.exists)
         freshFaceCapture(host, name: "Actual configured circular reading")
@@ -264,8 +264,8 @@ extension WidgetTapJourneyTests {
         try widgetWarmRequire(probability.waitForExistence(timeout: 15),
                               "Missing named selected-game reading", app: app)
         try widgetWarmReveal(probability, in: app)
-        try widgetWarmRequire(probability.label.contains("San Francisco Giants") && probability.label.contains("64%"),
-                              "Baseline must be the real selected Giants fixture reading at 64%", app: app)
+        try widgetWarmRequire(probability.label.contains("San Francisco Giants") && probability.label.contains("64 percent"),
+                              "Baseline must be the real selected Giants fixture reading at 64 percent", app: app)
         widgetWarmCapture(app, name: "Actual Widget tap baseline complete named Giants 64 percent")
 
         let process = app.staticTexts["watch.launch-process"]

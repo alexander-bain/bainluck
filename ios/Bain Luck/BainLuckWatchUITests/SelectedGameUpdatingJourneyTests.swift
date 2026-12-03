@@ -46,7 +46,7 @@ final class SelectedGameUpdatingJourneyTests: XCTestCase {
         XCTAssertEqual(home.label, "San Francisco Giants, score 3")
         XCTAssertEqual(away.label, "Los Angeles Dodgers, score 2")
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         let originalState = state.label
         XCTAssertFalse(updating.exists)
         let refresh = app.buttons["watch.refresh-selected-game"].firstMatch
@@ -62,7 +62,7 @@ final class SelectedGameUpdatingJourneyTests: XCTestCase {
         capture(app, "Updating near selected game state - \(metadata[0])")
         XCTAssertEqual(state.value as? String, clocks, "In-flight fetch cannot advance producer clocks")
         XCTAssertEqual(state.label, originalState)
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         XCTAssertEqual(home.label, "San Francisco Giants, score 3")
         XCTAssertEqual(away.label, "Los Angeles Dodgers, score 2")
         try reveal(away, in: app)
@@ -79,7 +79,7 @@ final class SelectedGameUpdatingJourneyTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [premature], timeout: 2), .timedOut)
         XCTAssertEqual(state.value as? String, clocks, "Same producer payload must retain raw clocks after completion")
         XCTAssertEqual(state.label, originalState)
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         XCTAssertEqual(home.label, "San Francisco Giants, score 3")
         XCTAssertEqual(away.label, "Los Angeles Dodgers, score 2")
         try reveal(state, in: app)

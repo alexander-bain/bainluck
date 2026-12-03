@@ -24,6 +24,7 @@ extension APIClient: FuturesDetailProviding {}
 final class FuturesDetailViewModel: ObservableObject {
     @Published private(set) var market: FuturesMarketDetail?
     @Published private(set) var pairedMetricSet: PairedMetricSet?
+    @Published private(set) var lockedOutcomeOrder: [Int] = []
     @Published private(set) var loading = true
     @Published private(set) var error: String?
     @Published private(set) var chartRefreshToken = 0
@@ -49,6 +50,7 @@ final class FuturesDetailViewModel: ObservableObject {
     private var loadGeneration = 0
     private var visibilityGeneration = 0
     private var visible = false
+    private var hasCompletedInitialLoad = false
     private var withdrawals: [Int: FuturesPriceReconciliation.Withdrawal] = [:]
 
     init(marketId: Int, representation: FuturesRepresentation = .verifiedTitle,
@@ -74,6 +76,11 @@ final class FuturesDetailViewModel: ObservableObject {
 
     @MainActor
     func load() async {
+        await performLoad(allowLayoutRebuild: false)
+    }
+
+    @MainActor
+    private func performLoad(allowLayoutRebuild: Bool) async {
         loadGeneration += 1
         let generation = loadGeneration
         // #10874 — no visibility fence here: hiding already advances
@@ -88,8 +95,34 @@ final class FuturesDetailViewModel: ObservableObject {
             let fetched = try await detailTask
             let fetchedPaired = await pairedTask
             guard !Task.isCancelled, generation == loadGeneration, fetched.id == marketId else { return }
+            let previousMarket = market
+            let isFirstCommitOrManualRefresh = !hasCompletedInitialLoad || allowLayoutRebuild
             adopt(fetched)
-            if let fetchedPaired, !fetchedPaired.entries.isEmpty {
+            if let currentMarket = market {
+                let previousOutById = Dictionary(
+                    uniqueKeysWithValues: (previousMarket?.outcomes ?? []).map { ($0.id, $0.isOut == true) }
+                )
+                let outStateChanged = previousMarket != nil && currentMarket.outcomes.contains { outcome in
+                    previousOutById[outcome.id] != (outcome.isOut == true)
+                }
+                let mustRebuildOrder = isFirstCommitOrManualRefresh
+                    || FuturesPriceReconciliation.isSettled(currentMarket)
+                    || outStateChanged
+                if mustRebuildOrder {
+                    lockedOutcomeOrder = FuturesAtlasPresentation11666.initialOrderedOutcomeIds(
+                        for: currentMarket,
+                        now: Date(timeIntervalSince1970: now())
+                    )
+                }
+            }
+            if isFirstCommitOrManualRefresh {
+                if let fetchedPaired, !fetchedPaired.entries.isEmpty {
+                    pairedMetricSet = fetchedPaired
+                } else if allowLayoutRebuild {
+                    pairedMetricSet = nil
+                }
+                hasCompletedInitialLoad = true
+            } else if pairedMetricSet != nil, let fetchedPaired, !fetchedPaired.entries.isEmpty {
                 pairedMetricSet = fetchedPaired
             }
             error = nil
@@ -109,11 +142,11 @@ final class FuturesDetailViewModel: ObservableObject {
 
     /// Pull-to-refresh: re-read the detail AND the chart. `adopt` already moves
     /// the chart when the body changed; an unchanged body still owes the reader
-    /// a fresh chart read, exactly once (#9387).
+    /// a fresh chart read, exactly once (#9387), and rebuilds locked order (#14341).
     @MainActor
     func refresh() async {
         let token = chartRefreshToken
-        await load()
+        await performLoad(allowLayoutRebuild: true)
         if chartRefreshToken == token { chartRefreshToken += 1 }
     }
 

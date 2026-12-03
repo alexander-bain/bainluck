@@ -353,8 +353,9 @@ final class AFuturesChartSaysWhatItObserved7077Tests: XCTestCase {
             "the caption must come from the rule, not from a second copy in the body")
         XCTAssertTrue(
             // #11184 widened the condition (a point alone in its gap-split run is
-            // marked too); the sparse-series arm is unchanged.
-            chart.contains(".symbolSize(showsObservationMarks || point.standsAlone ? 14 : 0)"),
+            // marked too) and accessibility added differentiateWithoutColor enlargement (`markerArea`).
+            chart.contains("if showsObservationMarks || point.standsAlone {\n                        return differentiateWithoutColor ? 26 : 14\n                    }")
+                && chart.contains(".symbolSize(markerArea)"),
             "a sparse series must carry its observations")
     }
 

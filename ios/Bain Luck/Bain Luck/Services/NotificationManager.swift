@@ -40,6 +40,18 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     }
 
     @Published var isPermissionGranted = false
+    private static let cachedAuthStatusDefaultsKey = "bainluck_last_known_notification_auth_status_v1"
+
+    /// Last observed OS notification permission status so Settings UI renders
+    /// its initial state synchronously without a mid-read layout jump (`#14341`).
+    @Published private(set) var cachedAuthorizationStatus: UNAuthorizationStatus = {
+        guard UserDefaults.standard.object(forKey: cachedAuthStatusDefaultsKey) != nil else {
+            return .notDetermined
+        }
+        return UNAuthorizationStatus(
+            rawValue: UserDefaults.standard.integer(forKey: cachedAuthStatusDefaultsKey)
+        ) ?? .notDetermined
+    }()
 
     /// Why APNS registration failed, if it did — surfaced, not just logged.
     ///
@@ -441,7 +453,17 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     /// Reads the current system notification authorization status without prompting.
     @MainActor
     func notificationAuthorizationStatus() async -> UNAuthorizationStatus {
-        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        recordAuthorizationStatus(status)
+        return status
+    }
+
+    @MainActor
+    func recordAuthorizationStatus(_ status: UNAuthorizationStatus) {
+        if cachedAuthorizationStatus != status {
+            cachedAuthorizationStatus = status
+        }
+        UserDefaults.standard.set(status.rawValue, forKey: Self.cachedAuthStatusDefaultsKey)
     }
 
     /// #13083 / Ruling 261: A — requests standard notification authorization (respects Focus,

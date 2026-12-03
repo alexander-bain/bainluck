@@ -111,7 +111,7 @@ MEDIUM_THRESHOLD = 5   # Slow to medium after this many unchanged polls (softene
 SLOW_THRESHOLD = 10    # Slow to slow after this many unchanged polls (softened from 6)
 
 # Sport-specific max durations (in hours) for staleness detection
-# Used to infer when a match has likely ended if odds go stale
+# Used to infer when a single-day match has likely ended if odds go stale
 SPORT_MAX_DURATIONS = {
     # Tennis can go very long, especially Grand Slam 5-setters
     "tennis": 6.0,
@@ -126,6 +126,12 @@ SPORT_MAX_DURATIONS = {
     "lacrosse": 3.0,
     # Default for unknown sports
     "default": 4.0,
+}
+
+# Multi-day formats checked alongside SPORT_MAX_DURATIONS by backend staleness/odds
+# guards without stretching the 12h single-day UI countdown ceiling (#6381, #14178).
+MULTIDAY_SPORT_MAX_DURATIONS = {
+    "cricket_test_match": 120.0,  # 5-day Test match (#14178)
 }
 
 # Staleness thresholds for marking events as "closed"
