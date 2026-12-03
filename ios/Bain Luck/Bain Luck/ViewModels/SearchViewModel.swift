@@ -42,13 +42,16 @@ final class SearchViewModel: ObservableObject {
     // deterministically testable (default preserves production behavior).
     typealias SearchFetching = (_ query: String, _ sport: String?) async throws -> SearchResponse
     private let searchFetch: SearchFetching
+    private let checklistStore: FirstRunChecklistStore364A?
 
     init(
         searchFetch: @escaping SearchFetching = { query, sport in
             try await APIClient.shared.fetchSearch(query: query, sport: sport)
-        }
+        },
+        checklistStore: FirstRunChecklistStore364A? = nil
     ) {
         self.searchFetch = searchFetch
+        self.checklistStore = checklistStore
         recentSearches = RecentSearches.load()
     }
 
@@ -85,6 +88,8 @@ final class SearchViewModel: ObservableObject {
         debounceTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard trimmed.count >= 2 else { return }
+
+        (checklistStore ?? FirstRunChecklistStore364A.shared).markCompleted(.lookUp)
 
         searchGeneration &+= 1
         let generation = searchGeneration

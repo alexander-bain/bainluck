@@ -16,59 +16,81 @@ MEASUREMENT (2026-08-07, live public Kalshi API, no auth):
     2026-06-19..27    ~45d  200 x3                  200, 100 trades x3
     2026-07-08..22    ~20d  200 x4                  200, 100/11/0 trades
 
-So retention is at least 74 days and less than 86. Both bounds are kept below,
-because which one is correct depends on the question being asked:
+MEASUREMENT (2026-12-02, ``scripts/probe_kalshi_retention.py`` + public Kalshi API):
 
-* **Skipping work** must use the UPPER bound. Only refuse to fetch a market that is
-  *provably* gone; a row in the uncertain 74–86 day band is still tried. Fail-open:
+    endpoint / window                                age    result
+    --------------------------------------------------------------------------------
+    GET /historical/cutoff (market_settled_ts)       60.8d  2026-10-03T00:00:00Z
+    /markets/{ticker} (KXMLBHRR-26SEP25..., SEP28)   66-68d 200 (0-5 trades)
+    /markets/{ticker} + /markets/candlesticks        85.9d  404 x30 / 200 empty x30
+    /historical/markets/{ticker}/candlesticks        85.9d  200 x30 (28 usable 0<p<1)
+    /historical/markets/{ticker}/candlesticks        5.4yr  200 (back to 2021-07-15)
+
+So Kalshi moves settled markets off the live ``/markets/*`` tier between ~61d
+(``market_settled_ts``) and 86d, with ``68d`` as the oldest live survivor in the
+4-series probe; ``/historical/markets/{ticker}/candlesticks`` retains settled
+candles across all tested ages back to 2021-07.
+
+So live-tier retention is at least 68 days (in the 4-series probe) and less than
+86. Both bounds are kept below, because which one is correct depends on the
+question being asked:
+
+* **Skipping live-only work** must use the UPPER bound. Only refuse a live-tier fetch
+  that is *provably* off the live tier; a row in the uncertain 68–86 day band is still
+  tried (or routed via ``GET /historical/cutoff`` to ``/historical/*``). Fail-open:
   we would rather spend a wasted call than silently abandon a recoverable price.
 * **Warning** must use the LOWER bound, so the alarm fires while there is still time
-  to act rather than on the day the data dies.
+  to act rather than on the day the market leaves the live tier.
 
 THE TRAP THIS ENCODES. ``GET /markets/trades`` answers **HTTP 200 with an empty
-list** for a market that no longer exists — it does not 404. So "no trades came
-back" is not evidence about trading; it is not evidence about anything. Only the
-market lookup distinguishes *purged upstream* from *genuinely never traded*, and
-the two must never be conflated: the second is a fact about the market, the first
-is a fact about Kalshi's retention policy.
+list** for a market that no longer exists on the live tier — it does not 404.
+So "no trades came back" is not evidence about trading; it is not evidence about
+anything. Only the market lookup (or ``/historical/*`` fallback) distinguishes
+*moved/purged from live tier* from *genuinely never traded*.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-#: Oldest age (days) at which a settled market was still fully retrievable.
+#: Oldest age (days) at which a settled market was still reachable on ``/markets/*``.
 #:
 #: **A SURVIVOR OBSERVATION, NOT A FLOOR.** Re-measurement on 2026-08-24 proved a
-#: younger sibling can already be purged while this one is present, so this number
-#: describes the markets it was measured on and nothing else. It must not drive
-#: warning or capture policy; see the 2026-08-24 section below.
-OBSERVED_PRESENT_MAX_AGE_DAYS = 74
+#: younger sibling can already leave live while this one is present, and
+#: 2026-12-02 ``scripts/probe_kalshi_retention.py`` observed 68d (2026-09-25).
+OBSERVED_PRESENT_MAX_AGE_DAYS = 68
 
-#: Youngest age (days) at which a settled market was already purged.
+#: Youngest age (days) at which a settled market had provably left live ``/markets/*``.
+#: Re-confirmed 2026-12-02 (30/30 settled 2026-09-07 at 85.9d were 404 on
+#: ``/markets/{ticker}``, 200 on ``/historical/markets/{ticker}/candlesticks``).
 OBSERVED_PURGED_MIN_AGE_DAYS = 86
 
-#: Skip-work horizon. A settled market older than this is provably unreachable, so
-#: fetching it can only waste budget. Deliberately the UPPER observed bound.
+#: Measured age (days) of Kalshi's ``GET /historical/cutoff`` ``market_settled_ts``
+#: boundary (``2026-10-03T00:00:00Z`` measured 2026-12-02 = 60.8d). Used ONLY as
+#: a fallback when ``GET /historical/cutoff`` cannot be read live at run start.
+OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS = 61
+
+#: Skip-work horizon for live-only rails. A settled market older than this has
+#: provably left the live ``/markets/*`` tier; historical candles live at
+#: ``/historical/markets/{ticker}/candlesticks``. Deliberately the UPPER bound.
 PROVABLY_PURGED_AGE_DAYS = OBSERVED_PURGED_MIN_AGE_DAYS
 
-#: Warning horizon. Past this age a price may vanish at any time, so the warning
-#: precedes the loss.
+#: Warning horizon. Past this age a market may leave the live tier at any time,
+#: so the warning precedes the live departure.
 #:
-#: 2026-08-24: was ``OBSERVED_PRESENT_MAX_AGE_DAYS`` (74), which the re-measurement
-#: showed fires 27 days AFTER the first confirmed loss — an alarm that rings once the
-#: data is already gone. Now the youngest CONFIRMED purge. Written as a literal
-#: because :data:`OBSERVED_PURGED_MIN_AGE_DAYS_ANY_SERIES` is defined below; the two
-#: are held equal by a guard test rather than by a reader's attention.
+#: 2026-08-24: was ``OBSERVED_PRESENT_MAX_AGE_DAYS``, which the re-measurement
+#: showed fires AFTER the first confirmed live departure — an alarm that rings
+#: too late. Held equal to :data:`OBSERVED_PURGED_MIN_AGE_DAYS_ANY_SERIES` (47).
 AT_RISK_AGE_DAYS = 47
 
-#: Date the table above was measured. Re-run the probe and update both bounds
-#: together; never widen one alone.
+#: Date the constants below were last measured via ``scripts/probe_kalshi_retention.py``.
+#: Re-run the probe and update both bounds together; never widen one alone.
 #:
-#: 2026-08-07 measured the four-series table above. 2026-08-24 re-measured the
-#: POPULATION (3,242 distinct Kalshi capture records + public-API boundary
-#: confirmation) and is the date the constants below act on.
-MEASURED_ON = "2026-08-24"
+#: 2026-08-07 measured the initial 4-series table; 2026-08-24 re-measured the
+#: population (47d earliest live departure); 2026-12-02 re-ran
+#: ``scripts/probe_kalshi_retention.py`` + ``/historical/cutoff`` + 30-ticker
+#: 85.9d live-vs-archive probe + multi-year ``/historical/*`` horizon check.
+MEASURED_ON = "2026-12-02"
 
 
 # ---------------------------------------------------------------------------

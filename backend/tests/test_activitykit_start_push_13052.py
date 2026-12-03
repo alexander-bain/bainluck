@@ -134,7 +134,9 @@ def _dummy_sessions(db: _DummyDB):
 
 def test_start_payload_shape_ios18_with_input_push_token():
     snap = _live_snapshot(home_pct=62, prob_age_seconds=30)
-    push = build_activitykit_start(snap, sent_at=_T0, input_push_token=True)
+    push = build_activitykit_start(
+        snap, sent_at=_T0, input_push_token=True, locations=("New York", "Boston")
+    )
 
     assert push.priority == "10"
     assert push.headers == {
@@ -152,7 +154,7 @@ def test_start_payload_shape_ios18_with_input_push_token():
     assert aps["stale-date"] == int((_T0 + START_STALE_WINDOW).timestamp())
     assert aps["content-state"] == snap.content_state()
     assert aps["alert"] == {
-        "title": "New York Knicks at Boston Celtics",
+        "title": "New York at Boston",
         "body": "Starting now · Boston Celtics 62%",
     }
 
@@ -167,13 +169,17 @@ def test_start_payload_omits_input_push_token_on_ios17():
 
 def test_start_alert_omits_number_when_probability_is_old_or_missing():
     old_snap = _live_snapshot(home_pct=62, prob_age_seconds=600)
-    assert build_activitykit_start_alert(old_snap, sent_at=_T0) == {
-        "title": "New York Knicks at Boston Celtics",
+    assert build_activitykit_start_alert(
+        old_snap, sent_at=_T0, locations=("New York", "Boston")
+    ) == {
+        "title": "New York at Boston",
         "body": "Starting now",
     }
     no_prob_snap = _live_snapshot(home_pct=None, prob_age_seconds=None)
-    assert build_activitykit_start_alert(no_prob_snap, sent_at=_T0) == {
-        "title": "New York Knicks at Boston Celtics",
+    assert build_activitykit_start_alert(
+        no_prob_snap, sent_at=_T0, locations=("New York", "Boston")
+    ) == {
+        "title": "New York at Boston",
         "body": "Starting now",
     }
 
@@ -509,4 +515,191 @@ def test_deliver_activitykit_starts_raises_on_truncation_verdict_and_allows_skip
         new=AsyncMock(return_value={"status": "disabled", "terminal": "skipped"}),
     ):
         assert deliver_activitykit_starts() == {"status": "disabled", "terminal": "skipped"}
+
+    # Refused starts cannot report ok even when spoofed (#14332).
+    spoofed_rejected = StartDispatchSummary(
+        events_scanned=1, events_matched=1, accepted=0, rejected=2
+    ).as_dict() | {"status": "ok", "terminal": "ok"}
+    with (
+        patch(
+            "app.tasks.activitykit_start.run_activitykit_start_dispatch",
+            new=AsyncMock(return_value=spoofed_rejected),
+        ),
+        pytest.raises(RuntimeError, match="rejected=2"),
+    ):
+        deliver_activitykit_starts()
+
+
+@pytest.mark.asyncio
+async def test_observation_stamped_during_read_uses_post_read_send_clock():
+    """Repro #14332: observation stamped after pass start must not refuse start."""
+    dev_id = uuid4()
+    targets = [StartTarget(dev_id, "production", True, "1.0.8", "11" * 32)]
+    clock_ticks = iter(
+        [
+            _T0,  # initial pass clock at start
+            _T0 + timedelta(seconds=2),  # post-read send_at clock
+        ]
+    )
+
+    async def _finder(_db, _ts):
+        return [9901], 1
+
+    async def _reader(_db, event_id: int):
+        return {
+            "id": event_id,
+            "home_team": "Boston Celtics",
+            "away_team": "New York Knicks",
+            "status": "live",
+            "home_score": 4,
+            "away_score": 2,
+            "score_source": "espn",
+            "score_observed_at": (_T0 + timedelta(seconds=1)).isoformat(),
+            "hero_probability": 0.62,
+            "hero_probability_observed_at": (_T0 + timedelta(seconds=1)).isoformat(),
+        }
+
+    async def _jwt():
+        return "hdr.pay.sig"
+
+    pool = _FakeTransportPool(
+        outcomes_by_env={"production": [APNsResult("accepted", "apns_accepted")]}
+    )
+    dedup = _MemoryDedup()
+    with (
+        patch(
+            "app.services.activitykit_start_dispatch.kickoff_plan",
+            new=AsyncMock(return_value=KickoffPlan(start=targets, alert=[], next_after=None)),
+        ),
+        patch(
+            "app.services.activitykit_start_dispatch._active_device_ids_for_event",
+            new=AsyncMock(return_value=set()),
+        ),
+    ):
+        summary = await dispatch_kickoff_starts(
+            _dummy_sessions(_DummyDB()),
+            pool,
+            _jwt,
+            dedup,
+            clock_fn=lambda: next(clock_ticks),
+            detail_reader=_reader,
+            candidate_finder=_finder,
+        )
+
+    assert summary.rejected == 0
+    assert summary.attempted == 1
+    assert summary.accepted == 1
+    assert summary.as_dict()["terminal"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_refused_start_releases_no_phantom_claim_and_logs_without_device_or_token(caplog):
+    """#14332: build runs before claim; refused start leaves zero claim and logs safely."""
+    import logging
+
+    dev_a = uuid4()
+    dev_b = uuid4()
+    tok_a = "aa" * 32
+    tok_b = "bb" * 32
+    targets = [
+        StartTarget(dev_a, "production", True, "1.0.8", tok_a),
+        StartTarget(dev_b, "production", True, "1.0.8", tok_b),
+    ]
+    dedup = _MemoryDedup()
+
+    async def _finder(_db, _ts):
+        return [9902], 1
+
+    async def _reader_future_obs(_db, event_id: int):
+        return {
+            "id": event_id,
+            "home_team": "Boston Celtics",
+            "away_team": "New York Knicks",
+            "status": "live",
+            "home_score": 4,
+            "away_score": 2,
+            "score_source": "espn",
+            "score_observed_at": (_T0 + timedelta(seconds=5)).isoformat(),
+            "hero_probability": 0.62,
+            "hero_probability_observed_at": (_T0 + timedelta(seconds=5)).isoformat(),
+        }
+
+    async def _jwt():
+        return "hdr.pay.sig"
+
+    caplog.set_level(logging.INFO, logger="app.services.activitykit_start_dispatch")
+    pool1 = _FakeTransportPool(outcomes_by_env={})
+    with (
+        patch(
+            "app.services.activitykit_start_dispatch.kickoff_plan",
+            new=AsyncMock(return_value=KickoffPlan(start=targets, alert=[], next_after=None)),
+        ),
+        patch(
+            "app.services.activitykit_start_dispatch._active_device_ids_for_event",
+            new=AsyncMock(return_value=set()),
+        ),
+    ):
+        summary1 = await dispatch_kickoff_starts(
+            _dummy_sessions(_DummyDB()),
+            pool1,
+            _jwt,
+            dedup,
+            now=_T0,
+            detail_reader=_reader_future_obs,
+            candidate_finder=_finder,
+        )
+
+    assert summary1.rejected == 2
+    assert summary1.attempted == 0
+    assert summary1.accepted == 0
+    assert summary1.as_dict()["terminal"] == "failed"
+    assert summary1.as_dict()["status"] == "failed"
+    assert dedup.claimed == set()
+
+    refused_lines = [
+        rec.getMessage()
+        for rec in caplog.records
+        if "activitykit_start_refused" in rec.getMessage()
+    ]
+    assert len(refused_lines) == 2
+    assert "event_id=9902" in refused_lines[0]
+    assert "A producer observation cannot be later than send time" in refused_lines[0]
+    for forbidden in (str(dev_a), str(dev_b), tok_a, tok_b):
+        assert forbidden not in caplog.text
+
+    # Next beat retries cleanly because pass 1 held no claim.
+    pool2 = _FakeTransportPool(
+        outcomes_by_env={
+            "production": [
+                APNsResult("accepted", "apns_accepted"),
+                APNsResult("accepted", "apns_accepted"),
+            ]
+        }
+    )
+    with (
+        patch(
+            "app.services.activitykit_start_dispatch.kickoff_plan",
+            new=AsyncMock(return_value=KickoffPlan(start=targets, alert=[], next_after=None)),
+        ),
+        patch(
+            "app.services.activitykit_start_dispatch._active_device_ids_for_event",
+            new=AsyncMock(return_value=set()),
+        ),
+    ):
+        summary2 = await dispatch_kickoff_starts(
+            _dummy_sessions(_DummyDB()),
+            pool2,
+            _jwt,
+            dedup,
+            now=_T0 + timedelta(seconds=30),
+            detail_reader=_reader_future_obs,
+            candidate_finder=_finder,
+        )
+
+    assert summary2.rejected == 0
+    assert summary2.skipped_dedup == 0
+    assert summary2.attempted == 2
+    assert summary2.accepted == 2
+    assert summary2.as_dict()["terminal"] == "ok"
+
 

@@ -158,11 +158,11 @@ d("a draw is a result on iOS", () => {
 
     expect(code).toMatch(/EventOutcome\.resolve\(/);
     // the team NAME
-    expect(code).toMatch(/isFinished && outcome != \.draw \? \.secondary : \.primary/);
+    expect(code).toMatch(/isFinished && outcome != \.draw \? DS\.textSecondaryReadable : Color\.primary/);
     // the SCORE — a suspended row keeps its dim, so the draw is the one arm
     // that moves; asserting the whole expression is what pins that.
     expect(code).toMatch(
-      /isLive \? \.primary : \(won \|\| outcome == \.draw \? \.primary : \.secondary\)/
+      /isLive \? Color\.primary : \(won \|\| outcome == \.draw \? Color\.primary : DS\.textSecondaryReadable\)/
     );
   });
 

@@ -724,6 +724,17 @@ def verdict_for(task_name: str, result: Any) -> TaskVerdict:
     is non-authoritative ``unknown`` — the pre-300H recording, unchanged.
     """
     verdict = classify_summary(result)
+    if task_name == "deliver_activitykit_starts" and verdict.verdict == COMPLETE:
+        rejected_count = _as_int(result.get("rejected")) if isinstance(result, dict) else None
+        if rejected_count is not None and rejected_count > 0:
+            accepted_count = _as_int(result.get("accepted")) or 0
+            if accepted_count == 0:
+                return TaskVerdict(
+                    FAILED, f"rejected={rejected_count}", authoritative=True
+                )
+            return TaskVerdict(
+                PARTIAL, f"complete_with:rejected={rejected_count}", authoritative=True
+            )
     if task_name in ENFORCED_TASKS:
         return verdict
     return TaskVerdict(

@@ -94,6 +94,8 @@ nonisolated struct GolfTournamentData: Decodable, Sendable, Identifiable {
     let venue: String?
     let location: String?
     let scheduleStatus: String?
+    let pregameAsOf: String?
+    let pregameCutoffBasis: String?
     let golfers: [GolfGolferData]
     let overflowOutcomes: [GolfGolferData]
 
@@ -116,13 +118,16 @@ nonisolated struct GolfTournamentData: Decodable, Sendable, Identifiable {
         venue = try container.decodeIfPresent(String.self, forKey: .venue)
         location = try container.decodeIfPresent(String.self, forKey: .location)
         scheduleStatus = try container.decodeIfPresent(String.self, forKey: .scheduleStatus)
+        pregameAsOf = try container.decodeIfPresent(String.self, forKey: .pregameAsOf)
+        pregameCutoffBasis = try container.decodeIfPresent(String.self, forKey: .pregameCutoffBasis)
         golfers = decodeTolerantArray(container, forKey: .golfers)
         overflowOutcomes = decodeTolerantArray(container, forKey: .overflowOutcomes)
     }
 
     private enum CodingKeys: String, CodingKey {
         case key, name, slug, isMajor, isTourEvent, isWomens, tour, tourLabel
-        case commenceTime, resolutionDate, startDate, endDate, venue, location, scheduleStatus, golfers, overflowOutcomes
+        case commenceTime, resolutionDate, startDate, endDate, venue, location, scheduleStatus
+        case pregameAsOf, pregameCutoffBasis, golfers, overflowOutcomes
     }
 }
 
@@ -135,6 +140,8 @@ nonisolated struct GolfGolferData: Decodable, Sendable, Identifiable, Equatable 
     let movement24h: Double?
     var movementIsDated: Bool? = nil
     let openingProbability: Double?
+    let pregameProbability: Double?
+    var pregameSourceMark: SourceMark? = nil
     let americanOdds: Int?
     var isWinner: Bool? = nil
     var won: Bool? = nil
@@ -149,6 +156,8 @@ nonisolated struct GolfGolferData: Decodable, Sendable, Identifiable, Equatable 
         rank: Int? = nil,
         movement24h: Double? = nil,
         openingProbability: Double? = nil,
+        pregameProbability: Double? = nil,
+        pregameSourceMark: SourceMark? = nil,
         americanOdds: Int? = nil,
         isWinner: Bool? = nil,
         won: Bool? = nil,
@@ -160,6 +169,8 @@ nonisolated struct GolfGolferData: Decodable, Sendable, Identifiable, Equatable 
         self.rank = rank
         self.movement24h = movement24h
         self.openingProbability = openingProbability
+        self.pregameProbability = pregameProbability
+        self.pregameSourceMark = pregameSourceMark
         self.americanOdds = americanOdds
         self.isWinner = isWinner
         self.won = won
@@ -177,6 +188,8 @@ nonisolated struct GolfGolferData: Decodable, Sendable, Identifiable, Equatable 
         movement24h = decodeTolerantDouble(container, forKey: .movement24h)
         movementIsDated = try? container.decodeIfPresent(Bool.self, forKey: .movementIsDated)
         openingProbability = decodeTolerantDouble(container, forKey: .openingProbability)
+        pregameProbability = decodeTolerantDouble(container, forKey: .pregameProbability)
+        pregameSourceMark = try? container.decodeIfPresent(SourceMark.self, forKey: .pregameSourceMark)
         americanOdds = try? container.decodeIfPresent(Int.self, forKey: .americanOdds)
         isWinner = try? container.decodeIfPresent(Bool.self, forKey: .isWinner)
         won = try? container.decodeIfPresent(Bool.self, forKey: .won)
@@ -186,7 +199,8 @@ nonisolated struct GolfGolferData: Decodable, Sendable, Identifiable, Equatable 
     private enum CodingKeys: String, CodingKey {
         // `movement_24h` converts to the key `movement24H`, not `movement24h` —
         // the previous raw value here matched nothing. See `TolerantNumeric`.
-        case name, probability, renderedPercent, rank, movement24h = "movement24H", movementIsDated, openingProbability, americanOdds
+        case name, probability, renderedPercent, rank, movement24h = "movement24H", movementIsDated
+        case openingProbability, pregameProbability, pregameSourceMark, americanOdds
         case isWinner, won, sourceMark
     }
 }
