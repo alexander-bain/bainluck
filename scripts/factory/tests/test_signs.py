@@ -38,28 +38,48 @@ class SignRecords(unittest.TestCase):
             ],
         )
 
-    def test_issue_prefix_is_exact_and_an_incomplete_search_is_missing(self):
-        since = "2026-11-19T22:00:00Z"
-        at = "2026-11-20T00:42:39Z"
-        results = {
-            "pageInfo": {"hasNextPage": False},
-            "issueCount": 2,
-            "nodes": [
-                {
-                    "number": 13127,
-                    "createdAt": at,
-                    "title": "Wrong number in a published result",
-                },
-                {"number": 1, "createdAt": at, "title": "How to report a Wrong number"},
-            ],
-        }
-        self.assertEqual(
-            wrong_numbers(results, since),
-            [
-                {"kind": "wrong-number", "number": 13127, "at": at},
-            ],
-        )
-        self.assertIsNone(wrong_numbers({**results, "issueCount": 3}, since))
+    def test_open_counts_and_clock_use_label_events_across_pages(self):
+        older = "2026-12-02T18:12:57Z"
+        latest = "2026-12-02T18:13:01Z"
+        other_label = "2026-12-02T18:14:00Z"
+        first = {"totalCount": 2, "pageInfo": {"hasNextPage": True, "endCursor": "next"},
+                 "nodes": [{"number": 13500, "state": "OPEN", "timelineItems": {"nodes": [
+                     {"label": {"name": "wrong-on-screen"}, "createdAt": older},
+                     {"label": {"name": "unrelated"}, "createdAt": other_label},
+                 ]}}]}
+        second = {"totalCount": 2, "pageInfo": {"hasNextPage": False},
+                  "nodes": [{"number": 12658, "state": "CLOSED", "timelineItems": {
+                      "pageInfo": {"hasPreviousPage": True}, "nodes": [],
+                  }}]}
+        api = Mock()
+        api.request.return_value = {"data": {"repository": {"issues": second}}}
+        api.pages.return_value = [{"event": "labeled", "label": {"name": "wrong-on-screen"},
+                                   "created_at": at} for at in (older, latest)]
+        reports = wrong_numbers(api, {"issues": first})
+        api.pages.assert_called_once_with("issues/12658/events")
+        self.assertEqual(reports, {"open": 1, "events": [
+            {"kind": "wrong-number", "number": 13500, "at": older},
+            {"kind": "wrong-number", "number": 12658, "at": latest},
+        ]})
+        empty = {"totalCount": 0, "pageInfo": {"hasNextPage": False}, "nodes": []}
+        self.assertEqual(wrong_numbers(api, {"issues": empty}), {"open": 0, "events": []})
+        self.assertIsNone(wrong_numbers(api, {"issues": {**first, "pageInfo": {"hasNextPage": False}}}))
+        api.pages.return_value = []
+        self.assertIsNone(wrong_numbers(api, {"issues": first}))
+
+    def test_label_source_replaces_title_history_and_retains_switch_offs(self):
+        from_time = "2026-11-19T22:00:00Z"
+        now = "2026-12-02T18:30:00Z"
+        label = {"kind": "wrong-number", "number": 13500, "at": "2026-12-02T18:00:00Z"}
+        switch = {"kind": "switched-off", "number": 7024584672, "at": "2026-12-02T18:20:00Z"}
+        legacy = {"kind": "wrong-number", "number": 13754, "at": "2026-12-02T18:25:00Z"}
+        floor = {"generated_at": now, "changes": []}
+        add_signs(floor, {"injury_source": {
+            "from": from_time, "wrong_numbers": {"open": 3, "events": [label]}, "switches": [],
+        }}, {"injury_clock": {"events": [switch, legacy]}})
+        self.assertEqual(floor["injury_clock"], {
+            "from": from_time, "available": True, "open_reports": 3, "events": [label, switch],
+        })
 
     def test_missing_injury_reports_keep_deployment_history(self):
         at = "2026-11-19T22:00:00Z"
@@ -82,7 +102,7 @@ class SignRecords(unittest.TestCase):
             "errors": [{"path": ["reports"]}],
         }
         with patch("collect.git", return_value="merged"):
-            receipts, _, _, reports = history_signals(api, instant(at), at)
+            receipts, _, _, reports = history_signals(api, instant(at))
         self.assertEqual([receipt["line"] for receipt in receipts], ["Website"])
         self.assertIsNone(reports)
         api.request.assert_called_once()

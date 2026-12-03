@@ -135,6 +135,7 @@ export interface Injury {
 export interface InjuryClock {
   from: string;
   available: boolean;
+  open_reports?: number;
   events: Injury[];
 }
 

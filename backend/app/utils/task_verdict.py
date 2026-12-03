@@ -717,6 +717,10 @@ ENFORCED_TASKS = frozenset({
     "fill_futures_chart_cache_scope",
     # #12031: 90-day search_query_logs aggregation & purge (gated until owner line).
     "enforce_search_log_retention",
+    # #14183: half-hourly Kalshi settlement fast lane (`grade_fresh_kalshi_settlements`).
+    # Enrolled so partial/failed venue reads and batch commit failures report
+    # honestly instead of reading non-authoritative unknown.
+    "kalshi_fresh_grades",             # terminal + api_errors + commit_errors + errors
     # #12492/#12611: Calibration Sentinel (`calibration_sentinel`). Enrolled so a
     # failed or timed-out canonical published-curve evaluation (`terminal: "failed"`)
     # records an authoritative FAILED verdict instead of silently reading GREEN
