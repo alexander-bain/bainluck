@@ -11,7 +11,7 @@
   ],
   "level": "member",
   "kicker": "ENTERTAINMENT · COUPLES",
-  "name": "Who Gets Engaged?",
+  "name": "Celebrity Couple Engagements",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
   "section_title": "Couples to Watch",
@@ -20,7 +20,9 @@
     "producer": "container_machinery",
     "refusal": "all-or-nothing",
     "materialize": "read-time",
-    "extra_llm_categories": ["politics"],
+    "extra_llm_categories": [
+      "politics"
+    ],
     "card_rows": 3,
     "card_section_key": "engaged_couples",
     "suppress_card_photo": true,
@@ -39,8 +41,13 @@
         "note": "Chance each couple is engaged by Dec 31, 2026.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["engaged"],
-          "any_tokens": [" and ", " & "],
+          "title_all_tokens": [
+            "engaged"
+          ],
+          "any_tokens": [
+            " and ",
+            " & "
+          ],
           "exclude_tokens": [
             "roblox",
             "hours",
@@ -70,6 +77,7 @@
           "initial_visible_limit": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "Ring shopping before New Year's Eve — famous couples fans keep watching."
   }
 }

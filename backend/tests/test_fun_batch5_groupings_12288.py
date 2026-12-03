@@ -211,19 +211,10 @@ async def test_batch5_four_public_sets_build_with_crests_headshots_wording_and_p
     paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
 
     expected_titles = {
-        "machinery-march-madness-2027": "Houston leads the Dec 7 AP poll #1 team at 54%",
-        "machinery-ai-model-leaderboard-2026": (
-            "Gemini finishing 2026 as the top AI model is at 83%, "
-            "with a new Claude Opus arriving by Dec 31 at 79%"
-        ),
-        "machinery-big-tech-deals-hardware": (
-            "A Tesla and SpaceX merger announced by Dec 31, 2027 is at 86%, "
-            "with Apple releasing the iPhone 18 before Apr 2027 at 84%"
-        ),
-        "machinery-nhl-100-point-club": (
-            "Connor McDavid reaching 100 points is at 94%, "
-            "with Leon Draisaitl reaching 100 points at 90%"
-        ),
+        "machinery-march-madness-2027": "March Madness 2027",
+        "machinery-ai-model-leaderboard-2026": "2026 AI Model Leaderboard",
+        "machinery-big-tech-deals-hardware": "Big Tech Deals & Hardware",
+        "machinery-nhl-100-point-club": "NHL 100-Point Scorers",
     }
 
     for slug, expected_title in expected_titles.items():

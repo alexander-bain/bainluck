@@ -196,10 +196,7 @@ async def test_batch9_six_preview_groupings_build_with_form_diversity(caplog: py
     )
 
     ryder_cp, ryder_card = by_slug["machinery-golf-majors-and-ryder-cup"][1], by_slug["machinery-golf-majors-and-ryder-cup"][2]
-    assert "2027 Ryder Cup" in ryder_card["title"]
-    assert "Team Europe" in ryder_card["title"] and "Team USA" in ryder_card["title"]
-    assert "53% to 40%" in ryder_card["title"], ryder_card["title"]
-    assert "53%–40%" not in ryder_card["title"]
+    assert ryder_card["title"] == "Golf Majors & Ryder Cup"
     assert [r["name"] for r in ryder_card["rows"]] == ["Team Europe", "Team USA", "Tie"]
     for row in ryder_cp["sections"][0]["visual_block"]["items"][0]["outcomes"]:
         if row["name"] == "Tie":
@@ -211,20 +208,17 @@ async def test_batch9_six_preview_groupings_build_with_form_diversity(caplog: py
     assert tie_card_row["art"]["accent_color"] == "#94A3B8", tie_card_row
 
     ufc_card = by_slug["machinery-ufc-next-fights-and-boxing"][2]
-    assert "Conor McGregor's" in ufc_card["title"]
-    assert "the Conor" not in ufc_card["title"] and "the conor" not in ufc_card["title"].lower()
+    assert ufc_card["title"] == "UFC & Heavyweight Boxing Matchups"
     for row in ufc_card["rows"]:
         assert row["art"]["url"], row
 
     critics_card = by_slug["machinery-critics-choice-and-oscars-2027"][2]
-    assert "Christopher Nolan" in critics_card["title"]
-    assert "Paul Giamatti" in critics_card["title"]
-    assert "La Bola Negra" not in critics_card["title"]
+    assert critics_card["title"] == "Critics Choice & 2027 Oscars"
     for row in critics_card["rows"]:
         assert row["art"]["url"], row
 
     cosmic_cp, cosmic_card = by_slug["machinery-the-big-one-and-cosmic-risks"][1], by_slug["machinery-the-big-one-and-cosmic-risks"][2]
-    assert cosmic_card["title"].startswith("The chance of a 5-kiloton meteor strike in 2026 ")
+    assert cosmic_card["title"] == "Meteor Strikes & Cosmic Risks"
     assert "earthquake" not in str(cosmic_card.get("subtitle") or "").lower()
     assert "shifted over the past week" not in str(cosmic_card.get("subtitle") or "")
     for sec in cosmic_cp["sections"]:
@@ -233,7 +227,7 @@ async def test_batch9_six_preview_groupings_build_with_form_diversity(caplog: py
 
     tech_card = by_slug["machinery-tech-shocks-and-ai-bankruptcies"][2]
     assert "by by" not in tech_card["title"]
-    assert "bankruptcy by Dec 31, 2027" in tech_card["title"]
+    assert tech_card["title"] == "AI & Tech Bankruptcy Filings"
     assert [r["name"] for r in tech_card["rows"]] == ["CoreWeave", "Anthropic", "OpenAI"]
     for row in tech_card["rows"]:
         assert row["art"]["url"], row

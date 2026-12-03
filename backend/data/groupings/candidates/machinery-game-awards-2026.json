@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ENTERTAINMENT · GAMING",
-  "name": "The Game Awards 2026",
+  "name": "Game Awards 2026",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
   "section_title": "Category Favorites",
@@ -50,6 +50,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Late-night boss fights, orchestral soundtracks, and indie darlings sweeping the stage."
   }
 }

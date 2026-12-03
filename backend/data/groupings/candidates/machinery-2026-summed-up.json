@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "CULTURE · 2026",
-  "name": "How 2026 gets summed up",
+  "name": "2026 Year-End Culture Picks",
   "category": "entertainment",
   "tag": "CULTURE",
   "section_title": "2026 in One Board",
@@ -51,6 +51,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "The songs, words, games, and albums fighting for the last page of the 2026 yearbook."
   }
 }

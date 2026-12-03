@@ -135,10 +135,8 @@ async def test_batch3_four_public_sets_build_with_parity_non_race_headlines_and_
     assert s1_res.machinery_card["stage"] == "public"
     assert s1_res.machinery_card["item_count"] == 9
     assert s1_res.machinery_card["image_url"] == s1_def["rule"]["card_image_url"]
-    assert s1_res.title == (
-        "Bad Bunny as Spotify's top artist is at 97%, "
-        "with Grand Theft Auto VI for Game of the Year at 92%"
-    )
+    assert s1_res.title == "2026 Year-End Culture Picks"
+    assert s1_res.machinery_card["subtitle"] == s1_def["rule"]["card_subtitle"]
     assert "board" not in s1_res.title.lower()
     assert ": " not in s1_res.title
     s1_fi = sanitize_discover_feed_item(compose_roundup_feed_item(s1_prod, s1_res))
@@ -153,22 +151,17 @@ async def test_batch3_four_public_sets_build_with_parity_non_race_headlines_and_
     s2_res = await produce_container_machinery(db, s2_def, now=NOW)
     assert len(s2_res.members) == 9
     assert s2_res.machinery_card["stage"] == "public"
-    assert "winner" not in s2_res.title.lower()
-    assert "leads" not in s2_res.title.lower()
-    assert "race" not in s2_res.title.lower()
-    assert "board" not in s2_res.title.lower()
+    assert s2_res.title == "Movie Castings, Delays & Cancellations"
     assert "?" not in s2_res.title
-    assert "topping Rotten Tomatoes" not in s2_res.title
-    assert "in Avengers: Doomsday is at 97%" in s2_res.title
-    assert "Dune: Part Three out-scoring Avengers on Rotten Tomatoes at 84%" in s2_res.title
+    assert "%" not in s2_res.title
     s2_fi = sanitize_discover_feed_item(compose_roundup_feed_item(s2_prod, s2_res))
     s2_cp = compose_roundup_container(s2_prod, s2_res)
     c_p, p_p = _compute_member_number_parity(s2_fi, s2_cp)
     assert c_p["passes"] is True and p_p["passes"] is True
 
-    # 3. Who gets the stage and the cover (6 rows; Michelin excluded; non-race headline)
+    # 3. Festival Headliners, Hosts & Covers (6 rows; Michelin excluded)
     s3_def = load_machinery_definition(paths_by_slug["machinery-stage-and-cover"])
-    assert s3_def["name"] == "Who gets the stage and the cover"
+    assert s3_def["name"] == "Festival Headliners, Hosts & Covers"
     s3_prod = build_container_machinery_producer(s3_def)
     s3_res = await produce_container_machinery(db, s3_def, now=NOW)
     s3_ids = {m["id"] for m in s3_res.members}
@@ -180,10 +173,7 @@ async def test_batch3_four_public_sets_build_with_parity_non_race_headlines_and_
     assert "race" not in s3_res.title.lower()
     assert "board" not in s3_res.title.lower()
     assert ": " not in s3_res.title
-    assert s3_res.title == (
-        "Tame Impala headlining Coachella 2027 is at 99%, "
-        "with Timothée Chalamet hosting SNL at 87%"
-    )
+    assert s3_res.title == "Festival Headliners, Hosts & Covers"
     s3_fi = sanitize_discover_feed_item(compose_roundup_feed_item(s3_prod, s3_res))
     s3_cp = compose_roundup_container(s3_prod, s3_res)
     c_p, p_p = _compute_member_number_parity(s3_fi, s3_cp)
@@ -197,11 +187,8 @@ async def test_batch3_four_public_sets_build_with_parity_non_race_headlines_and_
     assert len(s4_ids) == 6
     assert s4_res.machinery_card["stage"] == "public"
     assert 52755535 not in s4_ids
-    assert s4_res.title.startswith(
-        "Visiting Mars in his lifetime is the likeliest Elon Musk side quest at 12%, with "
-    )
-    assert "with Buying " not in s4_res.title
-    assert "with Cast " not in s4_res.title
+    assert s4_res.title == "Elon Musk Ventures & Milestones"
+    assert "%" not in s4_res.title
     s4_fi = sanitize_discover_feed_item(compose_roundup_feed_item(s4_prod, s4_res))
     s4_cp = compose_roundup_container(s4_prod, s4_res)
     c_p, p_p = _compute_member_number_parity(s4_fi, s4_cp)
@@ -242,4 +229,5 @@ async def test_musk_set_every_row_has_explicit_with_phrase_keeping_proper_nouns_
                 m["outcomes"][0]["probability"] = 0.10
         db = {"events": [], "markets": markets, "paired_sets": {}, "market_histories": {}}
         res = await produce_container_machinery(db, s4_def, now=NOW)
-        assert f", with {phrase} at 10%" in res.title
+        assert res.title == "Elon Musk Ventures & Milestones"
+        assert "%" not in res.title

@@ -28,6 +28,7 @@ from app.utils.container_machinery import (
     _effective_market_volume,
     _market_matches_query,
     build_container_machinery_producer,
+    contains_percentage_in_title,
     produce_container_machinery,
 )
 from app.utils.discover_fun_tags import CURATED_GROUPING_SETS_PATHS
@@ -553,7 +554,8 @@ def _check_duplicate_card_headline(
     if paired is not None:
         for field_name in ("kicker", "subtitle", "footer_note"):
             secondary_slots.append((f"paired_metric_set.{field_name}", paired.get(field_name)))
-        secondary_slots.append(("collection_ref.name", cref.get("name")))
+        if contains_percentage_in_title(raw_headline) or len(raw_headline.split()) > 6:
+            secondary_slots.append(("collection_ref.name", cref.get("name")))
 
     violations: list[GateViolation] = []
     for location, candidate_val in secondary_slots:
@@ -591,11 +593,22 @@ def check_machinery_wording(
 
     if isinstance(definition, Mapping):
         rule = definition.get("rule") if isinstance(definition.get("rule"), Mapping) else {}
+        def_name = str(definition.get("name") or "").strip()
+        if contains_percentage_in_title(def_name):
+            errors.append(
+                GateViolation(
+                    rule="percentage_in_grouping_title",
+                    location="definition.name",
+                    detail="Grouping title must not contain '%' or '<N> percent'",
+                    text=def_name,
+                )
+            )
         def_fields: list[tuple[str, Any, bool]] = [
             ("definition.name", definition.get("name"), True),
             ("definition.kicker", definition.get("kicker"), False),
             ("definition.section_title", definition.get("section_title"), True),
             ("definition.footer", definition.get("footer"), False),
+            ("definition.card_subtitle", definition.get("card_subtitle") or rule.get("card_subtitle"), False),
         ]
         for idx, sec in enumerate(rule.get("sections") or ()):
             if isinstance(sec, Mapping):
@@ -617,6 +630,15 @@ def check_machinery_wording(
 
     if isinstance(card, Mapping):
         headline = str(card.get("title") or "").strip()
+        if contains_percentage_in_title(headline):
+            errors.append(
+                GateViolation(
+                    rule="percentage_in_grouping_title",
+                    location="card.title",
+                    detail="Grouping title must not contain '%' or '<N> percent'",
+                    text=headline,
+                )
+            )
         lines = estimate_headline_lines_390px(headline) if headline else 0
         if headline and lines > max_headline_lines_390px:
             errors.append(
@@ -726,6 +748,16 @@ def check_machinery_wording(
         lines = estimate_headline_lines_390px(headline) if headline else 0
 
     if isinstance(container, Mapping):
+        container_title = str(container.get("title") or "").strip()
+        if contains_percentage_in_title(container_title):
+            errors.append(
+                GateViolation(
+                    rule="percentage_in_grouping_title",
+                    location="container.title",
+                    detail="Grouping title must not contain '%' or '<N> percent'",
+                    text=container_title,
+                )
+            )
         for field_name in ("title", "subtitle", "caption", "footer"):
             val = container.get(field_name)
             if val and not isinstance(val, Mapping):
@@ -740,6 +772,16 @@ def check_machinery_wording(
                 )
         pms = container.get("paired_metric_set")
         if isinstance(pms, Mapping):
+            pms_title = str(pms.get("title") or "").strip()
+            if contains_percentage_in_title(pms_title):
+                errors.append(
+                    GateViolation(
+                        rule="percentage_in_grouping_title",
+                        location="container.paired_metric_set.title",
+                        detail="Grouping title must not contain '%' or '<N> percent'",
+                        text=pms_title,
+                    )
+                )
             for pk in ("kicker", "title", "subtitle", "stage_1_label", "stage_2_label"):
                 if pms.get(pk):
                     errors.extend(
@@ -841,6 +883,33 @@ def check_machinery_wording(
                                         check_row_rules=False,
                                     )
                                 )
+
+    if isinstance(feed_item, Mapping):
+        fi_headline = str(feed_item.get("headline") or "").strip()
+        if contains_percentage_in_title(fi_headline):
+            errors.append(
+                GateViolation(
+                    rule="percentage_in_grouping_title",
+                    location="feed_item.headline",
+                    detail="Grouping title must not contain '%' or '<N> percent'",
+                    text=fi_headline,
+                )
+            )
+        fi_roundup = (feed_item.get("data") or {}).get("roundup") if isinstance(feed_item.get("data"), Mapping) else None
+        fi_pms = feed_item.get("paired_metric_set") or (
+            fi_roundup.get("paired_metric_set") if isinstance(fi_roundup, Mapping) else None
+        )
+        if isinstance(fi_pms, Mapping):
+            fi_pms_title = str(fi_pms.get("title") or "").strip()
+            if contains_percentage_in_title(fi_pms_title):
+                errors.append(
+                    GateViolation(
+                        rule="percentage_in_grouping_title",
+                        location="feed_item.paired_metric_set.title",
+                        detail="Grouping title must not contain '%' or '<N> percent'",
+                        text=fi_pms_title,
+                    )
+                )
 
     if isinstance(card, Mapping) or isinstance(feed_item, Mapping):
         errors.extend(_check_duplicate_card_headline(card, feed_item))

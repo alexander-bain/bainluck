@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "TECH · SPACE",
-  "name": "Space & Mars",
+  "name": "Spaceflight & Mars Missions",
   "category": "tech",
   "tag": "TECH",
   "section_title": "Moon & Mars Milestones",
@@ -19,7 +19,11 @@
     "producer": "container_machinery",
     "refusal": "all-or-nothing",
     "materialize": "read-time",
-    "extra_llm_categories": ["culture", "space", "science"],
+    "extra_llm_categories": [
+      "culture",
+      "space",
+      "science"
+    ],
     "card_rows": 3,
     "card_section_key": "space_milestones",
     "suppress_card_photo": true,
@@ -47,6 +51,7 @@
           "initial_visible_limit": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "Moonwalkers, heavy boosters, and rockets racing to touch Martian dust."
   }
 }

@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ENTERTAINMENT · AWARDS",
-  "name": "Critics Choice & Below-the-Line Oscars",
+  "name": "Critics Choice & 2027 Oscars",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
   "section_title": "Director & Supporting Contenders",
@@ -63,6 +63,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "The directors, scene-stealers, and craft pros doing the heavy lifting on set."
   }
 }

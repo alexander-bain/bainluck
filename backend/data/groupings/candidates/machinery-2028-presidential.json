@@ -35,8 +35,14 @@
         "note": "Two-party general-election balance.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["2028", "presidential", "party"],
-          "exclude_tokens": ["nominee"],
+          "title_all_tokens": [
+            "2028",
+            "presidential",
+            "party"
+          ],
+          "exclude_tokens": [
+            "nominee"
+          ],
           "shape": "two_way",
           "min_items": 1,
           "max_items": 1,
@@ -49,8 +55,16 @@
         "note": "Individual candidates with the highest probability to win the presidency.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["presidential", "election", "winner", "2028"],
-          "exclude_tokens": ["party", "vice"],
+          "title_all_tokens": [
+            "presidential",
+            "election",
+            "winner",
+            "2028"
+          ],
+          "exclude_tokens": [
+            "party",
+            "vice"
+          ],
           "shape": "field",
           "order_by": "lead_prob_desc",
           "min_items": 1,
@@ -65,7 +79,9 @@
         "note": "7-day odds movement across early presidential primaries, battleground states, and ticket races.",
         "atom_query": {
           "kind": "market_history",
-          "title_all_tokens": ["2028"],
+          "title_all_tokens": [
+            "2028"
+          ],
           "any_tokens": [
             "presidential primary",
             "presidential caucus",
@@ -102,9 +118,19 @@
         "dynamic_item_note": true,
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["2028"],
-          "any_tokens": ["democratic presidential nominee", "republican presidential nominee", "vice-presidential election winner"],
-          "exclude_tokens": ["woman", "age", "trump family"],
+          "title_all_tokens": [
+            "2028"
+          ],
+          "any_tokens": [
+            "democratic presidential nominee",
+            "republican presidential nominee",
+            "vice-presidential election winner"
+          ],
+          "exclude_tokens": [
+            "woman",
+            "age",
+            "trump family"
+          ],
           "shape": "field",
           "order_by": "closeness_to_50",
           "min_items": 2,
@@ -112,6 +138,7 @@
           "max_outcomes": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "Way too early to pack for Iowa, yet everyone already has a bumper sticker ready."
   }
 }
