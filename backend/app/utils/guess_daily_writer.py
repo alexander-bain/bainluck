@@ -998,6 +998,78 @@ def _extract_response_text(resp: Any) -> str:
     return "\n".join(parts)
 
 
+def _extract_card_market_and_outcome_summary(card: Mapping[str, Any]) -> tuple[str, str]:
+    """Return `(market_ids_str, outcome_names_str)` with zero percentages."""
+    if isinstance(card.get("source"), Mapping):
+        src = card["source"]
+        mid = str(src.get("market_id") if src.get("market_id") is not None else "")
+        oname = str(src.get("outcome_name") or "")
+        return mid or "none", oname or "none"
+    if card.get("kind") == "versus":
+        mids: list[str] = []
+        onames: list[str] = []
+        for opt in card.get("options") or ():
+            if isinstance(opt, Mapping):
+                if opt.get("market_id") is not None:
+                    mids.append(str(opt["market_id"]))
+                if opt.get("outcome_name"):
+                    onames.append(str(opt["outcome_name"]))
+        return ",".join(mids) or "none", ",".join(onames) or "none"
+    if card.get("kind") == "leader":
+        mid = str(card.get("market_id") if card.get("market_id") is not None else "") or "none"
+        onames = [
+            str(opt.get("outcome_name"))
+            for opt in (card.get("options") or ())
+            if isinstance(opt, Mapping) and opt.get("outcome_name")
+        ]
+        return mid, ",".join(onames) or "none"
+    return "none", "none"
+
+
+def _log_writer_card(
+    target_day: date,
+    *,
+    status: str,
+    step: str,
+    card: Mapping[str, Any],
+    reason: Optional[str] = None,
+) -> None:
+    """Log one line per model-written card (no percentages) for log-only inspection."""
+    kind = str(card.get("kind") or "unknown")
+    topic = str(card.get("topic") or "unknown")
+    market_id_str, outcome_str = _extract_card_market_and_outcome_summary(card)
+    # Strip any stray '%' so log lines never display percentages even if echoed by the model.
+    prompt = " ".join(str(card.get("prompt") or "").replace("%", "pct").split())
+    short = " ".join(str(card.get("short") or "").replace("%", "pct").split())
+    if reason:
+        logger.info(
+            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r reason=%s",
+            target_day.isoformat(),
+            status,
+            step,
+            kind,
+            topic,
+            market_id_str,
+            outcome_str,
+            prompt,
+            short,
+            reason,
+        )
+    else:
+        logger.info(
+            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r",
+            target_day.isoformat(),
+            status,
+            step,
+            kind,
+            topic,
+            market_id_str,
+            outcome_str,
+            prompt,
+            short,
+        )
+
+
 def _extract_usage_tokens(resp: Any) -> tuple[int, int]:
     usage = getattr(resp, "usage", None)
     if usage is None:
@@ -1135,6 +1207,13 @@ async def write_guess_daily_day(
             )
             if not step_key:
                 rejection_counts["invalid_kind"] = rejection_counts.get("invalid_kind", 0) + 1
+                _log_writer_card(
+                    target_day,
+                    status="refused",
+                    step="unknown",
+                    card=card,
+                    reason="invalid_kind",
+                )
                 continue
             claim_fp = card_claim_fingerprint(card)
             tmpl_fp = template_content_fingerprint(card)
@@ -1153,9 +1232,22 @@ async def write_guess_daily_day(
                 accepted_fps.add(tmpl_fp)
                 accepted_market_ids.update(_referenced_market_ids(card))
                 validated_by_step[step_key].append(card)
+                _log_writer_card(
+                    target_day,
+                    status="accepted",
+                    step=step_key,
+                    card=card,
+                )
             else:
                 r = reasons[0] if reasons else "rejected"
                 rejection_counts[r] = rejection_counts.get(r, 0) + 1
+                _log_writer_card(
+                    target_day,
+                    status="refused",
+                    step=step_key,
+                    card=card,
+                    reason=r,
+                )
 
         if total_tokens >= max_tokens:
             stopped_reason = "token_ceiling_reached"
@@ -1185,6 +1277,12 @@ async def write_guess_daily_day(
     else:
         for sk in step_cycle:
             for c in validated_by_step[sk]:
+                _log_writer_card(
+                    target_day,
+                    status="passed_on_failed_night",
+                    step=sk,
+                    card=c,
+                )
                 t = str(c.get("topic") or "")
                 if t in cards_per_topic:
                     cards_per_topic[t] += 1

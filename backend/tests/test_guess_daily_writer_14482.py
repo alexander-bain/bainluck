@@ -822,7 +822,7 @@ async def test_truncated_json_salvage_step_calls_retry_feedback_and_no_idle_db_s
     cards = _sample_written_cards()
     calls: list[dict] = []
     # Return step-by-step with one intentional bad card on easy so retry receives feedback
-    bad_card = dict(cards[0], prompt="Boston wins by March", source={"market_id": 900001, "outcome_name": "Yes"})
+    bad_card = dict(cards[4], prompt="Taylor Swift announces a tour by March", source={"market_id": 900007, "outcome_name": "Yes"})
     responses = [
         {"cards": [bad_card, *cards[:5]]},
         {"cards": cards[5:10]},
@@ -897,3 +897,30 @@ async def test_truncated_json_salvage_step_calls_retry_feedback_and_no_idle_db_s
     res = await guess_tasks.run_write_guess_daily_cards(now_utc=now, target_day=date(2026, 12, 6), client=client)
     assert res["terminal"] == "complete"
     assert session_states == ["enter:read", "exit:read", "llm_run", "enter:write", "exit:write"]
+
+
+@pytest.mark.asyncio
+async def test_writer_logs_every_returned_card_and_passed_cards_on_failed_night_no_percent(caplog):
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+    # Emit 1 accepted easy card and 1 refused card (no % allowed), causing night to fail (<15 cards)
+    bad_card = dict(cards[4], prompt="Taylor Swift announces a tour by March", source={"market_id": 900007, "outcome_name": "Yes"})
+    client = _fake_openai_client([cards[0], bad_card])
+    with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
+        day_entry, _metrics = await write_guess_daily_day(
+            target_day=date(2026, 12, 6),
+            candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+            market_details=details,
+            played_fps=set(),
+            reference_time=now,
+            client=client,
+            max_calls=1,
+            today=date(2026, 12, 5),
+        )
+    assert day_entry is None
+    card_logs = [rec.getMessage() for rec in caplog.records if "guess_daily_writer_card" in rec.getMessage()]
+    assert any("status=accepted" in line and "market_id=900001" in line and "Boston finishes top two" in line for line in card_logs)
+    assert any("status=refused" in line and "reason=deadline_unverified_no_end_date" in line for line in card_logs)
+    assert any("status=passed_on_failed_night" in line and "market_id=900001" in line for line in card_logs)
+    assert all("%" not in line for line in card_logs)
