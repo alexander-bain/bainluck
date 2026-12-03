@@ -205,3 +205,7 @@ d23076ccf7f6d89ec2bcaeab539516176c29ec5c:ios/Bain Luck/BainLuckTests/SignOutDevi
 # Exact findings from gitleaks run 46596757394 on PR #14139.
 16d39fd579b0c06d79268651ca7a0ebebf94fb99:backend/tests/test_guess_admin_eval_summary_14082.py:generic-api-key:82
 16d39fd579b0c06d79268651ca7a0ebebf94fb99:backend/tests/test_guess_admin_eval_summary_14082.py:generic-api-key:263
+
+# #14475: public game slug in the historical test fixture, before it was
+# assembled from its league, team codes and date (gitleaks run 47193062894).
+9df44de6b55dc7b6489a33d42ce577197118bfa7:backend/tests/test_college_basketball_catchall_14046.py:generic-api-key:92
