@@ -1415,9 +1415,9 @@ async def test_call111_thirty_leg_market_takes_one_slot_and_quiet_day_unchanged(
             assert db.calls == 1
 
 
-def test_one_row_per_underlying_collapses_group_id_and_canonical_key_in_both_directions():
-    """#14183 LIVE 122 item 1: collapse same group_id/canonical_market_key; keep distinct & null-key rows."""
-    # Direction 1a: same group_id across distinct markets (weekly ladder + single-rung + magnitude tie).
+def test_one_row_per_group_id_collapses_group_and_preserves_shared_canonical_key():
+    """#14183 LIVE 122 item 1: collapse same group_id only; preserve distinct group_ids sharing canonical_market_key."""
+    # Collapse direction: same group_id across distinct markets (weekly ladder + single-rung + magnitude tie).
     spacex_ladder = _attach_outcomes(
         mid=9101,
         market_name="What will SpaceX hit Week of Dec 7?",
@@ -1440,25 +1440,25 @@ def test_one_row_per_underlying_collapses_group_id_and_canonical_key_in_both_dir
         specs=[(910301, "Yes", 0.72, 0.42, 0.30)],
     )
 
-    # Direction 1b: same canonical_market_key across distinct group_ids and sources.
-    pltr_kalshi = _attach_outcomes(
+    # Keep direction (a): unrelated markets with distinct group_ids sharing one canonical_market_key BOTH stay.
+    tennis_a = _attach_outcomes(
         mid=9201,
-        market_name="Palantir above $85 Friday?",
+        market_name="WTA Rome: Player One vs Player Two",
         source="kalshi",
-        group_id="kalshi:KXPLTR-WEEK",
-        canonical_market_key="finance:PLTR:price:2026",
-        specs=[(920101, "Yes", 0.62, 0.22, 0.40)],
+        group_id="kalshi:KXWTAROME-1",
+        canonical_market_key="tennis:WTA:match:2026",
+        specs=[(920101, "Yes", 0.62, 0.35, 0.27)],
     )
-    pltr_poly = _attach_outcomes(
+    tennis_b = _attach_outcomes(
         mid=9202,
-        market_name="What will Palantir close above?",
+        market_name="WTA Madrid: Player Three vs Player Four",
         source="polymarket",
         group_id="polymarket:9901",
-        canonical_market_key="finance:PLTR:price:2026",
-        specs=[(920201, "Yes", 0.25, -0.35, 0.60)],
+        canonical_market_key="tennis:WTA:match:2026",
+        specs=[(920201, "Yes", 0.25, -0.22, 0.47)],
     )
 
-    # Direction 2: distinct underlyings AND null-key markets are all preserved.
+    # Keep direction (b): distinct group_id + unkeyed/blank group_id markets are all preserved.
     silver = _attach_outcomes(
         mid=9301,
         market_name="Will Silver hit $38?",
@@ -1472,7 +1472,7 @@ def test_one_row_per_underlying_collapses_group_id_and_canonical_key_in_both_dir
         market_name="Unkeyed Politics Market A",
         source="kalshi",
         group_id=None,
-        canonical_market_key=None,
+        canonical_market_key="politics::prediction:2026",
         specs=[(940101, "Yes", 0.51, 0.15, 0.36)],
     )
     unkeyed_b = _attach_outcomes(
@@ -1480,7 +1480,7 @@ def test_one_row_per_underlying_collapses_group_id_and_canonical_key_in_both_dir
         market_name="Unkeyed Politics Market B",
         source="polymarket",
         group_id="   ",
-        canonical_market_key="",
+        canonical_market_key="politics::prediction:2026",
         specs=[(940201, "Yes", 0.49, -0.12, 0.61)],
     )
 
@@ -1488,19 +1488,18 @@ def test_one_row_per_underlying_collapses_group_id_and_canonical_key_in_both_dir
         spacex_ladder
         + spacex_down_rung
         + spacex_up_tie
-        + pltr_kalshi
-        + pltr_poly
+        + tennis_a
+        + tennis_b
         + silver
         + unkeyed_a
         + unkeyed_b,
         24,
     )
-    # 9103 (+42pp beats -42pp tie inside polymarket:spacex-week),
-    # 9202 (-35pp beats +22pp across finance:PLTR:price:2026),
-    # 9301 (+28pp), 9401 (+15pp), 9402 (-12pp).
-    assert [row["market_id"] for row in payload["movers"]] == [9103, 9202, 9301, 9401, 9402]
+    # 9103 (+42pp beats -42pp tie inside polymarket:spacex-week);
+    # 9201 (+35pp), 9301 (+28pp), 9202 (-22pp), 9401 (+15pp), and 9402 (-12pp) all stay.
+    assert [row["market_id"] for row in payload["movers"]] == [9103, 9201, 9301, 9202, 9401, 9402]
     assert [row["probability_change_24h"] for row in payload["movers"]] == pytest.approx(
-        [0.42, -0.35, 0.28, 0.15, -0.12]
+        [0.42, 0.35, 0.28, -0.22, 0.15, -0.12]
     )
 
 

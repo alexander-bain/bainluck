@@ -1392,15 +1392,13 @@ def _movers_should_exclude_decided(market, *, now: datetime | None = None) -> bo
     return (now_utc - created_utc) < _MOVERS_LONG_RUNNING_DECIDED_MIN_AGE
 
 
-def _movers_underlying_keys(market) -> tuple[str | None, str | None]:
-    """Return normalized ``(group_id, canonical_market_key)`` for underlying dedup (#14183)."""
+def _movers_group_key(market) -> str | None:
+    """Return normalized ``group_id`` for family dedup (#14183)."""
     if market is None:
-        return None, None
+        return None
     raw_group = getattr(market, "group_id", None)
-    raw_canonical = getattr(market, "canonical_market_key", None)
     group_key = raw_group.strip().lower() if isinstance(raw_group, str) else ""
-    canonical_key = raw_canonical.strip().lower() if isinstance(raw_canonical, str) else ""
-    return (group_key or None), (canonical_key or None)
+    return group_key or None
 
 
 def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
@@ -1432,28 +1430,21 @@ def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
             verified_outcomes.append((o, float(chg)))
     # #14183 Call 77 + Call 102 + LIVE 122: order by descending printed delta magnitude
     # (preferring the rising leg on a two-sided tie), then keep at most one row per
-    # market and per underlying (`group_id`, `canonical_market_key`).
+    # market and per `group_id` (without collapsing shared coarse canonical keys).
     verified_outcomes.sort(
         key=lambda pair: (round(abs(pair[1]), 6), pair[1] > 0, pair[1]),
         reverse=True,
     )
     seen_markets: set[int] = set()
     seen_groups: set[str] = set()
-    seen_canonical_keys: set[str] = set()
     deduped_outcomes = []
     for o, chg in verified_outcomes:
-        group_key, canonical_key = _movers_underlying_keys(getattr(o, "market", None))
-        if (
-            o.market_id in seen_markets
-            or (group_key is not None and group_key in seen_groups)
-            or (canonical_key is not None and canonical_key in seen_canonical_keys)
-        ):
+        group_key = _movers_group_key(getattr(o, "market", None))
+        if o.market_id in seen_markets or (group_key is not None and group_key in seen_groups):
             continue
         seen_markets.add(o.market_id)
         if group_key is not None:
             seen_groups.add(group_key)
-        if canonical_key is not None:
-            seen_canonical_keys.add(canonical_key)
         deduped_outcomes.append((o, chg))
     if limit is not None:
         deduped_outcomes = deduped_outcomes[:limit]
