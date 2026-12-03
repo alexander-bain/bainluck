@@ -281,17 +281,164 @@ def test_discover_benchmark_3424_non_game_titles_stay_off_single_game_detector()
     assert false_positives == []
 
 
-def test_upcoming_undecided_no_sport_single_game_preserves_decision_560_boundary():
-    """Decision 560 stays open: upcoming undecided no-sport games are detected but not blocked."""
+def test_upcoming_undecided_single_games_are_always_excluded_under_560a():
+    """Decision 560: A: a single game is NEVER on the futures movers list, even if upcoming."""
     now = datetime.now(timezone.utc)
-    upcoming_market, _ = _make_market(
+    future = now + timedelta(hours=6)
+
+    antalya_market, antalya_rows = _make_market(
+        mid=73850001,
+        name="M15 Antalya: Matei Todoran vs Gabriele Pennaforti",
+        resolution_date=future,
+        commence_time=future,
+        outcomes_specs=[
+            (738500011, "Matei Todoran", 0.72, 0.35, 0.37),
+            (738500012, "Gabriele Pennaforti", 0.28, -0.35, 0.63),
+        ],
+    )
+    gurugram_market, gurugram_rows = _make_market(
         mid=73787291,
         name="W15 Gurugram: Aishwarya Jadhav vs Sonal Patil",
-        resolution_date=now + timedelta(hours=6),
+        resolution_date=future,
         outcomes_specs=[
             (737872911, "Aishwarya Jadhav", 0.55, 0.15, 0.40),
             (737872912, "Sonal Patil", 0.45, -0.15, 0.60),
         ],
     )
-    assert _movers_is_single_game(upcoming_market) is True
-    assert _movers_should_exclude_decided(upcoming_market, now=now) is False
+    kalshi_game, kalshi_rows = _make_market(
+        mid=73850002,
+        name="Los Angeles at Boston",
+        external_id="KXNBAGAME-26DEC03LALBOS",
+        resolution_date=future,
+        outcomes_specs=[
+            (738500021, "Boston", 0.62, 0.20, 0.42),
+            (738500022, "Los Angeles", 0.38, -0.20, 0.58),
+        ],
+    )
+    container_game, container_rows = _make_market(
+        mid=73850003,
+        name="Unlinked Prop Container",
+        resolution_date=future,
+        outcomes_specs=[
+            (738500031, "Over 220.5", 0.65, 0.25, 0.40),
+            (738500032, "Under 220.5", 0.35, -0.25, 0.60),
+        ],
+    )
+    container_game.container_of_event_id = 9901
+
+    kept_market, kept_rows = _make_market(
+        mid=80000010,
+        name="Annual Return: DXY vs. Gold",
+        resolution_date=now + timedelta(days=30),
+        outcomes_specs=[
+            (800000101, "DXY", 0.58, 0.12, 0.46),
+            (800000102, "Gold", 0.42, -0.12, 0.54),
+        ],
+    )
+
+    for m in (antalya_market, gurugram_market, kalshi_game, container_game):
+        assert _movers_is_single_game(m) is True
+        assert _movers_should_exclude_decided(m, now=now) is True
+
+    assert _movers_is_single_game(kept_market) is False
+    assert _movers_should_exclude_decided(kept_market, now=now) is False
+
+    payload = _movers_payload(
+        antalya_rows + gurugram_rows + kalshi_rows + container_rows + kept_rows,
+        24,
+    )
+    assert [row["market_id"] for row in payload["movers"]] == [80000010]
+
+
+@pytest.mark.asyncio
+async def test_560a_upcoming_single_games_excluded_and_list_still_fills(monkeypatch):
+    """Bidirectional Decision 560: A: upcoming single games drop AND next batch still fills limit."""
+    from sqlalchemy.orm import Session
+    from app.models.models import FuturesMarket, FuturesOutcome
+    from app.routes import futures as futures_routes
+    from app.routes.futures import build_and_cache_movers
+    from tests.test_movers_dated_basis_14183 import _build_call111_sqlite_engine
+
+    eng = _build_call111_sqlite_engine()
+    now = datetime.now(timezone.utc)
+    future = now + timedelta(hours=8)
+    stamp_iso = (now - timedelta(hours=18)).isoformat()
+
+    class _SyncAsyncDB:
+        def __init__(self, sess: Session) -> None:
+            self._sess = sess
+            self.calls = 0
+
+        async def execute(self, query):
+            self.calls += 1
+            return self._sess.execute(query)
+
+    with Session(eng) as s:
+        # 5 upcoming undecided single games with huge moves (0.65..0.61) fill batch 1.
+        for idx in range(5):
+            mid = 91000 + idx
+            chg = Decimal(f"{0.65 - 0.01 * idx:.2f}")
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="polymarket",
+                    external_id=f"M15-{mid}",
+                    name=f"M15 Antalya: Player {idx}A vs Player {idx}B",
+                    status="open",
+                    event_id=None,
+                    created_at=now - timedelta(days=2),
+                    commence_time=future,
+                    resolution_date=future,
+                    max_movement_24h=chg,
+                    market_metadata={DATED_BASIS_METADATA_KEY: {f"{mid}01": [0.20, stamp_iso]}},
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    id=mid * 100 + 1,
+                    market_id=mid,
+                    external_id=f"M15O-{mid}",
+                    name=f"Player {idx}A",
+                    current_probability=float(Decimal("0.20") + chg),
+                    probability_change_24h=chg,
+                )
+            )
+
+        # 5 non-game long-running markets behind them (0.40..0.36) fill the strip in batch 2.
+        for idx in range(5):
+            mid = 92000 + idx
+            chg = Decimal(f"{0.40 - 0.01 * idx:.2f}")
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=f"FUT-{mid}",
+                    name=f"2028 Championship Contender {idx}",
+                    status="open",
+                    event_id=None,
+                    created_at=now - timedelta(days=30),
+                    max_movement_24h=chg,
+                    market_metadata={DATED_BASIS_METADATA_KEY: {f"{mid}01": [0.25, stamp_iso]}},
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    id=mid * 100 + 1,
+                    market_id=mid,
+                    external_id=f"FUTO-{mid}",
+                    name="Yes",
+                    current_probability=float(Decimal("0.25") + chg),
+                    probability_change_24h=chg,
+                )
+            )
+        s.commit()
+
+        monkeypatch.setattr(futures_routes, "_MOVERS_CANDIDATE_FACTOR", 1)
+        monkeypatch.setattr(futures_routes, "_MOVERS_CANDIDATE_MIN", 5)
+        monkeypatch.setattr(futures_routes, "_MOVERS_POOL_MIN", 50)
+        for pooled in (True, False):
+            monkeypatch.setattr(futures_routes, "_MOVERS_POOLED", pooled)
+            db = _SyncAsyncDB(s)
+            res = await build_and_cache_movers(24, 5, db, None)
+            assert [r["market_id"] for r in res["movers"]] == list(range(92000, 92005))
+            assert db.calls == 2

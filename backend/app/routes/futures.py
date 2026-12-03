@@ -1032,11 +1032,12 @@ _MOVERS_CANDIDATE_MIN = 100
 _MOVERS_CANDIDATE_MAX = 250
 _MOVERS_MAX_FETCH_BATCHES = 4
 
-#: #14183 Call 111: exclude game-linked and settled markets directly inside the
-#: pool/query so live game nights never fill the candidate pool with game legs.
-#: Unlinked single-game containers (known only by name + sport) are excluded by
-#: `_movers_should_exclude_decided`, and `build_and_cache_movers` fetches further
-#: distinct-market batches until `limit` accepted rows are filled or exhausted.
+#: #14183 Call 111 + Decision 560: A: exclude game-linked and settled markets
+#: directly inside the pool/query so live game nights never fill the candidate pool
+#: with game legs. Unlinked single-game markets (known by name/sport/ticker) are
+#: excluded at all times by `_movers_should_exclude_decided`, and
+#: `build_and_cache_movers` fetches further distinct-market batches until `limit`
+#: accepted rows are filled or exhausted.
 _MOVERS_MARKET_SQL_EXCLUSIONS = (
     FuturesMarket.event_id.is_(None),
     FuturesMarket.settled_at.is_(None),
@@ -1491,21 +1492,20 @@ def _movers_market_is_graded(market) -> bool:
 
 
 def _movers_should_exclude_decided(market, *, now: datetime | None = None) -> bool:
-    """Apply Decision 535: A + Amended Call 102 rules to open movers (#14183).
+    """Apply Decision 535: A + Decision 560: A rules to open movers (#14183).
 
     - Graded/settled markets never appear on the open movers strip.
-    - Single-game markets (`event_id`, `container_of_event_id`, or sport + matchup name)
-      stay off once decided or once that game's time has passed.
-    - Non-game markets ignore `resolution_date` completely: undecided stays on;
-      decided stays on iff stored `created_at` >= 7 days before `now`.
+    - Single-game markets (``event_id``, ``container_of_event_id``, Kalshi game
+      ticker, sport + matchup, or prefixed match/esports name) are NEVER on the
+      futures movers list at any time (Decision 560: A).
+    - Non-game markets ignore ``resolution_date`` completely: undecided stays on;
+      decided stays on iff stored ``created_at`` >= 7 days before ``now``.
     """
     now_utc = _to_utc_datetime(now) or datetime.now(timezone.utc)
     if _movers_market_is_graded(market):
         return True
     if _movers_is_single_game(market):
-        return _movers_market_is_decided(market) or _movers_game_time_passed(
-            market, now_utc=now_utc
-        )
+        return True
     if not _movers_market_is_decided(market):
         return False
     created_utc = _to_utc_datetime(getattr(market, "created_at", None))
