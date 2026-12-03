@@ -179,10 +179,12 @@ nonisolated struct PairedSubjectEntry: Decodable, Equatable, Identifiable, Senda
 /// Source-market metadata on a paired-metric set (`stage_1_market` / `stage_2_market` in #12849).
 nonisolated struct PairedStageMarketRef: Decodable, Equatable, Sendable {
     let id: Int
+    let name: String?
     let companionPolymarketId: Int?
 
-    init(id: Int, companionPolymarketId: Int? = nil) {
+    init(id: Int, name: String? = nil, companionPolymarketId: Int? = nil) {
         self.id = id
+        self.name = name
         self.companionPolymarketId = companionPolymarketId
     }
 
@@ -192,6 +194,8 @@ nonisolated struct PairedStageMarketRef: Decodable, Equatable, Sendable {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Missing stage market id"))
         }
         self.id = id
+        let decodedName = c.decodeFirst(String.self, keys: ["name"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.name = decodedName?.isEmpty == true ? nil : decodedName
         self.companionPolymarketId = c.decodeFirst(Int.self, keys: ["companionPolymarketId", "companion_polymarket_id"])
     }
 }

@@ -454,8 +454,14 @@ final class FollowUpPolishItem6Tests: XCTestCase {
             name: String,
             prob: Double,
             open: Double,
+            pregame: Double? = nil,
             createdAt: String? = "2026-11-11T12:00:00Z"
         ) throws -> FuturesMarketDetail {
+            func outcome(_ oid: Int, _ oname: String, _ oprob: Double) -> [String: Any] {
+                var o: [String: Any] = ["id": oid, "name": oname, "probability": oprob, "opening_probability": open, "observed_at": freshISO]
+                if let pregame { o["pregame_probability"] = pregame }
+                return o
+            }
             var d: [String: Any] = [
                 "id": id,
                 "name": name,
@@ -464,10 +470,10 @@ final class FollowUpPolishItem6Tests: XCTestCase {
                 "commence_time": "2026-11-13T13:00:00Z",
                 "updated_at": freshISO,
                 "outcomes": [
-                    ["id": id * 10 + 1, "name": "Trace Crowe", "probability": prob, "opening_probability": open, "observed_at": freshISO],
-                    ["id": id * 10 + 2, "name": "Blades Brown", "probability": max(0.05, prob - 0.06), "opening_probability": open, "observed_at": freshISO],
-                    ["id": id * 10 + 3, "name": "Max Greyserman", "probability": max(0.04, prob - 0.09), "opening_probability": open, "observed_at": freshISO],
-                    ["id": id * 10 + 4, "name": "Erik Van Rooyen", "probability": max(0.03, prob - 0.11), "opening_probability": open, "observed_at": freshISO],
+                    outcome(id * 10 + 1, "Trace Crowe", prob),
+                    outcome(id * 10 + 2, "Blades Brown", max(0.05, prob - 0.06)),
+                    outcome(id * 10 + 3, "Max Greyserman", max(0.04, prob - 0.09)),
+                    outcome(id * 10 + 4, "Erik Van Rooyen", max(0.03, prob - 0.11)),
                 ],
             ]
             if let createdAt {
@@ -476,11 +482,11 @@ final class FollowUpPolishItem6Tests: XCTestCase {
             return try makeDecoder().decode(FuturesMarketDetail.self, from: try JSONSerialization.data(withJSONObject: d))
         }
 
-        let winMarket = try makeMarket(id: 9401, name: "Winner", prob: 0.173, open: 0.02)
-        let top5Market = try makeMarket(id: 9402, name: "Top 5 Finish", prob: 0.44, open: 0.09)
-        let top10Market = try makeMarket(id: 9403, name: "Top 10 Finish", prob: 0.62, open: 0.17)
-        let top20Market = try makeMarket(id: 9404, name: "Top 20 Finish", prob: 0.79, open: 0.31)
-        let makeCutMarket = try makeMarket(id: 9405, name: "Make the Cut", prob: 0.94, open: 0.68)
+        let winMarket = try makeMarket(id: 9401, name: "Winner", prob: 0.173, open: 0.02, pregame: 0.02)
+        let top5Market = try makeMarket(id: 9402, name: "Top 5 Finish", prob: 0.44, open: 0.09, pregame: 0.09)
+        let top10Market = try makeMarket(id: 9403, name: "Top 10 Finish", prob: 0.62, open: 0.17, pregame: 0.17)
+        let top20Market = try makeMarket(id: 9404, name: "Top 20 Finish", prob: 0.79, open: 0.31, pregame: 0.31)
+        let makeCutMarket = try makeMarket(id: 9405, name: "Make the Cut", prob: 0.94, open: 0.68, pregame: 0.68)
 
         let atlas = EventAtlasGolfTournament11666.TournamentAtlasData(
             winnerMarket: winMarket,
@@ -547,7 +553,7 @@ final class FollowUpPolishItem6Tests: XCTestCase {
                 selectedGolferName: "Trace Crowe",
                 now: fixedNow
             )
-            XCTAssertTrue(contenders.allSatisfy { $0.openingProbability == nil }, "Headline Pregame cell must stay empty when market was first seen after tee-off or has no timestamp")
+            XCTAssertTrue(contenders.allSatisfy { $0.pregameProbability == nil }, "Headline Pregame cell must stay empty when market was first seen after tee-off or has no timestamp")
         }
 
         if let outDir = ProcessInfo.processInfo.environment["RENDER_OUTPUT_DIR"], !outDir.isEmpty {

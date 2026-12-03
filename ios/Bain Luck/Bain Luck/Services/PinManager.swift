@@ -104,6 +104,8 @@ final class PinManager: ObservableObject {
     /// A remembered identity during restore is still that account, not a guest.
     func bindAccount(_ next: PinAccountBinding) {
         guard !usesAccountStorage || binding != next else { return }
+        let previousBinding = binding
+        let previousPinnedEventIDs = pinnedEventIDs
         usesAccountStorage = true
         binding = next
         isAuthenticated = next.authenticated
@@ -120,6 +122,20 @@ final class PinManager: ObservableObject {
         gameAlertsOptInPresentation = nil
         loadFromDefaults()
         loadState = next.userID == nil ? .local : .loading
+        let unpinnedEventIDs: Set<Int>
+        if previousBinding.userID != nil, next.userID != previousBinding.userID {
+            unpinnedEventIDs = previousPinnedEventIDs
+        } else {
+            unpinnedEventIDs = previousPinnedEventIDs.subtracting(pinnedEventIDs)
+        }
+        notifyUnpinnedEvents(unpinnedEventIDs)
+    }
+
+    private func notifyUnpinnedEvents(_ eventIDs: Set<Int>) {
+        guard !eventIDs.isEmpty, let onEventUnpinned else { return }
+        for eventID in eventIDs.sorted() {
+            onEventUnpinned(eventID)
+        }
     }
 
     static let maxPinsPerType = 6
@@ -137,6 +153,7 @@ final class PinManager: ObservableObject {
     private let serverSync: ServerSync
     private let serverLoad: () async throws -> PinsResponse
     private let gameAlertsConfig: GameAlertsPromptConfig13084
+    private let onEventUnpinned: (@MainActor (Int) -> Void)?
 
     /// Whether the user is authenticated (set externally).
     private(set) var isAuthenticated = false
@@ -158,7 +175,8 @@ final class PinManager: ObservableObject {
             initialBinding: initialBinding,
             serverLoad: serverLoad,
             serverSync: serverSync,
-            gameAlertsConfig: .live
+            gameAlertsConfig: .live,
+            onEventUnpinned: nil
         )
     }
 
@@ -168,11 +186,21 @@ final class PinManager: ObservableObject {
         initialBinding: PinAccountBinding? = nil,
         serverLoad: (() async throws -> PinsResponse)? = nil,
         serverSync: ServerSync? = nil,
-        gameAlertsConfig: GameAlertsPromptConfig13084
+        gameAlertsConfig: GameAlertsPromptConfig13084,
+        onEventUnpinned: (@MainActor (Int) -> Void)? = nil
     ) {
         self.defaults = defaults
         self.serverLoad = serverLoad ?? { try await APIClient.shared.fetchPins() }
         self.gameAlertsConfig = gameAlertsConfig
+        #if os(iOS) && canImport(ActivityKit)
+        self.onEventUnpinned = onEventUnpinned ?? { eventID in
+            Task { @MainActor in
+                await GameActivityController.shared.stopIfNotManuallyStarted(eventID: eventID)
+            }
+        }
+        #else
+        self.onEventUnpinned = onEventUnpinned
+        #endif
         // Build 32 shared these keys between guests and accounts. Import only
         // on a device with no remembered account; account pins come from server.
         if !defaults.bool(forKey: "bainluck_pins.guestMigrationDone") {
@@ -253,6 +281,9 @@ final class PinManager: ObservableObject {
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             #endif
+            if type == "event" {
+                onEventUnpinned?(id)
+            }
         } else {
             if usesAccountStorage, binding.userID != nil, loadState != .loaded {
                 feedback = PinActionFeedback(message: "Refresh your saved pins before adding another.", systemImage: "bookmark", isWarning: true, managementType: type, managementAlertTitle: "Refresh saved pins")
@@ -507,6 +538,7 @@ final class PinManager: ObservableObject {
         do {
             let pins = try await serverLoad()
             guard identityGeneration == generation, loadRequest == request else { return }
+            let previousPinnedEventIDs = pinnedEventIDs
             // Keep unrelated server pins while preserving edits made during this
             // read. Dropping the entire response would hide those other pins.
             orderedEventIDs = Self.dedupPreservingOrder(pins.events)
@@ -522,6 +554,7 @@ final class PinManager: ObservableObject {
             }
             saveToDefaults()
             loadState = .loaded
+            notifyUnpinnedEvents(previousPinnedEventIDs.subtracting(pinnedEventIDs))
         } catch {
             guard identityGeneration == generation, loadRequest == request else { return }
             logger.error("Failed to load pins from server: \(error)")

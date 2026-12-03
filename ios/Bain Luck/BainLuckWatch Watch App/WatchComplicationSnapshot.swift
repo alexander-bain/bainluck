@@ -160,7 +160,11 @@ nonisolated struct WatchComplicationSnapshot: Codable, Sendable {
                 ? 0.005
                 : (reading.aboveNinetyNinePercent == true ? 0.995 : Double(homePct) / 100.0)
             return LockScreenSmallSlotModel13430(
-                subjectLabel: outcome,
+                subjectLabel: LockScreenSmallSlotFit13430.circularSubjectLabel(
+                    outcome,
+                    subject: reading.homeName,
+                    isGame: false
+                ),
                 cornerLabel: outcome,
                 value: fitted,
                 gaugeShare: share,
@@ -381,6 +385,8 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
 
     static let maxSingleLineHeaderCharacters = 26
     static let maxSingleLineMetadataCharacters = 28
+    static let maxCompactFutureHeaderCharacters = 20
+    static let maxCompactFuturePrimaryCharacters = 17
     static let liveAgeThresholdSeconds: TimeInterval = 120
 
     let version: Int
@@ -500,10 +506,118 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         )
     }
 
+    /// #13339/#14339 — Deterministic short-title rule for futures markets on Watch
+    /// rectangular slots so long titles shorten by rule rather than shrinking fonts.
+    static func compactFutureHeader(_ rawTitle: String, limit: Int = maxCompactFutureHeaderCharacters) -> String {
+        var text = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        if text.hasSuffix("?") {
+            text = String(text.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let prefixes = [
+            "Who will win the ", "Who will win ",
+            "Which team will win the ", "Which team will win ",
+            "Which country will win the ", "Which country will win ",
+            "Will the ", "Will ", "Is the ", "Is ", "Does the ", "Does "
+        ]
+        for prefix in prefixes where text.range(of: prefix, options: [.anchored, .caseInsensitive]) != nil {
+            text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            break
+        }
+        if text.count <= limit { return text }
+
+        let tokens = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        if tokens.count > 1, let first = tokens.first, first.count == 4, Int(first) != nil {
+            let withoutLeadingYear = tokens.dropFirst().joined(separator: " ")
+            if !withoutLeadingYear.isEmpty {
+                text = withoutLeadingYear
+            }
+        }
+        if text.count <= limit { return text }
+
+        let replacements: [(String, String)] = [
+            ("Presidential Election", "President"),
+            ("Democratic Nominee", "Dem Nominee"),
+            ("Republican Nominee", "Rep Nominee"),
+            ("Championship", "Champ"),
+            ("Conference", "Conf"),
+            ("Eastern ", "East "),
+            ("Western ", "West "),
+            ("Northern ", "North "),
+            ("Southern ", "South ")
+        ]
+        for (target, replacement) in replacements {
+            if text.count <= limit { break }
+            text = text.replacingOccurrences(of: target, with: replacement)
+        }
+        if text.count <= limit { return text }
+
+        for suffix in [" Winner", " winner"] where text.hasSuffix(suffix) {
+            let trimmedSuffix = String(text.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedSuffix.isEmpty {
+                text = trimmedSuffix
+                if text.count <= limit { return text }
+            }
+        }
+
+        let words = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        var kept: [String] = []
+        var total = 0
+        for word in words {
+            let added = kept.isEmpty ? word.count : word.count + 1
+            if total + added <= limit {
+                kept.append(word)
+                total += added
+            } else {
+                break
+            }
+        }
+        if !kept.isEmpty {
+            return kept.joined(separator: " ")
+        }
+        return String(text.prefix(limit))
+    }
+
+    /// #14339 — Shortens long futures outcome names using registered `TeamShortName`
+    /// rules before word-boundary trimming, never shrinking complication text below game size.
+    static func compactFutureOutcome(
+        _ rawOutcome: String,
+        percentText: String,
+        limit: Int = maxCompactFuturePrimaryCharacters
+    ) -> String {
+        let trimmed = rawOutcome.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.count + 1 + percentText.count <= limit {
+            return trimmed
+        }
+        let maxName = max(1, limit - percentText.count - 1)
+        let short = TeamShortName.short(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = (!short.isEmpty && short.count <= trimmed.count) ? short : trimmed
+        if candidate.count <= maxName {
+            return candidate
+        }
+        let words = candidate.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        var kept: [String] = []
+        var total = 0
+        for word in words {
+            let added = kept.isEmpty ? word.count : word.count + 1
+            if total + added <= maxName {
+                kept.append(word)
+                total += added
+            } else {
+                break
+            }
+        }
+        if !kept.isEmpty {
+            return kept.joined(separator: " ")
+        }
+        return String(candidate.prefix(maxName))
+    }
+
     /// Matchup or market header line (Line 1), appending verified live score when present on a live probability reading.
     func headerLine(preferCompact: Bool = false) -> String {
         if kind == .futureForecast {
-            return homeName
+            return preferCompact ? Self.compactFutureHeader(homeName) : homeName
         }
         let fullMatchup = "\(awayName) at \(homeName)"
         let compactMatchup: String? = {
@@ -542,7 +656,8 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
             return "\(team) \(pct)"
         case .futureForecast:
             guard let pct = formattedHomePercent else { return ExternalSurfaceProbabilityFormat.missingProbabilityText }
-            return "\(awayName) \(pct)"
+            let outcome = preferCompact ? Self.compactFutureOutcome(awayName, percentText: pct) : awayName
+            return "\(outcome) \(pct)"
         case .finalResult:
             guard let hs = homeScore, let ascore = awayScore else { return "Final score unavailable" }
             let homeLabel = home?.abbreviation ?? homeName

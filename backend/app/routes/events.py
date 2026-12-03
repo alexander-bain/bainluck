@@ -25,7 +25,7 @@ from typing import Annotated, Any, Optional, Sequence
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select, and_, or_, union, func, case, cast, any_, literal, Date, Integer, String, literal_column, text, true, false, Interval, exists
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import contains_eager, selectinload, aliased, load_only
+from sqlalchemy.orm import contains_eager, selectinload, aliased, load_only, defer
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql.visitors import replacement_traverse
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -8518,10 +8518,21 @@ def _serve_stale_and_refresh(name: str, rebuild) -> bool:
 # the hour, or 30s while the body still carries an open winner quote (#10610) —
 # the L2 tier's own decision, NOT "indefinitely", see #6355 and the note on
 # `_read_game_markets_memo`.
-_game_markets_cache: dict[int, tuple[float, str, str, dict]] = {}
-# event_id → (timestamp, source_status, build_id, response)
+_game_markets_cache: dict[int, tuple[float, str, str, Any]] = {}
+# event_id → (timestamp, source_status, build_id, response | _CompressedGameMarketsMemo)
 _GAME_MARKETS_LIVE_TTL = 30
 _GAME_MARKETS_MAX_SIZE = 10
+_GAME_MARKETS_HTTP_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "game_markets_http_only", default=False
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _CompressedGameMarketsMemo:
+    """Compact zlib-compressed UTF-8 JSON L1 entry for HTTP ``/game-markets`` (#14137)."""
+
+    zbytes: bytes
+    has_open_winner_quote: bool
 
 
 def _current_build_id() -> str:
@@ -18341,39 +18352,88 @@ async def typeahead_search(
     return await attach_typeahead_collections(db, result)
 
 
+_TRENDING_REFRESH_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _get_trending_refresh_lock() -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    lock = _TRENDING_REFRESH_LOCKS.get(loop_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _TRENDING_REFRESH_LOCKS[loop_id] = lock
+    return lock
+
+
 @router.get("/search/trending")
-async def get_trending_searches():
-    """Return the top 5 search queries from the last 24 hours.
+async def get_trending_searches(db: AsyncSession = Depends(get_db)):
+    """Return the top 5 held-entity search queries from the last 24 hours.
 
-    This docstring was false until LAT-P080B (#2072): the key it read was an
-    all-time cumulative counter whose TTL was reset on every write, so it served
-    a leaderboard accumulated since the key was created. `read_window` sums
-    hour-buckets and genuinely rolls — see `app/utils/search_trending.py`.
-
-    #3123: the five it serves are the five a reader SEES, and `/typeahead` votes
-    per keystroke, so one person typing "stanford" could take every slot with
-    `sta`, `stan`, `stanf`, `stanfo`, `stanford`. The route over-reads and
-    collapses that ladder here, at the READ — `read_window` itself is unchanged
-    because `typeahead_warmer.resolve_head` is its other caller and what the
-    warmer heads from is not this issue's decision to make.
+    #2072: sums rolling 24h hour-buckets via `read_window`.
+    #3123: collapses per-keystroke `/typeahead` fragments via
+    `collapse_typing_fragments` without changing what `typeahead_warmer` sees.
+    #14324: resolves candidates strictly against held leagues, teams, and
+    `entities`/`entity_aliases` (no `futures_markets`/`futures_outcomes` scans),
+    caches the resolved five in Redis for 10 minutes with single-flight locking,
+    and serves the last-good list on any error while logging one warning line.
     """
+    rc = None
     try:
         from app.tasks.redis_state import get_redis_client
         from app.utils.search_trending import (
             FRAGMENT_SCAN_MULTIPLIER,
             collapse_typing_fragments,
+            read_cached_trending,
+            read_last_good_trending,
             read_window,
+            release_trending_refresh_lock,
+            try_acquire_trending_refresh_lock,
+            write_cached_trending,
         )
+        from app.utils.search_trending_resolver import resolve_trending_rows
 
-        served = 5
-        rows = read_window(get_redis_client(), served * FRAGMENT_SCAN_MULTIPLIER)
-        return {
-            "trending": [
-                {"query": query, "count": int(score)}
-                for query, score in collapse_typing_fragments(rows)[:served]
-            ]
-        }
+        rc = get_redis_client()
+        cached = read_cached_trending(rc)
+        if cached is not None:
+            return {"trending": cached}
+
+        async with _get_trending_refresh_lock():
+            cached = read_cached_trending(rc)
+            if cached is not None:
+                return {"trending": cached}
+
+            acquired = try_acquire_trending_refresh_lock(rc)
+            if not acquired:
+                last_good = read_last_good_trending(rc)
+                if last_good is not None:
+                    return {"trending": last_good}
+                return {"trending": []}
+
+            try:
+                served = 5
+                rows = read_window(rc, served * FRAGMENT_SCAN_MULTIPLIER)
+                collapsed = collapse_typing_fragments(rows)
+                resolved = await resolve_trending_rows(db, collapsed, limit=served)
+                items = [
+                    {"query": query, "count": int(count)}
+                    for query, count in resolved
+                ]
+                write_cached_trending(rc, items)
+                return {"trending": items}
+            finally:
+                release_trending_refresh_lock(rc)
     except Exception:
+        logger.warning(
+            "search_trending: failed to resolve trending searches; serving last good list",
+            exc_info=True,
+        )
+        try:
+            from app.utils.search_trending import read_last_good_trending
+
+            last_good = read_last_good_trending(rc)
+            if last_good is not None:
+                return {"trending": last_good}
+        except Exception:
+            pass
         return {"trending": []}
 
 
@@ -21053,7 +21113,9 @@ async def _coalesced_fresh_build(
     return result
 
 
-async def build_event_detail_uncoalesced(db: AsyncSession, event_id: int) -> dict:
+async def build_event_detail_uncoalesced(
+    db: AsyncSession, event_id: int, *, include_alert_locations: bool = False
+) -> dict:
     """Build canonical detail on the caller's session without shared cache state.
 
     The caller owns transaction isolation and serialization. This reader neither
@@ -21063,7 +21125,24 @@ async def build_event_detail_uncoalesced(db: AsyncSession, event_id: int) -> dic
     leader_token = _detail_fresh_leader.set(True)
     cache_token = _detail_skip_cache_publish.set(True)
     try:
-        return await get_event(event_id, db=db, fresh=True)
+        detail = await get_event(event_id, db=db, fresh=True)
+        if include_alert_locations:
+            # Only the alert senders need city/school labels. Read two indexed
+            # ids from the same canonical detail and transaction as the alert.
+            teams = [
+                team for key in ("away_team_data", "home_team_data")
+                if (team := detail.get(key)) and team.get("team_id") is not None
+            ]
+            if teams:
+                ids = [team["team_id"] for team in teams]
+                rows = await db.execute(
+                    select(Team.id, Team.location).where(Team.id.in_(ids))
+                )
+                locations = dict(rows.all())
+                for team in teams:
+                    if location := locations.get(team["team_id"]):
+                        team["location"] = location
+        return detail
     finally:
         _detail_skip_cache_publish.reset(cache_token)
         _detail_fresh_leader.reset(leader_token)
@@ -27900,18 +27979,33 @@ async def get_game_markets(
 
     # L1 — in-memory. Live 30 s, completed `gmc.FRESH_TTL_FINAL` (#6355), and a
     # miss whenever the entry was built by another release.
-    cached = _read_game_markets_memo(event_id)
-    if cached is not None:
-        return _game_markets_http_or_dict(
-            request, response, cached, _read_game_markets_encoded(event_id, cached)
-        )
+    if request is not None:
+        cached_http_bytes = _read_game_markets_http_bytes(event_id)
+        if cached_http_bytes is not None:
+            return _game_markets_http_or_dict(request, response, {}, cached_http_bytes)
+    else:
+        cached = _read_game_markets_memo(event_id)
+        if cached is not None:
+            return _game_markets_http_or_dict(
+                request, response, cached, _read_game_markets_encoded(event_id, cached)
+            )
 
     # L2 — the shared slot, and its mirror.
     body, state = gmc.read(event_id)
     if state == "live" and body is not None:
         from app.utils.game_markets_json import encode_json_bytes
 
-        raw_bytes = encode_json_bytes(body) if request is not None else None
+        if request is not None:
+            raw_bytes = encode_json_bytes(body)
+            _write_game_markets_http_memo(
+                event_id,
+                gmc.source_status_of(body),
+                raw_bytes,
+                stamped_ts=_memo_stamp(body),
+                has_open_winner_quote=gmc.holds_open_winner_quote(body),
+            )
+            return _game_markets_http_or_dict(request, response, body, raw_bytes)
+        raw_bytes = None
         _write_game_markets_memo(event_id, gmc.source_status_of(body), body)
         _write_game_markets_encoded(event_id, body, raw_bytes)
         return _game_markets_http_or_dict(request, response, body, raw_bytes)
@@ -27933,12 +28027,58 @@ async def get_game_markets(
         )
         return _game_markets_http_or_dict(request, response, response)
     response_body, source_status, market_ids = await _build_game_markets(event_id, db)
+    if request is not None:
+        token = _GAME_MARKETS_HTTP_ONLY.set(True)
+        try:
+            served = await _publish_game_markets(
+                event_id, source_status, response_body, market_ids, db
+            )
+        finally:
+            _GAME_MARKETS_HTTP_ONLY.reset(token)
+        return _game_markets_http_or_dict(
+            request, response, served, _read_game_markets_http_bytes(event_id)
+        )
     served = await _publish_game_markets(
         event_id, source_status, response_body, market_ids, db
     )
     return _game_markets_http_or_dict(
         request, response, served, _read_game_markets_encoded(event_id, served)
     )
+
+
+def _game_markets_memo_ttl(cached_status: str, cached_response: Any, gmc_mod) -> int:
+    if cached_status not in ("completed", "closed"):
+        return _GAME_MARKETS_LIVE_TTL
+    if isinstance(cached_response, _CompressedGameMarketsMemo):
+        return (
+            gmc_mod.FRESH_TTL_LIVE
+            if cached_response.has_open_winner_quote
+            else gmc_mod.fresh_ttl(cached_status)
+        )
+    return gmc_mod.payload_fresh_ttl(cached_status, cached_response)
+
+
+def _read_game_markets_http_bytes(event_id: int) -> bytes | None:
+    """Return decompressed UTF-8 JSON bytes on valid HTTP L1 hit without dict allocation."""
+    import time as _time
+
+    from app.utils import game_markets_cache as gmc
+
+    entry = _game_markets_cache.get(event_id)
+    if entry is None:
+        return None
+    cached_ts, cached_status, cached_build, cached_response = entry
+    if cached_build != gmc.current_cache_version():
+        return None
+    if (_time.time() - cached_ts) >= _game_markets_memo_ttl(
+        cached_status, cached_response, gmc
+    ):
+        return None
+    if isinstance(cached_response, _CompressedGameMarketsMemo):
+        return zlib.decompress(cached_response.zbytes)
+    if cached_response is None:
+        return None
+    return _read_game_markets_encoded(event_id, cached_response)
 
 
 def _read_game_markets_memo(event_id: int):
@@ -27984,12 +28124,10 @@ def _read_game_markets_memo(event_id: int):
     if cached_build != gmc.current_cache_version():
         return None
     age = _time.time() - cached_ts
-    ttl = (
-        gmc.payload_fresh_ttl(cached_status, cached_response)
-        if cached_status in ("completed", "closed")
-        else _GAME_MARKETS_LIVE_TTL
-    )
+    ttl = _game_markets_memo_ttl(cached_status, cached_response, gmc)
     if age < ttl:
+        if isinstance(cached_response, _CompressedGameMarketsMemo):
+            return json.loads(zlib.decompress(cached_response.zbytes).decode("utf-8"))
         return cached_response
     return None
 
@@ -28049,7 +28187,7 @@ def _write_game_markets_memo(event_id: int, source_status, response) -> None:
     """
     from app.utils import game_markets_cache as gmc
 
-    if len(_game_markets_cache) >= _GAME_MARKETS_MAX_SIZE:
+    if event_id not in _game_markets_cache and len(_game_markets_cache) >= _GAME_MARKETS_MAX_SIZE:
         oldest_key = min(_game_markets_cache, key=lambda k: _game_markets_cache[k][0])
         del _game_markets_cache[oldest_key]
     _game_markets_cache[event_id] = (
@@ -28058,6 +28196,34 @@ def _write_game_markets_memo(event_id: int, source_status, response) -> None:
         gmc.current_cache_version(),
         response,
     )
+
+
+def _write_game_markets_http_memo(
+    event_id: int,
+    source_status,
+    raw_bytes: bytes,
+    *,
+    stamped_ts: float,
+    has_open_winner_quote: bool,
+) -> None:
+    """Store zlib-compressed JSON bytes in L1 for HTTP callers instead of full Python dicts."""
+    from app.utils import game_markets_cache as gmc
+
+    if event_id not in _game_markets_cache and len(_game_markets_cache) >= _GAME_MARKETS_MAX_SIZE:
+        oldest_key = min(_game_markets_cache, key=lambda k: _game_markets_cache[k][0])
+        del _game_markets_cache[oldest_key]
+    zbytes = zlib.compress(raw_bytes, 1)
+    memo = _CompressedGameMarketsMemo(
+        zbytes=zbytes,
+        has_open_winner_quote=has_open_winner_quote,
+    )
+    _game_markets_cache[event_id] = (
+        stamped_ts,
+        str(source_status or ""),
+        gmc.current_cache_version(),
+        memo,
+    )
+    _write_game_markets_encoded(event_id, memo, zbytes)
 
 
 async def _publish_game_markets(
@@ -28104,10 +28270,20 @@ async def _publish_game_markets(
     # canonical's own slot cold after a build that already has its bytes.
     # `_game_markets_cache_ids` is one id for every untagged event, so the
     # writes below compile to exactly what they were before.
+    http_only = _GAME_MARKETS_HTTP_ONLY.get()
     for cache_id in _game_markets_cache_ids(event_id, response):
         gmc.write(cache_id, enveloped)
-        _write_game_markets_memo(cache_id, source_status, served)
-        _write_game_markets_encoded(cache_id, served, served_bytes)
+        if http_only:
+            _write_game_markets_http_memo(
+                cache_id,
+                source_status,
+                served_bytes,
+                stamped_ts=_memo_stamp(served),
+                has_open_winner_quote=gmc.holds_open_winner_quote(served),
+            )
+        else:
+            _write_game_markets_memo(cache_id, source_status, served)
+            _write_game_markets_encoded(cache_id, served, served_bytes)
     return served
 
 
@@ -28185,9 +28361,13 @@ async def _rebuild_game_markets(event_id: int) -> None:
         response, source_status, market_ids = await _build_game_markets(
             event_id, session
         )
-        await _publish_game_markets(
-            event_id, source_status, response, market_ids, session
-        )
+        token = _GAME_MARKETS_HTTP_ONLY.set(True)
+        try:
+            await _publish_game_markets(
+                event_id, source_status, response, market_ids, session
+            )
+        finally:
+            _GAME_MARKETS_HTTP_ONLY.reset(token)
 
 
 def linked_market_sport_filter(event_sport_id, expected_category, market_event_ids):
@@ -28383,6 +28563,41 @@ _nuggets_skip_opening_validity: contextvars.ContextVar[bool] = contextvars.Conte
 )
 
 
+_GAME_MARKET_DEFER_OPTIONS = (
+    defer(FuturesMarket.description),
+    defer(FuturesMarket.category_tags),
+    defer(FuturesMarket.market_tags),
+    defer(FuturesMarket.hook_description),
+    defer(FuturesMarket.hook_generated_at),
+    defer(FuturesMarket.hook_leader_at_generation),
+    defer(FuturesMarket.image_url),
+    defer(FuturesMarket.image_width),
+    defer(FuturesMarket.image_height),
+    defer(FuturesMarket.volume_24h),
+    defer(FuturesMarket.max_movement_24h),
+    defer(FuturesMarket.open_interest),
+    defer(FuturesMarket.liquidity),
+    defer(FuturesMarket.volume_updated_at),
+)
+_GAME_OUTCOME_DEFER_OPTIONS = (
+    defer(FuturesOutcome.opening_source),
+    defer(FuturesOutcome.volume_24h),
+    defer(FuturesOutcome.volume_24h_at),
+    defer(FuturesOutcome.calibration_probability),
+    defer(FuturesOutcome.rank_change_24h),
+    defer(FuturesOutcome.probability_change_24h),
+)
+
+
+def _expunge_orm_rows(db: Any, rows: Sequence[Any]) -> None:
+    """Release loaded ORM objects from an ``AsyncSession`` identity map (#14137)."""
+    if not isinstance(db, AsyncSession):
+        return
+    for row in rows:
+        with suppress(Exception):
+            db.expunge(row)
+
+
 async def _build_game_markets(
     event_id: int,
     db: AsyncSession,
@@ -28490,7 +28705,11 @@ async def _build_game_markets(
     market_event_ids, linked_filters = await folded_market_read_filters(
         db, event_id, event.sport_id, expected_category, absorbed,
     )
-    linked_query = select(FuturesMarket).where(*linked_filters)
+    linked_query = (
+        select(FuturesMarket)
+        .options(*_GAME_MARKET_DEFER_OPTIONS)
+        .where(*linked_filters)
+    )
     market_result = await db.execute(linked_query)
     markets = list(market_result.scalars().all())
 
@@ -28597,6 +28816,7 @@ async def _build_game_markets(
                 existing_ids = {m.id for m in markets}
                 poly_sub_result = await db.execute(
                     select(FuturesMarket)
+                    .options(*_GAME_MARKET_DEFER_OPTIONS)
                     .where(
                         FuturesMarket.source == "polymarket",
                         FuturesMarket.group_id.in_(poly_group_ids),
@@ -28611,6 +28831,7 @@ async def _build_game_markets(
 
             unlinked_result = await db.execute(
                 select(FuturesMarket)
+                .options(*_GAME_MARKET_DEFER_OPTIONS)
                 .where(
                     FuturesMarket.event_id.is_(None),
                     status_filter,
@@ -28678,6 +28899,7 @@ async def _build_game_markets(
     market_ids = [m.id for m in markets]
     outcomes_result = await db.execute(
         select(FuturesOutcome)
+        .options(*_GAME_OUTCOME_DEFER_OPTIONS)
         .where(FuturesOutcome.market_id.in_(market_ids))
         .order_by(FuturesOutcome.current_probability.desc().nullslast())
     )
@@ -31242,6 +31464,8 @@ async def _build_game_markets(
         resolve_outcome_name=resolve_binary_matchup_outcome_name,
         normalize_probs=normalize_display_probs,
     ))
+    _expunge_orm_rows(db, markets)
+    _expunge_orm_rows(db, outcomes)
     return response, event.status or "", market_ids
 
 

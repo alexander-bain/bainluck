@@ -33,6 +33,7 @@ from app.services.push_audience import (
 from app.utils.activitykit_delivery_state import DeliveryCommand
 from app.utils.activitykit_payload import ActivityKitPayloadError
 from app.utils.activitykit_projection import project_activitykit_snapshot
+from app.utils.game_alert_title import alert_team_locations
 from app.utils.activitykit_start_payload import build_activitykit_start
 
 logger = logging.getLogger(__name__)
@@ -134,13 +135,19 @@ class StartDispatchSummary:
     token_forgotten: int = 0
     retryable: int = 0
     rejected: int = 0
+    title_not_fitted: int = 0
 
     @property
     def events_truncated(self) -> int:
         return max(0, self.events_matched - self.events_scanned)
 
     def as_dict(self) -> dict[str, int | str]:
-        terminal = "partial" if self.events_truncated > 0 else "ok"
+        if self.rejected > 0 and self.accepted == 0:
+            terminal = "failed"
+        elif self.events_truncated > 0 or self.rejected > 0:
+            terminal = "partial"
+        else:
+            terminal = "ok"
         return {
             "status": terminal,
             "terminal": terminal,
@@ -154,13 +161,14 @@ class StartDispatchSummary:
             "token_forgotten": self.token_forgotten,
             "retryable": self.retryable,
             "rejected": self.rejected,
+            "title_not_fitted": self.title_not_fitted,
         }
 
 
 async def _canonical_detail_reader(db: AsyncSession, event_id: int) -> dict:
     from app.routes.events import build_event_detail_uncoalesced
 
-    return await build_event_detail_uncoalesced(db, event_id)
+    return await build_event_detail_uncoalesced(db, event_id, include_alert_locations=True)
 
 
 def build_kickoff_event_ids_query(*, now: datetime, limit: int = MAX_EVENTS_PER_BEAT):
@@ -233,6 +241,12 @@ async def _active_device_ids_for_event(
     return {d for d in rows.scalars().all() if d is not None}
 
 
+def _aware_utc_clock(value: datetime) -> datetime:
+    if value.utcoffset() is None:
+        raise ValueError("An aware clock is required")
+    return value.astimezone(timezone.utc)
+
+
 async def dispatch_kickoff_starts(
     sessions: async_sessionmaker[AsyncSession],
     transports: StartTransportFactory,
@@ -240,6 +254,7 @@ async def dispatch_kickoff_starts(
     dedup: StartDedupStore,
     *,
     now: datetime | None = None,
+    clock_fn: Callable[[], datetime] | None = None,
     min_app_version: str | None = "1.0.8",
     detail_reader: Callable[[AsyncSession, int], Awaitable[dict]] | None = None,
     candidate_finder: (
@@ -248,10 +263,12 @@ async def dispatch_kickoff_starts(
     ) = None,
 ) -> StartDispatchSummary:
     """One bounded sweep of live pinned games that should auto-start Live Activities."""
-    clock = now if now is not None else datetime.now(timezone.utc)
-    if clock.utcoffset() is None:
-        raise ValueError("An aware clock is required")
-    clock = clock.astimezone(timezone.utc)
+    if now is not None:
+        clock = _aware_utc_clock(now)
+    elif clock_fn is not None:
+        clock = _aware_utc_clock(clock_fn())
+    else:
+        clock = datetime.now(timezone.utc)
 
     reader = detail_reader or _canonical_detail_reader
 
@@ -280,7 +297,7 @@ async def dispatch_kickoff_starts(
         return StartDispatchSummary(events_scanned=0, events_matched=events_matched)
 
     attempted = accepted = skipped_dedup = skipped_active = 0
-    token_forgotten = retryable = rejected = 0
+    token_forgotten = retryable = rejected = title_not_fitted = 0
 
     for event_id in event_ids:
         async with sessions() as db:
@@ -308,8 +325,16 @@ async def dispatch_kickoff_starts(
             )
             detail = await reader(db, event_id)
             snapshot = project_activitykit_snapshot(detail)
+            locations = alert_team_locations(detail)
             if snapshot.lifecycle != "live":
                 continue
+
+        if clock_fn is not None:
+            send_at = _aware_utc_clock(clock_fn())
+        elif now is None:
+            send_at = max(clock, datetime.now(timezone.utc))
+        else:
+            send_at = clock
 
         # Send APNs start pushes outside the DB read transaction.
         jwt_token = await provider_token()
@@ -317,20 +342,26 @@ async def dispatch_kickoff_starts(
             if target.device_id in active_devices:
                 skipped_active += 1
                 continue
-            claimed = await dedup.claim(event_id, target.device_id, DEDUP_TTL_SECONDS)
-            if not claimed:
-                skipped_dedup += 1
-                continue
-
             try:
                 push = build_activitykit_start(
                     snapshot,
-                    sent_at=clock,
+                    sent_at=send_at,
                     input_push_token=target.input_push_token,
                     priority="10",
+                    locations=locations,
                 )
-            except ActivityKitPayloadError:
+            except ActivityKitPayloadError as exc:
+                logger.warning(
+                    "activitykit_start_refused event_id=%s reason=%s",
+                    event_id,
+                    str(exc),
+                )
                 rejected += 1
+                continue
+
+            claimed = await dedup.claim(event_id, target.device_id, DEDUP_TTL_SECONDS)
+            if not claimed:
+                skipped_dedup += 1
                 continue
 
             command = DeliveryCommand(
@@ -341,6 +372,7 @@ async def dispatch_kickoff_starts(
                 push=push,
             )
             attempted += 1
+            title_not_fitted += int(push.title_not_fitted)
             try:
                 result: APNsResult = await transports.for_env(target.apns_env).send(
                     command,
@@ -394,4 +426,5 @@ async def dispatch_kickoff_starts(
         token_forgotten=token_forgotten,
         retryable=retryable,
         rejected=rejected,
+        title_not_fitted=title_not_fitted,
     )

@@ -62,6 +62,12 @@ from app.utils.activitykit_payload import OBSERVATION_MAX_AGE
 from app.utils.activitykit_projection import project_activitykit_snapshot
 from app.utils.activitykit_start_payload import build_activitykit_start_alert
 from app.utils.draw_priced_winner import sport_prices_a_draw
+from app.utils.game_alert_title import (
+    BANNER_TITLE_MAX_WIDTH,
+    alert_team_locations,
+    banner_title_width,
+    build_game_alert_title,
+)
 from app.utils.game_state import normalize_live_game_state
 from app.utils.graded_card import rendered_percent
 
@@ -499,10 +505,9 @@ def is_close_late(
     return is_final_period(snapshot.sport, _raw_period(detail))
 
 
-def _matchup_title(away: str, home: str, sport: str | None) -> str:
+def _matchup_separator(sport: str | None) -> str:
     s = (sport or "").strip().lower()
-    sep = " vs " if any(s.startswith(p) for p in _NEUTRAL_VS_SPORTS) else " at "
-    return f"{away}{sep}{home}"
+    return " vs " if any(s.startswith(p) for p in _NEUTRAL_VS_SPORTS) else " at "
 
 
 def _leader_summary(snapshot, detail: Mapping[str, object] | None = None) -> str | None:
@@ -546,6 +551,7 @@ def build_game_alert_payload(
     if not away or not home:
         return None
 
+    locations = alert_team_locations(detail)
     exp = int(now.timestamp()) + ALERT_EXPIRATION_SECONDS
     cmd_id = f"{trigger_kind}:{snapshot.event_id}:{device_id}"
 
@@ -555,7 +561,9 @@ def build_game_alert_payload(
         # Share the exact kickoff alert builder with `activitykit_start_payload`
         # so the title, wording ("Starting now · Team 52%"), and 6-minute
         # `OBSERVATION_MAX_AGE` freshness gate stay identical across both paths.
-        start_alert = build_activitykit_start_alert(snapshot, sent_at=now)
+        start_alert = build_activitykit_start_alert(
+            snapshot, sent_at=now, locations=locations
+        )
         return GameAlertPush(
             event_id=snapshot.event_id,
             trigger_kind="start",
@@ -569,9 +577,10 @@ def build_game_alert_payload(
         if not is_close_late(detail, now=now):
             return None
         if snapshot.away_score is not None and snapshot.home_score is not None:
-            title = f"{away} {snapshot.away_score}–{snapshot.home_score} {home}"
+            between = f" {snapshot.away_score}–{snapshot.home_score} "
         else:
-            title = _matchup_title(away, home, snapshot.sport)
+            between = _matchup_separator(snapshot.sport)
+        title = build_game_alert_title(snapshot, between=between, locations=locations)
         leader = _leader_summary(snapshot, detail)
         if _is_soccer_sport(snapshot.sport):
             parsed_clock = parse_soccer_clock(
@@ -610,31 +619,27 @@ def build_game_alert_payload(
         # #13088 item 1: winner named ONLY from settled `result`; when settled
         # result has not arrived after FINAL_RESULT_WAIT (10 min), send the score
         # with "Final score" and no "won".
+        home_first = has_scores and snapshot.result == "home"
+        if home_first:
+            between = f" {snapshot.home_score}–{snapshot.away_score} "
+        elif has_scores:
+            between = f" {snapshot.away_score}–{snapshot.home_score} "
+        else:
+            between = _matchup_separator(snapshot.sport)
+        title = build_game_alert_title(
+            snapshot,
+            between=between,
+            prefix="Final: ",
+            home_first=home_first,
+            locations=locations,
+        )
         if snapshot.result == "home":
-            title = (
-                f"Final: {home} {snapshot.home_score}–{snapshot.away_score} {away}"
-                if has_scores
-                else f"Final: {_matchup_title(away, home, snapshot.sport)}"
-            )
             body = f"{home} won"
         elif snapshot.result == "away":
-            title = (
-                f"Final: {away} {snapshot.away_score}–{snapshot.home_score} {home}"
-                if has_scores
-                else f"Final: {_matchup_title(away, home, snapshot.sport)}"
-            )
             body = f"{away} won"
         elif snapshot.result == "draw":
-            title = (
-                f"Final: {away} {snapshot.away_score}–{snapshot.home_score} {home}"
-                if has_scores
-                else f"Final: {_matchup_title(away, home, snapshot.sport)}"
-            )
             body = "Draw"
         else:
-            title = (
-                f"Final: {away} {snapshot.away_score}–{snapshot.home_score} {home}"
-            )
             body = "Final score"
         return GameAlertPush(
             event_id=snapshot.event_id,
@@ -781,6 +786,7 @@ class GameAlertDispatchSummary:
     retryable: int = 0
     rejected: int = 0
     failed: int = 0
+    title_not_fitted: int = 0
 
     def as_dict(self) -> dict[str, int | str]:
         terminal = "partial" if self.failed > 0 else "ok"
@@ -803,6 +809,7 @@ class GameAlertDispatchSummary:
             "retryable": self.retryable,
             "rejected": self.rejected,
             "failed": self.failed,
+            "title_not_fitted": self.title_not_fitted,
         }
 
 
@@ -876,7 +883,7 @@ async def _load_light_live_states(
 async def _canonical_detail_reader(db: AsyncSession, event_id: int) -> dict:
     from app.routes.events import build_event_detail_uncoalesced
 
-    return await build_event_detail_uncoalesced(db, event_id)
+    return await build_event_detail_uncoalesced(db, event_id, include_alert_locations=True)
 
 
 def _has_addressable_notification_pin(now: datetime):
@@ -1070,6 +1077,8 @@ async def _deliver_for_targets(
                 continue
 
             counters["attempted"] += 1
+            if banner_title_width(push.title) > BANNER_TITLE_MAX_WIDTH:
+                counters["title_not_fitted"] += 1
             jwt = await provider_token()
             transport = transports.for_env(target.apns_env)
             result: APNsResult = await transport.send(
@@ -1158,6 +1167,7 @@ async def dispatch_game_alerts(
         "retryable": 0,
         "rejected": 0,
         "failed": 0,
+        "title_not_fitted": 0,
     }
 
     if not bootstrapped:
