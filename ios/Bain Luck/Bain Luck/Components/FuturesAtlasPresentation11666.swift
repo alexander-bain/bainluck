@@ -245,11 +245,24 @@ enum FuturesAtlasPresentation11666 {
         return formatAsOf(date, relativeTo: now, timeZone: timeZone)
     }
 
+    nonisolated static func initialOrderedOutcomeIds(for market: FuturesMarketDetail) -> [Int] {
+        let shape = classifyShape(market: market)
+        let percents = renderedPercentsById(for: market, shape: shape)
+        return buildContenderRows(
+            market: market,
+            shape: shape,
+            percents: percents,
+            now: Date(),
+            lockedOutcomeOrder: nil
+        ).map(\.id)
+    }
+
     nonisolated static func build(
         market: FuturesMarketDetail,
         selectedOutcomeId: Int? = nil,
         now: Date = Date(),
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        lockedOutcomeOrder: [Int]? = nil
     ) -> PagePresentation {
         let shape = classifyShape(market: market)
         let percents = renderedPercentsById(for: market, shape: shape)
@@ -258,7 +271,8 @@ enum FuturesAtlasPresentation11666 {
             shape: shape,
             percents: percents,
             now: now,
-            timeZone: timeZone
+            timeZone: timeZone,
+            lockedOutcomeOrder: lockedOutcomeOrder
         )
 
         let selectedOutcome = resolveSelectedOutcome(
@@ -396,7 +410,8 @@ enum FuturesAtlasPresentation11666 {
         shape: MarketShape,
         percents: [Int: Int],
         now: Date,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        lockedOutcomeOrder: [Int]? = nil
     ) -> [ContenderRow] {
         let orderedOutcomes: [FuturesOutcome]
         let leaderOutcomeId: Int?
@@ -433,7 +448,16 @@ enum FuturesAtlasPresentation11666 {
             orderedOutcomes = market.outcomes
             leaderOutcomeId = orderedOutcomes.first?.id
         case .twoWayDuel, .mutuallyExclusiveField, .participationField:
+            let rankById: [Int: Int] = {
+                guard let lockedOutcomeOrder, !lockedOutcomeOrder.isEmpty else { return [:] }
+                return Dictionary(uniqueKeysWithValues: lockedOutcomeOrder.enumerated().map { ($0.element, $0.offset) })
+            }()
             orderedOutcomes = market.outcomes.sorted { a, b in
+                if !rankById.isEmpty {
+                    let ra = rankById[a.id] ?? Int.max
+                    let rb = rankById[b.id] ?? Int.max
+                    if ra != rb { return ra < rb }
+                }
                 if (a.isOut == true) != (b.isOut == true) { return a.isOut != true }
                 let lhs = a.probability ?? -1
                 let rhs = b.probability ?? -1
@@ -1001,6 +1025,7 @@ struct FuturesAtlasPageView11666: View {
     var preloadedPairedImages: [String: PairedPlatformImage] = [:]
     var preloadedTimeline: ProbabilityTimelineResponse? = nil
     var referenceNow: Date? = nil
+    var lockedOutcomeOrder: [Int] = []
 
     @State private var selectedOutcomeId: Int? = nil
     @State private var loadedTimelineOutcomes: [TimelineOutcomeMeta]? = nil
@@ -1012,7 +1037,8 @@ struct FuturesAtlasPageView11666: View {
         let presentation = FuturesAtlasPresentation11666.build(
             market: market,
             selectedOutcomeId: selectedOutcomeId,
-            now: referenceNow ?? Date()
+            now: referenceNow ?? Date(),
+            lockedOutcomeOrder: lockedOutcomeOrder
         )
         let headlineRows = FuturesAtlasPresentation11666.firstScreenHeadlineRows192A(for: presentation.body)
         let allFieldLabel = FuturesAtlasPresentation11666.allFieldLinkLabel192A(
