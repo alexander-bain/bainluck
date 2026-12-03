@@ -1,10 +1,9 @@
 "use client";
 
 /**
- * #12288 Slice 2 & Slice 6 (Direction 223, Decision 224, Ruling 227-A) —
- * /admin/groupings-preview: private admin-only preview on the website showing
- * all candidate machinery groupings while the public switch
- * (CONTAINER_MACHINERY_SLICE1_ENABLED) remains strictly off for everyone else.
+ * #14353 & #12288 — Owner-only list of today's proposed machinery groupings
+ * (`/admin/groupings-preview`, inside AdminAuthProvider) with one-screen
+ * Keep/Kill + why buttons, daily keep rate, and 227: A Diversity Report preview.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -12,10 +11,22 @@ import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
+import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
+import { MachineryDiscoverCard } from "@/components/collections/MachinerySectionRenderer";
+import {
+  MachineryProposalFeedbackBar,
+  ProposedGroupingBadge,
+  extractProposedGroupingsFromFeed,
+  type ExtractedProposedGrouping,
+  type MachineryProposalVerdict,
+} from "@/components/discover/MachineryProposalControls";
 import {
   PreviewGroupingColumn,
   type MachineryPreviewEntry,
 } from "@/components/collections/MachineryPreviewColumn";
+import type { FeedItem } from "@/lib/types";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 interface MachineryPreviewResponse {
   public_switch_enabled: boolean;
@@ -23,7 +34,28 @@ interface MachineryPreviewResponse {
   items: MachineryPreviewEntry[];
 }
 
-const ORDERED_PREVIEW_SLUGS = [
+interface ProposalDayRow {
+  day: string;
+  keep: number;
+  kill: number;
+  total: number;
+  keep_rate: number | null;
+}
+
+interface ProposalSummaryResponse {
+  today: string;
+  today_verdicts: Record<string, MachineryProposalVerdict>;
+  by_day: ProposalDayRow[];
+  overall: {
+    keep: number;
+    kill: number;
+    total: number;
+    keep_rate: number | null;
+  };
+  total_rows: number;
+}
+
+const PREVIEW_CANDIDATE_SLUGS = [
   "machinery-nfl-week",
   "machinery-oscars-best-picture",
   "machinery-2028-presidential",
@@ -31,13 +63,8 @@ const ORDERED_PREVIEW_SLUGS = [
   "machinery-nba-night",
 ] as const;
 
-const SLICE1_SLUGS = new Set([
-  "machinery-nfl-week",
-  "machinery-oscars-best-picture",
-  "machinery-2028-presidential",
-]);
-
 export default function AdminGroupingsPreviewPage() {
+  // Keep AdminAuthProvider comment/contract explicit for page guard.
   usePageTracking({ pageType: "admin_grade" });
   useScrollDepth({ pageType: "admin_grade" });
   useEngagementTime({ pageType: "admin_grade" });
@@ -69,11 +96,54 @@ function buildClientErrorEntry(
 
 function GroupingsPreviewBody() {
   const { secret, clearSecret } = useAdminAuth();
+  const [tab, setTab] = useState<"proposals" | "diversity">("proposals");
+  const [filterMode, setFilterMode] = useState<"all" | "unanswered">("all");
+  const [viewport, setViewport] = useState<"390" | "1280">("390");
+
+  const [proposals, setProposals] = useState<ExtractedProposedGrouping[]>([]);
+  const [verdicts, setVerdicts] = useState<Record<string, MachineryProposalVerdict>>({});
+  const [summary, setSummary] = useState<ProposalSummaryResponse | null>(null);
+  const [loadingProposals, setLoadingProposals] = useState(true);
+  const [proposalsError, setProposalsError] = useState<string | null>(null);
+
   const [publicSwitchEnabled, setPublicSwitchEnabled] = useState(false);
   const [itemsBySlug, setItemsBySlug] = useState<Record<string, MachineryPreviewEntry>>({});
   const [loadingBySlug, setLoadingBySlug] = useState<Record<string, boolean>>({});
-  const [showAll, setShowAll] = useState(true);
-  const [viewport, setViewport] = useState<"390" | "1280">("390");
+
+  const loadProposals = useCallback(async () => {
+    setLoadingProposals(true);
+    setProposalsError(null);
+    try {
+      const [feedRes, feedbackRes] = await Promise.all([
+        fetch(`${API_URL}/api/feed?limit=80&machinery=1`, { cache: "no-store" }),
+        adminFetchJSON<ProposalSummaryResponse>(
+          "/api/admin/ranking-judgments/machinery-proposals",
+          secret
+        ),
+      ]);
+      if (!feedRes.ok) {
+        throw new Error(`Feed returned ${feedRes.status}`);
+      }
+      const feedJson = (await feedRes.json()) as { items?: FeedItem[] };
+      setProposals(extractProposedGroupingsFromFeed(feedJson.items));
+      setSummary(feedbackRes);
+      setVerdicts(feedbackRes.today_verdicts ?? {});
+    } catch (err) {
+      if (isAdminAuthError(err)) {
+        clearSecret({ rejected: true });
+        return;
+      }
+      setProposalsError(
+        err instanceof Error ? err.message : "Failed to load today's proposed groupings."
+      );
+    } finally {
+      setLoadingProposals(false);
+    }
+  }, [secret, clearSecret]);
+
+  useEffect(() => {
+    void loadProposals();
+  }, [loadProposals]);
 
   const loadSlug = useCallback(
     async (slug: string) => {
@@ -118,106 +188,285 @@ function GroupingsPreviewBody() {
     [secret, clearSecret]
   );
 
-  const loadAll = useCallback(() => {
-    void Promise.all(ORDERED_PREVIEW_SLUGS.map((slug) => loadSlug(slug)));
+  const loadDiversityAll = useCallback(() => {
+    void Promise.all(PREVIEW_CANDIDATE_SLUGS.map((slug) => loadSlug(slug)));
   }, [loadSlug]);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    if (tab === "diversity" && Object.keys(itemsBySlug).length === 0) {
+      loadDiversityAll();
+    }
+  }, [tab, itemsBySlug, loadDiversityAll]);
 
-  const targetSlugs = useMemo(
-    () =>
-      showAll
-        ? [...ORDERED_PREVIEW_SLUGS]
-        : ORDERED_PREVIEW_SLUGS.filter((slug) => SLICE1_SLUGS.has(slug)),
-    [showAll]
+  const answeredCount = useMemo(
+    () => proposals.filter((p) => Boolean(verdicts[p.grouping_id])).length,
+    [proposals, verdicts]
   );
-  const anyLoading = targetSlugs.some((slug) => loadingBySlug[slug]);
-  const loadedCount = targetSlugs.filter((slug) => Boolean(itemsBySlug[slug])).length;
+  const visibleProposals = useMemo(
+    () =>
+      filterMode === "unanswered"
+        ? proposals.filter((p) => !verdicts[p.grouping_id])
+        : proposals,
+    [filterMode, proposals, verdicts]
+  );
+
+  function handleVerdictSaved(saved: MachineryProposalVerdict) {
+    setVerdicts((prev) => {
+      const next = { ...prev, [saved.grouping_id]: saved };
+      const allVerdicts = Object.values(next);
+      const keepCount = allVerdicts.filter((v) => v.label === "keep").length;
+      const killCount = allVerdicts.filter((v) => v.label === "kill").length;
+      const totalToday = keepCount + killCount;
+      setSummary((cur) => {
+        if (!cur) return cur;
+        const today = cur.today;
+        const otherDays = cur.by_day.filter((d) => d.day !== today);
+        const todayRow: ProposalDayRow = {
+          day: today,
+          keep: keepCount,
+          kill: killCount,
+          total: totalToday,
+          keep_rate: totalToday > 0 ? keepCount / totalToday : null,
+        };
+        const mergedDays = [todayRow, ...otherDays];
+        const totalKeep = mergedDays.reduce((acc, d) => acc + d.keep, 0);
+        const totalAll = mergedDays.reduce((acc, d) => acc + d.total, 0);
+        return {
+          ...cur,
+          today_verdicts: next,
+          by_day: mergedDays,
+          overall: {
+            keep: totalKeep,
+            kill: totalAll - totalKeep,
+            total: totalAll,
+            keep_rate: totalAll > 0 ? totalKeep / totalAll : null,
+          },
+        };
+      });
+      return next;
+    });
+  }
+
+  const overallRateText =
+    summary?.overall.keep_rate != null
+      ? `${Math.round(summary.overall.keep_rate * 100)}% keep (${summary.overall.keep}/${summary.overall.total})`
+      : "No verdicts yet";
 
   return (
-    <main className="min-h-screen bg-surface-primary px-4 py-6 text-text-primary sm:px-6">
-      <div className="mx-auto max-w-[1360px] space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-surface-border pb-4">
-          <div>
+    <main className="min-h-screen bg-surface-primary px-3 py-5 text-text-primary sm:px-6">
+      <div className="mx-auto max-w-[1360px] space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-surface-border pb-4">
+          <div className="space-y-1">
             <div className="text-xs font-bold uppercase tracking-wider text-accent-brand">
-              Private Admin Preview · Public Switch{" "}
-              {publicSwitchEnabled ? "ON" : "OFF"}
+              Owner-Only Proposal Review · Keep / Kill (#14353)
             </div>
-            <h1 className="text-2xl font-bold text-text-primary">
-              Grouping &amp; Container Machinery (#12288)
+            <h1 className="text-xl font-bold text-text-primary sm:text-2xl">
+              Proposed Groupings Today
             </h1>
-            <p className="text-sm text-text-secondary">
-              One definition produces both the Discover card and the multi-section
-              container page, with 227: A Diversity Report counts and member-page
-              number parity. Each grouping loads independently (60s cache).
+            <p className="text-xs text-text-secondary sm:text-sm">
+              Every proposed grouping served on Discover today, in one list with two-tap Keep / Kill and optional why.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowAll((v) => !v)}
-              className="rounded-button border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-surface-elevated"
+              onClick={() => setTab("proposals")}
+              className={`rounded-button border px-3 py-1.5 text-xs font-semibold ${
+                tab === "proposals"
+                  ? "border-accent-brand bg-accent-brand text-white"
+                  : "border-surface-border bg-surface-card text-text-primary hover:bg-surface-elevated"
+              }`}
             >
-              {showAll
-                ? `Showing all ${ORDERED_PREVIEW_SLUGS.length} groupings`
-                : "Showing Slice 1 (3 groupings)"}
+              Today&apos;s proposals ({proposals.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("diversity")}
+              className={`rounded-button border px-3 py-1.5 text-xs font-semibold ${
+                tab === "diversity"
+                  ? "border-accent-brand bg-accent-brand text-white"
+                  : "border-surface-border bg-surface-card text-text-primary hover:bg-surface-elevated"
+              }`}
+            >
+              227: A Diversity Report
             </button>
             <button
               type="button"
               onClick={() => setViewport((v) => (v === "390" ? "1280" : "390"))}
               className="rounded-button border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-surface-elevated"
             >
-              Viewport: {viewport} px
+              Width: {viewport}px
             </button>
             <button
               type="button"
-              onClick={() => loadAll()}
-              disabled={anyLoading}
+              onClick={() =>
+                tab === "proposals" ? void loadProposals() : loadDiversityAll()
+              }
+              disabled={loadingProposals}
               className="rounded-button border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-surface-elevated disabled:opacity-50"
             >
-              {anyLoading
-                ? `Loading (${loadedCount}/${targetSlugs.length})…`
-                : "Refresh all"}
+              Refresh
             </button>
           </div>
         </div>
 
-        <div
-          className={
-            viewport === "390"
-              ? "flex flex-wrap items-start gap-6"
-              : "space-y-10"
-          }
-        >
-          {targetSlugs.map((slug) => {
-            const entry = itemsBySlug[slug];
-            if (!entry) {
-              return (
-                <section
-                  key={slug}
-                  data-testid={`machinery-loading-${slug}`}
-                  className={
-                    viewport === "390"
-                      ? "w-full max-w-[390px] rounded-card border border-surface-border bg-surface-card p-6 text-sm text-text-secondary"
-                      : "w-full rounded-card border border-surface-border bg-surface-card p-6 text-sm text-text-secondary"
-                  }
+        {tab === "proposals" ? (
+          <div className="space-y-4">
+            <div
+              data-testid="proposals-summary-bar"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-surface-border bg-surface-card p-3"
+            >
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-text-primary">
+                  {proposals.length} proposed today · {answeredCount}/{proposals.length} answered · {overallRateText}
+                </div>
+                {summary && summary.by_day.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 text-[11px] text-text-secondary">
+                    {summary.by_day.slice(0, 5).map((d) => (
+                      <span
+                        key={d.day}
+                        className="rounded-md border border-surface-border bg-surface-primary px-2 py-0.5"
+                      >
+                        {d.day}: {d.keep}/{d.total} (
+                        {d.keep_rate != null ? `${Math.round(d.keep_rate * 100)}%` : "—"})
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="filter-all-proposals"
+                  onClick={() => setFilterMode("all")}
+                  className={`rounded-button border px-2.5 py-1 text-xs font-semibold ${
+                    filterMode === "all"
+                      ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
+                      : "border-surface-border bg-surface-primary text-text-secondary"
+                  }`}
                 >
-                  Loading {slug}…
-                </section>
-              );
-            }
-            return (
-              <PreviewGroupingColumn
-                key={slug}
-                entry={entry}
-                viewport={viewport}
-                onRetry={() => void loadSlug(slug)}
-              />
-            );
-          })}
-        </div>
+                  All ({proposals.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="filter-unanswered-proposals"
+                  onClick={() => setFilterMode("unanswered")}
+                  className={`rounded-button border px-2.5 py-1 text-xs font-semibold ${
+                    filterMode === "unanswered"
+                      ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
+                      : "border-surface-border bg-surface-primary text-text-secondary"
+                  }`}
+                >
+                  Needs answer ({Math.max(0, proposals.length - answeredCount)})
+                </button>
+              </div>
+            </div>
+
+            {proposalsError && (
+              <div className="rounded-xl border border-accent-danger/40 bg-surface-card p-4 text-sm text-accent-danger">
+                {proposalsError}
+              </div>
+            )}
+
+            {loadingProposals && proposals.length === 0 ? (
+              <div className="rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary">
+                Loading today&apos;s proposed groupings…
+              </div>
+            ) : visibleProposals.length === 0 ? (
+              <div className="rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary">
+                {filterMode === "unanswered"
+                  ? "Every proposal for today has an answer."
+                  : "No proposed groupings returned in today's feed."}
+              </div>
+            ) : (
+              <div
+                className={
+                  viewport === "390"
+                    ? "flex flex-wrap items-start gap-6"
+                    : "grid grid-cols-1 gap-6 md:grid-cols-2"
+                }
+              >
+                {visibleProposals.map((proposal) => {
+                  const card = proposal.contract.machinery_card;
+                  const paired = proposal.contract.paired_metric_set;
+                  const saved = verdicts[proposal.grouping_id];
+                  return (
+                    <section
+                      key={proposal.grouping_id}
+                      data-testid={`proposal-item-${proposal.grouping_id}`}
+                      className={
+                        viewport === "390"
+                          ? "w-full max-w-[390px] shrink-0 space-y-1.5"
+                          : "w-full space-y-1.5"
+                      }
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <ProposedGroupingBadge />
+                        <span className="truncate text-[11px] text-text-muted">
+                          {proposal.member_ids.length} members · {proposal.slug}
+                        </span>
+                      </div>
+                      {card?.form_id === "paired_stage_bars" && paired ? (
+                        <AwardCategoryPairedCard set={paired} surface="discover" />
+                      ) : card ? (
+                        <MachineryDiscoverCard card={card} />
+                      ) : null}
+                      <MachineryProposalFeedbackBar
+                        groupingId={proposal.grouping_id}
+                        title={proposal.title}
+                        memberIds={proposal.member_ids}
+                        memberNames={proposal.member_names}
+                        verdict={saved ?? null}
+                        secret={secret}
+                        onSaved={handleVerdictSaved}
+                      />
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="text-xs font-semibold text-text-secondary">
+              Public switch: {publicSwitchEnabled ? "ON" : "OFF"} · Candidate preview ({PREVIEW_CANDIDATE_SLUGS.length} slugs)
+            </div>
+            <div
+              className={
+                viewport === "390"
+                  ? "flex flex-wrap items-start gap-6"
+                  : "space-y-10"
+              }
+            >
+              {PREVIEW_CANDIDATE_SLUGS.map((slug) => {
+                const entry = itemsBySlug[slug];
+                if (!entry) {
+                  return (
+                    <section
+                      key={slug}
+                      data-testid={`machinery-loading-${slug}`}
+                      className={
+                        viewport === "390"
+                          ? "w-full max-w-[390px] rounded-card border border-surface-border bg-surface-card p-6 text-sm text-text-secondary"
+                          : "w-full rounded-card border border-surface-border bg-surface-card p-6 text-sm text-text-secondary"
+                      }
+                    >
+                      {loadingBySlug[slug] ? `Loading ${slug}…` : slug}
+                    </section>
+                  );
+                }
+                return (
+                  <PreviewGroupingColumn
+                    key={slug}
+                    entry={entry}
+                    viewport={viewport}
+                    onRetry={() => void loadSlug(slug)}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </main>
   );

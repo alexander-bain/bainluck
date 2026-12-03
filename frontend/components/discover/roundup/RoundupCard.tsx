@@ -12,6 +12,14 @@ import {
 import { buildRoundupCardModel, compactStripDateLabel } from "@/lib/discover/roundupCard";
 import type { FeedItem, FeedRoundupContract, FeedThemeCollectionRef } from "@/lib/types";
 import { BundleActionBar } from "../BundleActionBar";
+import {
+  MachineryProposalFeedbackBar,
+  ProposedGroupingBadge,
+  extractMemberMeta,
+  isProposedMachineryGrouping,
+  type MachineryProposalSubmitHandler,
+  type ProposalLabel,
+} from "../MachineryProposalControls";
 import { admitCollectionRef, rememberThemeCollectionReturn } from "../shared";
 import { RoundupHeader } from "./RoundupHeader";
 import { RoundupRow } from "./RoundupRow";
@@ -40,6 +48,10 @@ export function RoundupCard({
   nowMs,
   previewOnly = false,
   onDismiss,
+  showProposalControls = false,
+  proposalVerdict,
+  onSubmitProposalVerdict,
+  proposalSecret,
 }: {
   title: string;
   contract: FeedRoundupContract | null | undefined;
@@ -53,12 +65,37 @@ export function RoundupCard({
   /** When true (e.g. `/grade/groupings`), renders the card shell without requiring a live collection route or action bar. */
   previewOnly?: boolean;
   onDismiss?: () => void;
+  /** Owner-only proposal mark + Keep/Kill/why bar (#14353). */
+  showProposalControls?: boolean;
+  proposalVerdict?: { label: ProposalLabel; why?: string | null } | null;
+  onSubmitProposalVerdict?: MachineryProposalSubmitHandler;
+  proposalSecret?: string;
 }) {
   const [clock] = useState(() => nowMs ?? Date.now());
   const now = nowMs ?? clock;
   const destination = previewOnly ? null : admitCollectionRef(collectionRef);
   if (!previewOnly && !destination) return null;
   const canonicalSetId = contract?.machinery_card?.slug || collectionRef?.slug || bundleId;
+  const isProposal = Boolean(showProposalControls) && isProposedMachineryGrouping(bundleId, contract);
+  const { memberIds, memberNames } = extractMemberMeta(items);
+  const renderProposalBadge = () =>
+    isProposal ? (
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <ProposedGroupingBadge />
+      </div>
+    ) : null;
+  const renderProposalBar = () =>
+    isProposal ? (
+      <MachineryProposalFeedbackBar
+        groupingId={bundleId}
+        title={contract?.machinery_card?.title || title}
+        memberIds={memberIds}
+        memberNames={memberNames}
+        verdict={proposalVerdict}
+        secret={proposalSecret}
+        onSubmit={onSubmitProposalVerdict}
+      />
+    ) : null;
 
   // #12577: Award category paired-metric card (Nominated % + Wins %, with TMDB posters & expander).
   // Checked before legacy `buildRoundupCardModel` because machinery groupings (#12288)
@@ -74,6 +111,7 @@ export function RoundupCard({
     }
     return (
       <div data-testid="roundup-card-slot">
+        {renderProposalBadge()}
         <AwardCategoryPairedCard
           set={paired}
           surface="discover"
@@ -99,6 +137,7 @@ export function RoundupCard({
             </Link>
           );
         })()}
+        {renderProposalBar()}
         {!previewOnly && (
           <div className="mt-[10px]">
             <BundleActionBar
@@ -121,7 +160,9 @@ export function RoundupCard({
   if (isMachinerySlice1Enabled() && contract?.machinery_card) {
     return (
       <div data-testid="roundup-card-slot">
+        {renderProposalBadge()}
         <MachineryDiscoverCard card={contract.machinery_card} />
+        {renderProposalBar()}
         {!previewOnly && (
           <div className="mt-[10px]">
             <BundleActionBar
