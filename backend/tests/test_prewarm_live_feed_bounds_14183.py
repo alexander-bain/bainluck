@@ -463,10 +463,10 @@ async def test_prewarm_live_standing_roundups_batches_exists_via_pipeline(
     assert res["absent_slugs"] == ["standing-1", "standing-2"]
 
 
-def test_celery_prewarm_live_feed_shapes_catches_soft_time_limit(
+def test_celery_prewarm_live_feed_shapes_propagates_soft_time_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Celery wrapper exits cleanly with 'soft_time_limit' instead of escalating to hard kill."""
+    """Any real overrun past the 20.5s wall still raises SoftTimeLimitExceeded for timeout accounting (#14183)."""
     from celery.exceptions import SoftTimeLimitExceeded
     from app import tasks
 
@@ -475,4 +475,87 @@ def test_celery_prewarm_live_feed_shapes_catches_soft_time_limit(
         raise SoftTimeLimitExceeded()
 
     monkeypatch.setattr(tasks, "_tracked_run", _raise_soft_limit)
-    assert tasks.prewarm_live_feed_shapes() == "soft_time_limit"
+    with pytest.raises(SoftTimeLimitExceeded):
+        tasks.prewarm_live_feed_shapes()
+
+
+@pytest.mark.asyncio
+async def test_standing_roundups_exists_failure_excludes_key_from_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Standing warm-slug EXISTS errors must return None and never mark a slug absent (#14183)."""
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    fake_producers = {
+        f"standing-{i}": SimpleNamespace(
+            slug=f"standing-{i}",
+            enabled=None,
+            valid_from=None,
+            valid_until=None,
+            rule={"cache": "short"},
+        )
+        for i in range(3)
+    }
+    monkeypatch.setattr(rc_mod, "ROUNDUP_PRODUCERS", fake_producers)
+
+    key_present = rc_mod._redis_cache_key("standing-0")
+    key_error = rc_mod._redis_cache_key("standing-1")
+
+    class _ErrRedis:
+        def hgetall(self, key: str):
+            if key == rc_mod.STANDING_WARM_SLUGS_KEY:
+                return {slug: "1" for slug in fake_producers}
+            return {}
+
+        def pipeline(self, transaction: bool = False):
+            raise RuntimeError("pipeline down")
+
+        def exists(self, key: str):
+            if key == key_error:
+                raise RuntimeError("single EXISTS probe failed")
+            return 1 if key == key_present else 0
+
+    seen_absent: list[list[str]] = []
+
+    async def _fake_warm_standing(*, deadline_s: float, slugs: list[str], rc):
+        seen_absent.append(list(slugs))
+        return {"outcome": "ok", "warmed": len(slugs), "slugs": {}}
+
+    monkeypatch.setattr(pcp, "_prewarm_standing_roundups", _fake_warm_standing)
+    res = await pcp._prewarm_live_standing_roundups(_ErrRedis(), deadline_s=10.0)
+    assert seen_absent == [["standing-2"]]
+    assert res["absent_slugs"] == ["standing-2"]
+
+
+def test_absent_prewarm_labels_reader_copy_exists_failure_does_not_mark_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reader-copy (pagebase/machinery) EXISTS errors must skip without marking the shape absent (#14183)."""
+    labels = [s["label"] for s in pcp.FEED_PREWARM_SHAPES[:2]]
+    shape_hash = {lbl: f"k:{lbl}" for lbl in labels}
+    pb_hash = {labels[0]: f"pb:{labels[0]}"}
+    mach_hash = {labels[1]: f"mach:{labels[1]}"}
+    err_pb = f"pb:{labels[0]}:stale"
+    err_mach = f"mach:{labels[1]}:stale"
+    present = {f"k:{labels[0]}:stale", f"k:{labels[1]}:stale"}
+
+    class _ReaderCopyErrRedis:
+        def hgetall(self, key: str):
+            if key == pcp.FEED_PREWARM_SHAPE_KEYS_KEY:
+                return dict(shape_hash)
+            if key == pcp.FEED_PREWARM_PAGE_BASE_KEYS_KEY:
+                return dict(pb_hash)
+            if key == pcp.FEED_PREWARM_MACHINERY_KEYS_KEY:
+                return dict(mach_hash)
+            return {}
+
+        def pipeline(self, transaction: bool = False):
+            raise RuntimeError("pipeline down")
+
+        def exists(self, key: str):
+            if key in (err_pb, err_mach):
+                raise RuntimeError("reader-copy probe error")
+            return 1 if key in present else 0
+
+    monkeypatch.setattr("app.routes.containers.containers_read_enabled", lambda: True)
+    monkeypatch.setattr("app.utils.container_machinery.container_machinery_enabled", lambda: True)
+    assert pcp._absent_prewarm_labels(_ReaderCopyErrRedis()) == set()

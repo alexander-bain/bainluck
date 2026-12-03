@@ -8179,18 +8179,9 @@ _LIVE_PREWARM_SOFT_LIMIT_S = 24
 )
 def prewarm_live_feed_shapes(self):
     """Republish live-containing feed shapes inside the #2216 60s ceiling (#2236)."""
-    from celery.exceptions import SoftTimeLimitExceeded
-
     from app.tasks.precompute_category_pages import _prewarm_live_feed_shapes
 
-    try:
-        return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes())
-    except SoftTimeLimitExceeded:
-        logger.warning(
-            "prewarm_live_feed_shapes hit soft time limit (%ss) — exiting cleanly before hard kill (#14183)",
-            _LIVE_PREWARM_SOFT_LIMIT_S,
-        )
-        return "soft_time_limit"
+    return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes())
 
 
 @celery_app.task(bind=True, soft_time_limit=60, time_limit=90, name="app.tasks.refresh_open_commentary")
