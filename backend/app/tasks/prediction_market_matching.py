@@ -2572,6 +2572,14 @@ async def _kalshi_self_mint_real_fixture(
     return {"event_id": row.id, "sport_id": row.sport_id}
 
 
+def _is_polymarket_mens_college_game(market) -> bool:
+    return venue_named_league(
+        getattr(market, "source", None),
+        getattr(market, "external_id", None),
+        getattr(market, "market_metadata", None),
+    ) == "basketball_ncaab"
+
+
 async def _venue_confirmed_covered_fixture(
     session, matchup, market, linked_event, *,
     window: Optional[timedelta] = None,
@@ -2639,7 +2647,9 @@ async def _venue_confirmed_covered_fixture(
          (#6377): one list and one resolver still, but this arm needs the league
          NAMED and the minting refusal only needs it to EXIST, so a matchup
          whose clubs field two covered codes stops here instead of being
-         tie-broken onto one of them.
+         tie-broken onto one of them. A men's college basketball market on a
+         catch-all uses the game's slug for the league and requires an ESPN
+         fixture within 15 minutes of the venue's published start.
       3. The candidate is NOT itself auto-created, and is not the row we are on.
          Moving a market between two phantoms is churn wearing a fix's clothes.
       4. Its ``commence_time`` is inside ``_PM_FIXTURE_MAX_DIFF_HOURS`` of the
@@ -2667,8 +2677,18 @@ async def _venue_confirmed_covered_fixture(
     if fixture is None:
         return None  # no signal — see the docstring on venue_game_start
 
+    college_shadow = (
+        within_sport == "basketball" and _is_polymarket_mens_college_game(market)
+    )
     if is_kalshi:
         league = _kalshi_game_ticker_league(market)
+    elif college_shadow:
+        # A Division I game can have a non-Division I opponent, so the two
+        # clubs need not share a registered league. Require an ESPN fixture at
+        # the venue's published start instead.
+        league = "basketball_ncaab"
+        if window is None or window > _PM_VENUE_SAME_GAME:
+            window = _PM_VENUE_SAME_GAME
     else:
         # `unambiguous_only` (#6377): this arm searches ONE league key for the
         # row it will move a market onto, so a tie-break between two codes the
@@ -2686,6 +2706,7 @@ async def _venue_confirmed_covered_fixture(
     retired_clause = (
         [Event.status.notin_(sorted(RETIRED_STATUSES))] if exclude_retired else []
     )
+    schedule_clause = [Event.espn_id.is_not(None)] if college_shadow else []
     candidates = (await session.execute(
         select(
             Event.id, Event.sport_id, Event.home_team_name, Event.away_team_name,
@@ -2705,6 +2726,7 @@ async def _venue_confirmed_covered_fixture(
             Event.commence_time >= fixture - window,
             Event.commence_time <= fixture + window,
             *retired_clause,
+            *schedule_clause,
         )
     )).all()
 
@@ -11161,6 +11183,9 @@ async def _create_event_from_prediction_market(session, matchup, market, now):
             market.name,
         )
         return None
+
+    if _is_polymarket_mens_college_game(market):
+        sport_key = "basketball_ncaab"
 
     # NEVER auto-create events for major sports covered by The Odds API.
     # These sports always have events from the Odds API; auto-creating from

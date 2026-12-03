@@ -306,6 +306,12 @@ def devigged_consensus_by_time(
     # still contribute where present; its absent quote is not unknown mass.
     expected_ids.difference_update(graded_outcome_ids)
 
+    _sentinel = object()
+    prev_book_columns: Any = _sentinel
+    prev_complete_instant: bool | None = None
+    prev_no_bid: Any = None
+    prev_point: dict[int, float] | None = None
+
     for captured_at, books in raw_by_time.items():
         # Keys are outcome ids; `devig_consensus` is key-agnostic.
         book_columns = {
@@ -326,10 +332,24 @@ def devigged_consensus_by_time(
         )
         if not complete_instant and incomplete_times is not None:
             incomplete_times.add(captured_at)
+        instant_kalshi_no_bid = (
+            (kalshi_no_bid_by_time or {}).get(captured_at, {}).get("kalshi", {})
+        )
+        if (
+            prev_book_columns is not _sentinel
+            and complete_instant == prev_complete_instant
+            and instant_kalshi_no_bid == prev_no_bid
+            and book_columns == prev_book_columns
+        ):
+            if prev_point:
+                series[captured_at] = dict(prev_point)
+            continue
+
+        eval_columns = book_columns
         if not complete_instant and not nonexclusive:
             # Skipping redistribution must not admit a malformed book that
             # the existing per-book converter would refuse (None/NaN/etc.).
-            book_columns = {
+            eval_columns = {
                 bookmaker: column
                 for bookmaker, column in book_columns.items()
                 if bookmaker in _ALREADY_PROBABILITY_SOURCES
@@ -337,7 +357,7 @@ def devigged_consensus_by_time(
             }
 
         consensus = devig_consensus(
-            book_columns,
+            eval_columns,
             method="mean",
             # An absent field member stays raw at BOTH normalization stages.
             # Carry-forward supplies unchanged quotes before this call; a leg
@@ -345,12 +365,16 @@ def devigged_consensus_by_time(
             # Books may quote different subsets of a complete combined field;
             # keep the existing live per-book de-vig before their mean (#4992).
             already_normalized=(
-                book_columns
+                eval_columns
                 if nonexclusive or not complete_instant
                 else _ALREADY_PROBABILITY_SOURCES
             ),
         )
         if not consensus:
+            prev_book_columns = book_columns
+            prev_complete_instant = complete_instant
+            prev_no_bid = instant_kalshi_no_bid
+            prev_point = None
             continue
 
         # The #23 squeeze, run by the helper that owns its thresholds, over the
@@ -360,9 +384,6 @@ def devigged_consensus_by_time(
         # the helper may SHORTEN the list in place (#1201 strips a run of
         # exact-0.5 untraded midpoints), so position cannot be trusted to
         # survive the call.
-        instant_kalshi_no_bid = (
-            (kalshi_no_bid_by_time or {}).get(captured_at, {}).get("kalshi", {})
-        )
         entries = []
         for key, value in consensus.items():
             row: dict[str, Any] = {
@@ -372,7 +393,7 @@ def devigged_consensus_by_time(
             }
             if key in instant_kalshi_no_bid and all(
                 bookmaker == "kalshi"
-                for bookmaker, col in book_columns.items()
+                for bookmaker, col in eval_columns.items()
                 if key in col
             ):
                 row["kalshi_no_bid"] = bool(instant_kalshi_no_bid[key])
@@ -394,6 +415,7 @@ def devigged_consensus_by_time(
             # when the board's current quotes are complete (#11995 / #7548).
             field_complete=instant_field_complete,
             question=question,
+            allocate_whole=False,
         )
         if omit_over_sum_cap and is_over_field_sum_cap(
             entries,
@@ -401,6 +423,10 @@ def devigged_consensus_by_time(
             field_complete=instant_field_complete,
             question=question,
         ):
+            prev_book_columns = book_columns
+            prev_complete_instant = complete_instant
+            prev_no_bid = instant_kalshi_no_bid
+            prev_point = None
             continue
 
         point = {
@@ -408,6 +434,10 @@ def devigged_consensus_by_time(
             for entry in entries
             if entry["probability"] is not None and not entry.get("kalshi_no_bid")
         }
+        prev_book_columns = book_columns
+        prev_complete_instant = complete_instant
+        prev_no_bid = instant_kalshi_no_bid
+        prev_point = point or None
         if point:
             series[captured_at] = point
 

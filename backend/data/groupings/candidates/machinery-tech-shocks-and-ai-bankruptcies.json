@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ODD · TECH & AI",
-  "name": "AI & Tech Bankruptcy by Dec 31, 2027",
+  "name": "AI & Tech Bankruptcy Filings",
   "category": "tech",
   "tag": "ODD",
   "section_title": "AI & Tech Bankruptcy Filings",
@@ -52,6 +52,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Burn rates, giant server bills, and which tech names might run low on runway."
   }
 }

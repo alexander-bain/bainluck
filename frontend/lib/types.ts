@@ -2021,6 +2021,8 @@ export interface FeedFuturesData {
   external_id?: string | null;
   /** Producer-verified cumulative deadline-family member evidence (#9878 / #11040). */
   deadline_member?: FeedDeadlineMemberContract | null;
+  /** #11920 / #12581: server-owned source & settlement provenance. */
+  source_mark?: SourceMark;
 }
 
 export interface FeedDeadlineMovementBasis {

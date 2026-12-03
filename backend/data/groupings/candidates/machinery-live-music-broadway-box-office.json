@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ENTERTAINMENT · MUSIC",
-  "name": "Grammys 2027: Song & Genre Races",
+  "name": "Grammys 2027 Song & Album Races",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
   "section_title": "2027 Grammy Category Leaders",
@@ -47,6 +47,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Hooks stuck in your head since summer now campaigning for golden gramophones."
   }
 }

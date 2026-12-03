@@ -1,0 +1,426 @@
+import Foundation
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+import Vision
+#endif
+import XCTest
+@testable import Bain_Luck
+
+@MainActor
+final class DailyGame12619Tests: XCTestCase {
+
+    private func repoRoot(filePath: StaticString = #filePath) -> URL {
+        // .../ios/Bain Luck/BainLuckTests/DailyGame12619Tests.swift -> repo root
+        URL(fileURLWithPath: "\(filePath)")
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private func makeSampleEditionJSON(day: String = "2026-12-03") -> String {
+        """
+        {
+          "day": "\(day)",
+          "today_day": "\(day)",
+          "is_today": true,
+          "edition_code": "4M",
+          "frozen_at": "\(day)T14:00:00Z",
+          "pack": {
+            "id": "\(day)",
+            "code": "4M",
+            "asOf": "Thu Dec 3, 6:00 AM PT",
+            "perRound": 5,
+            "steps": [
+              {"name": "Easy", "how": "Above or below 50%? Which is more likely? One tap each."},
+              {"name": "Medium", "how": "Pick one of four."},
+              {"name": "Hard", "how": "Slide to the number. Closest wins."}
+            ],
+            "coinTaps": [0, 1, 0, 1, 0, 2, 1, 0, 3, 1],
+            "topics": ["Sports", "Stars", "Odd stuff"],
+            "cards": [
+              {"id":"e1","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🦈","extras":["🏒","🥅"],"prompt":"The San Jose Sharks make the playoffs this season","short":"Sharks make the playoffs","context":"Sixteen of 32 teams qualify.","answer":24},
+              {"id":"e2","kind":"versus","flavor":"versus","ours":true,"topic":"Sports","emoji":"🌉","prompt":"Which is more likely?","short":"49ers or Warriors","context":"NFC title game vs NBA playoffs.","options":[{"label":"49ers reach NFC Championship","short":"49ers","emoji":"🏈","percent":31},{"label":"Warriors make the playoffs","short":"Warriors","emoji":"🏀","percent":62}]},
+              {"id":"e3","kind":"side","flavor":"side","ours":false,"topic":"Odd stuff","emoji":"📱","extras":["🍎","📦"],"prompt":"Apple releases plain iPhone 18 by February","short":"iPhone 18 by Feb","context":"Usually released in September.","answer":12},
+              {"id":"e4","kind":"versus","flavor":"versus","ours":true,"topic":"Stars","emoji":"🎬","prompt":"Which happens first?","short":"Film A vs Film B","context":"Box office totals.","options":[{"label":"Film A tops $100M","short":"Film A","emoji":"🍿","percent":70},{"label":"Film B wins Best Picture","short":"Film B","emoji":"🏆","percent":18}]},
+              {"id":"e5","kind":"side","flavor":"side","ours":false,"topic":"Stars","emoji":"🎵","extras":["🎤","✨"],"prompt":"Headliner announces tour before June","short":"Tour announcement","context":"Summer stadium schedule.","answer":74},
+
+              {"id":"m1","kind":"four","flavor":"four","ours":false,"topic":"Sports","emoji":"⛳","extras":["🏌️","🏆"],"prompt":"World chance Rory McIlroy wins the Masters","short":"McIlroy Masters","context":"Augusta tournament odds.","answer":15,"options":[7,15,28,42]},
+              {"id":"m2","kind":"leader","flavor":"leader","ours":false,"topic":"Sports","emoji":"🏈","prompt":"Pick the AFC favorite","short":"AFC favorite","context":"Conference winner odds.","independent":false,"options":[{"label":"Chiefs","short":"Chiefs","emoji":"🔴","percent":32},{"label":"Bills","short":"Bills","emoji":"🔵","percent":26},{"label":"Ravens","short":"Ravens","emoji":"🟣","percent":18},{"label":"Bengals","short":"Bengals","emoji":"🟠","percent":11}]},
+              {"id":"m3","kind":"four","flavor":"four","ours":false,"topic":"Odd stuff","emoji":"🛰️","extras":["🚀","🌕"],"prompt":"Orbital launch occurs this quarter","short":"Orbital launch","context":"Scheduled manifest.","answer":68,"options":[35,51,68,84]},
+              {"id":"m4","kind":"leader","flavor":"leader","ours":false,"topic":"Stars","emoji":"📺","prompt":"Highest-rated finale in December","short":"December finale","context":"Nielsen projections.","independent":false,"options":[{"label":"Show A","short":"Show A","emoji":"⭐","percent":41},{"label":"Show B","short":"Show B","emoji":"🌙","percent":24},{"label":"Show C","short":"Show C","emoji":"🎬","percent":19},{"label":"Show D","short":"Show D","emoji":"🎭","percent":10}]},
+              {"id":"m5","kind":"four","flavor":"four","ours":false,"topic":"Odd stuff","emoji":"❄️","extras":["🌡️","🗽"],"prompt":"White Christmas in New York","short":"White Christmas NYC","context":"Historic snow climatology.","answer":21,"options":[9,21,36,52]},
+
+              {"id":"h1","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"🏀","extras":["🔥","🏟️"],"prompt":"Celtics win 55+ regular season games","short":"Celtics 55+ wins","context":"82-game schedule.","answer":64,"roastHigh":"High expectations in Boston.","roastLow":"Tougher on the champs than the market is."},
+              {"id":"h2","kind":"chance","flavor":"straight","ours":false,"topic":"Odd stuff","emoji":"⚡","extras":["🔋","🚗"],"prompt":"EV share exceeds 12% of Q1 US sales","short":"Q1 EV share","context":"Quarterly registrations.","answer":38,"roastHigh":"Very bullish on winter EV demand.","roastLow":"Below current trend."},
+              {"id":"h3","kind":"chance","flavor":"straight","ours":false,"topic":"Stars","emoji":"🎮","extras":["🕹️","📀"],"prompt":"Top sequel hits 10M sales in week one","short":"Sequel 10M week 1","context":"Pre-order tracking.","answer":73,"roastHigh":"Near certainty.","roastLow":"Sold 12M last outing."},
+              {"id":"h4","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"⚾","extras":["🧢","🏟️"],"prompt":"Dodgers repeat as NL West winner","short":"Dodgers NL West","context":"Preseason division odds.","answer":77,"roastHigh":"Not even 90% gets higher here.","roastLow":"Betting against LA at home?"},
+              {"id":"h5","kind":"chance","flavor":"straight","ours":false,"topic":"Odd stuff","emoji":"🌧️","extras":["☔","🌁"],"prompt":"Seattle gets measurable rain on Friday","short":"Seattle rain Friday","context":"NWS 48h forecast.","answer":81,"roastHigh":"Safe to pack the umbrella.","roastLow":"Bold sunny bet for Seattle."}
+            ]
+          }
+        }
+        """
+    }
+
+    private func makeEdition(day: String = "2026-12-03") throws -> DailyGameEdition12619 {
+        let data = Data(makeSampleEditionJSON(day: day).utf8)
+        return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
+    }
+
+    // MARK: - Condition 1 & 4: Default-OFF switch, unreachable from 1.0.8, old quiz preserved
+
+    func testDailyGameSwitchIsOffByDefaultAndNothingUnlocksItInAppViews() throws {
+        XCTAssertFalse(
+            ReleaseSurfaces.dailyGameEnabled,
+            "ReleaseSurfaces.dailyGameEnabled must ship OFF in 1.0.8 builds (#12619 PR 1 condition 1)"
+        )
+
+        let root = repoRoot()
+        let appRoot = root.appendingPathComponent("ios/Bain Luck/Bain Luck")
+        let fm = FileManager.default
+        let enumerator = fm.enumerator(at: appRoot, includingPropertiesForKeys: nil)
+        var nonGameViewReferences: [String] = []
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift" else { continue }
+            let name = url.lastPathComponent
+            if name.contains("12619") || name == "ReleaseSurfaces.swift" { continue }
+            let text = try String(contentsOf: url, encoding: .utf8)
+            if text.contains("DailyGameView12619") || text.contains("DailyGameViewModel12619") {
+                nonGameViewReferences.append(name)
+            }
+        }
+        XCTAssertTrue(
+            nonGameViewReferences.isEmpty,
+            "DailyGameView12619 must not be wired into shipped screens yet: \(nonGameViewReferences)"
+        )
+
+        // Condition 4: old held quiz files stay intact on disk for now.
+        let preserved = [
+            "Views/DailyChallengeView.swift",
+            "Components/DailyChallengeCard.swift",
+            "Components/ResolutionCard.swift",
+            "Views/PredictionStatsView.swift",
+        ]
+        for rel in preserved {
+            let exists = fm.fileExists(atPath: appRoot.appendingPathComponent(rel).path)
+            XCTAssertTrue(exists, "Old quiz file \(rel) must not be deleted in PR 1 (condition 4)")
+        }
+    }
+
+    // MARK: - Decoding & Scoring Parity
+
+    func testDecodeDailyEditionAndScoringParityAcrossAllKinds() throws {
+        let edition = try makeEdition()
+        XCTAssertEqual(edition.day, "2026-12-03")
+        XCTAssertEqual(edition.editionCode, "4M")
+        XCTAssertEqual(edition.pack.cards.count, 15)
+        XCTAssertEqual(edition.pack.steps.count, 3)
+
+        let sideLow = edition.pack.cards[0] // answer 24 -> below (0)
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(sideLow, guess: 0), 10)
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(sideLow, guess: 1), 0)
+
+        let versus = edition.pack.cards[1] // 31 vs 62 -> index 1
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(versus, guess: 1), 10)
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(versus, guess: 0), 0)
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(versus, guess: 99), 0)
+
+        let four = edition.pack.cards[5] // options [7, 15, 28, 42], answer 15 -> index 1
+        XCTAssertEqual(four.percentOptions, [7, 15, 28, 42])
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(four, guess: 1), 15)
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(four, guess: 2), 0)
+
+        let leader = edition.pack.cards[6] // Chiefs 32% at index 0
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(leader, guess: 0), 15)
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(leader, guess: 1), 0)
+
+        let chance = edition.pack.cards[10] // answer 64
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(chance, guess: 64), 20)
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(chance, guess: 59), 15)
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(chance, guess: 10), 0)
+        XCTAssertEqual(DailyGameScoring12619.pointsFor(chance, guess: nil), 0)
+    }
+
+    // MARK: - 30s Clock, Zero Speed Bonus, and 5-Card Easy Milestone (`570: A`)
+
+    func testThirtySecondClockLocksAtZeroWithZeroSpeedBonusAndFiveEasyMarksPlayedToday() async throws {
+        let edition = try makeEdition()
+        let suiteName = "DailyGame12619.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let vm = DailyGameViewModel12619(
+            loader: { edition },
+            tracker: tracker,
+            runClockLoop: false
+        )
+        await vm.load(restoreSavedCompletion: false)
+
+        // Card 1: lock quickly (2s elapsed -> 28s remaining) vs slow answer on card 3 (29s elapsed -> 1s remaining)
+        XCTAssertEqual(vm.secondsRemaining, 30)
+        vm.advanceClock(by: 2)
+        XCTAssertEqual(vm.secondsRemaining, 28)
+        vm.selectTapOption(0) // correct on Sharks (<50)
+        vm.lockInCurrentAnswer()
+        guard case .revealedCard(let revealFast) = vm.phase else {
+            return XCTFail("Expected revealedCard after fast lock-in")
+        }
+        XCTAssertEqual(revealFast.points, 10)
+        XCTAssertFalse(revealFast.timedOut)
+        XCTAssertFalse(vm.isPlayedToday)
+        vm.advanceAfterReveal()
+
+        // Card 2: expire 30s clock with NO selection -> locks nil at 0 pts
+        vm.advanceClock(by: 30)
+        XCTAssertEqual(vm.secondsRemaining, 0)
+        guard case .revealedCard(let revealTimedOut) = vm.phase else {
+            return XCTFail("Expected auto-reveal when 30s clock hits 0")
+        }
+        XCTAssertTrue(revealTimedOut.timedOut)
+        XCTAssertNil(revealTimedOut.guess)
+        XCTAssertEqual(revealTimedOut.points, 0)
+        XCTAssertFalse(vm.isPlayedToday)
+        vm.advanceAfterReveal()
+
+        // Card 3: slow answer (1s remaining) earns exact same 10 pts (zero speed bonus)
+        vm.advanceClock(by: 29)
+        XCTAssertEqual(vm.secondsRemaining, 1)
+        vm.selectTapOption(0)
+        vm.lockInCurrentAnswer()
+        guard case .revealedCard(let revealSlow) = vm.phase else {
+            return XCTFail("Expected revealedCard after slow lock-in")
+        }
+        XCTAssertEqual(revealSlow.points, revealFast.points, "Speed must earn zero bonus under 570: A")
+        XCTAssertFalse(vm.isPlayedToday)
+        vm.advanceAfterReveal()
+
+        // Card 4: still not played today
+        vm.selectTapOption(0)
+        vm.lockInCurrentAnswer()
+        XCTAssertFalse(vm.isPlayedToday)
+        vm.advanceAfterReveal()
+
+        // Card 5 (Easy #5): marks played today locally + enters stepComplete(0)
+        vm.selectTapOption(1)
+        vm.lockInCurrentAnswer()
+        XCTAssertTrue(vm.isPlayedToday, "Finishing 5 Easy cards must mark played today (570: A)")
+        XCTAssertTrue(tracker.isPlayedToday(dayPT: "2026-12-03"))
+        vm.advanceAfterReveal()
+        XCTAssertEqual(vm.phase, .stepComplete(0))
+
+        // Hard card slider draft (50%) locks in automatically where it stands at 0:00
+        vm.seedForTesting(edition, startAtIndex: 10, answers: Array(repeating: 0, count: 10), phase: .playingCard)
+        XCTAssertEqual(vm.draftGuess, 50)
+        vm.advanceClock(by: 30)
+        guard case .revealedCard(let sliderTimeout) = vm.phase else {
+            return XCTFail("Expected slider reveal at 0:00")
+        }
+        XCTAssertTrue(sliderTimeout.timedOut)
+        XCTAssertEqual(sliderTimeout.guess, 50)
+        XCTAssertEqual(sliderTimeout.points, 6) // 20 - |50 - 64| = 6
+    }
+
+    // MARK: - 569: A Day-N Return Ping
+
+    func testDayNPingSendsNothingWhenUnconfiguredAndShapesZeroIDPayloadsWhenInjected() {
+        let suiteName = "DailyGamePing12619.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        final class CaptureBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var sentPayloads: [[String: Any]] = []
+            func append(_ p: [String: Any]) {
+                lock.lock(); sentPayloads.append(p); lock.unlock()
+            }
+            func count() -> Int {
+                lock.lock(); defer { lock.unlock() }; return sentPayloads.count
+            }
+        }
+        let box = CaptureBox()
+
+        // Default unconfigured PR 1 tracker sends ZERO network requests (condition 3).
+        let unconfiguredTracker = DailyGameReturnPing12619(
+            defaults: defaults,
+            deliveryAllowed: { true },
+            sender: { payload, _, completion in
+                box.append(payload)
+                completion(true)
+            }
+        )
+        XCTAssertNil(DailyGameReturnPing12619.defaultEndpointURL)
+        let previewPayload = unconfiguredTracker.recordPlayedToday(dayPT: "2026-12-03")
+        XCTAssertEqual(box.count(), 0, "PR 1 must send nothing while defaultEndpointURL is nil")
+        XCTAssertEqual(previewPayload?["day_n"] as? Int, 0)
+        XCTAssertEqual(unconfiguredTracker.firstPlayedDayPT(), "2026-12-03")
+
+        // With an injected endpoint (for unit verification of 569: A contract), assert zero IDs and exact Day N.
+        unconfiguredTracker.resetForTests()
+        let mockURL = URL(string: "https://example.invalid/api/guess/return-ping")!
+        let configured = DailyGameReturnPing12619(
+            defaults: defaults,
+            endpointURLProvider: { mockURL },
+            deliveryAllowed: { true },
+            sender: { payload, _, completion in
+                box.append(payload)
+                completion(true)
+            }
+        )
+
+        configured.recordPlayedToday(dayPT: "2026-12-03")
+        configured.recordPlayedToday(dayPT: "2026-12-03") // same PT day deduped
+        configured.recordPlayedToday(dayPT: "2026-12-04")
+        configured.recordPlayedToday(dayPT: "2026-12-10")
+
+        XCTAssertEqual(box.count(), 3)
+        XCTAssertEqual(box.sentPayloads[0]["first_played_date"] as? String, "2026-12-03")
+        XCTAssertEqual(box.sentPayloads[0]["day_n"] as? Int, 0)
+        XCTAssertEqual(box.sentPayloads[1]["day_n"] as? Int, 1)
+        XCTAssertEqual(box.sentPayloads[2]["day_n"] as? Int, 7)
+        for payload in box.sentPayloads {
+            XCTAssertEqual(Set(payload.keys), DailyGameReturnPing12619.allowedPayloadKeys)
+            XCTAssertEqual(payload["event"] as? String, "daily_game_played")
+        }
+    }
+
+    // MARK: - Simulator 390pt Light & Dark Visual Verification
+
+    #if os(iOS)
+    private struct Harness12619 {
+        let host: UIViewController
+        let window: UIWindow
+        let bounds: CGRect
+
+        @MainActor
+        func snapshot(loops: Int = 8) -> UIImage {
+            host.view.frame = bounds
+            for _ in 0..<loops {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 2.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+                _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+        }
+
+        @MainActor
+        func tearDown() {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
+
+    private func mountHarness<V: View>(
+        _ view: V,
+        scheme: ColorScheme,
+        width: CGFloat = 390,
+        height: CGFloat = 844
+    ) -> Harness12619 {
+        let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
+        let host = UIHostingController(
+            rootView: view
+                .environment(\.colorScheme, scheme)
+                .environment(\.horizontalSizeClass, .compact)
+                .frame(width: width, height: height)
+        )
+        host.safeAreaRegions = []
+        host.overrideUserInterfaceStyle = style
+        host.traitOverrides.horizontalSizeClass = .compact
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = style
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        host.view.frame = bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        return Harness12619(host: host, window: window, bounds: bounds)
+    }
+
+    private func ocrStrings(_ image: UIImage) throws -> [String] {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        let cg = try XCTUnwrap(image.cgImage)
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    }
+
+    private func renderOutDir() -> URL? {
+        guard let dir = ProcessInfo.processInfo.environment["DAILY_GAME_12619_RENDER_DIR"],
+              !dir.isEmpty else {
+            return nil
+        }
+        let url = URL(fileURLWithPath: dir, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func testCaptures390ptLightDarkCardSliderAndFinishedRenders() async throws {
+        let edition = try makeEdition()
+        let outDir = renderOutDir()
+
+        // 1 & 2: Easy card (Light + Dark) at 390pt
+        for (scheme, fileName) in [
+            (ColorScheme.light, "12619-pr1-card-light-390.png"),
+            (ColorScheme.dark, "12619-pr1-card-dark-390.png"),
+        ] {
+            let vm = DailyGameViewModel12619(runClockLoop: false)
+            vm.seedForTesting(edition, startAtIndex: 0, phase: .playingCard, secondsRemaining: 23)
+            vm.selectTapOption(0)
+            let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: scheme)
+            let img = h.snapshot()
+            let ocr = try ocrStrings(img)
+            XCTAssertTrue(ocr.contains { $0.contains("Sharks") }, "Missing card prompt in \(fileName): \(ocr)")
+            XCTAssertTrue(ocr.contains { $0.contains("0:23") }, "Missing 30s countdown in \(fileName): \(ocr)")
+            XCTAssertTrue(ocr.contains { $0.contains("Lock in") }, "Missing Lock in CTA in \(fileName): \(ocr)")
+            XCTAssertFalse(ocr.contains { $0.contains("…") }, "Unexpected truncation in \(fileName): \(ocr)")
+            if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent(fileName)) }
+            h.tearDown()
+        }
+
+        // 3: Hard slider card (Light 390pt)
+        do {
+            let vm = DailyGameViewModel12619(runClockLoop: false)
+            vm.seedForTesting(
+                edition,
+                startAtIndex: 10,
+                answers: Array(repeating: 0, count: 10),
+                phase: .playingCard,
+                secondsRemaining: 19
+            )
+            vm.updateSliderGuess(62)
+            let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: .light)
+            let img = h.snapshot()
+            let ocr = try ocrStrings(img)
+            XCTAssertTrue(ocr.contains { $0.contains("62%") }, "Missing slider percentage: \(ocr)")
+            XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill after Easy: \(ocr)")
+            if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-pr1-slider-light-390.png")) }
+            h.tearDown()
+        }
+
+        // 4: Finished summary (Light 390pt)
+        do {
+            let vm = DailyGameViewModel12619(runClockLoop: false)
+            let completeAnswers: [Int?] = [0, 1, 0, 0, 1, 1, 0, 2, 0, 1, 64, 38, 70, 77, 81]
+            vm.seedForTesting(edition, startAtIndex: 14, answers: completeAnswers, phase: .finished)
+            let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: .light)
+            let img = h.snapshot()
+            let ocr = try ocrStrings(img)
+            XCTAssertTrue(ocr.contains { $0.contains("Today's Result") }, "Missing finished headline: \(ocr)")
+            XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill: \(ocr)")
+            if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-pr1-finished-light-390.png")) }
+            h.tearDown()
+        }
+    }
+    #endif
+}

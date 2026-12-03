@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ODD · LONG SHOTS",
-  "name": "Long Shots People Talk About",
+  "name": "Pop-Culture & Sci-Fi Long Shots",
   "category": "entertainment",
   "tag": "ODD",
   "section_title": "Long Shots on the Board",
@@ -19,7 +19,14 @@
     "producer": "container_machinery",
     "refusal": "all-or-nothing",
     "materialize": "read-time",
-    "extra_llm_categories": ["culture", "tech", "politics", "economics", "weather", "basketball"],
+    "extra_llm_categories": [
+      "culture",
+      "tech",
+      "politics",
+      "economics",
+      "weather",
+      "basketball"
+    ],
     "card_rows": 3,
     "card_section_key": "long_shots_board",
     "suppress_card_photo": true,
@@ -39,7 +46,7 @@
         "atom_query": {
           "kind": "markets",
           "fun_sub_tag": "long-shot",
-          "max_lead_probability": 0.20,
+          "max_lead_probability": 0.2,
           "min_lifetime_volume": 10000,
           "exclude_tokens": [
             "divorce",
@@ -57,6 +64,7 @@
           "initial_visible_limit": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "Tiny chances, huge group-chat energy — aliens, moonshots, and headline curveballs."
   }
 }

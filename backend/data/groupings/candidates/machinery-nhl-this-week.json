@@ -32,7 +32,10 @@
           "kind": "events",
           "sport_key": "icehockey_nhl",
           "window_days_ahead": 7,
-          "probability_band": [0.34, 0.66],
+          "probability_band": [
+            0.34,
+            0.66
+          ],
           "order_by": "closeness_to_50",
           "min_items": 2,
           "max_items": 4,
@@ -54,6 +57,7 @@
           "initial_visible_limit": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "Coin-flip hockey nights where one hot goalie steals the whole show."
   }
 }

@@ -167,6 +167,7 @@ struct DiscoverView: View {
     @StateObject private var likedStore = DiscoverLikedStore420D()
     @State private var visibleCount: Int
     @State private var machineryPreviewItems: [MachineryPreviewEntry] = []
+    @State private var machineryProposalVerdicts: [String: MachineryProposalVerdict14353] = [:]
     @State private var machineryGateRevision: Int = 0
     @State private var feedScrollTapGuard = DiscoverSwipeTapGuard13668()
 
@@ -1211,6 +1212,7 @@ struct DiscoverView: View {
                         MachineryDiscoverEntryCardView(
                             card: machineryCard,
                             pairedMetricSet: roundupBundle.roundupContract?.pairedMetricSet ?? roundupBundle.pairedMetricSet,
+                            proposalControls: proposalControls(for: machineryCard, bundle: roundupBundle),
                             onOpenContainer: { slug, name in
                                 guard tapGuard.allowsTap() else { return }
                                 if let primary = items.first {
@@ -2718,6 +2720,7 @@ struct DiscoverView: View {
                                         MachineryDiscoverEntryCardView(
                                             card: card,
                                             pairedMetricSet: entry.pairedMetricSet,
+                                            proposalControls: proposalControls(for: card),
                                             onOpenContainer: { slug, _ in
                                                 navigationPath.append(Route.containerHub(slug: slug, name: entry.displayName))
                                             },
@@ -2741,6 +2744,7 @@ struct DiscoverView: View {
                                     MachineryDiscoverEntryCardView(
                                         card: card,
                                         pairedMetricSet: entry.pairedMetricSet,
+                                        proposalControls: proposalControls(for: card),
                                         onOpenContainer: { slug, _ in
                                             navigationPath.append(Route.containerHub(slug: slug, name: entry.displayName))
                                         },
@@ -3363,15 +3367,61 @@ struct DiscoverView: View {
     ///
     /// Pull-to-refresh does not need this: that reader is already at the top,
     /// and scrolling them there would be a no-op at best.
+    private func proposalControls(
+        for card: MachineryCardContract,
+        bundle: FeedBundle? = nil
+    ) -> MachineryProposalCardControls14353? {
+        guard GroupingMachineryGate12288.canAccessMachinery(user: authManager.user),
+              let groupingId = MachineryProposalHelper14353.groupingId(forSlug: card.slug) else {
+            return nil
+        }
+        let meta = MachineryProposalHelper14353.memberMetadata(from: card, bundle: bundle)
+        let currentUser = authManager.user
+        return MachineryProposalCardControls14353(
+            slug: card.slug,
+            groupingId: groupingId,
+            title: card.title,
+            memberIds: meta.ids,
+            memberNames: meta.names,
+            verdict: machineryProposalVerdicts[groupingId],
+            onSubmit: { label, why in
+                let submission = MachineryProposalFeedbackSubmission14353(
+                    groupingId: groupingId,
+                    label: label,
+                    why: why,
+                    title: card.title,
+                    memberIds: meta.ids,
+                    memberNames: meta.names
+                )
+                let saved = try await APIClient.shared.submitMachineryProposalFeedback(
+                    submission,
+                    user: currentUser
+                )
+                await MainActor.run {
+                    machineryProposalVerdicts[saved.groupingId] = saved
+                }
+                return saved
+            }
+        )
+    }
+
     @MainActor
     private func reloadMachineryPreviewIfAuthorized(isExplicitRefresh: Bool = false) async {
         guard GroupingMachineryGate12288.canAccessMachinery(user: authManager.user) else {
             if !machineryPreviewItems.isEmpty {
                 machineryPreviewItems = []
             }
+            if !machineryProposalVerdicts.isEmpty {
+                machineryProposalVerdicts = [:]
+            }
             return
         }
-        let fetched = (try? await machineryPreviewLoader.loadPreview(user: authManager.user)) ?? []
+        async let fetchedPreview = machineryPreviewLoader.loadPreview(user: authManager.user)
+        async let fetchedVerdicts = APIClient.shared.fetchMachineryProposalFeedback(user: authManager.user)
+        let fetched = (try? await fetchedPreview) ?? []
+        if let loadedVerdicts = try? await fetchedVerdicts {
+            machineryProposalVerdicts = loadedVerdicts
+        }
         if DiscoverDeckStabilityPolicy14228.shouldAdoptMachineryPreview(
             hasPaintedFeedCards: !vm.items.isEmpty,
             isExplicitRefresh: isExplicitRefresh,

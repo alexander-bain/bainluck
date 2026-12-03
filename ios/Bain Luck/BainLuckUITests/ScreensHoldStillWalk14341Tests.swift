@@ -24,6 +24,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         case discover = "Discover"
         case sports = "Sports"
         case browse = "Browse"
+        case explore = "Explore"
         case myStuff = "My Stuff"
         case preferences = "Preferences"
         case search = "Search"
@@ -167,6 +168,16 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             _ = tapTab("Sports", tabBar: tabBar)
         case (.browse, _):
             _ = tapTab("Browse", tabBar: tabBar)
+        case (.explore, _):
+            if tapTab("Browse", tabBar: tabBar) {
+                let card = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Futures Markets'")).firstMatch
+                for _ in 0..<4 where !card.exists {
+                    app.swipeUp()
+                }
+                if card.waitForExistence(timeout: 5) {
+                    card.tap()
+                }
+            }
         case (.search, _):
             _ = tapTab("Search", tabBar: tabBar)
         case (.preferences, _):

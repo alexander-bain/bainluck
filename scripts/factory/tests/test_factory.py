@@ -756,6 +756,14 @@ class FactoryRules(unittest.TestCase):
             "events": [],
             "signals": {"checks_queue": queue},
         }
+        from model import PACIFIC
+
+        day = instant(previous["generated_at"]).astimezone(PACIFIC).date()
+        history = [
+            {"day": (day - timedelta(days=offset)).isoformat(), "runs": 1, "median_minutes": 8}
+            for offset in range(8)
+        ]
+        previous["test_wait"] = history
         budget = ModelBudget("", None, now=instant(previous["generated_at"]))
         previous["notes"], _ = make_notes(previous, [], {}, budget, None)
         previous["speech"], _ = make_speech(previous, {}, budget, None)
@@ -785,6 +793,8 @@ class FactoryRules(unittest.TestCase):
             "collect.build", return_value=current
         ), patch(
             "collect.machine_queue", return_value=queue
+        ), patch(
+            "collect.read_test_wait", return_value=(history, {})
         ), patch(
             "collect.ModelBudget", return_value=budget
         ), patch(

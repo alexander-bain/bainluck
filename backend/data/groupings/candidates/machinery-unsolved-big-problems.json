@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "TECH · SCIENCE",
-  "name": "Unsolved Big Problems",
+  "name": "Science, Math & AGI Breakthroughs",
   "category": "tech",
   "tag": "TECH",
   "section_title": "Science & AI Breakthroughs",
@@ -55,6 +55,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Chalkboards full of tough equations while quantum labs try not to overheat."
   }
 }

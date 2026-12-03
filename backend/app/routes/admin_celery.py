@@ -442,7 +442,7 @@ async def get_task_metrics_endpoint(
     secret: str = Query(None, description="Admin secret for authorization"),
 ):
     """Get detailed metrics for a specific task."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from app.tasks.redis_state import get_task_metrics
     return get_task_metrics(task_name)

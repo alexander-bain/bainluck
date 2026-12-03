@@ -590,6 +590,8 @@ class TestBeatScheduleCompleteness:
         "discover-fun-scout-watchdog-daily",
         # #14002 Order #3 (517: A) — 30-min stored-chart cache coordinator & prune.
         "maintain-futures-chart-cache",
+        # #12031 — daily 90-day search_query_logs retention (dry-run until env enabled).
+        "enforce-search-log-retention-daily",
     }
 
     def test_no_missing_entries(self):

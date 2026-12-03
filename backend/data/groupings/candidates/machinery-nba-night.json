@@ -28,7 +28,10 @@
           "kind": "events",
           "sport_key": "basketball_nba",
           "window_days_ahead": 4,
-          "probability_band": [0.34, 0.66],
+          "probability_band": [
+            0.34,
+            0.66
+          ],
           "order_by": "closeness_to_50",
           "min_items": 2,
           "max_items": 3
@@ -42,7 +45,11 @@
         "atom_query": {
           "kind": "markets",
           "content_kind": "props",
-          "title_all_tokens": ["per", "game", "leader"],
+          "title_all_tokens": [
+            "per",
+            "game",
+            "leader"
+          ],
           "any_tokens": [
             "nba points per game",
             "nba rebounds per game",
@@ -51,7 +58,13 @@
             "pro basketball rebounds per game",
             "pro basketball assists per game"
           ],
-          "exclude_tokens": ["wnba", "ncaa", "college", "averages", ":"],
+          "exclude_tokens": [
+            "wnba",
+            "ncaa",
+            "college",
+            "averages",
+            ":"
+          ],
           "shape": "field",
           "order_by": "lead_prob_desc",
           "min_items": 2,
@@ -78,7 +91,10 @@
         "note": "Leading players with the highest probabilities in the regular-season MVP race.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["mvp", "winner"],
+          "title_all_tokens": [
+            "mvp",
+            "winner"
+          ],
           "any_tokens": [
             "nba mvp winner",
             "pro basketball mvp winner"
@@ -108,7 +124,9 @@
         "dynamic_item_note": true,
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["winner"],
+          "title_all_tokens": [
+            "winner"
+          ],
           "any_tokens": [
             "nba sixth man of the year winner",
             "nba most improved player winner",
@@ -133,6 +151,7 @@
           "max_outcomes": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "Closest matchups on the hardwood sorted by who might need overtime."
   }
 }

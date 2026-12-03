@@ -1,0 +1,53 @@
+.body {
+  padding: 14px var(--floor-inset);
+}
+
+.heading {
+  font-size: 17px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.latest {
+  font-weight: 700;
+  margin: 5px 0 0;
+}
+
+.latest span,
+.note,
+.days dt,
+.days small {
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.note {
+  margin: 4px 0 12px;
+}
+
+.days {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(108px, 100%), 1fr));
+  gap: 6px;
+  margin: 0;
+}
+
+.days > div {
+  min-width: 0;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.days dd {
+  margin: 2px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.days small {
+  display: block;
+  margin-top: 1px;
+}

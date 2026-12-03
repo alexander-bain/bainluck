@@ -281,6 +281,7 @@ ENFORCED_TASKS = frozenset({
     "compute_time_horizon_calibration",  # status + horizons_done/total
     "precompute_calibration_main",     # phase_ledger.terminal + .health
     "coverage_metrics",                # terminal + published + failed_chunks
+    "backfill_winners",                 # terminal + terminal_reason + phase times
     # CAL-P008 (#683): terminal from `_trade_backfill_terminal`. Added because
     # this task is the exact false-GREEN shape 300H was built for and was not
     # covered: 500 fetched, 500 empty, 0 snapshots, recorded healthy, every 6h
@@ -621,6 +622,8 @@ ENFORCED_TASKS = frozenset({
     # unreadable, `partial` when some were, and `complete` otherwise — a quiet
     # board is not an alarm, or the alarm stops being read.
     "statpal_schedules",               # terminal + fetch_failures
+    # #14183 (row 7): daily recategorize_other sweep uses keyset cursor + 240s budget.
+    "recategorize_other",              # terminal + cursor_end + duration_s
     # #14183 (row 6): hourly theme collection pass shares one task-level deadline
     # across all containers; enrolled so budget/soft-limit partial runs read NOT-GREEN.
     "assemble_theme_collections",      # terminal + containers[].terminal
@@ -713,6 +716,12 @@ ENFORCED_TASKS = frozenset({
     # (`complete`/`partial`/`failed`) and slice/byte counters.
     "maintain_futures_chart_cache",
     "fill_futures_chart_cache_scope",
+    # #12031: 90-day search_query_logs aggregation & purge (gated until owner line).
+    "enforce_search_log_retention",
+    # #14183: half-hourly Kalshi settlement fast lane (`grade_fresh_kalshi_settlements`).
+    # Enrolled so partial/failed venue reads and batch commit failures report
+    # honestly instead of reading non-authoritative unknown.
+    "kalshi_fresh_grades",             # terminal + api_errors + commit_errors + errors
     # #12492/#12611: Calibration Sentinel (`calibration_sentinel`). Enrolled so a
     # failed or timed-out canonical published-curve evaluation (`terminal: "failed"`)
     # records an authoritative FAILED verdict instead of silently reading GREEN

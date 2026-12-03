@@ -637,6 +637,15 @@ def probability_to_american(prob: float) -> Optional[int]:
         return round(100 * (1 - prob) / prob)
 
 
+def _fast_mean_preserving_display_boundaries(values: Sequence[float]) -> float:
+    """Use C fsum mean on interior points and fall back to statistics.mean near 0.05%/0.1% (and 0.5%/1%) boundaries."""
+    fast = math.fsum(values) / len(values)
+    scaled = fast * 2000.0
+    if abs(scaled - round(scaled)) < 1e-8:
+        return mean(values)
+    return fast
+
+
 def aggregate_probabilities(
     probabilities: List[float],
     method: str = "mean"
@@ -672,9 +681,11 @@ def aggregate_probabilities(
         # Remove highest and lowest, then average
         sorted_probs = sorted(valid_probs)
         trimmed = sorted_probs[1:-1]
-        return mean(trimmed) if trimmed else mean(valid_probs)
+        if trimmed:
+            return _fast_mean_preserving_display_boundaries(trimmed)
+        return _fast_mean_preserving_display_boundaries(valid_probs)
     else:  # Default to mean
-        return mean(valid_probs)
+        return _fast_mean_preserving_display_boundaries(valid_probs)
 
 
 def detect_reversed_bookmakers(snapshots) -> set:

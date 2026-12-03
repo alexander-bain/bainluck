@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "SPORTS · NHL",
-  "name": "The NHL 100-Point Club",
+  "name": "NHL 100-Point Scorers",
   "category": "hockey",
   "tag": "SPORTS",
   "section_title": "Skaters Chasing 100 Points",
@@ -47,6 +47,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Hot sticks, empty-netters, and stars sprinting toward triple digits on the ice."
   }
 }

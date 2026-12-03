@@ -487,6 +487,56 @@ it("checks for a new floor every minute while the page is visible", async () => 
   }
 });
 
+it("keeps the displayed publication and skips a build reload when a poll returns an older floor", async () => {
+  watchMotion();
+  const previousFetch = global.fetch;
+  const readAt = "2026-11-18T18:01:00Z";
+  const older = { ...snapshot, generated_at: "2026-11-18T17:59:00Z", changes: [] };
+  const readFloor = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      data: older, lastGoodAt: older.generated_at, readAt, renderedAt: readAt,
+      readFailed: false, buildCommit: "b".repeat(40),
+    }),
+  });
+  global.fetch = readFloor;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<FactoryFloor data={snapshot} lastGoodAt={now}
+      readAt={now} renderedAt={now} buildCommit={"a".repeat(40)} />));
+    await act(async () => { jest.advanceTimersByTime(60_000); });
+    expect(readFloor).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-crate="12998"]')).toBeTruthy();
+    expect(container.querySelector("header")?.textContent).toContain("Read at 10:00 AM PT");
+    expect(sessionStorage.getItem("factory-build-reload")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    global.fetch = previousFetch;
+    sessionStorage.removeItem("factory-build-reload");
+  }
+});
+
+it("recovers the newer displayed floor when the reloaded page serves an older publication", async () => {
+  watchMotion();
+  const key = "factory-floor-before-reload";
+  sessionStorage.setItem(key, JSON.stringify({ data: snapshot, readAt: now }));
+  const older = { ...snapshot, generated_at: "2026-11-18T17:59:00Z", changes: [] };
+  const readAt = "2026-11-18T18:01:00Z";
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<FactoryFloor data={older} lastGoodAt={older.generated_at}
+      readAt={readAt} renderedAt={readAt} />));
+    expect(container.querySelector('[data-crate="12998"]')).toBeTruthy();
+    expect(container.querySelector("header")?.textContent).toContain("Read at 10:00 AM PT");
+    expect(sessionStorage.getItem(key)).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    sessionStorage.removeItem(key);
+  }
+});
+
 it("reports a collector failure when the unchanged floor crosses the fifteen-minute grace", async () => {
   watchMotion();
   const savedFetch = global.fetch;
@@ -850,7 +900,7 @@ it("ranks named builders by distinct delivered changes and keeps ties", () => {
   expect(builderOfDay([delivery("Other", 13026)])).toBeNull();
 });
 
-it("only displays a daily leader for deliveries recorded today with complete coverage", async () => {
+it("keeps the last verified daily leader when the next snapshot is incomplete", async () => {
   watchMotion();
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -862,14 +912,18 @@ it("only displays a daily leader for deliveries recorded today with complete cov
     }],
   };
   const sign = () => container.querySelector('[aria-label="Builder of the day"]')?.textContent;
+  const key = "factory-builder-day-leader-v1";
+  localStorage.removeItem(key);
   try {
     await act(async () => root.render(<FactoryFloor data={data} lastGoodAt={now} renderedAt={now} />));
     expect(sign()).toContain("Builder F · 1 change live");
-    const incomplete = { ...data, coverage: ["Server deployment could not be confirmed."] };
+    const incomplete = { ...data, changes: [], coverage: ["Server deployment could not be confirmed."] };
     await act(async () => root.render(<FactoryFloor data={incomplete} lastGoodAt={now} renderedAt={now} />));
-    expect(sign()).toContain("Delivery records are incomplete");
+    expect(sign()).toMatch(/Builder F · 1 change live · last known Nov 18 at .* PT/);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ at: data.generated_at, lanes: ["F"], count: 1 });
   } finally {
     await act(async () => root.unmount());
+    localStorage.removeItem(key);
   }
 });
 

@@ -164,7 +164,8 @@ async def test_nba_grouping_prefers_sportsbook_games_over_thin_venue_only_games(
     assert lead_ids == [15197756, 15351618, 15321150]
     assert 15349648 not in lead_ids
     assert 15351148 not in lead_ids
-    assert "Rockets at Nuggets" in (outcome.title or "")
+    assert outcome.title == "NBA Slate"
+    assert outcome.machinery_card["rows"][0]["event_id"] == 15197756
 
     # When only 1 sportsbook game exists in the closeness band (below min_items=2), it STILL leads in slot 1.
     blowout_1 = _nba_event(

@@ -12,13 +12,15 @@ Risk mitigations:
    outcomes at 0 or 1). This IS the settlement price, not an inference.
 """
 
-import bisect
+import asyncio
 import logging
 import math
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from time import monotonic
 
-from sqlalchemy import select, update, text, func
+from sqlalchemy import select, update, text, func, or_
 
 from app.models import FuturesMarket, FuturesOutcome
 from app.tasks.base import get_task_session, tag_task_session
@@ -669,6 +671,10 @@ async def _select_kalshi_early_settled_tickers(session, limit: int) -> list[str]
     """
     if limit <= 0:
         return []
+    # Keep the two predicates as market-id index probes. A semi-join on the
+    # authority predicate can scan all 11.2 million outcomes before checking
+    # the market's date. OFFSET 0 keeps the probes correlated without changing
+    # which rows qualify.
     rows = await session.execute(
         text("""
             SELECT fm.external_id
@@ -681,11 +687,13 @@ async def _select_kalshi_early_settled_tickers(session, limit: int) -> list[str]
                   SELECT 1 FROM futures_outcomes fo
                   WHERE fo.market_id = fm.id
                     AND fo.is_winner IS TRUE
+                  OFFSET 0
               )
               AND EXISTS (
                   SELECT 1 FROM futures_outcomes fo
                   WHERE fo.market_id = fm.id
                     AND COALESCE(fo.resolution_source, '') IN """ + AUTHORITATIVE_SOURCES_SQL + """
+                  OFFSET 0
               )
               -- "Will band 1 actually take this ticker?" — BOTH of its gates,
               -- not just the leg one. Band 1 needs `status = 'resolved'` AND a
@@ -1447,6 +1455,27 @@ async def _grade_from_archive(
     return written_ids
 
 
+class _SettlementDeadline(TimeoutError):
+    """The settlement job hit its own deadline."""
+
+
+@asynccontextmanager
+async def _settlement_budget(deadline: float | None):
+    budget = asyncio.timeout_at(deadline)
+    try:
+        async with budget:
+            yield
+    except TimeoutError:
+        if not budget.expired():
+            raise
+        raise _SettlementDeadline from None
+
+
+# Leave time to close the database and venue connections before Celery's
+# 240-second soft limit. Timed-out work is retried on the next scheduled run.
+_FRESH_GRADER_BUDGET_S = 210.0
+
+
 async def _backfill_kalshi_winners(
     limit: int = 2000,
     dry_run: bool = False,
@@ -1482,7 +1511,6 @@ async def _backfill_kalshi_winners(
       untouched. An emptiness that is structural must never be read as an
       emptiness that is informative.
     """
-    import asyncio
     from app.services.kalshi_api import KalshiAPIService
 
     stats = {
@@ -1490,12 +1518,15 @@ async def _backfill_kalshi_winners(
         "events_found": 0,
         "winners_set": 0,
         "losers_set": 0,
+        "unchanged_skipped": 0,
         "not_found": 0,
         "no_result": 0,
         "api_miss": 0,
         "api_errors": 0,
+        "commit_errors": 0,
         "fresh_selected": 0,
         "fresh_graded": 0,
+        "fresh_unchanged": 0,
         # #1853 band 7 — never-graded markets nearest the purge. Its own
         # receipt for band 1's reason: the shared counters cannot say whether
         # the markets about to become unprovable were the ones graded.
@@ -1553,55 +1584,69 @@ async def _backfill_kalshi_winners(
     else:
         _last_cursor = ""
 
-    async with get_task_session() as session:
-        fresh_tickers, tail_tickers = await _select_kalshi_settlement_tickers(
-            session, limit, _last_cursor, include_tail=not fast_lane_only
-        )
-        # #1853 — band 7. Its slice comes from the SAME split the selector above
-        # applied, so the tail statement's LIMIT already left room for it.
-        _expiring_limit = _settlement_band_budgets(limit)[1]
-        expiring_rows: list[tuple[str, datetime]] = []
-        if _run_expiring_band:
-            expiring_rows = await _select_kalshi_expiring_ungraded_tickers(
-                session, _expiring_limit, _expiring_cursor
+    deadline = (
+        asyncio.get_running_loop().time() + _FRESH_GRADER_BUDGET_S
+        if fast_lane_only
+        else None
+    )
+    selection_started = monotonic()
+    try:
+        async with _settlement_budget(deadline), get_task_session() as session:
+            fresh_tickers, tail_tickers = await _select_kalshi_settlement_tickers(
+                session, limit, _last_cursor, include_tail=not fast_lane_only
             )
-        # #6012 — the early-settled band. Its own budget, so it can never take a
-        # ticker from the two above (gotcha #34), and it does NOT move the tail
-        # cursor for the same reason the recency band does not: these tickers
-        # sort anywhere in the alphabet, and letting one set the cursor would
-        # skip every tail ticker between here and there.
-        early_tickers = await _select_kalshi_early_settled_tickers(
-            session, _EARLY_SETTLED_MAX_TICKERS
-        )
-        # #7857 — band 4, the long-dated half of the same question. Its own
-        # budget AND its own cursor: it is disjoint from band 3 by the inverted
-        # ceiling, and it must never touch band 2's key (gotcha #34). It runs in
-        # the fast lane too — its cost is a fixed
-        # `_EARLY_SETTLED_LONGDATED_MAX_TICKERS` lookups whatever the population
-        # does, which is the whole reason it is a cursor and not a date sort.
-        _longdated_cursor = _read_longdated_cursor(_rc)
-        longdated_tickers = await _select_kalshi_early_settled_longdated_tickers(
-            session, _EARLY_SETTLED_LONGDATED_MAX_TICKERS, _longdated_cursor
-        )
-        # #7870 — band 5, the rows where the GRADE landed and the STATUS did
-        # not. Own budget and own cursor for gotcha #34's reason, exactly as
-        # band 4 has; it is disjoint from bands 1/2 by `status <> 'resolved'`
-        # and from bands 3/4 by requiring the authoritative winner they refuse,
-        # so it can take a ticker from none of them. It runs in the fast lane
-        # too: its cost is a fixed `_STATUS_SYNC_MAX_TICKERS` lookups whatever
-        # the population does, which is what the cursor buys.
-        _status_sync_cursor = _read_status_sync_cursor(_rc)
-        status_sync_tickers = await _select_kalshi_status_sync_tickers(
-            session, _STATUS_SYNC_MAX_TICKERS, _status_sync_cursor
-        )
-        # #7000 — band 6, the fully retracted markets still marked open. Own
-        # budget and own cursor as bands 4 and 5 have; disjoint from all five
-        # by its WHERE clause (see its docstring). Runs in the fast lane too,
-        # for band 4's reason: a fixed cost whatever the population does.
-        _retracted_open_cursor = _read_retracted_open_cursor(_rc)
-        retracted_open_tickers = await _select_kalshi_retracted_open_tickers(
-            session, _RETRACTED_OPEN_MAX_TICKERS, _retracted_open_cursor
-        )
+            # #1853 — band 7. Its slice comes from the SAME split the selector above
+            # applied, so the tail statement's LIMIT already left room for it.
+            _expiring_limit = _settlement_band_budgets(limit)[1]
+            expiring_rows: list[tuple[str, datetime]] = []
+            if _run_expiring_band:
+                expiring_rows = await _select_kalshi_expiring_ungraded_tickers(
+                    session, _expiring_limit, _expiring_cursor
+                )
+            # #6012 — the early-settled band. Its own budget, so it can never take a
+            # ticker from the two above (gotcha #34), and it does NOT move the tail
+            # cursor for the same reason the recency band does not: these tickers
+            # sort anywhere in the alphabet, and letting one set the cursor would
+            # skip every tail ticker between here and there.
+            early_tickers = await _select_kalshi_early_settled_tickers(
+                session, _EARLY_SETTLED_MAX_TICKERS
+            )
+            # #7857 — band 4, the long-dated half of the same question. Its own
+            # budget AND its own cursor: it is disjoint from band 3 by the inverted
+            # ceiling, and it must never touch band 2's key (gotcha #34). It runs in
+            # the fast lane too — its cost is a fixed
+            # `_EARLY_SETTLED_LONGDATED_MAX_TICKERS` lookups whatever the population
+            # does, which is the whole reason it is a cursor and not a date sort.
+            _longdated_cursor = _read_longdated_cursor(_rc)
+            longdated_tickers = await _select_kalshi_early_settled_longdated_tickers(
+                session, _EARLY_SETTLED_LONGDATED_MAX_TICKERS, _longdated_cursor
+            )
+            # #7870 — band 5, the rows where the GRADE landed and the STATUS did
+            # not. Own budget and own cursor for gotcha #34's reason, exactly as
+            # band 4 has; it is disjoint from bands 1/2 by `status <> 'resolved'`
+            # and from bands 3/4 by requiring the authoritative winner they refuse,
+            # so it can take a ticker from none of them. It runs in the fast lane
+            # too: its cost is a fixed `_STATUS_SYNC_MAX_TICKERS` lookups whatever
+            # the population does, which is what the cursor buys.
+            _status_sync_cursor = _read_status_sync_cursor(_rc)
+            status_sync_tickers = await _select_kalshi_status_sync_tickers(
+                session, _STATUS_SYNC_MAX_TICKERS, _status_sync_cursor
+            )
+            # #7000 — band 6, the fully retracted markets still marked open. Own
+            # budget and own cursor as bands 4 and 5 have; disjoint from all five
+            # by its WHERE clause (see its docstring). Runs in the fast lane too,
+            # for band 4's reason: a fixed cost whatever the population does.
+            _retracted_open_cursor = _read_retracted_open_cursor(_rc)
+            retracted_open_tickers = await _select_kalshi_retracted_open_tickers(
+                session, _RETRACTED_OPEN_MAX_TICKERS, _retracted_open_cursor
+            )
+    except _SettlementDeadline:
+        stats["errors"].append("selection deadline")
+        stats["terminal"] = "partial"
+        stats["terminal_reason"] = "selection_deadline"
+        logger.warning("Kalshi winner backfill: deadline during selection")
+        return stats
+    selection_s = monotonic() - selection_started
     fresh_set = set(fresh_tickers)
     expiring_tickers = [t for t, _age in expiring_rows]
     expiring_set = set(expiring_tickers)
@@ -1612,13 +1657,9 @@ async def _backfill_kalshi_winners(
     # again. (Band 4 wraps only on an EMPTY batch, which spends one cycle asking
     # nothing per wrap; here the batch size is a fact the caller knows.)
     #
-    # 🔴 Unlike bands 2/4/5/6 it is NOT written here, before the fetch: it moves
-    # only past rows whose fetch batch has finished (`_advance_expiring_cursor`,
-    # called after each batch). A venue error swallowed by the `except` below,
-    # a wall cancellation (#4740) or a crash mid-list would otherwise leave the
-    # cursor past 200 markets nobody asked about, and these are the markets
-    # about to become unprovable — the next visit would be a full wrap later.
-    # An EMPTY band has nothing at risk, so its wrap is immediate.
+    # Like the other cursors, it only moves after a batch finishes. An expiring
+    # band also keeps its cursor before a failed venue read so that market can
+    # still be asked about before the purge. An empty band wraps immediately.
     _expiring_full = bool(expiring_rows) and len(expiring_rows) >= _expiring_limit
     _expiring_written = -1
     if _run_expiring_band and not expiring_rows and _expiring_cursor is not None:
@@ -1627,69 +1668,21 @@ async def _backfill_kalshi_winners(
             "Kalshi winner backfill: expiring-ungraded cursor wrapped, will restart next run"
         )
 
-    # Band 4's cursor advances on band 4 alone, and WRAPS when the sweep runs dry
-    # — without the wrap the band asks about the alphabetical tail for ever and
-    # never revisits a market the venue settles later.
-    #
-    # 🔴 WHY THIS IS SAFE IN THE FAST LANE AND BAND 2's IDENTICAL BRANCH IS NOT.
-    # The docstring below warns that a plain `elif _last_cursor: delete` would
-    # reset band 2's 71k-ticker walk every half hour, and it is right — but the
-    # reason is that band 2's statement DOES NOT RUN in the fast lane, so its
-    # empty result is structural and says nothing. Band 4's statement runs on
-    # every cycle of both lanes, so an empty result here is INFORMATIVE: it means
-    # the cursor genuinely reached the end of the population. Same two lines,
-    # opposite meaning, because one emptiness is measured and the other is
-    # assumed. That is the distinction `_use_tail_cursor` exists to hold, and it
-    # is why band 4 deliberately does not consult it.
-    if longdated_tickers:
-        _rc.setex(_LONGDATED_CURSOR_KEY, 86400 * 14, longdated_tickers[-1])
-    elif _longdated_cursor:
-        _rc.delete(_LONGDATED_CURSOR_KEY)
-        logger.info(
-            "Kalshi winner backfill: long-dated cursor wrapped, will restart next run"
-        )
-
-    # Band 5's cursor, on band 5 alone, wrapping for band 4's reason: its
-    # statement runs on every cycle of both lanes, so an empty result here is
-    # MEASURED rather than structural — it means the walk genuinely reached the
-    # end of the population — and without the wrap the band would ask about the
-    # alphabetical tail for ever and never revisit a market the venue settles
-    # later. (Band 2's identical-looking branch is guarded by `_use_tail_cursor`
-    # precisely because its statement does NOT run in the fast lane, so its
-    # emptiness is assumed; see the docstring there. This band deliberately does
-    # not consult that flag.)
-    if status_sync_tickers:
-        _rc.setex(_STATUS_SYNC_CURSOR_KEY, 86400 * 14, status_sync_tickers[-1])
-    elif _status_sync_cursor:
-        _rc.delete(_STATUS_SYNC_CURSOR_KEY)
-        logger.info(
-            "Kalshi winner backfill: status-sync cursor wrapped, will restart next run"
-        )
-
-    # Band 6's cursor, on band 6 alone, wrapping for band 4's reason — its
-    # statement runs on every cycle of both lanes, so an empty result is the
-    # measured end of the walk.
-    if retracted_open_tickers:
-        _rc.setex(_RETRACTED_OPEN_CURSOR_KEY, 86400 * 14, retracted_open_tickers[-1])
-    elif _retracted_open_cursor:
-        _rc.delete(_RETRACTED_OPEN_CURSOR_KEY)
-        logger.info(
-            "Kalshi winner backfill: retracted-open cursor wrapped, will restart next run"
-        )
-
-    # The cursor advances on the TAIL band alone. A recency ticker can sort
-    # anywhere in the alphabet, so letting one set the cursor would skip every
-    # tail ticker between here and there — the reach bug this ship exists to fix,
-    # re-introduced from the other end.
-    if not _use_tail_cursor:
-        # Band 2 is not this caller's business — see the docstring. Neither arm
-        # below may run: `setex` is unreachable anyway, but `delete` is NOT.
-        pass
-    elif tail_tickers:
-        _rc.setex(_cursor_key, 86400 * 14, tail_tickers[-1])
-    elif _last_cursor:
-        _rc.delete(_cursor_key)
-        logger.info("Kalshi winner backfill: cursor wrapped, will restart next run")
+    # Each cursor advances only over that band's committed batch prefix.
+    # An empty result can wrap a selected band. The fast lane never selects
+    # the tail, so it must leave the tail cursor alone.
+    cursor_bands = [
+        (_LONGDATED_CURSOR_KEY, _longdated_cursor, longdated_tickers),
+        (_STATUS_SYNC_CURSOR_KEY, _status_sync_cursor, status_sync_tickers),
+        (_RETRACTED_OPEN_CURSOR_KEY, _retracted_open_cursor, retracted_open_tickers),
+    ]
+    if _use_tail_cursor:
+        cursor_bands.append((_cursor_key, _last_cursor, tail_tickers))
+    cursor_positions = dict.fromkeys((key for key, _, _ in cursor_bands), 0)
+    for key, previous_cursor, band in cursor_bands:
+        if not band and previous_cursor:
+            _rc.delete(key)
+            logger.info("Kalshi winner backfill: cursor %s wrapped", key)
 
     stats["fresh_selected"] = len(fresh_tickers)
     stats["expiring_selected"] = len(expiring_tickers)
@@ -1721,40 +1714,46 @@ async def _backfill_kalshi_winners(
 
     if not tickers:
         logger.info("Kalshi winner backfill: nothing to do")
+        stats["terminal"] = "complete"
         return stats
 
     logger.info(
         "Kalshi winner backfill: %d tickers to look up "
         "(%d just-settled, %d expiring-ungraded, %d tail, %d early-settled, "
-        "%d long-dated)",
+        "%d long-dated), selection took %.1fs",
         len(tickers),
         len(fresh_tickers),
         len(expiring_tickers),
         len(tail_tickers),
         len(early_tickers),
         len(longdated_tickers),
+        selection_s,
     )
 
-    # Band 7's row k is safe to step past once every row 0..k has been fetched.
-    # A row shared with band 1 sits EARLIER in `tickers` than band 7's own slots,
-    # so the reach is a running max of positions, not the row's own position.
+    # A shared ticker can be fetched in an earlier band. Each cursor walks its
+    # own selection order and stops at the first unread or failed ticker.
     _ticker_pos = {t: i for i, t in enumerate(tickers)}
-    _expiring_reach: list[int] = []
-    for _t, _age in expiring_rows:
-        _p = _ticker_pos[_t]
-        _expiring_reach.append(max(_p, _expiring_reach[-1]) if _expiring_reach else _p)
+    failed_tickers: set[str] = set()
+
+    def _committed_band_prefix(
+        band: list[str], position: int, fetched_upto: int
+    ) -> int:
+        while position < len(band):
+            ticker = band[position]
+            if _ticker_pos[ticker] >= fetched_upto or ticker in failed_tickers:
+                break
+            position += 1
+        return position
 
     def _advance_expiring_cursor(fetched_upto: int) -> None:
-        """Move band 7's cursor past the rows whose fetch has FINISHED.
-
-        Called after each batch with the count of `tickers` attempted so far. A
-        full selection steps the key to the last fully-attempted row; a short
-        one wraps (deletes) only once every one of its rows has been attempted.
-        """
+        """Move band 7 only through successful reads in committed batches."""
         nonlocal _expiring_written
         if not _run_expiring_band or not expiring_rows:
             return
-        k = bisect.bisect_left(_expiring_reach, fetched_upto) - 1
+        k = (
+            _committed_band_prefix(expiring_tickers, _expiring_written + 1, fetched_upto)
+            - 1
+        )
         if k <= _expiring_written:
             return
         if _expiring_full:
@@ -1772,7 +1771,10 @@ async def _backfill_kalshi_winners(
             return
         _expiring_written = k
 
+    committed_batches = 0
+    fatal_error = False
     service = KalshiAPIService()
+    pre_commit_counts: dict[str, int] = {}
     try:
         sem = asyncio.Semaphore(5)
 
@@ -1792,9 +1794,10 @@ async def _backfill_kalshi_winners(
         batch_size = 100
         for batch_start in range(0, len(tickers), batch_size):
             batch = tickers[batch_start : batch_start + batch_size]
-            fetched = await asyncio.gather(
-                *[_fetch(t) for t in batch], return_exceptions=True
-            )
+            async with _settlement_budget(deadline):
+                fetched = await asyncio.gather(
+                    *[_fetch(t) for t in batch], return_exceptions=True
+                )
             results = []
             for ticker, response in zip(batch, fetched):
                 if isinstance(response, asyncio.CancelledError):
@@ -1802,6 +1805,7 @@ async def _backfill_kalshi_winners(
                 if isinstance(response, Exception):
                     # A failed read proves neither absence nor an empty archive.
                     # Keep healthy siblings grading and retain the refusal reason.
+                    failed_tickers.add(ticker)
                     stats["tickers_queried"] += 1
                     stats["api_errors"] += 1
                     reason = getattr(response, "reason", type(response).__name__)
@@ -1824,14 +1828,30 @@ async def _backfill_kalshi_winners(
                     continue
                 if archive_budget.requests_left <= 0 and archive_budget.tripped is None:
                     break
-                legs, outcome = await read_archived_event_legs(
-                    service, event_ticker, archive_budget
-                )
+                async with _settlement_budget(deadline):
+                    legs, outcome = await read_archived_event_legs(
+                        service, event_ticker, archive_budget
+                    )
                 stats["archive_reads"][outcome] = stats["archive_reads"].get(outcome, 0) + 1
                 if outcome == "read":
                     archived[event_ticker] = legs
 
-            async with get_task_session() as session:
+            pre_commit_counts = {
+                key: stats.get(key, 0)
+                for key in (
+                    "winners_set",
+                    "losers_set",
+                    "unchanged_skipped",
+                    "not_found",
+                    "fresh_graded",
+                    "fresh_unchanged",
+                    "expiring_graded",
+                    "archive_graded",
+                    "status_resolved",
+                    "ungraded_price_withdrawn",
+                )
+            }
+            async with _settlement_budget(deadline), get_task_session() as session:
                 for event_ticker, event_data in results:
                     stats["tickers_queried"] += 1
 
@@ -1945,6 +1965,8 @@ async def _backfill_kalshi_winners(
                     # Collected here and written once after the loop, in the
                     # shape the three sibling graders already use for their own
                     # bulk writes.
+                    yes_tickers: list[str] = []
+                    no_tickers: list[str] = []
                     withdraw_tickers: list[str] = []
 
                     for market_data in nested:
@@ -1993,56 +2015,128 @@ async def _backfill_kalshi_winners(
                                 withdraw_tickers.append(ticker)
                             continue
 
-                        if not dry_run:
+                        if is_winner:
+                            yes_tickers.append(ticker)
+                        else:
+                            no_tickers.append(ticker)
+
+                    # #14183: batch each event's explicit yes/no grades (at most
+                    # one UPDATE per side). When every venue market is terminal,
+                    # skip unchanged rows so settled timestamps freeze while
+                    # preserving corrections and price_changed_at stamps; on a
+                    # still-open market keep co-observing early-settled legs in
+                    # the same batched write so `stale_observation_keys` does not
+                    # age them out behind active siblings.
+                    event_all_terminal = bool(
+                        kms.all_terminal(m.get("status") for m in nested)
+                    )
+                    if not dry_run:
+                        for grade_winner, raw_side_tickers in (
+                            (True, yes_tickers),
+                            (False, no_tickers),
+                        ):
+                            side_tickers = list(dict.fromkeys(raw_side_tickers))
+                            if not side_tickers:
+                                continue
+                            target_prob = 1.0 if grade_winner else 0.0
+                            where_clauses = [
+                                FuturesOutcome.external_id.in_(side_tickers),
+                                FuturesOutcome.market_id.in_(
+                                    select(FuturesMarket.id).where(
+                                        FuturesMarket.source == "kalshi",
+                                        FuturesMarket.external_id == event_ticker,
+                                    )
+                                ),
+                            ]
+                            if event_all_terminal:
+                                where_clauses.append(
+                                    or_(
+                                        FuturesOutcome.is_winner.is_distinct_from(
+                                            grade_winner
+                                        ),
+                                        FuturesOutcome.resolution_source.is_distinct_from(
+                                            "api_settlement"
+                                        ),
+                                        FuturesOutcome.current_probability.is_distinct_from(
+                                            target_prob
+                                        ),
+                                        FuturesOutcome.current_american_odds.is_not(
+                                            None
+                                        ),
+                                    )
+                                )
                             updated = await session.execute(
                                 update(FuturesOutcome)
-                                .where(
-                                    FuturesOutcome.external_id == ticker,
-                                    FuturesOutcome.market_id.in_(
-                                        select(FuturesMarket.id).where(
-                                            FuturesMarket.source == "kalshi",
-                                            FuturesMarket.external_id == event_ticker,
-                                        )
-                                    ),
-                                )
+                                .where(*where_clauses)
                                 .values(
-                                    is_winner=is_winner,
+                                    is_winner=grade_winner,
                                     resolution_source="api_settlement",
                                     last_updated=func.now(),
                                     # #5246 / CERT-2637: this is a LIVE grader.
-                                    **settled_price_values(is_winner),
+                                    **settled_price_values(grade_winner),
                                     price_changed_at=price_changed_at_value(
                                         FuturesOutcome.current_probability,
                                         FuturesOutcome.price_changed_at,
-                                        1.0 if is_winner else 0.0,
+                                        target_prob,
                                     ),
                                 )
                             )
-                            if updated.rowcount > 0:
-                                if is_winner:
-                                    stats["winners_set"] += updated.rowcount
+                            changed = updated.rowcount or 0
+                            if changed > 0:
+                                if grade_winner:
+                                    stats["winners_set"] += changed
                                 else:
-                                    stats["losers_set"] += updated.rowcount
+                                    stats["losers_set"] += changed
                                 # #4057: the recency band's OWN receipt. The shared
                                 # winners/losers counters cannot answer "did the
                                 # thing that settled tonight get graded tonight" —
                                 # they are dominated by the 71k-ticker tail.
                                 if event_ticker in fresh_set:
-                                    stats["fresh_graded"] += updated.rowcount
+                                    stats["fresh_graded"] += changed
                                 # #1853: band 7's receipt, same shape.
                                 if event_ticker in expiring_set:
-                                    stats["expiring_graded"] += updated.rowcount
-                            else:
-                                stats["not_found"] += 1
-                                samples = stats.setdefault("not_found_samples", [])
-                                if len(samples) < 5:
-                                    samples.append(
-                                        {
-                                            "event_ticker": event_ticker,
-                                            "market_ticker": ticker,
-                                            "result": result,
-                                        }
+                                    stats["expiring_graded"] += changed
+                            if changed != len(side_tickers):
+                                existing_res = await session.execute(
+                                    select(FuturesOutcome.external_id).where(
+                                        FuturesOutcome.external_id.in_(side_tickers),
+                                        FuturesOutcome.market_id.in_(
+                                            select(FuturesMarket.id).where(
+                                                FuturesMarket.source == "kalshi",
+                                                FuturesMarket.external_id
+                                                == event_ticker,
+                                            )
+                                        ),
                                     )
+                                )
+                                found_ids = {
+                                    row[0] for row in (existing_res.all() or [])
+                                }
+                                missing = [
+                                    t for t in side_tickers if t not in found_ids
+                                ]
+                                unchanged = max(
+                                    0, (len(side_tickers) - len(missing)) - changed
+                                )
+                                stats["unchanged_skipped"] += unchanged
+                                if event_ticker in fresh_set:
+                                    stats["fresh_unchanged"] += unchanged
+                                if missing:
+                                    stats["not_found"] += len(missing)
+                                    samples = stats.setdefault(
+                                        "not_found_samples", []
+                                    )
+                                    result_label = "yes" if grade_winner else "no"
+                                    for missing_ticker in missing:
+                                        if len(samples) >= 5:
+                                            break
+                                        samples.append(
+                                            {
+                                                "event_ticker": event_ticker,
+                                                "market_ticker": missing_ticker,
+                                                "result": result_label,
+                                            }
+                                        )
 
                     # --- #7987: AND A LEG IT ANSWERED ON A NUMBER KEEPS NO PRICE ---
                     #
@@ -2135,9 +2229,7 @@ async def _backfill_kalshi_winners(
                     # a settlement (gotcha #53) — and 31 of the tickers probed
                     # above answered 200 with an empty market list, which is
                     # exactly the shape that rule exists for.
-                    if not dry_run and kms.all_terminal(
-                        m.get("status") for m in nested
-                    ):
+                    if not dry_run and event_all_terminal:
                         resolved = await session.execute(
                             update(FuturesMarket)
                             .where(
@@ -2161,13 +2253,27 @@ async def _backfill_kalshi_winners(
                             stats["status_resolved"] += resolved.rowcount
 
                 if not dry_run:
-                    await session.commit()
+                    try:
+                        await session.commit()
+                        committed_batches += 1
+                    except Exception as commit_err:
+                        failed_tickers.update(batch)
+                        await session.rollback()
+                        stats.update(pre_commit_counts)
+                        stats["commit_errors"] += 1
+                        err_msg = f"commit batch {batch_start}: {commit_err}"
+                        stats["errors"].append(err_msg)
+                        logger.warning("Kalshi winner backfill %s", err_msg)
+                pre_commit_counts = {}
 
-            # #1853: only now, with this batch fetched and committed, may band 7's
-            # cursor step past its rows. A failed read keeps its batch reachable
-            # even though healthy siblings have still been graded (#12365).
-            if not stats["api_errors"]:
-                _advance_expiring_cursor(batch_start + len(batch))
+            fetched_upto = batch_start + len(batch)
+            _advance_expiring_cursor(fetched_upto)
+            for key, _, band in cursor_bands:
+                previous = cursor_positions[key]
+                position = _committed_band_prefix(band, previous, fetched_upto)
+                if position > previous:
+                    _rc.setex(key, 86400 * 14, band[position - 1])
+                    cursor_positions[key] = position
 
             logger.info(
                 "Kalshi backfill: %d/%d tickers, %d found, %d winners, %d losers",
@@ -2178,16 +2284,35 @@ async def _backfill_kalshi_winners(
                 stats["losers_set"],
             )
 
+    except _SettlementDeadline:
+        stats["errors"].append("batch deadline")
+        stats["terminal"] = "partial"
+        stats["terminal_reason"] = "batch_deadline"
+        logger.warning("Kalshi winner backfill: deadline during fetch or grade")
     except Exception as e:
+        fatal_error = True
         stats["errors"].append(str(e))
         logger.error("Kalshi winner backfill error: %s", e)
     finally:
+        stats.update(pre_commit_counts)
         await service.close()
+
+    if "terminal" not in stats:
+        all_fetches_failed = stats["tickers_queried"] > 0 and (
+            stats["api_errors"] >= stats["tickers_queried"]
+        )
+        all_commits_failed = stats["commit_errors"] > 0 and committed_batches == 0
+        if fatal_error or all_fetches_failed or all_commits_failed:
+            stats["terminal"] = "failed"
+        elif stats["errors"]:
+            stats["terminal"] = "partial"
+        else:
+            stats["terminal"] = "complete"
 
     logger.info(
         "Kalshi winner backfill: %d queried, %d found, %d api_miss, "
         "%d winners, %d losers, %d not_found, %d errors "
-        "(just-settled band: %d selected, %d outcomes graded; "
+        "(just-settled band: %d selected, %d outcomes graded, %d unchanged; "
         "status-sync band: %d selected; "
         "%d market(s) flipped to resolved)",
         stats["tickers_queried"],
@@ -2199,6 +2324,7 @@ async def _backfill_kalshi_winners(
         len(stats["errors"]),
         stats["fresh_selected"],
         stats["fresh_graded"],
+        stats["fresh_unchanged"],
         # #7870 band 5: the selection count is the half that proves the band is
         # ARMED. `status_resolved` alone cannot — it reads 0 both when the band
         # asked about 50 rows the venue has not finished (correct, the common
@@ -10741,6 +10867,23 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
     def _budget_left():
         return _SOFT_LIMIT_S - (_t.monotonic() - _pipeline_start)
 
+    @asynccontextmanager
+    async def _bounded_phase(name):
+        _start_phase(name)
+        # Even an admitted phase can run long. Leave time to unwind its
+        # current transaction and return the counters for completed phases.
+        deadline = asyncio.get_running_loop().time() + max(
+            0.0, _budget_left() - 30.0
+        )
+        try:
+            async with _settlement_budget(deadline):
+                yield
+        except _SettlementDeadline:
+            _phase_times[name] = round(_t.monotonic() - _phase_times[name], 1)
+            raise
+        else:
+            _end_phase(name)
+
     def _cannot_afford(phase):
         """True when `phase` cannot be admitted on the remaining budget.
 
@@ -10859,22 +11002,24 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
                 continue
         return collected
 
-    def _partial_result(stopped_before):
+    def _partial_result(phase, *, interrupted=False):
         logger.warning(
-            "backfill TIME-BUDGET GUARD: returning partial result before %s "
-            "(%.0fs elapsed, %.0fs left); remaining maintenance resumes next cycle",
-            stopped_before,
+            "backfill TIME-BUDGET GUARD: returning partial result %s %s "
+            "(%.0fs elapsed, %.0fs left); remaining work resumes next cycle",
+            "during" if interrupted else "before",
+            phase,
             _t.monotonic() - _pipeline_start,
             _budget_left(),
         )
         _clear_backfill_running_phase()  # L2-105: the run has ended, drop the latch
         return {
-            "status": "partial_budget_guard",
-            "stopped_before": stopped_before,
-            "pipeline_elapsed_s": round(_t.monotonic() - _pipeline_start, 1),
-            # #4658: the phases that DID run before the guard fired. Spread
-            # first so a phase key can never shadow the guard's own fields.
+            # Keep the receipts from the phases that ran before the guard fired.
             **_phase_stats(),
+            "status": "partial_phase_deadline" if interrupted else "partial_budget_guard",
+            "terminal": "partial",
+            "terminal_reason": "phase_deadline" if interrupted else "budget_guard",
+            **({} if interrupted else {"stopped_before": phase}),
+            "pipeline_elapsed_s": round(_t.monotonic() - _pipeline_start, 1),
             "phase_times": {
                 k: v for k, v in _phase_times.items()
                 if isinstance(v, (int, float)) and v < 100000
@@ -10915,40 +11060,44 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
                 name, _score_sub[name], _t.monotonic() - _pipeline_start,
             )
 
-    _start_phase("score_resolution")
-    # The two game-score resolvers run the SAME candidate statement; share one
-    # execution of it (LAT-P154 — 46 s a cycle, measured on production).
-    _game_scan: dict = {}
-    score_stats = await _timed_sub(
-        "game_scores", _resolve_kalshi_from_scores(scan_out=_game_scan)
-    )
-    spread_total_stats = await _timed_sub(
-        "spread_total",
-        _resolve_kalshi_spread_total_from_scores(scan_in=_game_scan),
-    )
-    # ~92K candidate rows; drop them before the ~14-minute maintenance tail
-    # rather than carrying them into the 512MB worker's peak (#899).
-    _game_scan.clear()
-    # #140: grade ungraded Polymarket full-game Over/Under from linked scores.
-    poly_total_stats = await _timed_sub(
-        "poly_total", _resolve_polymarket_total_from_scores()
-    )
-    player_prop_stats = await _timed_sub(
-        "player_props", _resolve_kalshi_player_props_from_boxscore()
-    )
-    total_bases_stats = await _timed_sub(
-        "total_bases", _resolve_kalshi_total_bases_from_boxscore()
-    )
-    period_prop_stats = await _timed_sub(
-        "period_props", _resolve_kalshi_period_props()
-    )
-    _end_phase("score_resolution")
+    try:
+        async with _bounded_phase("score_resolution"):
+            # The two game-score resolvers run the SAME candidate statement; share one
+            # execution of it (LAT-P154 — 46 s a cycle, measured on production).
+            _game_scan: dict = {}
+            score_stats = await _timed_sub(
+                "game_scores", _resolve_kalshi_from_scores(scan_out=_game_scan)
+            )
+            spread_total_stats = await _timed_sub(
+                "spread_total",
+                _resolve_kalshi_spread_total_from_scores(scan_in=_game_scan),
+            )
+            # ~92K candidate rows; drop them before the ~14-minute maintenance tail
+            # rather than carrying them into the 512MB worker's peak (#899).
+            _game_scan.clear()
+            # #140: grade ungraded Polymarket full-game Over/Under from linked scores.
+            poly_total_stats = await _timed_sub(
+                "poly_total", _resolve_polymarket_total_from_scores()
+            )
+            player_prop_stats = await _timed_sub(
+                "player_props", _resolve_kalshi_player_props_from_boxscore()
+            )
+            total_bases_stats = await _timed_sub(
+                "total_bases", _resolve_kalshi_total_bases_from_boxscore()
+            )
+            period_prop_stats = await _timed_sub(
+                "period_props", _resolve_kalshi_period_props()
+            )
+    except _SettlementDeadline:
+        return _partial_result("score_resolution", interrupted=True)
 
     # Authoritative API settlement — run BEFORE probability passes so API
     # results take priority over arbitrary Pass 2 picks.
-    _start_phase("kalshi_api")
-    kalshi_stats = await _backfill_kalshi_winners(limit=limit, dry_run=dry_run)
-    _end_phase("kalshi_api")
+    try:
+        async with _bounded_phase("kalshi_api"):
+            kalshi_stats = await _backfill_kalshi_winners(limit=limit, dry_run=dry_run)
+    except _SettlementDeadline:
+        return _partial_result("kalshi_api", interrupted=True)
 
     # ======================================================================
     # RESOLVER HYGIENE (#5111) — the four repairs whose ONLY caller was
@@ -10995,12 +11144,14 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
     # in today's population of 7 are legacy. Verified 2026-09-11; re-check it if
     # a new soft grader lands below this line.
     # ======================================================================
-    _start_phase("resolver_hygiene")
-    nhl_spread_regrade_stats = await _regrade_kalshi_nhl_spread_inversions()
-    total_regrade_stats = await _regrade_kalshi_total_inversions()
-    golf_extra_winner_stats = await _regrade_golf_extra_winners()
-    premature_open_stats = await _clear_premature_open_winners()
-    _end_phase("resolver_hygiene")
+    try:
+        async with _bounded_phase("resolver_hygiene"):
+            nhl_spread_regrade_stats = await _regrade_kalshi_nhl_spread_inversions()
+            total_regrade_stats = await _regrade_kalshi_total_inversions()
+            golf_extra_winner_stats = await _regrade_golf_extra_winners()
+            premature_open_stats = await _clear_premature_open_winners()
+    except _SettlementDeadline:
+        return _partial_result("resolver_hygiene", interrupted=True)
 
     # #991: score_resolution + kalshi_api (the core forward resolution) have run.
     # Guard the heavy backlog drainers so a slow one can't overrun the 840s wall
@@ -11055,85 +11206,87 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
     # now approximate pipeline_elapsed_s instead of trailing it by 40%.
     if _cannot_afford("prob_and_datagolf"):
         return _partial_result("prob_and_datagolf")
-    _start_phase("prob_and_datagolf")
-    dg_early_stats = await _backfill_datagolf_winners()
-
-    # Set is_winner from current_probability (all sources, fast). Only
-    # handles markets not already resolved by API settlement above.
-    prob_stats = await _backfill_from_current_probability()
-
-    # Upgrade pass2_guess LOSERS → clean_resolution where current_probability
-    # reached settlement extreme. Only losers — winners at extremes might be
-    # wrong guesses.
-    guess_upgrade_stats = {"upgraded": 0, "errors": []}
     try:
-        async with get_task_session() as session:
-            r = await session.execute(text("""
-                    UPDATE futures_outcomes fo
-                    SET resolution_source = 'clean_resolution'
-                    FROM futures_markets fm
-                    WHERE fo.market_id = fm.id
-                      AND fm.status = 'resolved'
-                      AND fo.resolution_source = 'pass2_guess'
-                      AND fo.is_winner = false
-                      AND fo.current_probability <= 0.05
-                """))
-            guess_upgrade_stats["upgraded"] = r.rowcount
-            await session.commit()
-            if r.rowcount > 0:
-                logger.info(
-                    "pass2_guess upgrade: %d outcomes → clean_resolution", r.rowcount
-                )
-    except Exception as e:
-        guess_upgrade_stats["errors"].append(str(e))
+        async with _bounded_phase("prob_and_datagolf"):
+            dg_early_stats = await _backfill_datagolf_winners()
 
-    _winner_resolution_elapsed = round(_t.monotonic() - _pipeline_start, 1)
-    logger.info(
-        "Winner resolution complete in %.1fs (kalshi_api winners=%d losers=%d, "
-        "kalshi_markets winners=%d losers=%d, poly winners=%d losers=%d)",
-        _winner_resolution_elapsed,
-        kalshi_stats.get("winners_set", 0),
-        kalshi_stats.get("losers_set", 0),
-        kalshi_markets_stats.get("winners_set", 0),
-        kalshi_markets_stats.get("losers_set", 0),
-        poly_api_stats.get("winners_set", 0),
-        poly_api_stats.get("losers_set", 0),
-    )
+            # Set is_winner from current_probability (all sources, fast). Only
+            # handles markets not already resolved by API settlement above.
+            prob_stats = await _backfill_from_current_probability()
 
-    # The authoritative-resolution phases above fetch and materialize tens of
-    # thousands of Kalshi/Polymarket API objects (limits 20K + 10K + 5K). Those
-    # references would otherwise persist for the rest of this ~14-min task and
-    # stack on top of the maintenance phases' memory, pushing the 512MB
-    # worker-background dyno (concurrency=2) into an R14/R15 OOM mid-cycle
-    # (#899). Release them before maintenance begins. gc here is the same
-    # "free between heavy phases" pattern used by the volume/trade backfills.
-    gc.collect()
+            # Upgrade pass2_guess LOSERS → clean_resolution where current_probability
+            # reached settlement extreme. Only losers — winners at extremes might be
+            # wrong guesses.
+            guess_upgrade_stats = {"upgraded": 0, "errors": []}
+            try:
+                async with get_task_session() as session:
+                    r = await session.execute(text("""
+                            UPDATE futures_outcomes fo
+                            SET resolution_source = 'clean_resolution'
+                            FROM futures_markets fm
+                            WHERE fo.market_id = fm.id
+                              AND fm.status = 'resolved'
+                              AND fo.resolution_source = 'pass2_guess'
+                              AND fo.is_winner = false
+                              AND fo.current_probability <= 0.05
+                        """))
+                    guess_upgrade_stats["upgraded"] = r.rowcount
+                    await session.commit()
+                    if r.rowcount > 0:
+                        logger.info(
+                            "pass2_guess upgrade: %d outcomes → clean_resolution", r.rowcount
+                        )
+            except Exception as e:
+                guess_upgrade_stats["errors"].append(str(e))
 
-    # Phase 0-fix-categories: DataGolf markets must always be golf.
-    # LLM enrichment sometimes reclassifies them (e.g. "Volvo China Open"
-    # ended up as hockey, adding 3K+ golf outcomes to hockey calibration).
-    try:
-        async with get_task_session() as session:
-            fix_cat = await session.execute(text("""
-                    UPDATE futures_markets
-                    SET llm_sport_category = 'golf'
-                    WHERE source = 'datagolf'
-                      AND llm_sport_category != 'golf'
-                """))
-            if fix_cat.rowcount > 0:
-                await session.commit()
-                logger.info(
-                    "Fixed %d DataGolf markets to golf category", fix_cat.rowcount
-                )
-    except Exception as e:
-        logger.warning("DataGolf category fix failed: %s", e)
+            _winner_resolution_elapsed = round(_t.monotonic() - _pipeline_start, 1)
+            logger.info(
+                "Winner resolution complete in %.1fs (kalshi_api winners=%d losers=%d, "
+                "kalshi_markets winners=%d losers=%d, poly winners=%d losers=%d)",
+                _winner_resolution_elapsed,
+                kalshi_stats.get("winners_set", 0),
+                kalshi_stats.get("losers_set", 0),
+                kalshi_markets_stats.get("winners_set", 0),
+                kalshi_markets_stats.get("losers_set", 0),
+                poly_api_stats.get("winners_set", 0),
+                poly_api_stats.get("losers_set", 0),
+            )
 
-    # Queue 357: `_end_phase("fix_categories")` used to sit here with NO
-    # matching `_start_phase` anywhere in the file. `_end_phase` is
-    # `if name in _phase_times:` — so it was a silent no-op, and `fix_categories`
-    # has never once appeared in a phase map. An unpaired end is worse than no
-    # timer at all: it reads, to anyone grepping, like this region was measured.
-    _end_phase("prob_and_datagolf")
+            # The authoritative-resolution phases above fetch and materialize tens of
+            # thousands of Kalshi/Polymarket API objects (limits 20K + 10K + 5K). Those
+            # references would otherwise persist for the rest of this ~14-min task and
+            # stack on top of the maintenance phases' memory, pushing the 512MB
+            # worker-background dyno (concurrency=2) into an R14/R15 OOM mid-cycle
+            # (#899). Release them before maintenance begins. gc here is the same
+            # "free between heavy phases" pattern used by the volume/trade backfills.
+            gc.collect()
+
+            # Phase 0-fix-categories: DataGolf markets must always be golf.
+            # LLM enrichment sometimes reclassifies them (e.g. "Volvo China Open"
+            # ended up as hockey, adding 3K+ golf outcomes to hockey calibration).
+            try:
+                async with get_task_session() as session:
+                    fix_cat = await session.execute(text("""
+                            UPDATE futures_markets
+                            SET llm_sport_category = 'golf'
+                            WHERE source = 'datagolf'
+                              AND llm_sport_category != 'golf'
+                        """))
+                    if fix_cat.rowcount > 0:
+                        await session.commit()
+                        logger.info(
+                            "Fixed %d DataGolf markets to golf category", fix_cat.rowcount
+                        )
+            except Exception as e:
+                logger.warning("DataGolf category fix failed: %s", e)
+
+            # Queue 357: `_end_phase("fix_categories")` used to sit here with NO
+            # matching `_start_phase` anywhere in the file. `_end_phase` is
+            # `if name in _phase_times:` — so it was a silent no-op, and `fix_categories`
+            # has never once appeared in a phase map. An unpaired end is worse than no
+            # timer at all: it reads, to anyone grepping, like this region was measured.
+    except _SettlementDeadline:
+        return _partial_result("prob_and_datagolf", interrupted=True)
 
     # Phase 0-link-props: Link sports prop markets to their parent game events.
     _start_phase("link_props")
@@ -11723,7 +11876,7 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
 
     _clear_backfill_running_phase()  # L2-105: full completion — clear the stale latch
 
-    return {
+    result = {
         # #4658: the same table `_partial_result` reads, so the two
         # return paths cannot drift apart again.
         **_phase_stats(),
@@ -11735,6 +11888,21 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
         # LAT-P154: the six-way split inside score_resolution.
         "score_resolution_sub_s": dict(_score_sub),
     }
+    failed_phase = next(
+        (
+            name
+            for name, phase in result.items()
+            if isinstance(phase, dict) and phase.get("errors")
+        ),
+        None,
+    )
+    result["terminal"] = "partial" if failed_phase is not None else "complete"
+    result["terminal_reason"] = (
+        f"phase_errors:{failed_phase}"
+        if failed_phase is not None
+        else "backfill_phases_finished"
+    )
+    return result
 
 
 #: CAL-P134 (#1835). One bounded slice of the per-bookmaker moneyline curve.

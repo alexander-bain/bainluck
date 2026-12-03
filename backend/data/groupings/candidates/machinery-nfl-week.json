@@ -28,7 +28,10 @@
           "kind": "events",
           "sport_key": "americanfootball_nfl",
           "window_days_ahead": 8,
-          "probability_band": [0.34, 0.66],
+          "probability_band": [
+            0.34,
+            0.66
+          ],
           "order_by": "closeness_to_50",
           "min_items": 2,
           "max_items": 3
@@ -42,7 +45,9 @@
         "atom_query": {
           "kind": "markets",
           "content_kind": "props",
-          "title_all_tokens": ["leader"],
+          "title_all_tokens": [
+            "leader"
+          ],
           "any_tokens": [
             "nfl passing touchdowns leader",
             "nfl rushing touchdowns leader",
@@ -53,7 +58,12 @@
             "pro football receiving touchdowns leader",
             "pro football passing yards leader"
           ],
-          "exclude_tokens": ["ncaa", "college", "division", "conference"],
+          "exclude_tokens": [
+            "ncaa",
+            "college",
+            "division",
+            "conference"
+          ],
           "shape": "field",
           "order_by": "lead_prob_desc",
           "min_items": 2,
@@ -80,8 +90,21 @@
         "note": "Leading quarterback and skill-player contenders across open markets.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["mvp", "winner"],
-          "exclude_tokens": ["age", "conference", "division", "finalists", "nba", "mlb", "nhl", "wnba", "super bowl"],
+          "title_all_tokens": [
+            "mvp",
+            "winner"
+          ],
+          "exclude_tokens": [
+            "age",
+            "conference",
+            "division",
+            "finalists",
+            "nba",
+            "mlb",
+            "nhl",
+            "wnba",
+            "super bowl"
+          ],
           "shape": "field",
           "order_by": "lead_prob_desc",
           "min_items": 1,
@@ -96,9 +119,26 @@
         "dynamic_item_note": true,
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["champion"],
-          "any_tokens": ["nfc north", "afc north", "nfc east", "afc west", "nfc south", "afc east", "afc south", "nfc west"],
-          "exclude_tokens": ["exact order", "total wins", "conference", "ncaa", "college"],
+          "title_all_tokens": [
+            "champion"
+          ],
+          "any_tokens": [
+            "nfc north",
+            "afc north",
+            "nfc east",
+            "afc west",
+            "nfc south",
+            "afc east",
+            "afc south",
+            "nfc west"
+          ],
+          "exclude_tokens": [
+            "exact order",
+            "total wins",
+            "conference",
+            "ncaa",
+            "college"
+          ],
           "shape": "field",
           "order_by": "closeness_to_50",
           "min_items": 2,
@@ -106,6 +146,7 @@
           "max_outcomes": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "This week's tightest NFL kickoffs before fourth-quarter chaos starts."
   }
 }

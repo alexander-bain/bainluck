@@ -23,6 +23,7 @@ import asyncio
 import logging
 import os
 from threading import Thread
+from typing import Optional
 
 import sentry_sdk
 from celery import Celery
@@ -933,6 +934,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
+    # #12031: daily 90-day search_query_logs dry-run audit (no deletion until PR #2).
+    "app.tasks.enforce_search_log_retention",
 }
 
 # The heavy lane = the calibration/precompute cache-warmer family PLUS the
@@ -2522,11 +2525,11 @@ def categorize_futures_task(self, limit: int = 100, force_llm: bool = False):
     return run_async(_categorize_futures_impl(limit, force_llm))
 
 
-@celery_app.task(bind=True, soft_time_limit=900, time_limit=960, name="app.tasks.recategorize_other")
+@celery_app.task(bind=True, soft_time_limit=300, time_limit=360, name="app.tasks.recategorize_other")
 def recategorize_other_task(self, limit: int = 500, from_category: str = None):
     """Re-run rules on 'other' (or specified category) markets to fix miscategorizations."""
     from app.tasks.futures import _recategorize_other_impl
-    return run_async(_recategorize_other_impl(limit, from_category=from_category))
+    return _tracked_run("recategorize_other", _recategorize_other_impl(limit, from_category=from_category))
 
 
 @celery_app.task(bind=True, soft_time_limit=900, time_limit=960, name="app.tasks.regenerate_tags")
@@ -2753,6 +2756,35 @@ def backfill_canonical_keys(self, limit: int = 500):
     """Backfill canonical_market_key and llm_league on futures markets."""
     from app.tasks.team_linking import _backfill_canonical_keys
     return run_async(_backfill_canonical_keys(limit))
+
+
+@celery_app.task(
+    bind=True,
+    soft_time_limit=180,
+    time_limit=210,
+    name="app.tasks.enforce_search_log_retention",
+)
+def enforce_search_log_retention(
+    self,
+    retention_days: int = 90,
+    max_days: int = 14,
+):
+    """Count >90d search_query_logs rows and days in dry-run mode (#12031 PR #1).
+
+    Runs daily on Beat (08:35 UTC / 12:35 AM PT) as a pure dry run with no
+    runtime/env path to delete. Switching deletion on ships together with the
+    /privacy copy in a follow-up PR on the owner's own line.
+    """
+    from app.tasks.search_query_retention import _enforce_search_log_retention
+
+    return _tracked_run(
+        "enforce_search_log_retention",
+        _enforce_search_log_retention(
+            retention_days=retention_days,
+            dry_run=True,
+            max_days=max_days,
+        ),
+    )
 
 
 @celery_app.task(
@@ -7435,6 +7467,38 @@ def send_morning_digest(self):
     return _tracked_run("morning_digest", _run_morning_digest())
 
 
+def _prewarm_calibration_examples_best_effort() -> dict | None:
+    """Refresh Redis examples buckets after a successful calibration publish (#11527)."""
+    try:
+        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+        from app.routes.calibration import prewarm_calibration_examples
+        from app.tasks.base import _get_task_engine
+
+        async def _warm():
+            engine = _get_task_engine()
+            session_maker = async_sessionmaker(
+                engine,
+                class_=AsyncSession,
+                expire_on_commit=False,
+            )
+            try:
+                return await prewarm_calibration_examples(
+                    db_factory=session_maker,
+                    skip_warm=True,
+                    budget_seconds=120.0,
+                )
+            finally:
+                await engine.dispose()
+
+        summary = run_async(_warm())
+        logger.info("calibration examples prewarm summary: %s", summary)
+        return summary
+    except Exception as exc:  # noqa: BLE001 — best-effort warm never fails calibration beat
+        logger.warning("calibration examples prewarm skipped: %s", exc)
+        return None
+
+
 # Queue 272 (#1459): the canonical compute is a single frozen-semantics CTE whose
 # wall time on the production population VARIES widely with concurrent DB load —
 # measured 605.8s at a quiet moment (18:24 UTC) but 910s under a 399-deep
@@ -7477,7 +7541,10 @@ def precompute_calibration_main(self):
             )
         turns.clear_calibration_pending()
         try:
-            return _tracked_run("precompute_calibration_main", _precompute_calibration_main())
+            result = _tracked_run("precompute_calibration_main", _precompute_calibration_main())
+            if isinstance(result, dict) and result.get("status") in ("ok", "published"):
+                _prewarm_calibration_examples_best_effort()
+            return result
         finally:
             turns.log_memory("precompute_calibration_main", start_mb)
 
@@ -11080,6 +11147,13 @@ celery_app.conf.beat_schedule = {
     "guess-daily-maintenance": {
         "task": "app.tasks.guess_daily_maintenance",
         "schedule": crontab(minute=5, hour=8),
+        "options": {"queue": "background"},
+    },
+    # #12031 — daily 90-day search_query_logs retention (dry-run log until SEARCH_LOG_RETENTION_ENABLED=1).
+    "enforce-search-log-retention-daily": {
+        "task": "app.tasks.enforce_search_log_retention",
+        "schedule": crontab(minute=35, hour=8),
+        "kwargs": {"retention_days": 90, "max_days": 14},
         "options": {"queue": "background"},
     },
 }

@@ -124,6 +124,15 @@ final class BrowseNoFinishedEventLinks13662Tests: XCTestCase {
     }
 
     func testBrowseTabOmitsUSOpenAndFinishedCollectionsAt390pt() throws {
+        let savedRecents = RecentSearches.load()
+        RecentSearches.clear()
+        defer {
+            RecentSearches.clear()
+            for query in savedRecents.reversed() {
+                RecentSearches.save(query)
+            }
+        }
+
         let sampleCollections = try decodeDiscovery([
             nflCard(week: 12, status: "scheduled", name: "NFL 2026 · Week 12 · Nov 25–30"),
             nflCard(week: 11, status: "final", name: "NFL 2026 · Week 11 · Nov 19–23"),
@@ -141,12 +150,27 @@ final class BrowseNoFinishedEventLinks13662Tests: XCTestCase {
             }
         }
 
+        struct EmptyPublicSetsService: BrowsePublicSetsLoading {
+            func loadPublicSets() async throws -> [BrowsePublicSet402A] { [] }
+        }
+
+        let discovery = StaticDiscoveryService(nflResponse: sampleCollections)
+        let emptySets = EmptyPublicSetsService()
+
         // Also test actual LeaguesView directly (verifying US Open is absent and Explore reaches bottom)
-        let pureBrowseLight = captureWindow(LeaguesView(), height: 2350, scheme: .light)
-        let pureBrowseDark = captureWindow(LeaguesView(), height: 2350, scheme: .dark)
+        let pureBrowseLight = captureWindow(
+            LeaguesView(previewDiscoveryService: discovery, previewSets: [], previewPublicSetsService: emptySets),
+            height: 2350,
+            scheme: .light
+        )
+        let pureBrowseDark = captureWindow(
+            LeaguesView(previewDiscoveryService: discovery, previewSets: [], previewPublicSetsService: emptySets),
+            height: 2350,
+            scheme: .dark
+        )
         let collectionsOnly = captureWindow(
             NavigationStack {
-                BrowseCollectionsView(service: StaticDiscoveryService(nflResponse: sampleCollections))
+                BrowseCollectionsView(service: discovery, publicSetsService: emptySets)
                     .padding(22)
                     .background(Color.groupedBackground.opacity(0.35))
             },
@@ -165,7 +189,19 @@ final class BrowseNoFinishedEventLinks13662Tests: XCTestCase {
         XCTAssertFalse(colLines.contains("Week 10"), "Finished NFL Week 10 must be filtered off Browse: \(colLines)")
 
         // Check SearchView empty-state omits finished US Open pill
-        let searchEmpty = captureWindow(SearchView(), height: 640, scheme: .light)
+        let searchEmpty = captureWindow(
+            SearchView(
+                discoveryService: discovery,
+                previewSets: [],
+                publicSetsService: emptySets,
+                preloadedTrendingSearches: [
+                    TrendingQuery(query: "Boston Celtics", count: 20),
+                    TrendingQuery(query: "LAFC", count: 6),
+                ]
+            ),
+            height: 640,
+            scheme: .light
+        )
         let searchLines = try ocrLines(searchEmpty).joined(separator: " ")
         XCTAssertFalse(searchLines.contains("US Open"), "Empty Search must omit finished US Open tournament pill: \(searchLines)")
 

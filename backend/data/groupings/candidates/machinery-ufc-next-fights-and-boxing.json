@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "SPORTS · FIGHTS",
-  "name": "UFC Next Fights & Heavyweight Boxing",
+  "name": "UFC & Heavyweight Boxing Matchups",
   "category": "mma",
   "tag": "MMA",
   "section_title": "Conor McGregor's Next Opponent",
@@ -74,6 +74,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Touch gloves — weigh-ins, callouts, and who steps into the octagon next."
   }
 }
