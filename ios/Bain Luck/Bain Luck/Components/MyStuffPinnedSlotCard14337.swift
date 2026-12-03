@@ -18,7 +18,7 @@ struct MyStuffPinnedSlotCard14337: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var slotHeight: CGFloat {
-        MyStuffPinnedSlotLayout14337.slotHeight(for: dynamicTypeSize)
+        MyStuffPinnedSlotLayout14337.slotHeight(for: pin.type, dynamicTypeSize: dynamicTypeSize)
     }
 
     var body: some View {
@@ -49,7 +49,7 @@ struct MyStuffPinnedSlotCard14337: View {
                 } label: {
                     marketSlotBody(futures)
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
@@ -60,7 +60,7 @@ struct MyStuffPinnedSlotCard14337: View {
             case .loading:
                 loadingSlotBody
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 10)
                     .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
@@ -71,7 +71,7 @@ struct MyStuffPinnedSlotCard14337: View {
             case .unavailable:
                 fallbackSlotBody(isFailed: false)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
@@ -81,7 +81,7 @@ struct MyStuffPinnedSlotCard14337: View {
             case .failed:
                 fallbackSlotBody(isFailed: true)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
@@ -96,7 +96,7 @@ struct MyStuffPinnedSlotCard14337: View {
 
     @ViewBuilder
     private var loadingSlotBody: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: pin.type == "future" ? 7 : 9) {
             HStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(Color.secondary.opacity(0.16))
@@ -110,9 +110,11 @@ struct MyStuffPinnedSlotCard14337: View {
                 .fill(Color.secondary.opacity(0.12))
                 .frame(maxWidth: .infinity)
                 .frame(height: 18)
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.secondary.opacity(0.09))
-                .frame(width: 180, height: 16)
+            if pin.type != "future" {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.secondary.opacity(0.09))
+                    .frame(width: 180, height: 16)
+            }
         }
         .accessibilityHidden(true)
     }
@@ -122,16 +124,16 @@ struct MyStuffPinnedSlotCard14337: View {
         let sorted = futures.topOutcomes ?? []
         let leader = sorted.first(where: { $0.probability != nil }) ?? sorted.first
         let badge = FuturesCardView.cardFaceSourceBadge(for: futures)
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(futures.sportName ?? "Market")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .lineLimit(1)
                 if let badge {
                     Text(badge)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -149,7 +151,7 @@ struct MyStuffPinnedSlotCard14337: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(leader.name)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     if let prob = leader.probability {
@@ -186,18 +188,18 @@ struct MyStuffPinnedSlotCard14337: View {
     private func fallbackSlotBody(isFailed: Bool) -> some View {
         let metadata: PinMetadata = isFailed ? .failed : .unavailable
         let accentColor = colorScheme == .dark ? DS.emerald : DS.greenReadable
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(pin.displayTitle(for: metadata))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                .lineLimit(pin.type == "future" && !dynamicTypeSize.isAccessibilitySize ? 1 : 2)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
 
             Text(isFailed ? "Couldn't load this pin." : "You can remove this pin.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 0)
@@ -219,7 +221,7 @@ struct MyStuffPinnedSlotCard14337: View {
                 Button(action: onRemove) {
                     Text("Remove")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .padding(.horizontal, 10)
                         .frame(minHeight: 44)
                 }

@@ -28,6 +28,7 @@ struct MyStuffView: View {
     /// refresh emit its new generation while a stale re-appear cannot double-emit.
     @State private var lastEmittedRenderGenerationId: Int?
     @State private var hasLeftMyStuffTab14337 = false
+    @State private var lastAppliedFollowRevision14337: Int = -1
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
@@ -159,6 +160,37 @@ struct MyStuffView: View {
         return "\(followKey)|\(authKey)|\(feedReadyKey)"
     }
 
+    private func handleExplicitReturnToMyStuffTab14337() {
+        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
+        let pinsToReload = pinManager.savedPins
+        landingVM.prepareForExplicitReturn14337(
+            savedPins: pinsToReload,
+            hasTopStrip: hasStrip,
+            hasChecklistBanner: checklistStore.state.showsInMyStuff
+        )
+        if !isWaitingForInitialSessionOrFeed295A && !landingVM.isPreloadedSnapshot {
+            Task {
+                if !pinsToReload.isEmpty {
+                    await pinContent.load(pinsToReload, retryFailed: true)
+                }
+                await landingVM.refresh(
+                    followedSubjects: followManager.subjects,
+                    savedPins: pinsToReload,
+                    pinContent: pinContent.content,
+                    signedInItems: authManager.isAuthenticated ? vm.items : [],
+                    signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
+                    signedInTeamFeedFailed: authManager.isAuthenticated && vm.error != nil,
+                    signedInTeamFuturesFailed: authManager.isAuthenticated && vm.teamFuturesFailed,
+                    signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading,
+                    authLoading: authManager.isLoading,
+                    signedInTeamFeedLoading: authManager.isAuthenticated && vm.loading,
+                    signedInFeedLoaded: authManager.isAuthenticated && !vm.loading && vm.error == nil,
+                    userInitiated: true
+                )
+            }
+        }
+    }
+
     @ViewBuilder
     private var managePinsHeaderRow13661: some View {
         Button {
@@ -207,7 +239,13 @@ struct MyStuffView: View {
                         onOpenDiscover: { navCoordinator.selectedTab = .discover },
                         onManagePins: { showPinManagement = true },
                         onRefresh: {
-                            let pinsToRefresh = landingVM.committedPinnedPins ?? pinManager.savedPins
+                            let pinsToRefresh = pinManager.savedPins
+                            let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinsToRefresh.isEmpty
+                            landingVM.prepareForExplicitReturn14337(
+                                savedPins: pinsToRefresh,
+                                hasTopStrip: hasStrip,
+                                hasChecklistBanner: checklistStore.state.showsInMyStuff
+                            )
                             async let pins: Void = pinContent.load(pinsToRefresh, refresh: true)
                             if authManager.isAuthenticated {
                                 await vm.startLoad()
@@ -271,15 +309,7 @@ struct MyStuffView: View {
                         let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
                         if hasLeftMyStuffTab14337 {
                             hasLeftMyStuffTab14337 = false
-                            landingVM.syncPinnedPinsOnExplicitReturn14337(
-                                savedPins: pinManager.savedPins,
-                                hasTopStrip: hasStrip,
-                                hasChecklistBanner: checklistStore.state.showsInMyStuff
-                            )
-                            let pinsToReload = landingVM.committedPinnedPins ?? pinManager.savedPins
-                            if !pinsToReload.isEmpty {
-                                Task { await pinContent.load(pinsToReload, retryFailed: true) }
-                            }
+                            handleExplicitReturnToMyStuffTab14337()
                         } else {
                             landingVM.lockInitialPresentationIfNeeded(
                                 savedPins: pinManager.savedPins,
@@ -290,6 +320,14 @@ struct MyStuffView: View {
                     }
                     .onDisappear {
                         hasLeftMyStuffTab14337 = true
+                    }
+                    .onChange(of: navCoordinator.selectedTab) { oldTab, newTab in
+                        if oldTab == .myStuff && newTab != .myStuff {
+                            hasLeftMyStuffTab14337 = true
+                        } else if oldTab != .myStuff && newTab == .myStuff {
+                            hasLeftMyStuffTab14337 = false
+                            handleExplicitReturnToMyStuffTab14337()
+                        }
                     }
                     .task(id: Self.signedInLoadTaskKey(
                         isAuthenticated: authManager.isAuthenticated,
@@ -307,10 +345,15 @@ struct MyStuffView: View {
                             hasChecklistBanner: checklistStore.state.showsInMyStuff
                         )
                         guard !isWaitingForInitialSessionOrFeed295A else { return }
-                        let lockedPins = landingVM.committedPinnedPins ?? pinManager.savedPins
+                        let isExplicitFollowChange = landingVM.hasSettledInitialLoad
+                            && followManager.userActionRevision != lastAppliedFollowRevision14337
+                        lastAppliedFollowRevision14337 = followManager.userActionRevision
+                        let pinsForRefresh = isExplicitFollowChange
+                            ? pinManager.savedPins
+                            : (landingVM.committedPinnedPins ?? pinManager.savedPins)
                         await landingVM.refresh(
                             followedSubjects: followManager.subjects,
-                            savedPins: lockedPins,
+                            savedPins: pinsForRefresh,
                             pinContent: pinContent.content,
                             signedInItems: authManager.isAuthenticated ? vm.items : [],
                             signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
@@ -320,7 +363,7 @@ struct MyStuffView: View {
                             authLoading: authManager.isLoading,
                             signedInTeamFeedLoading: authManager.isAuthenticated && vm.loading,
                             signedInFeedLoaded: authManager.isAuthenticated && !vm.loading && vm.error == nil,
-                            userInitiated: landingVM.hasSettledInitialLoad
+                            userInitiated: isExplicitFollowChange
                         )
                     }
                     .onChange(of: vm.teamFuturesFailed) { _, _ in

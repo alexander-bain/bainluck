@@ -395,14 +395,15 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
             afterBoxes.first { ($0.text.contains("Heat") || $0.text.contains("Celtics")) && $0.minYPoints > nextHeaderAfter.minYPoints }
         )
 
+        // Coarse Vision OCR box sanity check (assertBandPixelsStationary below enforces exact 0.0 px stability).
         XCTAssertLessThan(
             abs(nextHeaderAfter.minYPoints - nextHeaderBefore.minYPoints),
-            1.0,
+            2.5,
             "Next for you header moved from \(nextHeaderBefore.minYPoints) to \(nextHeaderAfter.minYPoints)"
         )
         XCTAssertLessThan(
             abs(firstCardUnderAfter.minYPoints - firstCardUnderBefore.minYPoints),
-            1.0,
+            2.5,
             "First card under Pinned moved from \(firstCardUnderBefore.minYPoints) to \(firstCardUnderAfter.minYPoints)"
         )
         try assertBandPixelsStationary(
@@ -868,8 +869,8 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
             initialBoxes.first { ($0.text.contains("Heat") || $0.text.contains("Celtics")) && $0.minYPoints > nextHeaderBefore.minYPoints }
         )
 
-        // Now simulate late arrivals AFTER Next for you is already drawn:
-        // (1) background server pin arrives, (2) refresh discovers Live now, (3) team-futures fails late.
+        // Now simulate late arrivals AFTER Next for you is already drawn (passive refresh):
+        // (1) background server pin arrives, (2) passive refresh discovers Live now, (3) team-futures fails late.
         pinManager.togglePin(type: "event", id: pinnedEvent.id)
         await pinContent.load(pinManager.savedPins)
         includeLateLiveGame.set(true)
@@ -879,7 +880,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
             pinContent: pinContent.content,
             signedInItems: [],
             signedInTeamFutures: nil,
-            userInitiated: true
+            userInitiated: false
         )
         landingVM.applyTeamFuturesUpdate(teamFutures: nil, failed: true, loading: false)
 
@@ -890,6 +891,12 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
                        "Late pin must not insert Pinned above rendered Next for you")
         XCTAssertFalse(afterBoxes.contains { $0.text.contains("Live Now") || $0.text.contains("Live now") },
                        "Late live game must not insert Live now above rendered Next for you")
+        XCTAssertEqual(landingVM.nextEvents.first?.event.id, nextCeltics.id,
+                       "Original Next for you card must stay anchored at index 0")
+        XCTAssertTrue(landingVM.nextEvents.contains { $0.event.id == liveKnicks.id },
+                      "Late live game must NOT be dropped when Live now cannot insert above")
+        XCTAssertTrue(afterBoxes.contains { $0.text.contains("Knicks") || $0.text.contains("76ers") },
+                      "Preserved live game must appear on screen rather than vanishing")
 
         let nextHeaderAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Next for you") })
         let cardAfter = try XCTUnwrap(
@@ -903,8 +910,8 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         try assertBandPixelsStationary(
             settledImg,
             afterImg,
-            topPoints: nextHeaderBefore.minYPoints - 2,
-            bandHeightPoints: 68
+            topPoints: cardBefore.minYPoints - 6,
+            bandHeightPoints: 40
         )
 
         let errorBanner = try XCTUnwrap(
@@ -922,6 +929,253 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
             cardAfter.maxYPoints,
             "Late error banner must sit below already-rendered cards instead of pushing them down"
         )
+
+        // Now perform a user-initiated refresh (pull-to-refresh): natural section order is rebuilt.
+        await landingVM.refresh(
+            followedSubjects: followManager.subjects,
+            savedPins: pinManager.savedPins,
+            pinContent: pinContent.content,
+            signedInItems: [],
+            signedInTeamFutures: nil,
+            userInitiated: true
+        )
+        let rebuiltBoxes = try ocrBoxes(harness.pumpAndSnapshot())
+        XCTAssertTrue(rebuiltBoxes.contains { $0.text.contains("Pinned") },
+                      "User-initiated refresh should rebuild Pinned in natural order")
+        XCTAssertTrue(rebuiltBoxes.contains { $0.text.contains("Live Now") || $0.text.contains("Live now") },
+                      "User-initiated refresh should rebuild Live now in natural order")
+    }
+
+    func testFollowedGameGoingLiveWhileScreenOpenStaysOnScreenThenPullToRefreshShowsLiveNow() async throws {
+        UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
+        defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
+
+        let sampleNow = ISO8601DateFormatter().date(from: "2026-12-02T20:00:00Z")!
+        let upcomingGame = try makeUpcomingCelticsEvent(id: 1433710)
+        let startedGame: FeedEventData = try decodeJSON(FeedEventData.self, """
+        {
+          "id": 1433710,
+          "sport": "basketball_nba",
+          "sport_name": "NBA",
+          "away_team": "Miami Heat",
+          "home_team": "Boston Celtics",
+          "commence_time": "2026-12-02T19:30:00Z",
+          "status": "live",
+          "home_score": 54,
+          "away_score": 48,
+          "espn": {"period": "Q2", "game_clock": "6:12"},
+          "current_odds": {"away_probability": 0.25, "home_probability": 0.75}
+        }
+        """)
+        let emptyDiscover = try makeDiscoverFeedResponse()
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.team(slug: "boston-celtics", teamId: 2, name: "Boston Celtics", sportKey: "basketball_nba"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+        let pinContent = SavedPinContentViewModel { _ in .unavailable }
+
+        let gameIsLive = FlagBox14337(false)
+        let landingVM = MyStuffLandingViewModel295A(
+            defaults: defaults,
+            singleSubjectHydrator: { _ in
+                let ev = gameIsLive.get() ? startedGame : upcomingGame
+                return MyStuffLandingViewModel295A.HydratedSubjectPack(events: [(ev, true)])
+            },
+            discoverFetcher: { emptyDiscover },
+            nowProvider: { sampleNow },
+            coldOpenSettleWindow: 0.05
+        )
+
+        let harness = mountHarness(
+            MyStuffView(landingVMForTest: landingVM, pinContentForTest: pinContent)
+                .environment(\.followManager295A, followManager)
+                .environment(\.firstRunChecklistStore364A, makeDismissedChecklistStore(defaults: defaults))
+                .environmentObject(pinManager)
+                .environmentObject(NavigationCoordinator())
+                .environmentObject(AuthManager(restoreOnInit: false))
+        )
+        defer { harness.tearDown() }
+
+        var initialImg = harness.pumpAndSnapshot()
+        for _ in 0..<25 where !landingVM.hasSettledInitialLoad {
+            try? await Task.sleep(for: .milliseconds(25))
+            initialImg = harness.pumpAndSnapshot(loops: 4)
+        }
+        let beforeBoxes = try ocrBoxes(initialImg)
+        let nextHeaderBefore = try XCTUnwrap(beforeBoxes.first { $0.text.contains("Next for you") })
+        XCTAssertTrue(landingVM.liveEvents.isEmpty)
+        XCTAssertEqual(landingVM.nextEvents.map(\.event.id), [1433710])
+
+        // Tip-off arrives passively while the reader is viewing My Stuff:
+        // game updates in place inside Next for you in its live state (never dropped) with 0 pt header shift.
+        gameIsLive.set(true)
+        await landingVM.refresh(
+            followedSubjects: followManager.subjects,
+            savedPins: [],
+            pinContent: [:],
+            signedInItems: [],
+            signedInTeamFutures: nil,
+            userInitiated: false
+        )
+
+        let passiveImg = harness.pumpAndSnapshot()
+        let passiveBoxes = try ocrBoxes(passiveImg)
+        XCTAssertFalse(passiveBoxes.contains { $0.text.contains("Live Now") || $0.text.contains("Live now") },
+                       "Passive refresh must not insert Live now above already-rendered Next for you")
+        XCTAssertEqual(landingVM.nextEvents.first?.event.id, 1433710)
+        XCTAssertEqual(landingVM.nextEvents.first?.event.status, "live")
+        XCTAssertTrue(passiveBoxes.contains { $0.text.contains("Heat") || $0.text.contains("Celtics") },
+                      "Followed game that went live must stay on screen; saw: \(passiveBoxes.map(\.text))")
+        XCTAssertTrue(passiveBoxes.contains { $0.text.contains("54") || $0.text.contains("48") || $0.text.contains("Q2") },
+                      "In-place card should show updated live state; saw: \(passiveBoxes.map(\.text))")
+        try assertBandPixelsStationary(
+            initialImg,
+            passiveImg,
+            topPoints: nextHeaderBefore.minYPoints - 2,
+            bandHeightPoints: 26
+        )
+
+        // Explicit pull-to-refresh rebuilds sections in natural order: Live now appears with the live game.
+        await landingVM.refresh(
+            followedSubjects: followManager.subjects,
+            savedPins: [],
+            pinContent: [:],
+            signedInItems: [],
+            signedInTeamFutures: nil,
+            userInitiated: true
+        )
+
+        let rebuiltBoxes = try ocrBoxes(harness.pumpAndSnapshot())
+        XCTAssertTrue(rebuiltBoxes.contains { $0.text.contains("Live Now") || $0.text.contains("Live now") },
+                      "Pull-to-refresh must reveal Live now; saw: \(rebuiltBoxes.map(\.text))")
+        XCTAssertTrue(rebuiltBoxes.contains { $0.text.contains("Heat") || $0.text.contains("Celtics") })
+        XCTAssertEqual(landingVM.liveEvents.map(\.event.id), [1433710])
+        XCTAssertTrue(landingVM.nextEvents.isEmpty)
+    }
+
+    func testReturnToMyStuffTabRebuildsNaturalOrderWhenGameWentLive() async throws {
+        UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
+        defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
+
+        let sampleNow = ISO8601DateFormatter().date(from: "2026-12-02T20:00:00Z")!
+        let upcomingGame = try makeUpcomingCelticsEvent(id: 1433720)
+        let liveGame: FeedEventData = try decodeJSON(FeedEventData.self, """
+        {
+          "id": 1433720,
+          "sport": "basketball_nba",
+          "sport_name": "NBA",
+          "away_team": "Miami Heat",
+          "home_team": "Boston Celtics",
+          "commence_time": "2026-12-02T19:30:00Z",
+          "status": "live",
+          "home_score": 62,
+          "away_score": 55,
+          "espn": {"period": "Q3", "game_clock": "8:04"},
+          "current_odds": {"away_probability": 0.22, "home_probability": 0.78}
+        }
+        """)
+        let emptyDiscover = try makeDiscoverFeedResponse()
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.team(slug: "boston-celtics", teamId: 2, name: "Boston Celtics", sportKey: "basketball_nba"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+        let pinContent = SavedPinContentViewModel { _ in .unavailable }
+
+        let gameIsLive = FlagBox14337(false)
+        let landingVM = MyStuffLandingViewModel295A(
+            defaults: defaults,
+            singleSubjectHydrator: { _ in
+                let ev = gameIsLive.get() ? liveGame : upcomingGame
+                return MyStuffLandingViewModel295A.HydratedSubjectPack(events: [(ev, true)])
+            },
+            discoverFetcher: { emptyDiscover },
+            nowProvider: { sampleNow },
+            coldOpenSettleWindow: 0.05
+        )
+        let nav = NavigationCoordinator()
+        nav.selectedTab = .myStuff
+
+        let tabContainer = TabView(selection: Binding(get: { nav.selectedTab }, set: { nav.selectedTab = $0 })) {
+            MyStuffView(landingVMForTest: landingVM, pinContentForTest: pinContent)
+                .tag(AppTab.myStuff)
+                .tabItem { Label("My Stuff", systemImage: "person.fill") }
+            Text("Discover Placeholder")
+                .tag(AppTab.discover)
+                .tabItem { Label("Discover", systemImage: "safari") }
+        }
+        .environment(\.followManager295A, followManager)
+        .environment(\.firstRunChecklistStore364A, makeDismissedChecklistStore(defaults: defaults))
+        .environmentObject(pinManager)
+        .environmentObject(nav)
+        .environmentObject(AuthManager(restoreOnInit: false))
+
+        let harness = mountHarness(tabContainer)
+        defer { harness.tearDown() }
+
+        for _ in 0..<25 where !landingVM.hasSettledInitialLoad {
+            try? await Task.sleep(for: .milliseconds(25))
+            _ = harness.pumpAndSnapshot(loops: 4)
+        }
+        XCTAssertTrue(landingVM.liveEvents.isEmpty)
+        XCTAssertEqual(landingVM.nextEvents.map(\.event.id), [1433720])
+
+        // Reader leaves My Stuff for Discover while their game tips off, then returns to My Stuff.
+        nav.selectedTab = .discover
+        _ = harness.pumpAndSnapshot(loops: 4)
+        gameIsLive.set(true)
+        nav.selectedTab = .myStuff
+
+        var returnImg = harness.pumpAndSnapshot()
+        for _ in 0..<40 where landingVM.liveEvents.isEmpty {
+            try? await Task.sleep(for: .milliseconds(40))
+            returnImg = harness.pumpAndSnapshot(loops: 4)
+        }
+
+        XCTAssertEqual(landingVM.liveEvents.map(\.event.id), [1433720])
+        XCTAssertTrue(landingVM.nextEvents.isEmpty)
+        let boxes = try ocrBoxes(returnImg)
+        XCTAssertTrue(boxes.contains { $0.text.contains("Live Now") || $0.text.contains("Live now") },
+                      "Returning to My Stuff must rebuild Live now in natural order; saw: \(boxes.map(\.text))")
+        XCTAssertTrue(boxes.contains { $0.text.contains("Heat") || $0.text.contains("Celtics") })
+    }
+
+    func testPinnedSlotCardUsesReadableSecondaryInkAndDistinctGameMarketHeights() {
+        XCTAssertLessThan(
+            MyStuffPinnedSlotLayout14337.slotHeight(for: "future", dynamicTypeSize: .large),
+            MyStuffPinnedSlotLayout14337.slotHeight(for: "event", dynamicTypeSize: .large)
+        )
+        XCTAssertLessThan(
+            MyStuffPinnedSlotLayout14337.slotHeight(for: "future", dynamicTypeSize: .xxxLarge),
+            MyStuffPinnedSlotLayout14337.slotHeight(for: "event", dynamicTypeSize: .xxxLarge)
+        )
+
+        func wcagRatio(_ fg: Color, against bg: Color, isDark: Bool) -> Double {
+            func rgba(_ color: Color) -> (Double, Double, Double) {
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+                UIColor(color).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+                return (Double(r), Double(g), Double(b))
+            }
+            func lum(_ c: (Double, Double, Double)) -> Double {
+                func lin(_ v: Double) -> Double {
+                    let s = max(0, min(1, v))
+                    return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+                }
+                return 0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+            }
+            let l1 = lum(rgba(fg))
+            let l2 = lum(rgba(bg))
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        let lightCard = Color(red: 1.0, green: 1.0, blue: 1.0)
+        let darkCard = Color(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 30.0 / 255.0)
+        let dsDarkCard = Color(hex: "#1A1D24")
+        XCTAssertGreaterThanOrEqual(wcagRatio(DS.textSecondaryReadable, against: lightCard, isDark: false), 4.5)
+        XCTAssertGreaterThanOrEqual(wcagRatio(DS.textSecondaryReadable, against: darkCard, isDark: true), 4.5)
+        XCTAssertGreaterThanOrEqual(wcagRatio(DS.textSecondaryReadable, against: dsDarkCard, isDark: true), 4.5)
     }
 
     #endif

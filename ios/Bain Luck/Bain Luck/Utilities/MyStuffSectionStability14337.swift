@@ -77,33 +77,64 @@ nonisolated struct MyStuffSectionStabilityGuard14337: Equatable, Sendable {
     }
 }
 
-/// Deterministic slot geometry so `.loading`, `.event`, `.market`, `.unavailable`,
-/// and `.failed` share the exact same vertical height (`0.0 pt` delta on resolution).
+/// Deterministic slot geometry so `.loading`, `.event`/`.market`, `.unavailable`,
+/// and `.failed` states for a given pin type share the exact same vertical height
+/// (`0.0 pt` delta on resolution). Game and market pins take distinct heights from frame 1
+/// so neither shows excess empty card space (#14337).
 nonisolated enum MyStuffPinnedSlotLayout14337 {
     static let slotSpacing: CGFloat = 10
 
     static func slotHeight(for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        slotHeight(for: "event", dynamicTypeSize: dynamicTypeSize)
+    }
+
+    static func slotHeight(for pinType: String, dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        if pinType == "future" {
+            switch dynamicTypeSize {
+            case .xSmall, .small, .medium, .large:
+                return 108
+            case .xLarge:
+                return 120
+            case .xxLarge:
+                return 134
+            case .xxxLarge:
+                return 148
+            case .accessibility1:
+                return 196
+            case .accessibility2:
+                return 222
+            case .accessibility3:
+                return 248
+            case .accessibility4:
+                return 276
+            case .accessibility5:
+                return 316
+            @unknown default:
+                return 108
+            }
+        }
+
         switch dynamicTypeSize {
         case .xSmall, .small, .medium, .large:
-            return 148
+            return 126
         case .xLarge:
-            return 164
+            return 138
         case .xxLarge:
-            return 178
+            return 152
         case .xxxLarge:
-            return 206
+            return 168
         case .accessibility1:
-            return 250
+            return 220
         case .accessibility2:
-            return 275
+            return 246
         case .accessibility3:
-            return 300
+            return 272
         case .accessibility4:
-            return 330
+            return 300
         case .accessibility5:
-            return 370
+            return 340
         @unknown default:
-            return 148
+            return 126
         }
     }
 }

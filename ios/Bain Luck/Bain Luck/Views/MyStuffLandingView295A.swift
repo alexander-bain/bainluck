@@ -481,7 +481,7 @@ private struct MyStuffLandingBody295A: View {
         HStack(spacing: 12) {
             Image(systemName: "wifi.exclamationmark")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
             Text("Couldn't load your stuff.")
                 .font(.subheadline)
                 .foregroundStyle(.primary)
@@ -527,7 +527,7 @@ private struct MyStuffLandingBody295A: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Your teams are still saved. This part didn't load.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
