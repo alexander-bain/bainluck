@@ -43,13 +43,13 @@ const LINEAGE = [`${OLD}:${NEW}`, `${OLD}:${NEWEST}`, `${NEW}:${NEWEST}`].join("
 const ALL_KNOWN = [OLD, NEW, NEWEST, FORK].join(" ");
 
 /**
- * Verify both `deploy:` and `deploy-after-full:` invoke `.github/scripts/heroku-deploy.sh`,
- * then read and return the checked-in script bytes that CI executes.
+ * Verify `deploy-after-full:` (the sole Heroku release job under 553: A) invokes
+ * `.github/scripts/heroku-deploy.sh`, then read and return the checked-in script.
  */
 function extractDeployScript() {
   const lines = fs.readFileSync(CI_YML, "utf8").split("\n");
 
-  for (const jobName of ["deploy", "deploy-after-full"]) {
+  for (const jobName of ["deploy-after-full"]) {
     const jobStart = lines.indexOf(`  ${jobName}:`);
     assert.notEqual(jobStart, -1, `ci.yml has no top-level job named \`${jobName}\`.`);
     const after = lines.slice(jobStart + 1);

@@ -77,14 +77,6 @@ jobs:
         - 6
         - 7
         - 8
-        - 9
-        - 10
-        - 11
-        - 12
-        - 13
-        - 14
-        - 15
-        - 16
     defaults:
       run:
         working-directory: backend
@@ -98,10 +90,10 @@ jobs:
         REUSE_HEAD: ${{ needs.change-scope.outputs.reuse_head }}
         REUSE_BASE: ${{ needs.change-scope.outputs.reuse_base }}
       run: echo "reused run $REUSE_RUN attempt $REUSE_ATTEMPT, tested $REUSE_HEAD, base $REUSE_BASE"
-    - name: "Frontend-only or live-path candidate \u2014 the full shard is deferred"
+    - name: "Frontend-only, live-path, or bounded PR candidate \u2014 the full shard is deferred"
       if: needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true'
       working-directory: .
-      run: echo "change scope is 'frontend'; shard ${{ matrix.shard }} intentionally ran nothing."
+      run: echo "full shard ${{ matrix.shard }} deferred (scope=${{ needs.change-scope.outputs.scope }}, pr_mode=${{ needs.change-scope.outputs.pr_mode }}, live=${{ needs.change-scope.outputs.live }}); fast-gate verified impacted tests."
     - uses: actions/checkout@v6
       if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
       with:
@@ -165,10 +157,9 @@ jobs:
       run: python scripts/ci_shard_hints_fetch.py adopt "$RUNNER_TEMP/shard-timings/ci_shard_durations.json"
     - name: Run tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
       if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
-      run: "set -o pipefail\nFILES=\"$(python scripts/ci_shard.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }})\"\nif [ -z \"$FILES\"\
-        \ ]; then\n  echo \"::error::shard ${{ matrix.shard }} resolved to ZERO test files \u2014 the\"\n  echo \"::error::partition is broken\
-        \ and this leg would pass without testing anything.\"\n  exit 1\nfi\necho \"shard ${{ matrix.shard }}/${{ strategy.job-total }}: $(echo\
-        \ $FILES | wc -w) test files\"\npython -m pytest $FILES -q --durations=0\n"
+      run: |
+        set -o pipefail
+        python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4
   shard-completeness:
     needs:
     - change-scope
@@ -211,7 +202,7 @@ jobs:
       run: python scripts/ci_shard_hints_fetch.py adopt "$RUNNER_TEMP/shard-timings/ci_shard_durations.json"
     - name: The shards must cover the whole suite, exactly once each
       if: needs.change-scope.outputs.reuse != 'true'
-      run: python scripts/ci_shard.py --verify --of 16
+      run: python scripts/ci_shard.py --verify --of 8
   database-integration:
     strategy:
       fail-fast: false

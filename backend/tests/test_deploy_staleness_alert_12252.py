@@ -92,8 +92,16 @@ def test_the_alert_never_cancels_reruns_or_deploys():
 def test_the_workflow_checks_on_every_master_ci_completion_and_every_30_minutes():
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "deploy-staleness.yml").read_text())
     on = wf.get("on", wf.get(True))
-    assert on["workflow_run"] == {"workflows": ["CI"], "types": ["completed"], "branches": ["master"]}
+    assert "workflow_run" not in on
     assert on["schedule"] == [{"cron": "*/30 * * * *"}]
+    helpers = yaml.safe_load((ROOT / ".github" / "workflows" / "post-ci-helpers.yml").read_text())
+    helpers_on = helpers.get("on", helpers.get(True))
+    assert helpers_on["workflow_run"] == {"workflows": ["CI"], "types": ["completed"]}
+    assert any(
+        "deploy_staleness_alert.py" in str(s.get("run", ""))
+        and "workflow_run.head_branch == 'master'" in str(s.get("if", ""))
+        for s in helpers["jobs"]["post-ci"]["steps"]
+    )
     assert wf["permissions"] == {"actions": "read", "contents": "read", "issues": "write"}
     steps = wf["jobs"]["check"]["steps"]
     plan = next(s for s in steps if s.get("id") == "plan")
