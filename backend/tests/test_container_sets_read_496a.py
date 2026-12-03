@@ -675,5 +675,67 @@ def test_get_container_sets_route_dispatches_ahead_of_slug(monkeypatch):
         body = resp.json()
         assert body == {"sets": fake_sets, "total_count": 12}
         assert mock_list.await_args.kwargs["limit"] == 4
+        assert mock_list.await_args.kwargs["offset"] == 0
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_get_container_sets_51_sets_paginates_50_plus_1_via_offset(monkeypatch):
+    """#14143: 51 published sets return 50 on page 1 and 1 on page 2 with total_count=51."""
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
+
+    saved = dict(rc.ROUNDUP_PRODUCERS)
+    rc.reset_roundup_cache_for_tests()
+
+    async def _fake_db():
+        yield _FakeAsyncSession()
+
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        rc.ROUNDUP_PRODUCERS.clear()
+        now_ts = time.time()
+        expected_slugs: set[str] = set()
+        for idx in range(51):
+            slug = f"machinery-page-set-{idx:02d}"
+            title = f"Page Set {idx:02d}"
+            expected_slugs.add(slug)
+            _register_test_producer(slug, title=title, category="culture")
+            bundle = _make_bundle(slug, title=title, score=100.0 - idx)
+            payload = _make_payload(slug, title, "culture")
+            rc._roundup_local_cache[(slug, "live")] = (now_ts, bundle, payload)
+
+        with patch.object(rc, "ensure_optional_roundup_candidates"):
+            client = TestClient(app)
+            page1_resp = client.get("/api/containers/sets?limit=50&offset=0")
+            page2_resp = client.get("/api/containers/sets?limit=50&offset=50")
+            past_end_resp = client.get("/api/containers/sets?limit=50&offset=51")
+            invalid_resp = client.get("/api/containers/sets?limit=50&offset=-1")
+
+        assert page1_resp.status_code == 200
+        assert page2_resp.status_code == 200
+        assert past_end_resp.status_code == 200
+        assert invalid_resp.status_code == 422
+
+        page1 = page1_resp.json()
+        page2 = page2_resp.json()
+        past_end = past_end_resp.json()
+
+        assert page1["total_count"] == 51
+        assert page2["total_count"] == 51
+        assert past_end == {"sets": [], "total_count": 51}
+
+        assert len(page1["sets"]) == 50
+        assert len(page2["sets"]) == 1
+
+        slugs1 = [s["slug"] for s in page1["sets"]]
+        slugs2 = [s["slug"] for s in page2["sets"]]
+        assert len(set(slugs1)) == 50
+        assert set(slugs1).isdisjoint(set(slugs2))
+        assert set(slugs1) | set(slugs2) == expected_slugs
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        rc.ROUNDUP_PRODUCERS.clear()
+        rc.ROUNDUP_PRODUCERS.update(saved)
+        rc.reset_roundup_cache_for_tests()

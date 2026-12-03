@@ -21,6 +21,10 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from app.models import Event, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot, Sport, Team
 from app.services import get_db, OddsAPIService
+from app.services.futures_chart_cache import (
+    read_cached_market_rows as _read_cached_market_rows,
+    read_cached_single_outcome_history as _read_cached_single_outcome_history,
+)
 from app.utils import futures_page_cache as _futures_page_cache
 from app.utils import futures_price_screen, movement_pool, probability_to_american
 from app.utils.futures_chart_budget import (
@@ -96,6 +100,7 @@ from app.utils.futures_verified_title import (
     CONTRIBUTOR_SOURCES as VERIFIED_TITLE_SOURCES,
     SOURCE as REPRESENTATION_SOURCE,
     VERIFIED_TITLE as REPRESENTATION_VERIFIED_TITLE,
+    KANSAS_SENATE_MARKET_IDS,
     NFL_TITLE,
     SUPER_BOWL_2027_ALIAS_ID,
     SUPER_BOWL_2027_BOARD_ID,
@@ -105,6 +110,7 @@ from app.utils.futures_verified_title import (
     Member,
     OutcomeOverlay,
     Refusal,
+    compose_kansas_senate_settlement,
     compose_members,
     compose_outcomes,
     member_of,
@@ -1274,6 +1280,122 @@ def _movers_has_sport(market) -> bool:
     return bool(getattr(market, "sport", None))
 
 
+_MOVERS_PREFIXED_VS_RE = re.compile(
+    r"^(?P<a_side>[\w][\w\s.'\-()/&]{0,59}?)\s+(?:vs\.?|v\.)\s+"
+    r"(?P<b_side>[\w][\w\s.'\-()/&]{0,59}?)$",
+    re.IGNORECASE,
+)
+_MOVERS_NON_SPORT_PREFIX_RE = re.compile(
+    r"(?:^\d{4}\b|\b(?:"
+    r"election|presidential|senate|house|governor|primary|nominee|nomination|"
+    r"politics|political|supreme\s+court|scotus|court|lawsuit|case|trial|"
+    r"tariff|economy|economics|fed|crypto|bitcoin|stock|stocks|market|markets|"
+    r"box\s+office|oscar|oscars|grammy|emmy|ai|tech|geopolitics|weather|"
+    r"climate|polls|poll|approval|debate"
+    r")\b)",
+    re.IGNORECASE,
+)
+_MOVERS_EMBEDDED_VS_RE = re.compile(r"\b(?:vs\.?|v\.)\s", re.IGNORECASE)
+_MOVERS_PERIOD_SUFFIX_RE = re.compile(
+    r"\s*[-–—]\s*(?:Set|Map|Period|Quarter|Inning|Half)\s+\d+"
+    r"\s+(?:Winner|Result|Total|Handicap)\s*$",
+    re.IGNORECASE,
+)
+_MOVERS_GAME_PREFIX_RE = re.compile(
+    r"(?:^[WM](?:15|25|35|40|50|60|75|80|100|125)\b"
+    r"|\((?:Singles|Doubles|Mixed(?:\s+Doubles)?|Qualifying|Qualification)\)$"
+    r"|\b(?:ITF|ATP|WTA|Challenger|Grand\s+Slam|Davis\s+Cup|"
+    r"Billie\s+Jean\s+King\s+Cup|Laver\s+Cup|United\s+Cup|Roland\s+Garros|"
+    r"Wimbledon|Australian\s+Open|French\s+Open|US\s+Open|"
+    r"Overwatch|Counter-Strike|CS2|CS:GO|CSGO|Dota(?:\s*2)?|"
+    r"League\s+of\s+Legends|LoL|Valorant|Rocket\s+League|Call\s+of\s+Duty|COD|"
+    r"Rainbow\s+Six|R6|Apex\s+Legends|Honor\s+of\s+Kings|Mobile\s+Legends|"
+    r"PUBG|StarCraft(?:\s*2)?|Hearthstone|Street\s+Fighter|Tekken|"
+    r"Super\s+Smash\s+Bros|EA\s+Sports\s+FC|FIFA|Esports)\b)",
+    re.IGNORECASE,
+)
+
+
+def _movers_is_prefixed_single_game_name(name: str) -> bool:
+    """True when a market without recorded sport uses ``<place/game>: <A> vs <B>`` (#14183).
+
+    Requires a positive single-game signal (best-of marker, ITF/tour/esports game prefix,
+    known category prefix, or numbered period suffix) so non-game colon-prefixed futures
+    such as ``Annual Return: DXY vs. Gold`` stay allowed on the movers strip.
+    """
+    from app.utils.prediction_market_matching import (
+        _CATEGORY_PREFIX_RE,
+        _DERIVATIVE_SUFFIX_RE,
+        _ESPORTS_BEST_OF_RE,
+        _MATCHUP_NON_GAME_KEYWORDS,
+        _has_futures_matchup_keyword,
+        _is_season_aggregate_name,
+        _looks_like_team_name,
+        _strip_more_markets,
+    )
+
+    cleaned = name.strip()
+    if not cleaned or "?" in cleaned or ":" not in cleaned:
+        return False
+
+    prefix, _, rest = cleaned.partition(":")
+    prefix = prefix.strip()
+    rest = rest.strip()
+    if not prefix or len(prefix) > 40 or not rest:
+        return False
+    if _MOVERS_EMBEDDED_VS_RE.search(prefix) or _MOVERS_NON_SPORT_PREFIX_RE.search(prefix):
+        return False
+
+    bo_match = _ESPORTS_BEST_OF_RE.search(rest)
+    period_stripped = False
+    if bo_match is not None:
+        rest = rest[: bo_match.start()].strip()
+    else:
+        rest = _strip_more_markets(rest)
+        rest = _DERIVATIVE_SUFFIX_RE.sub("", rest).strip()
+        without_period = _MOVERS_PERIOD_SUFFIX_RE.sub("", rest).strip()
+        period_stripped = without_period != rest
+        rest = without_period
+
+    has_game_sign = (
+        bo_match is not None
+        or period_stripped
+        or _MOVERS_GAME_PREFIX_RE.search(prefix) is not None
+        or _CATEGORY_PREFIX_RE.match(f"{prefix}:") is not None
+    )
+    if not has_game_sign:
+        return False
+
+    if ":" in rest or not rest:
+        return False
+
+    matchup = _MOVERS_PREFIXED_VS_RE.match(rest)
+    if matchup is None:
+        return False
+
+    side_a = matchup.group("a_side").strip()
+    side_b = matchup.group("b_side").strip()
+    if _MOVERS_EMBEDDED_VS_RE.search(side_a) or _MOVERS_EMBEDDED_VS_RE.search(side_b):
+        return False
+    if len(side_a.split()) > 6 or len(side_b.split()) > 6:
+        return False
+
+    if _is_season_aggregate_name(cleaned) or _has_futures_matchup_keyword(prefix):
+        return False
+    if bo_match is not None:
+        # Real esports rosters (e.g. "ZETA DIVISION") can include "division" inside a "(BOn)" match.
+        side_keywords = tuple(kw for kw in _MATCHUP_NON_GAME_KEYWORDS if kw != "division")
+        if any(
+            kw in side.lower()
+            for side in (side_a, side_b)
+            for kw in side_keywords
+        ):
+            return False
+    elif _has_futures_matchup_keyword(side_a, side_b):
+        return False
+    return _looks_like_team_name(side_a) and _looks_like_team_name(side_b)
+
+
 def _movers_is_single_game(market) -> bool:
     """True when ``market`` belongs to one game (#14183 Amended Call 102)."""
     if market is None:
@@ -1282,14 +1404,20 @@ def _movers_is_single_game(market) -> bool:
         return True
     if getattr(market, "container_of_event_id", None) is not None:
         return True
-    if not _movers_has_sport(market):
-        return False
+    from app.utils.prediction_market_matching import (
+        extract_matchup,
+        is_kalshi_game_level_ticker,
+    )
+
+    external_id = getattr(market, "external_id", None)
+    if external_id and is_kalshi_game_level_ticker(external_id):
+        return True
     name = getattr(market, "name", None)
     if not isinstance(name, str) or not name.strip():
         return False
-    from app.utils.prediction_market_matching import extract_matchup
-
-    return extract_matchup(name, getattr(market, "external_id", None)) is not None
+    if _movers_has_sport(market) and extract_matchup(name, external_id) is not None:
+        return True
+    return _movers_is_prefixed_single_game_name(name)
 
 
 def _movers_game_time_passed(market, *, now_utc: datetime) -> bool:
@@ -1392,6 +1520,15 @@ def _movers_should_exclude_decided(market, *, now: datetime | None = None) -> bo
     return (now_utc - created_utc) < _MOVERS_LONG_RUNNING_DECIDED_MIN_AGE
 
 
+def _movers_group_key(market) -> str | None:
+    """Return normalized ``group_id`` for family dedup (#14183)."""
+    if market is None:
+        return None
+    raw_group = getattr(market, "group_id", None)
+    group_key = raw_group.strip().lower() if isinstance(raw_group, str) else ""
+    return group_key or None
+
+
 def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
     """Shape the response. The ONLY place this dict is spelled."""
     # #12658 / #14183: a per-write delta only nominates a candidate. Every venue
@@ -1419,18 +1556,23 @@ def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
         )
         if chg is not None and chg != 0:
             verified_outcomes.append((o, float(chg)))
-    # #14183 Call 77 + Call 102: order by descending printed delta magnitude
-    # (preferring the rising leg on a two-sided tie), then keep one row per market.
+    # #14183 Call 77 + Call 102 + LIVE 122: order by descending printed delta magnitude
+    # (preferring the rising leg on a two-sided tie), then keep at most one row per
+    # market and per `group_id` (without collapsing shared coarse canonical keys).
     verified_outcomes.sort(
         key=lambda pair: (round(abs(pair[1]), 6), pair[1] > 0, pair[1]),
         reverse=True,
     )
     seen_markets: set[int] = set()
+    seen_groups: set[str] = set()
     deduped_outcomes = []
     for o, chg in verified_outcomes:
-        if o.market_id in seen_markets:
+        group_key = _movers_group_key(getattr(o, "market", None))
+        if o.market_id in seen_markets or (group_key is not None and group_key in seen_groups):
             continue
         seen_markets.add(o.market_id)
+        if group_key is not None:
+            seen_groups.add(group_key)
         deduped_outcomes.append((o, chg))
     if limit is not None:
         deduped_outcomes = deduped_outcomes[:limit]
@@ -5342,7 +5484,12 @@ async def get_futures_market(
         )
         detail["outcome_count"] = len(detail["outcomes"])
     elif representation == REPRESENTATION_VERIFIED_TITLE:
-        verdict = await _resolve_verified_title(db, market)
+        if market_id in KANSAS_SENATE_MARKET_IDS and market.status == "resolved":
+            verdict = await _load_kansas_senate_settlement(db, market, detail["outcomes"])
+            if isinstance(verdict, Composition):
+                detail["bookmakers"] = verdict.contributing_sources
+        else:
+            verdict = await _resolve_verified_title(db, market)
         _apply_verified_title_to_detail(detail, verdict, market)
         if market_id == SUPER_BOWL_2027_ALIAS_ID and (
             getattr(verdict, "canonical_market_id", None) == SUPER_BOWL_2027_BOARD_ID
@@ -5458,6 +5605,26 @@ def _verified_title_market_stmt(*, outcome_team: bool = False):
     if outcome_team:
         outcomes = outcomes.selectinload(FuturesOutcome.team)
     return select(FuturesMarket).options(outcomes, selectinload(FuturesMarket.sport))
+
+
+async def _load_kansas_senate_settlement(
+    db: AsyncSession, market: FuturesMarket, outcomes: list[dict]
+) -> Composition | Refusal:
+    peer_id = next(other for other in KANSAS_SENATE_MARKET_IDS if other != market.id)
+    try:
+        result = await db.execute(_verified_title_market_stmt().where(FuturesMarket.id == peer_id))
+        peer = result.unique().scalar_one_or_none()
+        if peer is None:
+            return Refusal("settled_pair_not_proved")
+        return compose_kansas_senate_settlement(
+            _verified_title_facts(market),
+            _verified_title_facts(peer),
+            outcomes,
+            _format_market_detail(peer, normalize_numbers=False)["outcomes"],
+        )
+    except Exception:
+        logger.warning("Kansas Senate result peer unavailable for %s", market.id, exc_info=True)
+        return Refusal("resolver_error")
 
 
 def _is_current_2027_super_bowl(market: FuturesMarket) -> bool:
@@ -8335,33 +8502,57 @@ async def get_probability_timeline(
     top_outcome_ids = set(top_outcome_id_list)
 
     # Fetch all snapshots
-    snapshot_query = (
-        select(FuturesOddsSnapshot)
-        .where(
-            FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
-            FuturesOddsSnapshot.captured_at >= cutoff,
-        )
-        .order_by(FuturesOddsSnapshot.captured_at)
-    )
-
-    result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-    _timeline_rows = list(result.scalars().all())
-    # #683 — `range=full` reaches OUR captures' lifetime as well as the archive's
-    # (`full_range_live`), never on an in-play market, whose window is pinned to
-    # the start for its own reason (#1138). Prepended before the support filter
-    # so every rule below runs on the older rows unchanged.
     full_range = wants_full_range(history_range) and not clamped_to_start
     older_live = None
     _live_basis = None
-    if full_range:
-        older_live = await read_older_live(db, all_outcome_ids, before=cutoff)
-        if older_live.rows:
-            _timeline_rows = older_live.rows + _timeline_rows
-            cutoff = older_live.first
-            actual_hours = full_range_hours_since(cutoff, now)
-            _live_basis = FULL_RANGE_BASIS_LIVE
-    _timeline_bucket_seconds = 900 if in_play else 3600
+    _timeline_rows: list = []
+    _tl_from_cache = False
+    _tl_oid_set = set(all_outcome_ids)
+    _tl_market_oids = [o.id for o in (market.outcomes or ())]
     if _session_is_postgres(db):
+        _tl_cache_res = await _read_cached_market_rows(
+            db,
+            market=market,
+            all_outcome_ids=_tl_market_oids,
+            cutoff=None if full_range else cutoff,
+            hours=None if full_range else hours,
+            full_range=bool(full_range),
+        )
+        if _tl_cache_res.hit:
+            _tl_from_cache = True
+            _timeline_rows = [r for r in _tl_cache_res.rows if r.outcome_id in _tl_oid_set]
+            if full_range and _timeline_rows:
+                _first_tl = min(r.captured_at for r in _timeline_rows)
+                if _first_tl < cutoff:
+                    cutoff = _first_tl
+                    actual_hours = full_range_hours_since(cutoff, now)
+                    _live_basis = FULL_RANGE_BASIS_LIVE
+
+    if not _tl_from_cache:
+        snapshot_query = (
+            select(FuturesOddsSnapshot)
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
+                FuturesOddsSnapshot.captured_at >= cutoff,
+            )
+            .order_by(FuturesOddsSnapshot.captured_at)
+        )
+
+        result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
+        _timeline_rows = list(result.scalars().all())
+        # #683 — `range=full` reaches OUR captures' lifetime as well as the archive's
+        # (`full_range_live`), never on an in-play market, whose window is pinned to
+        # the start for its own reason (#1138). Prepended before the support filter
+        # so every rule below runs on the older rows unchanged.
+        if full_range:
+            older_live = await read_older_live(db, all_outcome_ids, before=cutoff)
+            if older_live.rows:
+                _timeline_rows = older_live.rows + _timeline_rows
+                cutoff = older_live.first
+                actual_hours = full_range_hours_since(cutoff, now)
+                _live_basis = FULL_RANGE_BASIS_LIVE
+    _timeline_bucket_seconds = 900 if in_play else 3600
+    if _session_is_postgres(db) and not _tl_from_cache:
         _timeline_straddling = await _chart_db_stage(
             db,
             lambda: _fetch_straddling_folded_rows(
@@ -8476,25 +8667,42 @@ async def get_probability_timeline(
         # points, and `actual_hours` keeps describing the window served.
         if (len(snapshots) + len(venue_rows)) < threshold and extended_hours > actual_hours:
             extended_cutoff = datetime.now(timezone.utc) - timedelta(hours=extended_hours)
-            ext_query = (
-                select(FuturesOddsSnapshot)
-                .where(
-                    FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
-                    FuturesOddsSnapshot.captured_at >= extended_cutoff,
-                )
-                .order_by(FuturesOddsSnapshot.captured_at)
-            )
-            ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
-            _ext_timeline_rows = list(ext_result.scalars().all())
+            _ext_tl_from_cache = False
+            _ext_timeline_rows = []
             if _session_is_postgres(db):
-                _ext_straddling = await _chart_db_stage(
+                _ext_tl_cache = await _read_cached_market_rows(
                     db,
-                    lambda: _fetch_straddling_folded_rows(
-                        db, all_outcome_ids, extended_cutoff, _ext_timeline_rows
-                    ),
+                    market=market,
+                    all_outcome_ids=_tl_market_oids,
+                    cutoff=extended_cutoff,
+                    hours=extended_hours,
+                    full_range=False,
                 )
-                if _ext_straddling:
-                    _ext_timeline_rows = list(_ext_straddling) + _ext_timeline_rows
+                if _ext_tl_cache.hit:
+                    _ext_tl_from_cache = True
+                    _ext_timeline_rows = [
+                        r for r in _ext_tl_cache.rows if r.outcome_id in _tl_oid_set
+                    ]
+            if not _ext_tl_from_cache:
+                ext_query = (
+                    select(FuturesOddsSnapshot)
+                    .where(
+                        FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
+                        FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                    )
+                    .order_by(FuturesOddsSnapshot.captured_at)
+                )
+                ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
+                _ext_timeline_rows = list(ext_result.scalars().all())
+                if _session_is_postgres(db):
+                    _ext_straddling = await _chart_db_stage(
+                        db,
+                        lambda: _fetch_straddling_folded_rows(
+                            db, all_outcome_ids, extended_cutoff, _ext_timeline_rows
+                        ),
+                    )
+                    if _ext_straddling:
+                        _ext_timeline_rows = list(_ext_straddling) + _ext_timeline_rows
             if _ext_timeline_rows:
                 _ext_timeline_rows = _expand_folded_snapshot_rows(
                     _ext_timeline_rows,
@@ -9784,47 +9992,81 @@ async def get_futures_history(
     _so_ext_timings: dict[str, int] | None = None
     _so_pre_fetch_ms = 0
     _so_venue_archive_ms = 0
+    _hist_from_cache = False
+    older_live = None
+    _live_basis = None
     if (
         outcome_id is not None
         and hours > 168
         and not full_range
         and _session_is_postgres(db)
     ):
-        _so_timings = {}
-        _so_pre_fetch_ms = round((perf_counter() - _so_req_t0) * 1000)
-        if _so_state is not None:
-            _so_state["timings"] = _so_timings
-            _so_state["pre_fetch_ms"] = _so_pre_fetch_ms
-        field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
+        _so_cache_res = await _read_cached_single_outcome_history(
             db,
+            market=market,
             target_outcome_id=outcome_id,
             all_outcome_ids=_all_field_outcome_ids,
             cutoff=cutoff,
             hours=hours,
-            mutually_exclusive=getattr(market, "mutually_exclusive", True),
-            timings=_so_timings,
             omit_over_sum_cap=_board_uses_scaled,
         )
-    else:
-        snapshot_query = (
-            select(FuturesOddsSnapshot)
-            .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
-            .where(
-                FuturesOutcome.market_id == market.id,
-                FuturesOddsSnapshot.captured_at >= cutoff,
+        if _so_cache_res.hit:
+            _hist_from_cache = True
+            field_rows = _so_cache_res.field_rows
+            _single_outcome_target_ts = _so_cache_res.target_ts
+        else:
+            _so_timings = {}
+            _so_pre_fetch_ms = round((perf_counter() - _so_req_t0) * 1000)
+            if _so_state is not None:
+                _so_state["timings"] = _so_timings
+                _so_state["pre_fetch_ms"] = _so_pre_fetch_ms
+            field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
+                db,
+                target_outcome_id=outcome_id,
+                all_outcome_ids=_all_field_outcome_ids,
+                cutoff=cutoff,
+                hours=hours,
+                mutually_exclusive=getattr(market, "mutually_exclusive", True),
+                timings=_so_timings,
+                omit_over_sum_cap=_board_uses_scaled,
             )
-            .order_by(FuturesOddsSnapshot.captured_at)
-        )
-        result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-        field_rows = list(result.scalars().all())
+    else:
+        if _session_is_postgres(db):
+            _hist_cache_res = await _read_cached_market_rows(
+                db,
+                market=market,
+                all_outcome_ids=_all_field_outcome_ids,
+                cutoff=None if full_range else cutoff,
+                hours=None if full_range else hours,
+                full_range=bool(full_range),
+            )
+            if _hist_cache_res.hit:
+                _hist_from_cache = True
+                field_rows = _hist_cache_res.rows
+                if full_range and field_rows:
+                    _first_hist = min(r.captured_at for r in field_rows)
+                    if _first_hist < cutoff:
+                        cutoff = _first_hist
+                        actual_hours = full_range_hours_since(cutoff)
+                        _live_basis = FULL_RANGE_BASIS_LIVE
+        if not _hist_from_cache:
+            snapshot_query = (
+                select(FuturesOddsSnapshot)
+                .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
+                .where(
+                    FuturesOutcome.market_id == market.id,
+                    FuturesOddsSnapshot.captured_at >= cutoff,
+                )
+                .order_by(FuturesOddsSnapshot.captured_at)
+            )
+            result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
+            field_rows = list(result.scalars().all())
     # #683 — `range=full` reaches OUR captures' lifetime too, not only the
     # archive's (`full_range_live`). The older instants are prepended to the same
     # field rows, so every rule below runs on them unchanged, and the window then
     # starts at the first capture drawn. No extend tier runs under full: nothing
     # older than the first capture exists for one to find.
-    older_live = None
-    _live_basis = None
-    if full_range:
+    if full_range and not _hist_from_cache:
         older_live = await read_older_live(
             db, [o.id for o in market.outcomes], before=cutoff
         )
@@ -9834,7 +10076,7 @@ async def get_futures_history(
             actual_hours = full_range_hours_since(cutoff)
             _live_basis = FULL_RANGE_BASIS_LIVE
     if _single_outcome_target_ts is None:
-        if _session_is_postgres(db):
+        if _session_is_postgres(db) and not _hist_from_cache:
             _hist_straddling = await _chart_db_stage(
                 db,
                 lambda: _fetch_straddling_folded_rows(
@@ -10058,42 +10300,70 @@ async def get_futures_history(
         ):
             extended_cutoff = datetime.now(timezone.utc) - timedelta(hours=extended_hours)
             ext_target_ts: set[datetime] | None = None
+            _ext_from_cache = False
             if (
                 outcome_id is not None
                 and extended_hours > 168
                 and not full_range
                 and _session_is_postgres(db)
             ):
-                _so_ext_timings = {}
-                if _so_state is not None:
-                    _so_state["ext_timings"] = _so_ext_timings
-                extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
+                _so_ext_cache = await _read_cached_single_outcome_history(
                     db,
+                    market=market,
                     target_outcome_id=outcome_id,
                     all_outcome_ids=_all_field_outcome_ids,
                     cutoff=extended_cutoff,
                     hours=extended_hours,
-                    mutually_exclusive=getattr(market, "mutually_exclusive", True),
-                    timings=_so_ext_timings,
                     omit_over_sum_cap=_board_uses_scaled,
                 )
+                if _so_ext_cache.hit:
+                    _ext_from_cache = True
+                    extended_field = _so_ext_cache.field_rows
+                    ext_target_ts = _so_ext_cache.target_ts
+                else:
+                    _so_ext_timings = {}
+                    if _so_state is not None:
+                        _so_state["ext_timings"] = _so_ext_timings
+                    extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
+                        db,
+                        target_outcome_id=outcome_id,
+                        all_outcome_ids=_all_field_outcome_ids,
+                        cutoff=extended_cutoff,
+                        hours=extended_hours,
+                        mutually_exclusive=getattr(market, "mutually_exclusive", True),
+                        timings=_so_ext_timings,
+                        omit_over_sum_cap=_board_uses_scaled,
+                    )
             else:
-                ext_query = (
-                    select(FuturesOddsSnapshot)
-                    .join(
-                        FuturesOutcome,
-                        FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
-                    )
-                    .where(
-                        FuturesOutcome.market_id == market.id,
-                        FuturesOddsSnapshot.captured_at >= extended_cutoff,
-                    )
-                    .order_by(FuturesOddsSnapshot.captured_at)
-                )
-                ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
-                extended_field = list(ext_result.scalars().all())
-            if ext_target_ts is None:
                 if _session_is_postgres(db):
+                    _ext_hist_cache = await _read_cached_market_rows(
+                        db,
+                        market=market,
+                        all_outcome_ids=_all_field_outcome_ids,
+                        cutoff=extended_cutoff,
+                        hours=extended_hours,
+                        full_range=False,
+                    )
+                    if _ext_hist_cache.hit:
+                        _ext_from_cache = True
+                        extended_field = _ext_hist_cache.rows
+                if not _ext_from_cache:
+                    ext_query = (
+                        select(FuturesOddsSnapshot)
+                        .join(
+                            FuturesOutcome,
+                            FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+                        )
+                        .where(
+                            FuturesOutcome.market_id == market.id,
+                            FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                        )
+                        .order_by(FuturesOddsSnapshot.captured_at)
+                    )
+                    ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
+                    extended_field = list(ext_result.scalars().all())
+            if ext_target_ts is None:
+                if _session_is_postgres(db) and not _ext_from_cache:
                     _ext_hist_straddling = await _chart_db_stage(
                         db,
                         lambda: _fetch_straddling_folded_rows(
@@ -11122,6 +11392,24 @@ def _concept_serves_provider_edition(
         return False
 
 
+def _lone_market_page_quote(
+    market: FuturesMarket,
+    outcomes: Sequence[FuturesOutcome],
+    withheld: set[int],
+) -> int | None:
+    """559 A: refuse a lone usable quote on a board of three or more choices."""
+    if len(outcomes) < 3 or market.status not in {"open", "active"}:
+        return None
+    usable = [
+        outcome.id
+        for outcome in outcomes
+        if outcome.id not in withheld and outcome.current_probability is not None
+    ]
+    if len(usable) == 1 and not _board_has_a_verdict(outcomes):
+        return usable[0]
+    return None
+
+
 def _format_market_detail(
     market: FuturesMarket,
     bookmakers: list[str] = None,
@@ -11816,6 +12104,10 @@ def _format_market_detail(
     if _board_status == WITHDRAWN_STATUS:
         withheld = withheld | {o.id for o in sorted_outcomes}
 
+    lone_market_page_quote = _lone_market_page_quote(market, sorted_outcomes, withheld)
+    if lone_market_page_quote is not None:
+        withheld = withheld | {lone_market_page_quote}
+
     eliminated = []
     grammy_open_field = (
         _board_status == "open"
@@ -12360,6 +12652,7 @@ def _format_market_detail(
             market.llm_sport_category,
         )
     except Exception:
+        # Related-page links are optional. Keep the market detail available.
         pass
 
     # Installed clients still read probability for a graded No on an open
@@ -12427,6 +12720,11 @@ def _format_market_detail(
         # and so the 19 markets where this empties every price are findable.
         # Machine-readable only — notice 34 keeps diagnostics off the page.
         "prices_withheld": prices_withheld,
+        **(
+            {"lone_quote_withheld_outcome_id": lone_market_page_quote}
+            if lone_market_page_quote is not None
+            else {}
+        ),
         # #7274: how many ladder rungs were dropped because their own deadline has
         # passed — the same rule and the same helper the Discover card applies, so
         # the two surfaces divide by one set. A COUNT rather than a flag, for
@@ -12548,6 +12846,9 @@ async def get_group(
         # in another notation, and leaving it lets any consumer reconstruct
         # exactly the price this rule just refused.
         withheld = await _withheld_price_outcome_ids(db, m)
+        lone_market_page_quote = _lone_market_page_quote(m, m.outcomes, withheld)
+        if lone_market_page_quote is not None:
+            withheld = withheld | {lone_market_page_quote}
         outcomes = []
         # Sort on the SERVED value, not the stored one. Ordering by the raw column
         # would seat a withheld leg — `1597367` is a stored 1.0 — at the top of

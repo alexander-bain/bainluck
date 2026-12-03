@@ -3763,6 +3763,7 @@ async def list_public_sets(
     db: Any,
     *,
     limit: int = 24,
+    offset: int = 0,
     now: Optional[float | datetime] = None,
     budget_seconds: float = 1.5,
     evaluate_uncached: Optional[bool] = None,
@@ -3780,7 +3781,7 @@ async def list_public_sets(
     from app.utils.discover_image_policy import apply_discover_image_policy_in_place
     from app.utils.discover_opening_mix import apply_discover_opening_mix
 
-    if limit <= 0 or not containers_read_enabled() or not container_machinery_enabled():
+    if limit <= 0 or offset < 0 or not containers_read_enabled() or not container_machinery_enabled():
         return [], 0
 
     ensure_optional_roundup_candidates()
@@ -3883,7 +3884,7 @@ async def list_public_sets(
         seen_slugs.add(summary["slug"])
         summaries.append(summary)
 
-    return summaries[:limit], len(summaries)
+    return summaries[offset : offset + limit], len(summaries)
 
 
 def roundup_feed_enabled(
