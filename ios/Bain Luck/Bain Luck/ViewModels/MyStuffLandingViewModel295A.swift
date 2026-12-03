@@ -1734,7 +1734,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         case .subject:
             if let mid = subject.marketId, mid > 0 {
                 do {
-                    let detail = try await APIClient.shared.fetchFuturesDetail(id: mid)
+                    let detail = try await APIClient.shared.fetchFuturesDetail(
+                        id: mid, representation: .forFollowedMarket(mid)
+                    )
                     let activeOutcomes = detail.outcomes.filter { ($0.probability ?? 0) > 0 && $0.isOut != true }
                     let lead = detail.leadOutcomeId.flatMap { leadId in activeOutcomes.first(where: { $0.id == leadId }) } ?? activeOutcomes.first
                     if let lead, let prob = lead.probability {

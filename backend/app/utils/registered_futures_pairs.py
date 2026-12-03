@@ -101,10 +101,10 @@ PRESIDENTIAL_RACE_2028 = RegisteredFuturesPair(
     ),
 )
 
-_REGISTERED_PAIRS = (PRESIDENTIAL_RACE_2028,)
+REGISTERED_FUTURES_PAIRS = (PRESIDENTIAL_RACE_2028,)
 _PAIRS_BY_MARKET_ID = {
     identity.market_id: pair
-    for pair in _REGISTERED_PAIRS
+    for pair in REGISTERED_FUTURES_PAIRS
     for identity in (pair.canonical, pair.alias)
 }
 

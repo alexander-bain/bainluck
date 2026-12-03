@@ -6040,9 +6040,17 @@ async def _resolve_verified_title(db: AsyncSession, market: FuturesMarket):
         _VERIFIED_TITLE_CACHE.update({mid: (now + ttl, value) for mid, value in entries.items()})
         super_bowl = entries.get(SUPER_BOWL_2027_BOARD_ID)
         if isinstance(super_bowl, Composition):
-            from app.routes.title_feed_projection import remember_super_bowl_projection
+            from app.routes.title_feed_projection import remember_title_projection
 
-            await remember_super_bowl_projection(super_bowl, ttl)
+            await remember_title_projection(SUPER_BOWL_2027_BOARD_ID, super_bowl, ttl)
+        elif (
+            isinstance(verdict, Composition)
+            and verdict.registered_outcomes is not None
+            and verdict.canonical_market_id is not None
+        ):
+            from app.routes.title_feed_projection import remember_title_projection
+
+            await remember_title_projection(verdict.canonical_market_id, verdict, ttl)
     return verdict
 
 
@@ -6116,6 +6124,7 @@ def _apply_verified_title_to_detail(
         detail["canonical_market_id"] = verdict.canonical_market_id
         detail["bookmakers"] = list(verdict.contributing_sources)
         detail["settlement_note"] = verdict.settlement_note
+        detail["outcome_prices_are_independent"] = False
         detail["status"] = verdict.canonical_card_fields["status"]
         detail["resolution_date"] = verdict.canonical_card_fields.get("resolution_date")
         if detail["status"] != "resolved":
@@ -6204,6 +6213,16 @@ def _apply_verified_title_to_detail(
             for key in ("opening_probability", "opening_american_odds", "probability_change_24h"):
                 row[key] = None
     assign_display_ranks(detail["outcomes"])
+    if isinstance(verdict, Composition) and verdict.registered_outcomes is not None:
+        lead = max(
+            (
+                row for row in detail["outcomes"]
+                if row["probability"] is not None and not row.get("is_out")
+            ),
+            key=lambda row: row["probability"],
+            default=None,
+        )
+        detail["lead_outcome_id"] = lead["id"] if lead is not None else None
     source_outcomes = {o.id: o for o in market.outcomes}
     for row in detail["outcomes"]:
         overlay = verdict.overlay.get(row["id"]) if isinstance(verdict, Composition) else None

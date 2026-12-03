@@ -19,6 +19,10 @@ nonisolated enum FuturesRepresentation: String, Sendable, Equatable {
     static func effective(_ raw: String?) -> FuturesRepresentation {
         raw.flatMap(FuturesRepresentation.init(rawValue:)) ?? .source
     }
+
+    static func forFollowedMarket(_ id: Int) -> FuturesRepresentation {
+        id == 108326 || id == 112897 ? .verifiedTitle : .source
+    }
 }
 
 extension FuturesMarketDetail {

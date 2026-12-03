@@ -1,12 +1,14 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from app.routes import futures
+from app.routes import events, futures, title_feed_projection
 from app.routes.events import _dedup_verified_title_markets
 from app.routes.feed import _dedupe_futures_by_canonical
+from app.tasks import base, redis_state
 from app.utils.futures_verified_title import BoardRow
 from app.utils.registered_futures_pairs import (
     PRESIDENTIAL_RACE_2028,
@@ -194,3 +196,124 @@ def test_the_pair_folds_before_cached_prices_and_another_board_survives():
         for row in [rows[0], separate, rows[1]]
     ]
     assert _dedupe_futures_by_canonical(items) == items[1:]
+
+
+def _race_preview_fixture():
+    verdict = _compose(
+        [_board_row(OSSOFF[0], "Jon Ossoff", 0.1715), _board_row(VANCE[0], "J.D. Vance", 0.14)],
+        [_board_row(OSSOFF[1], "Jon Ossoff", 0.155), _board_row(VANCE[1], "JD Vance", 0.16)],
+    )
+    card = {
+        "type": "futures",
+        "data": {
+            "id": PAIR.canonical.market_id,
+            "source": PAIR.canonical.source,
+            "top_outcomes": [{"id": OSSOFF[0], "name": "Jon Ossoff", "probability": 0.1715}],
+        },
+    }
+    return verdict, card
+
+
+@pytest.mark.asyncio
+async def test_discover_and_detail_print_the_same_registered_leader(monkeypatch):
+    verdict, card = _race_preview_fixture()
+    unrelated = {
+        "type": "futures",
+        "data": {"id": 109520, "source": "polymarket", "top_outcomes": [{"probability": 0.19}]},
+    }
+    monkeypatch.setattr(futures, "_held_verified_title", lambda _: verdict)
+    detail = {"outcome_prices_are_independent": True, "lead_outcome_id": VANCE[0]}
+    futures._apply_verified_title_to_detail(
+        detail, verdict, SimpleNamespace(source=PAIR.canonical.source, outcomes=[])
+    )
+    projected, unchanged = await title_feed_projection.project_registered_futures_cards(
+        [card, unrelated]
+    )
+    on_card = projected["data"]["top_outcomes"][0]
+    on_page = next(row for row in detail["outcomes"] if row["id"] == detail["lead_outcome_id"])
+    assert on_card["id"] == on_page["id"] == OSSOFF[0]
+    assert on_card["probability"] == on_page["probability"] == 0.16325
+    assert f'{on_card["probability"]:.0%}' == f'{on_page["probability"]:.0%}' == "16%"
+    assert detail["outcome_prices_are_independent"] is False
+    assert unchanged is unrelated
+
+
+@pytest.mark.asyncio
+async def test_feed_reads_the_registered_board_warmed_without_a_feed_page(monkeypatch):
+    verdict, card = _race_preview_fixture()
+    db = object()
+    saved = {}
+
+    class Redis:
+        async def get(self, key):
+            return saved.get(key)
+
+        async def set(self, key, value, *, ex, nx):
+            assert ex == 60 and nx
+            saved[key] = value
+
+    redis = Redis()
+
+    @asynccontextmanager
+    async def redis_for_warm_pass():
+        yield redis
+
+    @asynccontextmanager
+    async def task_session(*, statement_timeout_ms):
+        assert statement_timeout_ms == 5000
+        yield db
+
+    monkeypatch.setattr(futures, "_held_verified_title", lambda _: None)
+    monkeypatch.setattr(futures, "_verified_title_cache_seconds", lambda: 60)
+    monkeypatch.setattr(redis_state, "get_async_redis_client", redis_for_warm_pass)
+    monkeypatch.setattr(base, "get_task_session", task_session)
+    monkeypatch.setattr(
+        title_feed_projection.request_cache, "get_shared_async_redis", AsyncMock(return_value=redis)
+    )
+    market = object()
+    read_row = AsyncMock(return_value=market)
+    resolve = AsyncMock(return_value=verdict)
+    monkeypatch.setattr(events, "_verified_title_row", read_row)
+    monkeypatch.setattr(futures, "_compose_verified_title", resolve)
+
+    assert await title_feed_projection.project_registered_futures_cards([card]) == []
+    read_row.assert_not_called()
+    resolve.assert_not_called()
+    await title_feed_projection.warm_registered_futures_projections(5.0)
+    await title_feed_projection.warm_registered_futures_projections(5.0)
+    [warmed] = await title_feed_projection.project_registered_futures_cards([card])
+    assert warmed["data"]["top_outcomes"][0]["probability"] == 0.16325
+    read_row.assert_awaited_once_with(db, PAIR.canonical.market_id)
+    resolve.assert_awaited_once_with(db, market)
+
+
+@pytest.mark.asyncio
+async def test_price_refresh_keeps_both_requested_ids_and_uses_only_verified_prices(monkeypatch):
+    verdict, canonical = _race_preview_fixture()
+    canonical["data"].update(
+        display_scale=1.0,
+        outcome_revision_at={str(OSSOFF[0]): "new source-row revision"},
+        resolved=True,
+        winner="One venue's result",
+    )
+    alias = {"type": "futures", "data": {
+        **canonical["data"], "id": PAIR.alias.market_id, "source": PAIR.alias.source,
+    }}
+    monkeypatch.setattr(futures, "_held_verified_title", lambda _: verdict)
+
+    assert len(await title_feed_projection.project_registered_futures_cards([canonical, alias])) == 1
+    updated = await title_feed_projection.project_registered_futures_cards(
+        [canonical, alias], deduplicate=False
+    )
+    assert [card["data"]["id"] for card in updated] == [
+        PAIR.canonical.market_id, PAIR.alias.market_id,
+    ]
+    for card in updated:
+        data = card["data"]
+        assert data["top_outcomes"][0]["probability"] == 0.16325
+        assert data["display_scale"] is None
+        assert "outcome_revision_at" not in data
+        assert "price_revision_at" not in data["top_outcomes"][0]
+        assert data["status"] == "open"
+        assert "resolved" not in data
+        assert "winner" not in data

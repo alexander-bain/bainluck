@@ -4760,12 +4760,17 @@ async def get_feed(
     )
 
     async def _finish_feed_payload(payload: dict) -> dict:
-        if (mode or "").lower() != "sports" or not payload.get("items"):
+        if not payload.get("items"):
             return payload
-        from app.routes.title_feed_projection import project_super_bowl_card
+        from app.routes.title_feed_projection import (
+            project_registered_futures_cards,
+            project_super_bowl_card,
+        )
 
-        wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-        items = await project_super_bowl_card(payload["items"], db, wait_seconds=wait_seconds)
+        items = await project_registered_futures_cards(payload["items"])
+        if (mode or "").lower() == "sports":
+            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
         return {**payload, "items": items} if items is not payload["items"] else payload
 
     # --- LAT-P271 (#2143): the warm rail refreshes its inputs, it does not

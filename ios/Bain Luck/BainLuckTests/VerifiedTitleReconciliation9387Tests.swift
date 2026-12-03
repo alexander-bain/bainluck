@@ -66,6 +66,12 @@ final class VerifiedTitleReconciliation9387Tests: XCTestCase {
 
     // MARK: - What the page asks for
 
+    func testMyStuffAsksForTheRegisteredTitleAtBothRaceAddresses() {
+        XCTAssertEqual(FuturesRepresentation.forFollowedMarket(108_326), .verifiedTitle)
+        XCTAssertEqual(FuturesRepresentation.forFollowedMarket(112_897), .verifiedTitle)
+        XCTAssertEqual(FuturesRepresentation.forFollowedMarket(86_832), .source)
+    }
+
     func testTheDetailPageAsksForVerifiedAndAnExplicitSourcePageDoesNot() async throws {
         let provider = Provider(try detail(F.detailVerified))
         let vm = FuturesDetailViewModel(marketId: 86832, client: provider)
