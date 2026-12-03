@@ -297,11 +297,12 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Will Fed cut?", isGame: false), "Fed cut")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Will Paris Saint-Germain?", isGame: false), "PSG")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Fed?", isGame: false), "No Fed")
-        // #14461: "Yes" or "No" never stands alone when a market subject is present.
-        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Rate Cut", isGame: false), "Rate Cut")
-        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics?", isGame: false), "Celtics")
+        // #14461: Keep "No " visible when the compacted subject fits in limit - 3; never drop negation onto the bare subject.
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Rate Cut", isGame: false), "No Rate")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will Paris Saint-Germain?", isGame: false), "No PSG")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics?", isGame: false), "No")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Rate Cut by Dec", isGame: false), "Rate Cut")
-        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics win a championship?", isGame: false), "Celtics")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics win a championship?", isGame: false), "No")
 
         // A two-row Yes/No market (outcomeID == nil) keeps isGame == false across Lock Screen surfaces.
         let twoRowYesJSON = """
@@ -330,7 +331,7 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
                 subject: noReading.shortSubject,
                 isGame: noReading.isGame
             ),
-            "Rate Cut"
+            "No Rate"
         )
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Under", isGame: false), "Under")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Celtics", isGame: false), "Celtics")
@@ -417,17 +418,19 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
 
     func testBinaryCircularNeverShowsStandaloneYesOrNoAndShortensLongTitles14461() throws {
         // Yes-or-no markets across short titles, long questions, people/teams, and single words too long to fit.
-        let binaryCases: [(outcome: String, subject: String, expected: String)] = [
+        // "No" keeps its negation visible ("No <short>" within circularLabelLimit, or "No" when no clean subject fits).
+        let yesOrNoWithCompactLabel: [(outcome: String, subject: String, expected: String)] = [
             ("Yes", "Will the Fed cut rates in December?", "Fed cut"),
             ("Yes", "Will Bitcoin be above $100k on Dec 31?", "Bitcoin"),
             ("Yes", "Will Donald Trump win the election?", "Trump"),
             ("Yes", "2026 NBA Eastern Conference Champion", "NBA East"),
-            ("No", "Rate Cut by Dec", "Rate Cut"),
-            ("No", "Will the Celtics win a championship?", "Celtics"),
+            ("No", "Rate Cut by Dec", "No Rate"),
+            ("No", "Will Donald Trump win the election?", "No Trump"),
+            ("No", "Will Paris Saint-Germain?", "No PSG"),
             ("No", "Fed?", "No Fed"),
             ("Yes", "Unemployment?", "Unemploy"),
         ]
-        for tc in binaryCases {
+        for tc in yesOrNoWithCompactLabel {
             let label = LockScreenSmallSlotFit13430.circularSubjectLabel(
                 tc.outcome,
                 subject: tc.subject,
@@ -437,6 +440,14 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
             XCTAssertNotEqual(label.lowercased(), "no", "Standalone No for \(tc.subject)")
             XCTAssertLessThanOrEqual(label.count, LockScreenSmallSlotFit13430.circularLabelLimit, "\(tc.subject) exceeded limit: \(label)")
             XCTAssertEqual(label, tc.expected, "Unexpected circular label for \(tc.outcome) / \(tc.subject)")
+        }
+
+        // Long single-word No subjects must keep "No" rather than falsely showing the opposite ("Celtics" / "Bitcoin").
+        for uncompactedNoSubject in ["Will the Celtics win a championship?", "Will Bitcoin be above $100k on Dec 31?"] {
+            XCTAssertEqual(
+                LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: uncompactedNoSubject, isGame: false),
+                "No"
+            )
         }
 
         // Real decoded reading flow for a realistic long yes-or-no question (never shows bare "Yes").

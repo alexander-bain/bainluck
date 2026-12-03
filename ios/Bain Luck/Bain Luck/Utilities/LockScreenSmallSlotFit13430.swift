@@ -82,18 +82,24 @@ nonisolated enum LockScreenSmallSlotFit13430 {
         }
         let lower = trimmed.lowercased()
         if lower == "yes" {
-            if let shortSub = shortBinarySubject(subject, sportKey: sportKey) {
+            if let shortSub = shortBinarySubject(subject, limit: circularLabelLimit, sportKey: sportKey) {
                 return shortSub
             }
             return trimmed
         }
         if lower == "no" {
-            if let shortSub = shortBinarySubject(subject, sportKey: sportKey) {
-                let negated = "No \(shortSub)"
+            let negatedPrefix = "No "
+            let remainingLimit = circularLabelLimit - negatedPrefix.count
+            if let shortSub = shortBinarySubject(
+                subject,
+                limit: remainingLimit,
+                sportKey: sportKey,
+                allowMidWordTruncation: false
+            ) {
+                let negated = "\(negatedPrefix)\(shortSub)"
                 if negated.count <= circularLabelLimit {
                     return negated
                 }
-                return shortSub
             }
             return trimmed
         }
@@ -168,7 +174,8 @@ nonisolated enum LockScreenSmallSlotFit13430 {
         _ rawTitle: String,
         limit: Int,
         sportKey: String? = nil,
-        allowRegisteredShortNames: Bool = false
+        allowRegisteredShortNames: Bool = false,
+        allowMidWordTruncation: Bool = true
     ) -> String {
         var text = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, limit > 0 else { return "" }
@@ -323,18 +330,24 @@ nonisolated enum LockScreenSmallSlotFit13430 {
         if !kept.isEmpty {
             return kept.joined(separator: " ")
         }
-        return String(text.prefix(limit))
+        return allowMidWordTruncation ? String(text.prefix(limit)) : ""
     }
 
-    private static func shortBinarySubject(_ rawSubject: String?, sportKey: String?) -> String? {
-        guard let rawSubject else { return nil }
+    private static func shortBinarySubject(
+        _ rawSubject: String?,
+        limit: Int,
+        sportKey: String?,
+        allowMidWordTruncation: Bool = true
+    ) -> String? {
+        guard let rawSubject, limit > 0 else { return nil }
         let trimmed = rawSubject.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let shortened = compactMarketTitle(
             trimmed,
-            limit: circularLabelLimit,
+            limit: limit,
             sportKey: sportKey,
-            allowRegisteredShortNames: true
+            allowRegisteredShortNames: true,
+            allowMidWordTruncation: allowMidWordTruncation
         )
         return shortened.isEmpty ? nil : shortened
     }
