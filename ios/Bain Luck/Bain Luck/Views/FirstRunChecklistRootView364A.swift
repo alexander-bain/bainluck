@@ -320,7 +320,7 @@ private struct FirstRunChecklistRootBody364A: View {
         .onReceive(checklistStore.$state) { newState in
             telemetryTracker.syncCompletedRows(newState.completedRows)
         }
-        .onChange(of: followManager.subjects.count) { _, newCount in
+        .onChange(of: followManager.nonFirstRunSetFollowCount14488) { _, newCount in
             let inFollowStep = standaloneStep ? initialStep == .follow : !path.isEmpty
             checklistStore.syncFollowCount(newCount, markFollowCompleted: inFollowStep && newCount > 0)
         }

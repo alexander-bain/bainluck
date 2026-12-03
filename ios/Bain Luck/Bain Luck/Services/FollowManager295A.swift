@@ -464,6 +464,16 @@ final class FollowManager295A: ObservableObject {
         subjects.filter { !($0.kind == .subject && $0.slug.hasPrefix(Self.firstRunSetSlugPrefix14488)) }.count
     }
 
+    private func isFirstRunSetSubject14488(
+        _ subject: FollowedSubject295A,
+        matching candidate: FollowedSubject295A
+    ) -> Bool {
+        subject.kind == .subject
+            && subject.slug.hasPrefix(Self.firstRunSetSlugPrefix14488)
+            && (subject.id == candidate.id
+                || subject.slug.caseInsensitiveCompare(candidate.slug) == .orderedSame)
+    }
+
     /// Reconciles first-run Discover set picks (`#14488`) into `FollowManager295A.subjects` so every
     /// chosen set or topic appears on My Stuff's first screen alongside followed teams, while
     /// preserving all team, league, and other subject follows.
@@ -476,7 +486,7 @@ final class FollowManager295A: ObservableObject {
         for choice in availableSets {
             let candidate = choice.followedSubject295A
             if selectedSlugs.contains(choice.slug) {
-                if let idx = subjects.firstIndex(where: { $0.matches(candidate) }) {
+                if let idx = subjects.firstIndex(where: { isFirstRunSetSubject14488($0, matching: candidate) }) {
                     if subjects[idx].marketId != candidate.marketId
                         || subjects[idx].logoUrl != candidate.logoUrl
                         || subjects[idx].affinityCategory != candidate.affinityCategory {
@@ -493,7 +503,7 @@ final class FollowManager295A: ObservableObject {
                 }
             } else {
                 let before = subjects.count
-                subjects.removeAll { $0.matches(candidate) }
+                subjects.removeAll { isFirstRunSetSubject14488($0, matching: candidate) }
                 if subjects.count != before {
                     changed = true
                 }

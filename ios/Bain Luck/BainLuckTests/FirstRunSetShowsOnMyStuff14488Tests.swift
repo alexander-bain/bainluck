@@ -153,7 +153,104 @@ final class FirstRunSetShowsOnMyStuff14488Tests: XCTestCase {
         XCTAssertEqual(followManager.subjects.first?.name, "Boston Celtics")
     }
 
+    func testUncheckingSetPreservesManualSubjectFollowSharingLeadMarketId() throws {
+        let suite = "FirstRun14488.ManualFollow.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let items = try makePoliticsAndOscarsSetsFeed()
+        let content = FirstRunChecklistExtractor364A.buildContent(from: items, defaults: defaults)
+        let politicsSet = try XCTUnwrap(content.discoverSets.first { $0.category.contains("POLITICS") })
+
+        let manualFollow = FollowedSubject295A.subject(
+            slug: "manual-election-follow",
+            name: "JD Vance",
+            affinityCategory: "politics",
+            marketId: 108326,
+            logoUrl: nil,
+            searchQuery: "JD Vance"
+        )
+        let celtics = FollowedSubject295A.team(
+            slug: "boston-celtics",
+            teamId: 2,
+            name: "Boston Celtics",
+            sportKey: "basketball_nba"
+        )
+
+        let store = FirstRunChecklistStore364A(defaults: defaults)
+        let followManager = FollowManager295A(defaults: defaults, initialSubjects: [])
+        followManager.toggle(celtics)
+        followManager.toggle(manualFollow)
+
+        // Selecting the Politics set creates its own `set:` entry rather than collapsing into the manual follow.
+        let pickedSlugs: Set<String> = [politicsSet.slug]
+        store.setSelectedSetSlugs(pickedSlugs, from: content.discoverSets)
+        followManager.syncFirstRunSelectedSets14488(pickedSlugs, from: content.discoverSets)
+        store.syncFollowCount(followManager.nonFirstRunSetFollowCount14488, markFollowCompleted: true)
+
+        XCTAssertEqual(followManager.subjects.count, 3)
+        XCTAssertEqual(followManager.nonFirstRunSetFollowCount14488, 2)
+        XCTAssertEqual(store.state.savedCount, 3, "2 manual follows + 1 first-run set must read 3")
+        XCTAssertTrue(followManager.subjects.contains { $0.slug == "manual-election-follow" })
+        XCTAssertTrue(followManager.subjects.contains { $0.slug == "\(FollowManager295A.firstRunSetSlugPrefix14488)\(politicsSet.slug)" })
+
+        // Unchecking the set removes only the `set:` entry and preserves the manual follow with the same lead marketId.
+        store.setSelectedSetSlugs([], from: content.discoverSets)
+        followManager.syncFirstRunSelectedSets14488([], from: content.discoverSets)
+        store.syncFollowCount(followManager.nonFirstRunSetFollowCount14488, markFollowCompleted: true)
+
+        XCTAssertEqual(followManager.subjects.count, 2)
+        XCTAssertTrue(followManager.subjects.contains { $0.slug == "manual-election-follow" && $0.marketId == 108326 })
+        XCTAssertTrue(followManager.subjects.contains { $0.matches(celtics) })
+        XCTAssertFalse(followManager.subjects.contains { $0.slug.hasPrefix(FollowManager295A.firstRunSetSlugPrefix14488) })
+        XCTAssertEqual(store.state.savedCount, 2)
+    }
+
     #if os(iOS)
+    func testChecklistRootOnChangeSyncsNonFirstRunCountWithoutDoubleCountingSets() async throws {
+        let suite = "FirstRun14488.OnChange.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let items = try makePoliticsAndOscarsSetsFeed()
+        let content = FirstRunChecklistExtractor364A.buildContent(from: items, defaults: defaults)
+        let politicsSet = try XCTUnwrap(content.discoverSets.first { $0.category.contains("POLITICS") })
+
+        let store = FirstRunChecklistStore364A(defaults: defaults)
+        let followManager = FollowManager295A(defaults: defaults, initialSubjects: [])
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+
+        let root = FirstRunChecklistRootView364A(
+            initialContent: content,
+            onComplete: {}
+        )
+        .environment(\.followManager295A, followManager)
+        .environment(\.firstRunChecklistStore364A, store)
+        .environmentObject(AuthManager())
+        .environmentObject(pinManager)
+
+        let harness = mountMyStuff(root, scheme: .light)
+        defer { harness.tearDown() }
+        _ = harness.snapshot(loops: 4)
+
+        let celtics = FollowedSubject295A.team(
+            slug: "boston-celtics",
+            teamId: 2,
+            name: "Boston Celtics",
+            sportKey: "basketball_nba"
+        )
+        followManager.toggle(celtics)
+        _ = harness.snapshot(loops: 4)
+
+        let pickedSlugs: Set<String> = [politicsSet.slug]
+        store.setSelectedSetSlugs(pickedSlugs, from: content.discoverSets)
+        followManager.syncFirstRunSelectedSets14488(pickedSlugs, from: content.discoverSets)
+        _ = harness.snapshot(loops: 6)
+
+        XCTAssertEqual(followManager.subjects.count, 2)
+        XCTAssertEqual(followManager.nonFirstRunSetFollowCount14488, 1)
+        XCTAssertEqual(store.state.savedCount, 2, "Live checklist root onChange must count 1 team + 1 set = 2, never 3")
+    }
     private struct Harness14488 {
         let host: UIViewController
         let window: UIWindow
