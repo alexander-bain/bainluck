@@ -9,7 +9,7 @@ import logging
 import re
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -85,6 +85,7 @@ from app.utils.sport_keys import (
 )
 from app.utils.futures_price_screen import (
     free_per_leg_withheld_outcome_ids,
+    withheld_team_market_price_ids,
     withheld_price_outcome_ids_for_markets as _CANONICAL_WITHHELD_PRICE_FN,
 )
 from app.utils.futures_unsupported_price import market_is_proved_exclusive_field
@@ -2452,6 +2453,8 @@ async def _query_team_futures(
     if not team_ids:
         return {"items": [], "teams": [], "total_count": 0}
 
+    quote_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+
     def _stage_enter(name: str) -> float:
         t0 = time.perf_counter()
         if timings is not None:
@@ -3578,7 +3581,16 @@ async def _query_team_futures(
                             ):
                                 _matched_m = matched_oids_by_market.get(_m.id, set())
                                 _all_m = {o.id for o in getattr(_m, "outcomes", None) or ()}
-                                if _matched_m and not (_all_m <= _matched_m):
+                                # A field needs all its quotes to count survivors.
+                                # An older matched quote needs its peers' dates.
+                                if (
+                                    _matched_m
+                                    and not (_all_m <= _matched_m)
+                                    and len(_all_m) <= 2
+                                    and not withheld_team_market_price_ids(
+                                        _m, _all_m - _matched_m, cutoff=quote_cutoff
+                                    )
+                                ):
                                     _scoped_by_mid[_m.id] = _matched_m
                         if _scoped_by_mid:
                             _screen_call_kw["only_outcome_ids_by_market"] = _scoped_by_mid
@@ -3593,6 +3605,11 @@ async def _query_team_futures(
                             )
                         else:
                             withheld_by_market.setdefault(_pmid, set())
+                    for _market in _surviving_markets:
+                        _ids = withheld_by_market.setdefault(_market.id, set())
+                        _ids |= withheld_team_market_price_ids(
+                            _market, _ids, cutoff=quote_cutoff
+                        )
 
                 if _use_screen_cache:
                     _surviving_ids = {_m.id for _m in _surviving_markets}

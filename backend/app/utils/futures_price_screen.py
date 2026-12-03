@@ -32,6 +32,7 @@ from app.utils.futures_unsupported_price import (
     unsupported_legs_above_the_supported_head,
 )
 from app.utils.kalshi_empty_book import KALSHI_BOOKMAKER
+from app.utils.market_staleness import _as_utc
 from app.utils.outcome_display import open_kalshi_yes_bid
 
 logger = logging.getLogger(__name__)
@@ -882,6 +883,38 @@ def free_per_leg_withheld_outcome_ids(market: FuturesMarket) -> set[int]:
     ids |= _empty_book_outcome_ids(market)
     ids |= zero_bid_outcome_ids(market)
     return ids
+
+
+def withheld_team_market_price_ids(
+    market: FuturesMarket,
+    already_withheld: set[int],
+    *,
+    cutoff: datetime,
+) -> set[int]:
+    """Hide a lone quote or a field of old quotes from team recommendations."""
+    if getattr(market, "status", None) != "open":
+        return set()
+    if getattr(market, "source", None) not in {"kalshi", "polymarket"}:
+        return set()
+    outcomes = getattr(market, "outcomes", None) or ()
+    priced = [
+        outcome
+        for outcome in outcomes
+        if outcome.id not in already_withheld
+        and getattr(outcome, "current_probability", None) is not None
+    ]
+    if not priced or _board_has_a_verdict(outcomes):
+        return set()
+    if len(priced) == 1 and len(outcomes) > 2:
+        return {priced[0].id}
+    # A projection can have no observation stamp. Treat that age as unknown.
+    stamps = [
+        _as_utc(getattr(outcome, "__dict__", {}).get("last_updated"))
+        for outcome in priced
+    ]
+    if all(stamp is not None and stamp < cutoff for stamp in stamps):
+        return {outcome.id for outcome in priced}
+    return set()
 
 
 async def withheld_price_outcome_ids_for_markets(

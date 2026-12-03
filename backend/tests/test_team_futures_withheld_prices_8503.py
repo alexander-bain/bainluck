@@ -175,6 +175,40 @@ async def test_the_screen_judges_the_whole_market_not_the_team_leg():
     assert "futures_markets.id IN" in db.market_loads[0]
 
 
+@pytest.mark.parametrize(
+    ("quoted_count", "days_old", "shown"),
+    [
+        pytest.param(1, 36, False, id="reported-31-option-shape"),
+        pytest.param(1, 0, False, id="fresh-lone-quote"),
+        pytest.param(2, 8, False, id="week-old-pair"),
+        pytest.param(2, 0, True, id="recent-pair"),
+    ],
+)
+async def test_team_recommendations_require_current_field_support(
+    quoted_count, days_old, shown
+):
+    now = datetime.now(timezone.utc)
+    outcomes = [
+        _outcome(1, "Philadelphia Eagles", 0.92, 0.91, 0.93, team_id=EAGLES),
+        _outcome(2, "Buffalo Bills", 0.08, 0.07, 0.09)
+        if quoted_count == 2
+        else _outcome(2, "Buffalo Bills", None, None, None),
+        *[_outcome(oid, f"Club {oid}", None, None, None) for oid in range(3, 32)],
+    ]
+    for outcome in outcomes:
+        if outcome.current_probability is not None:
+            outcome.last_updated = now - timedelta(days=days_old)
+    board = _market(67792478, "A Player's Next Team", outcomes, source="kalshi")
+    board.updated_at = now
+
+    data, _db = await _run(_DB([board, WIN_TOTALS]))
+
+    expected = {(WIN_TOTALS.id, "Philadelphia Eagles"): 0.5}
+    if shown:
+        expected[(board.id, "Philadelphia Eagles")] = 0.92
+    assert _served(data) == expected
+
+
 async def test_a_priced_leg_of_the_same_market_still_takes_the_slot():
     """The refusal runs BEFORE the one-outcome-per-market pick: when the top
     Eagles leg is refused, the market's next priced Eagles leg is served."""
