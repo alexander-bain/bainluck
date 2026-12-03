@@ -698,9 +698,9 @@ def test_push_security_preserves_original_pr_and_scheduled_analysis_behavior():
     )
     current = yaml.safe_load((ROOT / ".github/workflows/codeql.yml").read_text())
     old_job, new_job = original["jobs"]["analyze"], current["jobs"]["analyze"]
-    expected_on = copy.deepcopy(original.get("on", original.get(True)))
-    expected_on.pop("pull_request", None)
-    assert expected_on == current.get("on", current.get(True))
+    assert original.get("on", original.get(True)) == current.get(
+        "on", current.get(True)
+    )
     for key in ("name", "runs-on", "permissions", "strategy"):
         assert old_job[key] == new_job[key]
 
