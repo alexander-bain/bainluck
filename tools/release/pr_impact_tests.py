@@ -24,9 +24,10 @@ Given a base..head commit range (`git diff --name-only --no-renames`):
    `tests/` helpers to find every test that uses them. If ANY changed backend/tool/
    cross-tier file cannot be placed to at least one runnable non-PG test in the
    graph, fail closed to `pr_mode=full_pr` so no unplaced file ever runs nothing.
-5. `pr_mode=subset` runs the selected impacted tests + `tests/test_startup.py`
-   (excluding housekeeping tests already run unconditionally by `fast-gate` and
-   real-Postgres-only tests owned by `database-integration`).
+5. `pr_mode=subset` runs the explicitly impacted non-PG tests + `tests/test_startup.py`
+   (including impacted doc/rule guards so `CLAUDE.md`/`AGENTS.md` directly select
+   `tests/test_claude_md_size.py`, while real-Postgres-only tests remain owned by
+   `database-integration`).
 """
 from __future__ import annotations
 
@@ -122,8 +123,24 @@ def module_name(repo_rel: str) -> str:
     return name.removesuffix(".__init__")
 
 
+_PATH_LITERAL_EXTS = (
+    ".yml",
+    ".yaml",
+    ".sh",
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".md",
+    ".json",
+    ".txt",
+    ".toml",
+    ".sql",
+)
+
+
 def _extract_div_path_chain(node: ast.BinOp) -> str | None:
-    """Extract `"a/b/c"` from `BASE / "a" / "b" / "c"` path-join expressions."""
+    """Extract `"a/b/c"` or single-literal `"CLAUDE.md"` from `BASE / "a" / ...`."""
     parts: list[str] = []
     cur: ast.AST = node
     while isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.Div):
@@ -139,7 +156,9 @@ def _extract_div_path_chain(node: ast.BinOp) -> str | None:
         head = cur.value.strip().strip("/")
         if head and len(head) <= 120 and "\n" not in head:
             parts.append(head)
-    if len(parts) < 2:
+    if len(parts) < 2 and not (
+        len(parts) == 1 and ("/" in parts[0] or parts[0].endswith(_PATH_LITERAL_EXTS))
+    ):
         return None
     parts.reverse()
     return "/".join(parts)
@@ -178,9 +197,7 @@ def _extract_refs(tree: ast.AST, current_module: str) -> tuple[set[str], set[str
                 mod_refs.add(norm)
                 if norm.count(".") >= 2:
                     mod_refs.add(norm.rsplit(".", 1)[0])
-            if "/" in raw or raw.endswith(
-                (".yml", ".yaml", ".sh", ".py", ".ts", ".tsx", ".js", ".md", ".json", ".txt", ".toml", ".sql")
-            ):
+            if "/" in raw or raw.endswith(_PATH_LITERAL_EXTS):
                 path_refs.add(raw)
     return mod_refs, path_refs
 
@@ -313,7 +330,6 @@ def analyze_pr_impact(
     if run_db_groups or any(_forces_full_pr(p) for p in clean_changed):
         return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
 
-    housekeeping = load_housekeeping_tests(root)
     mod_deps, path_deps, mod_to_repo_path, parse_error = _build_dependency_index(root)
     if parse_error:
         return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
@@ -445,13 +461,10 @@ def analyze_pr_impact(
     filtered = {
         rel
         for rel in selected
-        if rel not in housekeeping
-        and not is_pg_only_test(rel)
+        if not is_pg_only_test(rel)
         and (root / "backend" / rel).is_file()
     }
-    # Even if a change ONLY touched a housekeeping test (already run by run_fast_gate_housekeeping.py),
-    # include tests/test_startup.py so pytest executes cleanly without running 0 files.
-    if (root / "backend" / "tests" / "test_startup.py").is_file() and "tests/test_startup.py" not in housekeeping:
+    if (root / "backend" / "tests" / "test_startup.py").is_file():
         filtered.add("tests/test_startup.py")
 
     if len(filtered) > MAX_SUBSET_TESTS:

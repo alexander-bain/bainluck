@@ -555,3 +555,11 @@ def test_post_ci_alarm_steps_cannot_be_blocked_by_other_helpers():
         assert steps[idx].get("continue-on-error") is True, (
             f"{helper_name} must set continue-on-error: true"
         )
+
+    # 4. A failed push to master uses its own run-scoped concurrency group so
+    # a newer master push never cancels a red commit's alarm before it starts.
+    conc_group = str(helpers.get("concurrency", {}).get("group", ""))
+    assert "github.event.workflow_run.head_branch == 'master'" in conc_group
+    assert "github.event.workflow_run.conclusion != 'success'" in conc_group
+    assert "format('red-{0}', github.event.workflow_run.id)" in conc_group
+    assert "&& 'master'" in conc_group

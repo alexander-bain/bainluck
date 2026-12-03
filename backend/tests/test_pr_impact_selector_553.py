@@ -271,6 +271,8 @@ def test_forced_full_rule_covers_every_class_on_real_repo():
     """Every forced-full path class must fall back to full_pr on the real repo."""
     forced_paths = (
         ".github/workflows/ci.yml",
+        ".claude/approvals.yml",
+        ".Codex/handoff/QUEUE.md",
         "backend/requirements.txt",
         "backend/tests/conftest.py",
         "Procfile",
@@ -300,13 +302,15 @@ def test_doc_and_claude_paths_consult_graph_on_real_repo():
     assert charter_out["pr_mode"] == "subset", charter_out
     assert "tests/test_cold_path_charter.py" in charter_out["pr_tests"], charter_out
 
-    claude_out = pr_impact.analyze_pr_impact(
-        REPO_ROOT,
-        [".claude/approvals.yml"],
-        scope="full",
-    )
-    assert claude_out["pr_mode"] == "full_pr", claude_out
-    assert claude_out["pr_tests"] == [], claude_out
+    for path in (".claude/approvals.yml", ".Codex/handoff/QUEUE.md"):
+        forced_out = pr_impact.analyze_pr_impact(REPO_ROOT, [path], scope="full")
+        assert forced_out["pr_mode"] == "full_pr", (path, forced_out)
+        assert forced_out["pr_tests"] == [], (path, forced_out)
+
+    for root_doc in ("CLAUDE.md", "AGENTS.md"):
+        root_doc_out = pr_impact.analyze_pr_impact(REPO_ROOT, [root_doc], scope="full")
+        assert root_doc_out["pr_mode"] == "subset", (root_doc, root_doc_out)
+        assert "tests/test_claude_md_size.py" in root_doc_out["pr_tests"], (root_doc, root_doc_out)
 
     unreferenced_path = "/".join(("docs", "unreferenced", "absent-553")) + "." + "md"
     unreferenced_doc_out = pr_impact.analyze_pr_impact(
