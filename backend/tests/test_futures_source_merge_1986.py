@@ -139,7 +139,7 @@ def test_related_futures_midpoint_mark_names_each_actual_input(payload):
     ] == merge_relabel_collisions(original)
     assert row["probability"] == pytest.approx(0.05875)
     assert row["source_mark"]["state"] == "blend"
-    assert row["source_mark"]["method"] == "Bain Luck blend · the average of these sources"
+    assert row["source_mark"]["method"] == "The average of these sources"
     assert [
         (source["key"], source["probability"], source["observed_at"])
         for source in row["source_mark"]["sources"]

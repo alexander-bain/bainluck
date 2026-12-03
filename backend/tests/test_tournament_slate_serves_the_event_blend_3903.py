@@ -560,7 +560,7 @@ def test_live_registered_overlay_keeps_folded_inputs_on_the_correct_side(swap):
                 expected_hero.home_probability if home_side else expected_hero.away_probability
             )
             assert mark["state"] == "blend"
-            assert mark["method"] == "the weighted middle of these sources"
+            assert mark["method"] == "The weighted middle of these sources"
             assert {
                 source["key"]: (source["probability"], source["observed_at"])
                 for source in mark["sources"]

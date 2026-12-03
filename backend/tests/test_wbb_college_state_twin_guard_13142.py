@@ -532,7 +532,7 @@ class TestWbbReversedAnchoredClaim13142:
         assert source_inputs[0] == ("stat_model", pytest.approx(0.0812))
         assert source_inputs[1][0] == "polymarket"
         assert source_inputs[1][1] == pytest.approx(expected_home_missouri)
-        assert source_method == ["Bain Luck blend · a weighted average of these sources"]
+        assert source_method == ["A weighted average of these sources"]
         assert card["status"] == "live"
         assert card["hero_probability_source"] == "blend"
         assert card.get("hero_settled_result") is None

@@ -238,7 +238,7 @@ async def test_verified_detail_lists_the_three_admitted_inputs_on_every_alias(mi
     assert mark["state"] == "blend"
     assert (
         mark["method"]
-        == "the weighted middle of these sources · scaled with the other outcomes to total 100%"
+        == "The weighted middle of these sources · scaled with the other outcomes to total 100%"
     )
     assert [(s["key"], s["probability"]) for s in mark["sources"]] == [
         ("kalshi", 0.13),
@@ -318,7 +318,7 @@ async def test_two_admitted_sources_name_the_average_without_borrowing_age():
     mark = row["source_mark"]
     assert (
         mark["method"]
-        == "Bain Luck blend · the average of these sources · scaled with the other outcomes to total 100%"
+        == "The average of these sources · scaled with the other outcomes to total 100%"
     )
     assert [(s["key"], s["probability"]) for s in mark["sources"]] == [
         ("kalshi", 0.13),

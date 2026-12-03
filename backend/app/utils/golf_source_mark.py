@@ -23,7 +23,7 @@ def golfer_price_mark(data: dict[str, Any], displayed: float) -> dict:
             }
             for market, outcome in members.values()
         ),
-        method="Bain Luck blend · the average of these sources",
+        method="The average of these sources",
     )
     if mark["state"] == "none":
         return mark
@@ -36,7 +36,7 @@ def golfer_price_mark(data: dict[str, Any], displayed: float) -> dict:
     )
     if scaled_inputs:
         mark["method"] = (
-            "Bain Luck blend · average after scaling the individual winner fields"
+            "Average after scaling the individual winner fields"
             if mark["state"] == "blend"
             else "Bain Luck field · source probability scaled across the winner field"
         )

@@ -24,8 +24,8 @@ def card(row, folded=None):
 
 
 @pytest.mark.parametrize("status, method", [
-    ("scheduled", "the weighted middle of these sources"),
-    ("live", "Bain Luck blend · a weighted average of these sources"),
+    ("scheduled", "The weighted middle of these sources"),
+    ("live", "A weighted average of these sources"),
 ])
 def test_folded_list_headline_credits_its_twin_without_mutating_the_row(status, method):
     now = datetime.now(timezone.utc)
