@@ -79,6 +79,115 @@ final class MachineryProposalControls14353Tests: XCTestCase {
         XCTAssertEqual(meta.names, ["OpenAI", "Anthropic"])
     }
 
+    func testMemberMetadataOmitsOutcomeIdFallbackWhenMarketIdIsNil() {
+        let card = MachineryCardContract(
+            slug: "machinery-ai-race",
+            formId: .contenderSpotlight,
+            kicker: "PROPOSED",
+            title: "AI Race",
+            outcomeRows: [
+                MachineryOutcomeVisual(
+                    outcomeId: 10,
+                    marketId: nil,
+                    name: "OpenAI",
+                    probability: 0.55,
+                    renderedPercent: 55
+                ),
+                MachineryOutcomeVisual(
+                    outcomeId: 11,
+                    marketId: 1002,
+                    name: "Anthropic",
+                    probability: 0.35,
+                    renderedPercent: 35
+                ),
+            ],
+            unpricedOutcomes: [
+                MachineryOutcomeVisual(
+                    outcomeId: 12,
+                    marketId: nil,
+                    name: "DeepMind",
+                    probability: 0.0,
+                    renderedPercent: 0
+                ),
+            ]
+        )
+
+        let meta = MachineryProposalHelper14353.memberMetadata(from: card)
+        XCTAssertEqual(meta.ids, [1002])
+        XCTAssertEqual(meta.names, ["OpenAI", "Anthropic", "DeepMind"])
+    }
+
+    func testMemberMetadataWithBundleMatchesBundleItemsWithoutCardRows() throws {
+        let bundleJSON = Data(#"""
+        {
+          "id": "roundup:machinery-ai-race",
+          "title": "AI Race",
+          "kind": "roundup",
+          "items": [
+            {
+              "type": "futures",
+              "score": 100,
+              "data": {
+                "id": 5001,
+                "name": "First Bundle Market",
+                "top_outcomes": []
+              }
+            },
+            {
+              "type": "futures",
+              "score": 90,
+              "data": {
+                "id": 5002,
+                "name": "Second Bundle Market",
+                "top_outcomes": []
+              }
+            }
+          ]
+        }
+        """#.utf8)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let bundle = try decoder.decode(FeedBundle.self, from: bundleJSON)
+
+        let card = MachineryCardContract(
+            slug: "machinery-ai-race",
+            formId: .contenderSpotlight,
+            kicker: "PROPOSED",
+            title: "AI Race",
+            eventRows: [
+                MachineryEventVisualItem(
+                    eventId: 2001,
+                    awayShort: "AWY",
+                    homeShort: "HME",
+                    awayPct: 50,
+                    homePct: 50
+                ),
+            ],
+            outcomeRows: [
+                MachineryOutcomeVisual(
+                    outcomeId: 10,
+                    marketId: 1001,
+                    name: "Card Outcome",
+                    probability: 0.55,
+                    renderedPercent: 55
+                ),
+            ],
+            unpricedOutcomes: [
+                MachineryOutcomeVisual(
+                    outcomeId: 12,
+                    marketId: 1003,
+                    name: "Unpriced Card Outcome",
+                    probability: 0.0,
+                    renderedPercent: 0
+                ),
+            ]
+        )
+
+        let meta = MachineryProposalHelper14353.memberMetadata(from: card, bundle: bundle)
+        XCTAssertEqual(meta.ids, [5001, 5002])
+        XCTAssertEqual(meta.names, ["First Bundle Market", "Second Bundle Market"])
+    }
+
     func testNonOwnerAndDisabledSwitchPerformZeroNetworkRequestsAndRejectSubmit() async throws {
         let suiteName = "MachineryProposalControls14353Tests.Gate.\(UUID().uuidString)"
         let isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

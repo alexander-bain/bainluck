@@ -111,7 +111,7 @@ nonisolated enum MachineryProposalHelper14353 {
             }
         }
 
-        if let bundle {
+        if let bundle, !bundle.items.isEmpty {
             for item in bundle.items {
                 if let futures = item.futures {
                     appendMember(id: futures.id, name: futures.name)
@@ -122,6 +122,7 @@ nonisolated enum MachineryProposalHelper14353 {
                     appendMember(id: event.id, name: label)
                 }
             }
+            return (ids, names)
         }
 
         for row in card.eventRows {
@@ -131,7 +132,7 @@ nonisolated enum MachineryProposalHelper14353 {
             appendMember(id: row.eventId, name: label)
         }
         for outcome in card.outcomeRows + card.unpricedOutcomes {
-            appendMember(id: outcome.marketId ?? outcome.outcomeId, name: outcome.name)
+            appendMember(id: outcome.marketId, name: outcome.name)
         }
 
         return (ids, names)
