@@ -203,6 +203,7 @@ from app.utils.feed_market_quality import (
     quality_score_rank,
     backfill_discover_editorial_tail,
     balance_discover_event_category_mix,
+    cap_futures_supply_category_window,
     cap_low_quality_families,
     classify_market_quality,
     confidence_signal,
@@ -2943,6 +2944,26 @@ def apply_discover_display_chain(
             )
     _tick("scroll_reason_floor")
 
+    futures_cat_cap_meta = None
+    if discover_mode:
+        items, futures_cat_cap_meta = cap_futures_supply_category_window(
+            items,
+            window_size=DISCOVER_COMPOSITION_WINDOW,
+            max_per_category=5,
+            preserve_prefix=MAX_LEAD,
+        )
+        if futures_cat_cap_meta["unswapped"]:
+            logger.warning(
+                "Discover futures supply category cap: %d excess slot(s) kept "
+                "(categories=%s, max %d->%d, swapped=%d)",
+                futures_cat_cap_meta["unswapped"],
+                futures_cat_cap_meta["over_cap_categories"],
+                futures_cat_cap_meta["max_category_before"],
+                futures_cat_cap_meta["max_category_after"],
+                futures_cat_cap_meta["swapped"],
+            )
+    _tick("futures_category_cap")
+
     # === SAME-DOMAIN CONCEPT CARDS DO NOT SIT SHOULDER TO SHOULDER (#2602) ===
     #
     # Editorial spacing, not eligibility: nothing is dropped, rescored or
@@ -3224,6 +3245,7 @@ def apply_discover_display_chain(
         "final_seating": final_seating_meta,
         "first_page_quality_floor": first_page_floor_meta,
         "scroll_reason_floor": scroll_reason_floor_meta,
+        "futures_category_cap": futures_cat_cap_meta,
         # None = not Discover; `moved: 0` = ran and found nothing to space.
         "concept_spacing": concept_spacing_meta,
         "finished_rail_cap": finished_rail_cap_meta,

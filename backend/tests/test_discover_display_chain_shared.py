@@ -241,6 +241,10 @@ class TestChainContract:
             # cards out of slots 20..59 right after `first_page_quality_floor`
             # (leaving Page 1 untouched) and before concept spacing.
             "scroll_reason_floor",
+            # #14083 Skill 3: post-bundles / post-floor category cap enforces
+            # `top20_max_category <= 5` on the top-20 futures supply window after
+            # bundles compress page 1, leaving MAX_LEAD and anchors untouched.
+            "futures_category_cap",
             # #2602: same-domain concept spacing is the LAST writer of Discover
             # order — after the floor, so nothing downstream re-forms the run,
             # and outside `items[:DISCOVER_COMPOSITION_WINDOW]`, so it cannot
