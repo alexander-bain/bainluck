@@ -5110,7 +5110,7 @@ jobs:
       - name: "#14002 Order #3 futures_chart_cache equivalence, guards and ceilings (real Postgres)"
         id: db_14002_futures_chart_cache_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
-        run: bash ../.github/scripts/run-12612-pg-gates.sh ccache14002 tests/integration/test_futures_chart_cache_14002_pg.py
+        run: bash ../.github/scripts/run-12612-pg-gates.sh ccache14002 tests/integration/test_futures_chart_cache_14002_pg.py tests/integration/test_futures_chart_cache_race_moments_14291_pg.py
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.
