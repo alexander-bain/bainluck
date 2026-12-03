@@ -95,6 +95,37 @@ function sentence(change: Change) {
   return typeof copy === "string" && copy.trim() && copy.length <= 140 ? copy : undefined;
 }
 
+function BuilderDeliveries({ shipped }: { shipped: readonly Change[] }) {
+  if (shipped.length === 0) {
+    return <p className={styles.empty}>There were no deliveries in this reading.</p>;
+  }
+
+  const described = shipped.flatMap(change => {
+    const copy = sentence(change);
+    return copy ? [{ change, copy }] : [];
+  });
+  const missing = shipped.length - described.length;
+
+  if (described.length === 0) {
+    const noun = missing === 1 ? "change" : "changes";
+    return <p className={styles.empty}>{missing} {noun} with no description yet</p>;
+  }
+
+  return (
+    <>
+      <ol className={styles.dayList}>
+        {described.map(({ change, copy }) => (
+          <li key={change.number}>
+            <time dateTime={change.live_at!}>{time(change.live_at!)} PT</time>{" "}
+            <a href={`${repo}/pull/${change.number}`}>{copy}</a>
+          </li>
+        ))}
+      </ol>
+      {missing > 0 && <p className={styles.empty}>and {missing} more with no description yet</p>}
+    </>
+  );
+}
+
 export default function BuilderDay({ day, names, current, leader }: {
   day: ReturnType<typeof buildBuilderDay>;
   names: FactoryNames;
@@ -131,16 +162,7 @@ export default function BuilderDay({ day, names, current, leader }: {
                 <span>{bench ? sentence(bench) ?? "The work on this bench hasn’t been described yet." : "Nothing on the bench."}</span>
               </span>
             </summary>
-            {shipped.length ? (
-              <ol className={styles.dayList}>
-                {shipped.map(change => (
-                  <li key={change.number}>
-                    <time dateTime={change.live_at!}>{time(change.live_at!)} PT</time>{" "}
-                    <a href={`${repo}/pull/${change.number}`}>{sentence(change) ?? unknownChange}</a>
-                  </li>
-                ))}
-              </ol>
-            ) : <p className={styles.empty}>There were no deliveries in this reading.</p>}
+            <BuilderDeliveries shipped={shipped} />
           </details>
         ))}
       </div>

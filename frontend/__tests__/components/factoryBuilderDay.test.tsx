@@ -49,19 +49,47 @@ test("ranks named builders by distinct releases today and shows the newest activ
   expect(markup).not.toContain("Engineering title");
 });
 
-test("shows missing descriptions in plain words and keeps engineering copy out of the strip", () => {
+test("lists every delivery when all have descriptions", () => {
+  const day = buildBuilderDay([
+    live,
+    { ...live, number: 14278, reader_summary: "Readers can see yesterday’s scores." },
+  ], at);
+  const markup = renderToStaticMarkup(<BuilderDay day={day} names={defaultNames} current />);
+  expect(markup).toContain('/pull/14277">Readers can see the count.</a>');
+  expect(markup).toContain('/pull/14278">Readers can see yesterday’s scores.</a>');
+  expect(markup).not.toContain("with no description yet");
+});
+
+test("lists described deliveries and ends with one count for the rest", () => {
+  const day = buildBuilderDay([
+    live,
+    { ...live, number: 14278, reader_summary: undefined },
+    { ...live, number: 14280, reader_summary: undefined },
+  ], at);
+  const markup = renderToStaticMarkup(<BuilderDay day={day} names={defaultNames} current />);
+  expect(markup).toContain('/pull/14277">Readers can see the count.</a>');
+  expect(markup.match(/and 2 more with no description yet/g)).toHaveLength(1);
+  expect(markup.indexOf("and 2 more with no description yet")).toBeGreaterThan(markup.indexOf("</ol>"));
+  expect(markup).not.toContain("/pull/14278");
+  expect(markup).not.toContain("/pull/14280");
+});
+
+test("shows only a count when no delivery has a description and keeps engineering copy out", () => {
   const day = buildBuilderDay([
     { ...live, reader_summary: undefined, live_today: { text: "A change to search." },
       title: "Build for speed/day-list in detail.tsx (#14001)" },
+    { ...live, number: 14278, reader_summary: undefined },
     { ...bench, reader_summary: undefined, title: "Read #14279 (Call 80)" },
   ], at);
   const markup = renderToStaticMarkup(<BuilderDay day={day} names={defaultNames} current leader={day.leader} />);
   expect(markup).toContain("No description has been shared yet.");
+  expect(markup.match(/2 changes with no description yet/g)).toHaveLength(1);
   expect(markup).toContain("The work on this bench hasn’t been described yet.");
   for (const internal of ["A change to", "speed/day-list", "detail.tsx", "Call 80", "#"]) {
     expect(markup).not.toContain(internal);
   }
-  expect(markup).toContain('href="https://github.com/alexander-bain/bainluck/pull/14277"');
+  expect(markup).not.toContain("/pull/");
+  expect(markup).not.toContain("<ol");
 });
 
 test("a stopped or partial reading keeps the last known leader and its Pacific time", () => {
