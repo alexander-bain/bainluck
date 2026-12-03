@@ -83,7 +83,7 @@ public final class TelemetryConsent: @unchecked Sendable {
     static let storageKey = "bainluck_telemetry_consent"
     private static let epochStorageKey = "bainluck_telemetry_epoch_v1"
 
-    private let defaults: UserDefaults
+    private var defaults: UserDefaults
     private var sink: TelemetrySink
     private let lock = NSLock()
 
@@ -289,15 +289,16 @@ public final class TelemetryConsent: @unchecked Sendable {
     // MARK: - Test seam
 
     /// Test-only reset. Production never calls this.
-    func resetForTests(sink: TelemetrySink? = nil) {
+    func resetForTests(sink: TelemetrySink? = nil, defaults: UserDefaults? = nil) {
         lock.lock()
         current = nil
         analyticsEpoch = nil
         initialized = false
         persistenceState = .unknown
         if let sink { self.sink = sink }
-        defaults.removeObject(forKey: Self.storageKey)
-        defaults.removeObject(forKey: Self.epochStorageKey)
+        if let defaults { self.defaults = defaults }
+        self.defaults.removeObject(forKey: Self.storageKey)
+        self.defaults.removeObject(forKey: Self.epochStorageKey)
         lock.unlock()
         if self === Self.shared {
             HeldAnalyticsQueue417C.shared.resetForTests()

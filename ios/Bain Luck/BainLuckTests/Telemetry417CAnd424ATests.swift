@@ -32,7 +32,7 @@ final class Telemetry417CAnd424ATests: XCTestCase {
         isolatedDefaults = UserDefaults(suiteName: suiteName)
         isolatedDefaults.removePersistentDomain(forName: suiteName)
 
-        TelemetryConsent.shared.resetForTests(sink: sink)
+        TelemetryConsent.shared.resetForTests(sink: sink, defaults: isolatedDefaults)
         TelemetryConsent.shared.initialize()
         SessionOpenTracker13261.shared.resetForTests()
         AnalyticsService.eventEmitterForTests = { [weak self] name, params in
@@ -43,7 +43,7 @@ final class Telemetry417CAnd424ATests: XCTestCase {
     override func tearDown() {
         AnalyticsService.eventEmitterForTests = nil
         SessionOpenTracker13261.shared.resetForTests()
-        TelemetryConsent.shared.resetForTests(sink: FirebaseTelemetrySink())
+        TelemetryConsent.shared.resetForTests(sink: FirebaseTelemetrySink(), defaults: .standard)
         isolatedDefaults.removePersistentDomain(forName: suiteName)
         isolatedDefaults = nil
         sink = nil
@@ -269,14 +269,13 @@ final class Telemetry417CAnd424ATests: XCTestCase {
             }
         )
 
-        // Declining usage-stats leaves Consent analytics completely off.
+        // 1. Fresh-install first open at app launch (before onboarding consent choice) sends first_open once;
+        // declining usage-stats during onboarding leaves Consent analytics off, and second launch (clean) does NOT resend.
+        tracker.handleAppLaunch(isDebuggerAttached: false)
         TelemetryConsent.shared.set(.none)
         AnalyticsService.trackScreen(name: "discover", type: "discover")
         AnalyticsService.trackSearch(query: "Patriots", resultsCount: 3)
         XCTAssertTrue(captured.isEmpty)
-
-        // 1. First open -> sends first_open once; second launch (clean) does NOT resend.
-        tracker.handleAppLaunch(isDebuggerAttached: false)
         tracker.markSessionCleanBackgroundOrExit()
         tracker.handleAppLaunch(isDebuggerAttached: false)
 
