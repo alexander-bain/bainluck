@@ -378,12 +378,14 @@ nonisolated enum SportsLeagueVisibility14338 {
 /// Futures shelf (`#14338` Rules 6 & 7 + `#14341`).
 ///
 /// While on screen:
+/// - Main + siblings (backfill and grouped) fill live until the first load has
+///   answered (`!siblingsPending`), at which point the session bands/shelf lock.
 /// - No visible league flips open or closed on background refresh.
-/// - Any brand-new league appearing during a background refresh starts closed so
-///   it never shifts visible cards down.
+/// - Any new game arriving after the lock is appended at the end of its league
+///   (below already-drawn cards), never dropped; a brand-new league starts closed.
 /// - The Futures shelf keeps the same card count (e.g. stays at 8 if a
 ///   background poll drops to 7) and updates matching cards in place until
-///   pull-to-refresh or tab return.
+///   pull-to-refresh, tab return, or foreground return.
 nonisolated struct SportsTabSessionStability14338 {
     private(set) var hasLockedSession: Bool = false
     private(set) var hasLockedBands: Bool = false
@@ -405,21 +407,33 @@ nonisolated struct SportsTabSessionStability14338 {
         userOverrides: [String: Bool],
         freshShelfCards: [SportsFuturesShelf13013.ShelfCard],
         freshShelfLeads: Bool,
-        siblingsPending: Bool
+        siblingsPending: Bool,
+        mainAnswered: Bool = true
     ) {
         let allFreshGroups = freshLiveGroups + freshUpcomingGroups + freshJustHappenedGroups
+
+        // Cold mount before the initial main request answers must not lock empty state.
+        if !hasLockedBands && !hasLockedSession && !hasLockedShelf
+            && !mainAnswered && allFreshGroups.isEmpty && freshShelfCards.isEmpty {
+            return
+        }
+
         if !hasLockedSession {
-            guard !allFreshGroups.isEmpty || !freshShelfCards.isEmpty || !siblingsPending else {
-                return
-            }
-            leagueOpenState = SportsLeagueVisibility14338.resolvedOpenState(
+            let freshOpenState = SportsLeagueVisibility14338.resolvedOpenState(
                 allGroupsAcrossBands: allFreshGroups,
                 followedSubjects: followedSubjects,
                 pinnedEventIDs: pinnedEventIDs,
                 sportAffinities: sportAffinities,
                 userOverrides: userOverrides
             )
-            hasLockedSession = true
+            // Keep open/closed choices steady for leagues already painted during main
+            // while letting newly arriving backfill leagues resolve their defaults.
+            for (key, isOpen) in freshOpenState where leagueOpenState[key] == nil {
+                leagueOpenState[key] = isOpen
+            }
+            if !siblingsPending && (!allFreshGroups.isEmpty || !freshShelfCards.isEmpty) {
+                hasLockedSession = true
+            }
         } else {
             for group in allFreshGroups {
                 let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
@@ -430,10 +444,10 @@ nonisolated struct SportsTabSessionStability14338 {
         }
 
         if !hasLockedBands {
-            if !allFreshGroups.isEmpty || !siblingsPending {
-                lockedLiveGroups = freshLiveGroups
-                lockedUpcomingGroups = freshUpcomingGroups
-                lockedJustHappenedGroups = freshJustHappenedGroups
+            lockedLiveGroups = freshLiveGroups
+            lockedUpcomingGroups = freshUpcomingGroups
+            lockedJustHappenedGroups = freshJustHappenedGroups
+            if !siblingsPending && (!allFreshGroups.isEmpty || !freshShelfCards.isEmpty) {
                 hasLockedBands = true
             }
         } else {
@@ -441,15 +455,34 @@ nonisolated struct SportsTabSessionStability14338 {
                 allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
                 uniquingKeysWith: { first, _ in first }
             )
-            lockedLiveGroups = Self.updatingItemsInPlace(lockedLiveGroups, from: freshByID)
-            lockedUpcomingGroups = Self.updatingItemsInPlace(lockedUpcomingGroups, from: freshByID)
-            lockedJustHappenedGroups = Self.updatingItemsInPlace(lockedJustHappenedGroups, from: freshByID)
+            var seenIDs = Set(
+                (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups)
+                    .flatMap { $0.items.map(\.id) }
+            )
+            lockedLiveGroups = Self.reconcilingLockedBand(
+                lockedLiveGroups,
+                with: freshLiveGroups,
+                freshByID: freshByID,
+                seenIDs: &seenIDs
+            )
+            lockedUpcomingGroups = Self.reconcilingLockedBand(
+                lockedUpcomingGroups,
+                with: freshUpcomingGroups,
+                freshByID: freshByID,
+                seenIDs: &seenIDs
+            )
+            lockedJustHappenedGroups = Self.reconcilingLockedBand(
+                lockedJustHappenedGroups,
+                with: freshJustHappenedGroups,
+                freshByID: freshByID,
+                seenIDs: &seenIDs
+            )
         }
 
         if !hasLockedShelf {
-            if !freshShelfCards.isEmpty || (!siblingsPending && hasLockedSession) {
-                lockedShelfCards = freshShelfCards
-                lockedShelfLeads = freshShelfLeads
+            lockedShelfCards = freshShelfCards
+            lockedShelfLeads = freshShelfLeads
+            if !siblingsPending && (!freshShelfCards.isEmpty || !allFreshGroups.isEmpty) {
                 hasLockedShelf = true
             }
         } else if !lockedShelfCards.isEmpty {
@@ -485,18 +518,58 @@ nonisolated struct SportsTabSessionStability14338 {
         lockedShelfLeads = false
     }
 
-    private static func updatingItemsInPlace(
-        _ groups: [SportsLeagueGroup401B],
-        from freshByID: [String: FeedItem]
+    private static func reconcilingLockedBand(
+        _ lockedGroups: [SportsLeagueGroup401B],
+        with freshGroups: [SportsLeagueGroup401B],
+        freshByID: [String: FeedItem],
+        seenIDs: inout Set<String>
     ) -> [SportsLeagueGroup401B] {
-        groups.map { group in
-            SportsLeagueGroup401B(
-                leagueKey: group.leagueKey,
-                title: group.title,
-                systemImage: group.systemImage,
-                priorityRank: group.priorityRank,
-                items: group.items.map { freshByID[$0.id] ?? $0 }
+        var freshGroupsByKey: [String: SportsLeagueGroup401B] = [:]
+        for group in freshGroups {
+            let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
+            freshGroupsByKey[key] = group
+        }
+
+        var lockedKeys = Set<String>()
+        var result: [SportsLeagueGroup401B] = lockedGroups.map { existingGroup in
+            let key = SportsLeagueVisibility14338.normalizedKey(existingGroup.leagueKey)
+            lockedKeys.insert(key)
+            var updatedItems = existingGroup.items.map { freshByID[$0.id] ?? $0 }
+            if let freshGroup = freshGroupsByKey[key] {
+                for freshItem in freshGroup.items where seenIDs.insert(freshItem.id).inserted {
+                    updatedItems.append(freshItem)
+                }
+            }
+            return SportsLeagueGroup401B(
+                leagueKey: existingGroup.leagueKey,
+                title: existingGroup.title,
+                systemImage: existingGroup.systemImage,
+                priorityRank: existingGroup.priorityRank,
+                items: updatedItems
             )
         }
+
+        for freshGroup in freshGroups {
+            let key = SportsLeagueVisibility14338.normalizedKey(freshGroup.leagueKey)
+            guard !lockedKeys.contains(key) else { continue }
+            var appendedItems: [FeedItem] = []
+            for item in freshGroup.items where seenIDs.insert(item.id).inserted {
+                appendedItems.append(item)
+            }
+            if !appendedItems.isEmpty {
+                lockedKeys.insert(key)
+                result.append(
+                    SportsLeagueGroup401B(
+                        leagueKey: freshGroup.leagueKey,
+                        title: freshGroup.title,
+                        systemImage: freshGroup.systemImage,
+                        priorityRank: freshGroup.priorityRank,
+                        items: appendedItems
+                    )
+                )
+            }
+        }
+
+        return result
     }
 }

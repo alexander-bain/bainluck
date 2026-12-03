@@ -20,7 +20,10 @@ struct FeedView: View {
     @State private var pinnedSnapshot: SportsPinnedSnapshot13669?
     @State private var tabStability14338 = SportsTabSessionStability14338()
     @State private var hasLeftSportsTab14338 = false
+    @State private var leftToBackground14338 = false
+    @State private var pendingExplicitRebuild14338 = false
     @Environment(\.followManager295A) private var followManager
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @EnvironmentObject private var pinManager: PinManager
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -95,11 +98,34 @@ struct FeedView: View {
         .onAppear {
             if hasLeftSportsTab14338 {
                 hasLeftSportsTab14338 = false
-                tabStability14338.resetForExplicitReload()
+                performExplicitReload14338()
+            } else {
+                syncPinnedSnapshot()
+                reconcileTabStability14338()
             }
-            syncPinnedSnapshot()
-            reconcileTabStability14338()
             AnalyticsService.trackScreen(name: "feed", type: "feed")
+        }
+        .onChange(of: navCoordinator.selectedTab) { oldTab, newTab in
+            if oldTab == .feed && newTab != .feed {
+                hasLeftSportsTab14338 = true
+            } else if oldTab != .feed && newTab == .feed && hasLeftSportsTab14338 {
+                hasLeftSportsTab14338 = false
+                performExplicitReload14338()
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            switch newPhase {
+            case .background:
+                leftToBackground14338 = true
+            case .active:
+                guard leftToBackground14338 else { break }
+                leftToBackground14338 = false
+                if !hasLeftSportsTab14338 {
+                    performExplicitReload14338()
+                }
+            default:
+                break
+            }
         }
         .onChange(of: selectedCategory) { _, _ in
             syncPinnedSnapshot()
@@ -136,14 +162,21 @@ struct FeedView: View {
             // Generation-keyed acknowledgement (L2-211 Item 2 / C73): fires when the
             // view model stamps a new render token even if the refresh retains the
             // same card IDs (SwiftUI would not re-run `onAppear` for those rows).
-            reconcileTabStability14338()
+            handleModelUpdate14338()
             emitSportsFirstRenderIfNeeded()
         }
-        .onChange(of: vm.items.count) { _, _ in
-            reconcileTabStability14338()
+        .onChange(of: vm.mainAnswered) { _, answered in
+            guard answered else { return }
+            handleModelUpdate14338()
+        }
+        .onChange(of: vm.items.map(\.id)) { _, _ in
+            handleModelUpdate14338()
+        }
+        .onChange(of: vm.groupedItems.map(\.id)) { _, _ in
+            handleModelUpdate14338()
         }
         .onChange(of: vm.siblingsPending) { _, _ in
-            reconcileTabStability14338()
+            handleModelUpdate14338()
         }
         .onDisappear {
             // Cancel + join the owned load and its siblings, invalidate the load
@@ -231,7 +264,7 @@ struct FeedView: View {
                             .foregroundStyle(DS.textSecondaryReadable)
                         Spacer()
                         Button("Retry") {
-                            Task { await vm.startLoad() }
+                            performExplicitReload14338()
                         }
                         .font(.footnote.weight(.semibold))
                         .buttonStyle(.borderless)
@@ -258,7 +291,7 @@ struct FeedView: View {
                             .font(.headline)
                             .multilineTextAlignment(.center)
                         Button("Retry") {
-                            Task { await vm.startLoad() }
+                            performExplicitReload14338()
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -370,10 +403,17 @@ struct FeedView: View {
         .contentMargins(.top, 4, for: .scrollContent)
         #endif
         .refreshable {
+            pendingExplicitRebuild14338 = true
+            vm.viewDidStart()
             await vm.startLoad()
-            syncPinnedSnapshot()
-            tabStability14338.resetForExplicitReload()
-            reconcileTabStability14338()
+            if vm.refreshFailed {
+                pendingExplicitRebuild14338 = false
+            } else if pendingExplicitRebuild14338 || vm.mainAnswered {
+                pendingExplicitRebuild14338 = false
+                syncPinnedSnapshot()
+                tabStability14338.resetForExplicitReload()
+                reconcileTabStability14338()
+            }
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             #endif
@@ -385,13 +425,24 @@ struct FeedView: View {
     }
 
     private func resolvedLeagueOpenState14338(allGroups: [SportsLeagueGroup401B]) -> [String: Bool] {
-        if tabStability14338.hasLockedSession {
+        let overrides = expansionStore14338.loadOverrides()
+        if tabStability14338.hasLockedSession || !tabStability14338.leagueOpenState.isEmpty {
             var resolved = tabStability14338.leagueOpenState
-            let overrides = expansionStore14338.loadOverrides()
+            let freshState = tabStability14338.hasLockedSession
+                ? [:]
+                : SportsLeagueVisibility14338.resolvedOpenState(
+                    allGroupsAcrossBands: allGroups,
+                    followedSubjects: followManager.subjects,
+                    pinnedEventIDs: pinManager.pinnedEventIDs,
+                    sportAffinities: effectiveAffinities14338,
+                    userOverrides: overrides
+                )
             for group in allGroups {
                 let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
                 if resolved[key] == nil {
-                    resolved[key] = overrides[key] ?? false
+                    resolved[key] = tabStability14338.hasLockedSession
+                        ? (overrides[key] ?? false)
+                        : (freshState[key] ?? false)
                 }
             }
             return resolved
@@ -401,8 +452,30 @@ struct FeedView: View {
             followedSubjects: followManager.subjects,
             pinnedEventIDs: pinManager.pinnedEventIDs,
             sportAffinities: effectiveAffinities14338,
-            userOverrides: expansionStore14338.loadOverrides()
+            userOverrides: overrides
         )
+    }
+
+    private func handleModelUpdate14338() {
+        if pendingExplicitRebuild14338 && vm.mainAnswered && !vm.refreshFailed {
+            pendingExplicitRebuild14338 = false
+            syncPinnedSnapshot()
+            tabStability14338.resetForExplicitReload()
+        }
+        reconcileTabStability14338()
+    }
+
+    private func performExplicitReload14338() {
+        pendingExplicitRebuild14338 = true
+        vm.viewDidStart()
+        Task { @MainActor in
+            await vm.startLoad()
+            if vm.refreshFailed {
+                pendingExplicitRebuild14338 = false
+            } else if pendingExplicitRebuild14338 && vm.mainAnswered {
+                handleModelUpdate14338()
+            }
+        }
     }
 
     private func reconcileTabStability14338() {
@@ -422,7 +495,8 @@ struct FeedView: View {
             userOverrides: expansionStore14338.loadOverrides(),
             freshShelfCards: freshCards,
             freshShelfLeads: freshLeads,
-            siblingsPending: vm.siblingsPending
+            siblingsPending: vm.siblingsPending,
+            mainAnswered: vm.mainAnswered
         )
     }
 

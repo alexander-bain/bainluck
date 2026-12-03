@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import UIKit
@@ -14,16 +15,32 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
     private nonisolated final class FakeSportsProvider14338: SportsFeedProviding, @unchecked Sendable {
         private let lock = NSLock()
         private var responses: [FeedResponse]
+        private var backfillResponses: [FeedResponse]
         private var groupedResponses: [GroupedFeedResponse]
+        private let backfillGate: (@Sendable (Int) async -> Void)?
+        private var backfillCallCount = 0
+        private var _mainCallCount = 0
 
-        init(feeds: [FeedResponse], grouped: [GroupedFeedResponse] = []) {
+        var mainCallCount: Int {
+            lock.withLock { _mainCallCount }
+        }
+
+        init(
+            feeds: [FeedResponse],
+            backfills: [FeedResponse] = [],
+            grouped: [GroupedFeedResponse] = [],
+            backfillGate: (@Sendable (Int) async -> Void)? = nil
+        ) {
             self.responses = feeds
+            self.backfillResponses = backfills
             self.groupedResponses = grouped
+            self.backfillGate = backfillGate
         }
 
         nonisolated func fetchSportsFeed() async throws -> FeedResponse {
             lock.lock()
             defer { lock.unlock() }
+            _mainCallCount += 1
             if responses.count > 1 {
                 return responses.removeFirst()
             }
@@ -31,10 +48,25 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         }
 
         nonisolated func fetchSportsEventBackfill(limit: Int) async throws -> FeedResponse {
-            try! JSONDecoder().decode(
-                FeedResponse.self,
-                from: Data(#"{"items":[],"total":0,"limit":200,"offset":0,"has_more":false}"#.utf8)
-            )
+            let callIndex: Int = lock.withLock {
+                backfillCallCount += 1
+                return backfillCallCount
+            }
+            if let backfillGate {
+                await backfillGate(callIndex)
+            }
+            return lock.withLock {
+                if backfillResponses.count > 1 {
+                    return backfillResponses.removeFirst()
+                }
+                if let first = backfillResponses.first {
+                    return first
+                }
+                return try! JSONDecoder().decode(
+                    FeedResponse.self,
+                    from: Data(#"{"items":[],"total":0,"limit":200,"offset":0,"has_more":false}"#.utf8)
+                )
+            }
         }
 
         nonisolated func fetchSportsGroupedFeed(limit: Int) async throws -> GroupedFeedResponse {
@@ -50,6 +82,66 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
                 GroupedFeedResponse.self,
                 from: Data(#"{"feed":[],"total":0,"limit":20,"offset":0}"#.utf8)
             )
+        }
+    }
+
+    @MainActor
+    private final class ScenePhaseController14338: ObservableObject {
+        @Published var phase: ScenePhase = .active
+    }
+
+    private struct ScenePhaseHost14338<Content: View>: View {
+        @ObservedObject var controller: ScenePhaseController14338
+        let content: () -> Content
+
+        var body: some View {
+            content()
+                .environment(\.scenePhase, controller.phase)
+        }
+    }
+
+    private func pumpUntil(
+        timeout: TimeInterval = 8.0,
+        harness: HostedHarness14338,
+        condition: () -> Bool
+    ) async -> UIImage {
+        let deadline = Date().addingTimeInterval(timeout)
+        var img = harness.pumpAndSnapshot(loops: 4)
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(40))
+            img = harness.pumpAndSnapshot(loops: 4)
+        }
+        return harness.pumpAndSnapshot(loops: 8)
+    }
+
+    private nonisolated final class AsyncGate14338: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var released = false
+
+        func wait() async {
+            let alreadyReleased = lock.withLock { released }
+            if alreadyReleased { return }
+            await withCheckedContinuation { cont in
+                let shouldResumeNow = lock.withLock { () -> Bool in
+                    if released { return true }
+                    continuation = cont
+                    return false
+                }
+                if shouldResumeNow {
+                    cont.resume()
+                }
+            }
+        }
+
+        func release() {
+            let cont: CheckedContinuation<Void, Never>? = lock.withLock {
+                released = true
+                let c = continuation
+                continuation = nil
+                return c
+            }
+            cont?.resume()
         }
     }
 
@@ -418,18 +510,21 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         }
         let sevenFutures = Array(eightFutures.dropLast())
 
+        let sixFutures = Array(sevenFutures.dropLast())
+
         let feed1 = try makeFeedResponse(itemsJSON: [nbaJSON, scotlandJSON] + eightFutures)
         // Background refresh drops the 8th futures market AND adds a brand-new MMA league.
         let feed2 = try makeFeedResponse(itemsJSON: [nbaJSON, scotlandJSON, mmaNewJSON] + sevenFutures)
+        // Next background refresh drops to 6 futures with no new league above Futures.
+        let feed3 = try makeFeedResponse(itemsJSON: [nbaJSON, scotlandJSON, mmaNewJSON] + sixFutures)
 
         let defaults = makeIsolatedDefaults()
         let followManager = FollowManager295A(defaults: defaults)
         _ = followManager.toggle(.team(slug: "boston-celtics", teamId: 2, name: "Boston Celtics", sportKey: "basketball_nba"))
         let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
 
-        let provider = FakeSportsProvider14338(feeds: [feed1, feed2])
+        let provider = FakeSportsProvider14338(feeds: [feed1, feed2, feed3])
         let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false)
-        await vm.startLoad()
 
         let view = FeedView(
             viewModel: vm,
@@ -443,17 +538,21 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         let harness = mountHarness(view, scheme: .light, typeSize: .large, width: 390, height: 1520)
         defer { harness.tearDown() }
 
-        let beforeImg = harness.pumpAndSnapshot(loops: 10)
+        let beforeImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.siblingsPending && !vm.loading
+        }
+        XCTAssertGreaterThanOrEqual(provider.mainCallCount, 1)
         let beforeBoxes = try ocrBoxes(beforeImg, canvasHeight: 1520)
         let beforeText = beforeBoxes.map(\.text).joined(separator: "\n")
         XCTAssertTrue(beforeText.contains("Heat") && beforeText.contains("Celtics"), "NBA must start open: \(beforeText)")
-        XCTAssertTrue(beforeText.contains("Premiership"), "Closed league row missing: \(beforeText)")
+        let celticsBefore = try XCTUnwrap(beforeBoxes.first { $0.text.contains("Celtics") }, "NBA card missing: \(beforeText)")
+        let premiershipBefore = try XCTUnwrap(beforeBoxes.first { $0.text.contains("Premiership") }, "Closed league row missing: \(beforeText)")
         XCTAssertFalse(beforeText.contains("Rangers"), "Closed league games must stay hidden: \(beforeText)")
-        let futuresHeaderBefore = try XCTUnwrap(beforeBoxes.first { $0.text.contains("Futures") }, "Futures section missing: \(beforeText)")
+        XCTAssertTrue(beforeBoxes.contains { $0.text.contains("Futures") }, "Futures section missing: \(beforeText)")
         XCTAssertFalse(beforeBoxes.contains { $0.text == "7" }, "Unexpected 7 before refresh: \(beforeText)")
 
         // Trigger a background refresh (without pull-to-refresh or leaving the tab).
-        // Even if signals change or 8->7 futures + new MMA league arrive, open/closed & shelf count must stay locked.
+        // Already-drawn leagues stay open/closed, new MMA league appends closed (never dropped), and Futures keeps count 8.
         _ = followManager.toggle(.team(slug: "boston-celtics", teamId: 2, name: "Boston Celtics", sportKey: "basketball_nba"))
         await vm.startLoad()
 
@@ -462,16 +561,272 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         let afterText = afterBoxes.map(\.text).joined(separator: "\n")
         XCTAssertTrue(afterText.contains("Heat") && afterText.contains("Celtics"), "Open NBA league must stay open on background refresh: \(afterText)")
         XCTAssertFalse(afterText.contains("Rangers"), "Closed league must stay closed on background refresh: \(afterText)")
+        let premiershipAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Premiership") }, "Premiership closed row missing after refresh: \(afterText)")
+        let mmaAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("MMA") && $0.text.contains("1 game") }, "New post-lock league must append closed instead of being dropped: \(afterText)")
+        XCTAssertLessThan(abs(premiershipAfter.minYPoints - premiershipBefore.minYPoints), 1.0, "Closed Premiership row must hold vertical position when MMA appends below")
+        XCTAssertGreaterThan(mmaAfter.minYPoints, premiershipAfter.minYPoints, "Newly appended MMA league must appear below existing Premiership row")
         XCTAssertFalse(afterText.contains("Apex Alpha"), "Brand-new league arriving mid-screen must stay closed instead of expanding into view: \(afterText)")
-        XCTAssertTrue(afterBoxes.contains { $0.text.contains("Futures") }, "Futures header missing after refresh: \(afterText)")
+        let futuresHeaderAfter2 = try XCTUnwrap(afterBoxes.first { $0.text.contains("Futures") }, "Futures header missing after refresh: \(afterText)")
         XCTAssertFalse(afterBoxes.contains { $0.text == "7" }, "Futures count must not drop from 8 to 7 while on screen: \(afterText)")
+        let nbaCardHeight = max(40, (premiershipBefore.minYPoints - 28) - (celticsBefore.minYPoints - 18))
         try assertBandPixelsStationary(
             beforeImg,
             afterImg,
-            topPoints: futuresHeaderBefore.minYPoints - 2,
+            topPoints: max(0, celticsBefore.minYPoints - 18),
+            bandHeightPoints: nbaCardHeight,
+            canvasHeightPoints: 1520
+        )
+
+        // Second background refresh dropping to 6 futures with no league additions holds Futures header band pixel-stationary at count 8.
+        await vm.startLoad()
+        let afterImg3 = harness.pumpAndSnapshot(loops: 10)
+        let afterBoxes3 = try ocrBoxes(afterImg3, canvasHeight: 1520)
+        let afterText3 = afterBoxes3.map(\.text).joined(separator: "\n")
+        XCTAssertFalse(afterBoxes3.contains { $0.text == "6" || $0.text == "7" }, "Futures count must remain 8 across background polls: \(afterText3)")
+        try assertBandPixelsStationary(
+            afterImg,
+            afterImg3,
+            topPoints: futuresHeaderAfter2.minYPoints - 2,
             bandHeightPoints: 24,
             canvasHeightPoints: 1520
         )
+    }
+
+    func testBackfillGameArrivingWhileSiblingsPendingAppearsWithoutRefreshAndPostLockAppends() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-12-02T22:00:00Z")!
+        let upISO = "2026-12-03T01:00:00Z"
+
+        let nbaMainJSON = makeEventJSON(id: 801, sport: "basketball_nba", sportName: "NBA", status: "scheduled", away: "Heat", home: "Celtics", commenceISO: upISO, awayTeamId: 14, homeTeamId: 2, awayAbbrev: "MIA", homeAbbrev: "BOS", awayHex: "#98002E", homeHex: "#007A33")
+        let nhlBackfillLiveJSON = makeEventJSON(id: 802, sport: "icehockey_nhl", sportName: "NHL", status: "live", away: "Stars", home: "Bruins", commenceISO: upISO, awayScore: 3, homeScore: 2, awayAbbrev: "DAL", homeAbbrev: "BOS", awayHex: "#006847", homeHex: "#FFB81C")
+        let nbaBackfill2JSON = makeEventJSON(id: 803, sport: "basketball_nba", sportName: "NBA", status: "scheduled", away: "Knicks", home: "Bucks", commenceISO: "2026-12-03T02:00:00Z", awayAbbrev: "NYK", homeAbbrev: "MIL", awayHex: "#006BB6", homeHex: "#00471B")
+        let nbaPostLock3JSON = makeEventJSON(id: 804, sport: "basketball_nba", sportName: "NBA", status: "scheduled", away: "Sixers", home: "Warriors", commenceISO: "2026-12-03T03:00:00Z", awayAbbrev: "PHI", homeAbbrev: "GSW", awayHex: "#006BB6", homeHex: "#1D428A")
+
+        let mainFeed1 = try makeFeedResponse(itemsJSON: [nbaMainJSON])
+        let backfill1 = try makeFeedResponse(itemsJSON: [nhlBackfillLiveJSON, nbaBackfill2JSON])
+        let emptyBackfill = try makeFeedResponse(itemsJSON: [])
+        let mainFeed2 = try makeFeedResponse(itemsJSON: [nbaMainJSON, nhlBackfillLiveJSON, nbaBackfill2JSON, nbaPostLock3JSON])
+
+        let gate = AsyncGate14338()
+        let provider = FakeSportsProvider14338(
+            feeds: [mainFeed1, mainFeed2],
+            backfills: [backfill1, emptyBackfill],
+            backfillGate: { callIndex in
+                if callIndex == 1 {
+                    await gate.wait()
+                }
+            }
+        )
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.league(slug: "nba", sportKey: "basketball_nba", name: "NBA"))
+        _ = followManager.toggle(.league(slug: "nhl", sportKey: "icehockey_nhl", name: "NHL"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+
+        let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false, siblingDeadline: 5)
+        let view = FeedView(
+            viewModel: vm,
+            leagueExpansionDefaults: defaults,
+            sportAffinitiesOverride: ["nba": 1.0, "hockey": 1.0]
+        )
+        .environment(\.followManager295A, followManager)
+        .environmentObject(pinManager)
+        .environmentObject(NavigationCoordinator())
+
+        let harness = mountHarness(view, scheme: .light, typeSize: .large, width: 390, height: 1520)
+        defer {
+            gate.release()
+            harness.tearDown()
+        }
+
+        let midImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.loading
+        }
+        XCTAssertTrue(vm.siblingsPending, "Siblings must still be pending while backfill is gated")
+        let midBoxes = try ocrBoxes(midImg, canvasHeight: 1520)
+        let midText = midBoxes.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(midText.contains("Heat") && midText.contains("Celtics"), "Main NBA game should paint immediately: \(midText)")
+
+        // Release backfill while on screen with zero user refresh -> live NHL + 2nd NBA game must appear without pull-to-refresh.
+        gate.release()
+        _ = await pumpUntil(harness: harness) {
+            !vm.siblingsPending && vm.items.count >= 3
+        }
+        XCTAssertFalse(vm.siblingsPending)
+
+        let postBackfillBoxes = try ocrBoxes(harness.pumpAndSnapshot(loops: 10), canvasHeight: 1520)
+        let postBackfillText = postBackfillBoxes.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(postBackfillText.contains("Stars") && postBackfillText.contains("Bruins"), "Backfill live NHL game must appear without pull-to-refresh: \(postBackfillText)")
+        XCTAssertTrue(postBackfillText.contains("Knicks") && postBackfillText.contains("Bucks"), "Backfill 2nd NBA game must appear without pull-to-refresh: \(postBackfillText)")
+
+        // Post-lock background refresh brings a 3rd NBA game -> appended at the end of NBA below the first two.
+        await vm.startLoad()
+        let postLockBoxes = try ocrBoxes(harness.pumpAndSnapshot(loops: 10), canvasHeight: 1520)
+        let postLockText = postLockBoxes.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(postLockText.contains("Sixers") && postLockText.contains("Warriors"), "Post-lock new game must not be dropped: \(postLockText)")
+        let nba1Y = try XCTUnwrap(postLockBoxes.first { $0.text.contains("Celtics") }).minYPoints
+        let nba2Y = try XCTUnwrap(postLockBoxes.first { $0.text.contains("Bucks") }).minYPoints
+        let nba3Y = try XCTUnwrap(postLockBoxes.first { $0.text.contains("Warriors") }).minYPoints
+        XCTAssertLessThan(nba1Y, nba2Y)
+        XCTAssertLessThan(nba2Y, nba3Y, "New post-lock game must append below already-drawn cards in its league")
+    }
+
+    func testForegroundReturnNextDayRebuildsListsWithTodaysGames() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-12-02T22:00:00Z")!
+        let day1ISO = "2026-12-03T01:00:00Z"
+        let day2ISO = "2026-12-03T02:00:00Z"
+
+        let yesterdayLive = makeEventJSON(id: 901, sport: "basketball_nba", sportName: "NBA", status: "live", away: "Lakers", home: "Suns", commenceISO: day1ISO, awayScore: 98, homeScore: 95, awayAbbrev: "LAL", homeAbbrev: "PHX", awayHex: "#552583", homeHex: "#1D1160")
+        let yesterdayUpcoming = makeEventJSON(id: 902, sport: "basketball_nba", sportName: "NBA", status: "scheduled", away: "Heat", home: "Celtics", commenceISO: day1ISO, awayAbbrev: "MIA", homeAbbrev: "BOS", awayHex: "#98002E", homeHex: "#007A33")
+        let todayLive = makeEventJSON(id: 951, sport: "basketball_nba", sportName: "NBA", status: "live", away: "Knicks", home: "Nets", commenceISO: day2ISO, awayScore: 40, homeScore: 38, awayAbbrev: "NYK", homeAbbrev: "BKN", awayHex: "#006BB6", homeHex: "#111111")
+        let todayUpcoming = makeEventJSON(id: 952, sport: "basketball_nba", sportName: "NBA", status: "scheduled", away: "Bulls", home: "Bucks", commenceISO: day2ISO, awayAbbrev: "CHI", homeAbbrev: "MIL", awayHex: "#CE1141", homeHex: "#00471B")
+
+        let day1Feed = try makeFeedResponse(itemsJSON: [yesterdayLive, yesterdayUpcoming])
+        let day2Feed = try makeFeedResponse(itemsJSON: [todayLive, todayUpcoming])
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.league(slug: "nba", sportKey: "basketball_nba", name: "NBA"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+
+        let provider = FakeSportsProvider14338(feeds: [day1Feed, day2Feed])
+        let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false)
+
+        let phaseController = ScenePhaseController14338()
+        let hostView = ScenePhaseHost14338(controller: phaseController) {
+            FeedView(
+                viewModel: vm,
+                leagueExpansionDefaults: defaults,
+                sportAffinitiesOverride: ["nba": 1.0]
+            )
+            .environment(\.followManager295A, followManager)
+            .environmentObject(pinManager)
+            .environmentObject(NavigationCoordinator())
+        }
+
+        let harness = mountHarness(hostView, scheme: .light, typeSize: .large, width: 390, height: 1520)
+        defer { harness.tearDown() }
+
+        let nightImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.siblingsPending && !vm.loading
+        }
+        let nightBoxes = try ocrBoxes(nightImg, canvasHeight: 1520)
+        let nightText = nightBoxes.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(nightText.contains("Lakers") && nightText.contains("Celtics"), "Night 1 games must be visible before backgrounding: \(nightText)")
+
+        // App goes to background overnight, then returns to foreground the next morning.
+        let callsBeforeForeground = provider.mainCallCount
+        phaseController.phase = .background
+        _ = harness.pumpAndSnapshot(loops: 6)
+        phaseController.phase = .active
+
+        let morningImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount > callsBeforeForeground
+                && vm.mainAnswered
+                && !vm.siblingsPending
+                && vm.items.contains(where: { $0.event?.id == 951 })
+        }
+
+        let morningBoxes = try ocrBoxes(morningImg, canvasHeight: 1520)
+        let morningText = morningBoxes.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(morningText.contains("Knicks") && morningText.contains("Nets"), "Foreground return must show today's live game: \(morningText)")
+        XCTAssertTrue(morningText.contains("Bulls") && morningText.contains("Bucks"), "Foreground return must show today's upcoming game: \(morningText)")
+        XCTAssertFalse(morningText.contains("Lakers") || morningText.contains("Suns") || morningText.contains("Celtics") || morningText.contains("Heat"),
+                       "Yesterday's departed games must not stay drawn after foreground return: \(morningText)")
+    }
+
+    func testDepartedGameIsNotDrawnWithStaleNumbersAfterExplicitRebuild() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-12-02T22:00:00Z")!
+        let iso = "2026-12-03T01:00:00Z"
+
+        let departedLiveJSON = makeEventJSON(id: 971, sport: "basketball_nba", sportName: "NBA", status: "live", away: "Clippers", home: "Kings", commenceISO: iso, awayScore: 88, homeScore: 84, awayAbbrev: "LAC", homeAbbrev: "SAC", awayHex: "#C8102E", homeHex: "#5A2D81")
+        let survivingUpcomingJSON = makeEventJSON(id: 972, sport: "basketball_nba", sportName: "NBA", status: "scheduled", away: "Nuggets", home: "Spurs", commenceISO: iso, awayAbbrev: "DEN", homeAbbrev: "SAS", awayHex: "#0E2240", homeHex: "#111111")
+        let survivingUpdatedJSON = makeEventJSON(id: 972, sport: "basketball_nba", sportName: "NBA", status: "live", away: "Nuggets", home: "Spurs", commenceISO: iso, awayScore: 52, homeScore: 49, awayAbbrev: "DEN", homeAbbrev: "SAS", awayHex: "#0E2240", homeHex: "#111111")
+
+        let day1Feed = try makeFeedResponse(itemsJSON: [departedLiveJSON, survivingUpcomingJSON])
+        let day2Feed = try makeFeedResponse(itemsJSON: [survivingUpdatedJSON])
+
+        // 1. Unit check on SportsTabSessionStability14338: reset + reconcile drops departed game 971.
+        let groupLive1 = SportsLeagueBands401B.grouped([try decodeItem(departedLiveJSON)], band: .live)
+        let groupUp1 = SportsLeagueBands401B.grouped([try decodeItem(survivingUpcomingJSON)], band: .upcoming)
+        let groupLive2 = SportsLeagueBands401B.grouped([try decodeItem(survivingUpdatedJSON)], band: .live)
+
+        var stability = SportsTabSessionStability14338()
+        stability.reconcile(
+            liveGroups: groupLive1,
+            upcomingGroups: groupUp1,
+            justHappenedGroups: [],
+            followedSubjects: [],
+            pinnedEventIDs: [],
+            sportAffinities: ["nba": 1.0],
+            userOverrides: [:],
+            freshShelfCards: [],
+            freshShelfLeads: false,
+            siblingsPending: false
+        )
+        XCTAssertEqual(stability.lockedLiveGroups.flatMap(\.items).compactMap(\.event?.id), [971])
+        stability.resetForExplicitReload()
+        stability.reconcile(
+            liveGroups: groupLive2,
+            upcomingGroups: [],
+            justHappenedGroups: [],
+            followedSubjects: [],
+            pinnedEventIDs: [],
+            sportAffinities: ["nba": 1.0],
+            userOverrides: [:],
+            freshShelfCards: [],
+            freshShelfLeads: false,
+            siblingsPending: false
+        )
+        XCTAssertEqual(stability.lockedLiveGroups.flatMap(\.items).compactMap(\.event?.id), [972])
+        XCTAssertTrue(stability.lockedUpcomingGroups.isEmpty)
+
+        // 2. End-to-end rendered FeedView check: foreground return discards game 971 and its stale 88-84 score.
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.league(slug: "nba", sportKey: "basketball_nba", name: "NBA"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+
+        let provider = FakeSportsProvider14338(feeds: [day1Feed, day2Feed])
+        let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false)
+
+        let phaseController = ScenePhaseController14338()
+        let hostView = ScenePhaseHost14338(controller: phaseController) {
+            FeedView(
+                viewModel: vm,
+                leagueExpansionDefaults: defaults,
+                sportAffinitiesOverride: ["nba": 1.0]
+            )
+            .environment(\.followManager295A, followManager)
+            .environmentObject(pinManager)
+            .environmentObject(NavigationCoordinator())
+        }
+
+        let harness = mountHarness(hostView, scheme: .light, typeSize: .large, width: 390, height: 1520)
+        defer { harness.tearDown() }
+
+        let beforeImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.siblingsPending && !vm.loading
+        }
+        let beforeText = try ocrBoxes(beforeImg, canvasHeight: 1520).map(\.text).joined(separator: "\n")
+        XCTAssertTrue(beforeText.contains("Clippers") && beforeText.contains("Kings"), "Initial departed game should be visible before reload: \(beforeText)")
+
+        let callsBeforeForeground = provider.mainCallCount
+        phaseController.phase = .background
+        _ = harness.pumpAndSnapshot(loops: 6)
+        phaseController.phase = .active
+
+        let afterImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount > callsBeforeForeground
+                && vm.mainAnswered
+                && !vm.siblingsPending
+                && !vm.items.contains(where: { $0.event?.id == 971 })
+                && vm.items.contains(where: { $0.event?.id == 972 })
+        }
+        let afterText = try ocrBoxes(afterImg, canvasHeight: 1520).map(\.text).joined(separator: "\n")
+        XCTAssertTrue(afterText.contains("Nuggets") && afterText.contains("Spurs"), "Surviving updated game must render: \(afterText)")
+        XCTAssertFalse(afterText.contains("Clippers") || afterText.contains("Kings") || afterText.contains("88") || afterText.contains("84"),
+                       "Departed game must not keep rendering with stale numbers after explicit rebuild: \(afterText)")
     }
 
     // MARK: - 4. Rendered 390pt Proofs (3 Open + Closed in .large/.xxxLarge, Nothing Set Top-5 Open)
