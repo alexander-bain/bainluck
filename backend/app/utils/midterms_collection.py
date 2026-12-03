@@ -297,9 +297,18 @@ def blend_card(primary: dict, contributors: list[dict]) -> dict:
         source_count=len(sources),
         source="both" if len(sources) > 1 else (sources[0] if sources else None),
     )
-    official = sorted(r for c in contributors if (r := _official_result(c)))
+    official = sorted(
+        (
+            (*r, str(c.get("source") or "").strip().lower() or None, c.get("settled_at"))
+            for c in contributors
+            if (r := _official_result(c))
+        ),
+        key=lambda entry: (entry[0], entry[1]),
+    )
     if official:
-        winner = official[0][1]
+        _stamp, winner, official_source, official_at = official[0]
+        from app.utils.source_mark import settled_source_mark
+
         # Prefer the primary venue's spelling, retaining the result's name if
         # its winner was not present in a partial primary card.
         card["settled_winner"] = next(
@@ -311,6 +320,11 @@ def blend_card(primary: dict, contributors: list[dict]) -> dict:
             winner,
         )
         card["status"] = "resolved"
+        card["source_mark"] = settled_source_mark(
+            official_source,
+            card["settled_winner"],
+            official_at,
+        )
         for o in card["top_outcomes"]:
             o.update(
                 probability=None,
