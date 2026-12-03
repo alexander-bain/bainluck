@@ -85,6 +85,7 @@ from app.utils.sport_keys import (
 )
 from app.utils.futures_price_screen import (
     free_per_leg_withheld_outcome_ids,
+    withheld_team_market_price_ids,
     withheld_price_outcome_ids_for_markets as _CANONICAL_WITHHELD_PRICE_FN,
 )
 from app.utils.futures_unsupported_price import market_is_proved_exclusive_field
@@ -3583,6 +3584,7 @@ async def _query_team_futures(
                         if _scoped_by_mid:
                             _screen_call_kw["only_outcome_ids_by_market"] = _scoped_by_mid
                             _screen_call_kw["partial_market_ids_out"] = _partially_screened_mids
+                            _screen_call_kw["team_recommendation_refusals"] = _stopped_by_mid
                     _price_withheld = await futures_route.withheld_price_outcome_ids_for_markets(
                         db, _surviving_markets, **_screen_call_kw
                     )
@@ -3593,6 +3595,9 @@ async def _query_team_futures(
                             )
                         else:
                             withheld_by_market.setdefault(_pmid, set())
+                    for _market in _surviving_markets:
+                        _ids = withheld_by_market.setdefault(_market.id, set())
+                        _ids |= withheld_team_market_price_ids(_market, _ids)
 
                 if _use_screen_cache:
                     _surviving_ids = {_m.id for _m in _surviving_markets}

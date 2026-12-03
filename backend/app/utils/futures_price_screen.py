@@ -884,12 +884,57 @@ def free_per_leg_withheld_outcome_ids(market: FuturesMarket) -> set[int]:
     return ids
 
 
+def _team_recommendation_field(market: FuturesMarket) -> Sequence[FuturesOutcome]:
+    """An open venue field where the recommendation needs another usable quote."""
+    outcomes = getattr(market, "outcomes", None) or ()
+    if (
+        len(outcomes) >= 3
+        and getattr(market, "status", None) == "open"
+        and getattr(market, "source", None) in {"kalshi", "polymarket"}
+        and not _board_has_a_verdict(outcomes)
+    ):
+        return outcomes
+    return ()
+
+
+def withheld_team_market_price_ids(
+    market: FuturesMarket, already_withheld: set[int],
+) -> set[int]:
+    """Hide a lone usable quote from team recommendations."""
+    priced = [
+        outcome.id
+        for outcome in _team_recommendation_field(market)
+        if outcome.id not in already_withheld
+        and getattr(outcome, "current_probability", None) is not None
+    ]
+    return set(priced) if len(priced) == 1 else set()
+
+
+def _team_field_needs_unmatched_trades(
+    market: FuturesMarket,
+    *,
+    scoped_ids: set[int],
+    pending_ids: set[int],
+    refused_ids: set[int],
+) -> bool:
+    outcomes = _team_recommendation_field(market)
+    if not outcomes or not pending_ids - scoped_ids - refused_ids:
+        return False
+    unproved = pending_ids | refused_ids
+    known_quotes = sum(
+        outcome.id not in unproved and outcome.current_probability is not None
+        for outcome in outcomes
+    )
+    return known_quotes < 2
+
+
 async def withheld_price_outcome_ids_for_markets(
     db: AsyncSession,
     markets: Sequence[FuturesMarket],
     *,
     only_outcome_ids_by_market: dict[int, set[int]] | None = None,
     partial_market_ids_out: set[int] | None = None,
+    team_recommendation_refusals: dict[int, set[int]] | None = None,
 ) -> dict[int, set[int]]:
     """`_withheld_price_outcome_ids` over MANY boards, in a constant query count.
 
@@ -975,6 +1020,17 @@ async def withheld_price_outcome_ids_for_markets(
             raw_midpoint = [
                 o for o in _refuted_midpoint_candidates(market) if o.id not in free_ids
             ]
+            # Scoped callers already keep proved exclusive fields whole. For
+            # the other team fields, read unchecked peers only if they can
+            # decide whether the board still has two usable quotes.
+            if scoped_oids is not None and team_recommendation_refusals is not None:
+                pending_ids = {o.id for o in raw_unsupported + raw_midpoint}
+                refused_ids = free_ids | team_recommendation_refusals.get(market.id, set())
+                if _team_field_needs_unmatched_trades(
+                    market, scoped_ids=scoped_oids, pending_ids=pending_ids,
+                    refused_ids=refused_ids,
+                ):
+                    scoped_oids = None
             if scoped_oids is not None:
                 unsupported = [o for o in raw_unsupported if o.id in scoped_oids]
                 midpoint = [o for o in raw_midpoint if o.id in scoped_oids]
