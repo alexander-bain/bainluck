@@ -140,7 +140,12 @@ class StartDispatchSummary:
         return max(0, self.events_matched - self.events_scanned)
 
     def as_dict(self) -> dict[str, int | str]:
-        terminal = "partial" if self.events_truncated > 0 else "ok"
+        if self.rejected > 0 and self.accepted == 0:
+            terminal = "failed"
+        elif self.events_truncated > 0 or self.rejected > 0:
+            terminal = "partial"
+        else:
+            terminal = "ok"
         return {
             "status": terminal,
             "terminal": terminal,
@@ -233,6 +238,12 @@ async def _active_device_ids_for_event(
     return {d for d in rows.scalars().all() if d is not None}
 
 
+def _aware_utc_clock(value: datetime) -> datetime:
+    if value.utcoffset() is None:
+        raise ValueError("An aware clock is required")
+    return value.astimezone(timezone.utc)
+
+
 async def dispatch_kickoff_starts(
     sessions: async_sessionmaker[AsyncSession],
     transports: StartTransportFactory,
@@ -240,6 +251,7 @@ async def dispatch_kickoff_starts(
     dedup: StartDedupStore,
     *,
     now: datetime | None = None,
+    clock_fn: Callable[[], datetime] | None = None,
     min_app_version: str | None = "1.0.8",
     detail_reader: Callable[[AsyncSession, int], Awaitable[dict]] | None = None,
     candidate_finder: (
@@ -248,10 +260,12 @@ async def dispatch_kickoff_starts(
     ) = None,
 ) -> StartDispatchSummary:
     """One bounded sweep of live pinned games that should auto-start Live Activities."""
-    clock = now if now is not None else datetime.now(timezone.utc)
-    if clock.utcoffset() is None:
-        raise ValueError("An aware clock is required")
-    clock = clock.astimezone(timezone.utc)
+    if now is not None:
+        clock = _aware_utc_clock(now)
+    elif clock_fn is not None:
+        clock = _aware_utc_clock(clock_fn())
+    else:
+        clock = datetime.now(timezone.utc)
 
     reader = detail_reader or _canonical_detail_reader
 
@@ -311,26 +325,38 @@ async def dispatch_kickoff_starts(
             if snapshot.lifecycle != "live":
                 continue
 
+        if clock_fn is not None:
+            send_at = _aware_utc_clock(clock_fn())
+        elif now is None:
+            send_at = max(clock, datetime.now(timezone.utc))
+        else:
+            send_at = clock
+
         # Send APNs start pushes outside the DB read transaction.
         jwt_token = await provider_token()
         for target in targets:
             if target.device_id in active_devices:
                 skipped_active += 1
                 continue
-            claimed = await dedup.claim(event_id, target.device_id, DEDUP_TTL_SECONDS)
-            if not claimed:
-                skipped_dedup += 1
-                continue
-
             try:
                 push = build_activitykit_start(
                     snapshot,
-                    sent_at=clock,
+                    sent_at=send_at,
                     input_push_token=target.input_push_token,
                     priority="10",
                 )
-            except ActivityKitPayloadError:
+            except ActivityKitPayloadError as exc:
+                logger.warning(
+                    "activitykit_start_refused event_id=%s reason=%s",
+                    event_id,
+                    str(exc),
+                )
                 rejected += 1
+                continue
+
+            claimed = await dedup.claim(event_id, target.device_id, DEDUP_TTL_SECONDS)
+            if not claimed:
+                skipped_dedup += 1
                 continue
 
             command = DeliveryCommand(

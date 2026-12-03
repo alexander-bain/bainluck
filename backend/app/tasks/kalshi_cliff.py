@@ -107,13 +107,19 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+import httpx
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models.models import FuturesOddsSnapshot
 from app.tasks.base import get_task_session
+from app.utils.kalshi_archive_history import (
+    archive_candle_price,
+    archive_settled_cutoff,
+)
 from app.utils.kalshi_retention import (
     AT_RISK_AGE_DAYS,
+    OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS,
     PROVABLY_PURGED_AGE_DAYS,
 )
 
@@ -137,16 +143,27 @@ MAX_EXISTENCE_PROBES = 200
 #: than on now. Kalshi's candlestick endpoint is happy with a wide range.
 LOOKBACK_DAYS = 120
 
-#: Share of the per-run budget reserved for the AT-RISK pass (``limit // N``),
-#: and its floor. See ``_AT_RISK_SQL`` for why the reserve exists.
-AT_RISK_BUDGET_DIVISOR = 4
+#: Share of the per-run budget reserved for the AT-RISK live-tier pass
+#: (``3 * limit // 4 = 300/hr = 7,200/day`` at default ``limit=400``), beating
+#: both ~3,240/day current edge inflow and historical 5,200–6,500/day peaks
+#: while still leaving headroom for the main pass.
+AT_RISK_BUDGET_NUMERATOR = 3
+AT_RISK_BUDGET_DENOMINATOR = 4
 MIN_AT_RISK_LIMIT = 25
 
-#: How close to the floor an unexamined at-risk row has to be before its loss
-#: is treated as imminent rather than merely upcoming. Two days at ~20 runs/day
-#: is ~40 at-risk slices of headroom — enough that a single slow beat cannot
-#: trip the alarm, small enough that the alarm still precedes the loss.
+#: Minimum live-tier lead window (days) ahead of Kalshi's live cutoff so the
+#: at-risk pass stays populated even when ``market_settled_ts`` moves younger
+#: than ``AT_RISK_AGE_DAYS``.
+AT_RISK_LIVE_LEAD_DAYS = 14
+
+#: How close to leaving Kalshi's live tier an unexamined outcome has to be
+#: before its live-tier departure is flagged as urgent.
 AT_RISK_GRACE_DAYS = 2
+
+#: Gentle API pacing between outcomes (archive reads enforce tighter limits).
+LIVE_PACING_S = 0.05
+HISTORICAL_PACING_S = 0.25
+HISTORICAL_429_RETRY_S = 1.0
 
 #: How many runs of (remaining, cursor) the convergence check looks back over.
 #: Liveness is what made both #1892 and #1586 read healthy; a derivative needs
@@ -159,8 +176,9 @@ EARLY_LOOK_LEAD_DAYS = 14
 #: Rolling window (days) past ``PROVABLY_PURGED_AGE_DAYS`` for the crossed-line readout.
 CROSSED_LINE_WINDOW_DAYS = 7
 
-#: Cap on the at-risk sub-count probes, matching ``_REMAINING_CAP``.
-_AT_RISK_COUNT_CAP = 250_000
+#: Caps on post-drain bounded counts (kept compact so missing-index LATERAL
+#: scans fail fast instead of burning 250k probes per run).
+_AT_RISK_COUNT_CAP = 10_000
 
 #: Per-probe statement budget when a HUMAN is waiting (the admin endpoint).
 #: Heroku's router hard-caps a request at 30s and ``cliff_drain_progress``
@@ -216,6 +234,11 @@ def _default_state() -> dict[str, Any]:
         "degenerate_candles": 0,
         "at_risk_outcomes_seen": 0,
         "at_risk_with_history": 0,
+        "live_tier_outcomes": 0,
+        "live_tier_with_history": 0,
+        "historical_tier_outcomes": 0,
+        "historical_tier_with_history": 0,
+        "live_fallback_to_historical": 0,
         "fetch_errors": 0,
         "runs": 0,
         # Consecutive runs that examined exactly `limit` outcomes. A rail
@@ -348,7 +371,7 @@ _REMAINING_SQL = """
 
 #: Cap on the remaining-count probe. Reported honestly as `>= cap` when hit —
 #: a truncated count presented as a total is the silent-cap failure.
-_REMAINING_CAP = 250_000
+_REMAINING_CAP = 25_000
 
 # --------------------------------------------------------------------------
 # The AT-RISK pass (#1892 §3)
@@ -391,7 +414,8 @@ _AT_RISK_SQL = """
       AND fo.external_id IS NOT NULL
       AND fm.resolution_date IS NOT NULL
       AND fm.resolution_date >= now() - make_interval(days => :purge_days)
-      AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
+      AND fm.resolution_date >= :live_cutoff
+      AND fm.resolution_date <  :live_upper
       AND fm.resolution_date >= :cursor_date
       AND NOT EXISTS (
           SELECT 1 FROM futures_odds_snapshots fos
@@ -402,10 +426,8 @@ _AT_RISK_SQL = """
     LIMIT :limit
 """
 
-#: What is still unexamined in the band, and how much of it is out of time.
-#: ``expiring_soon`` is the only number here that describes a LOSS rather than
-#: a backlog: rows within ``AT_RISK_GRACE_DAYS`` of the floor that this pass
-#: has not reached. Nothing recovers them afterwards, by any rail.
+#: What is still unexamined in the live-tier at-risk band, and how much of it is
+#: within ``AT_RISK_GRACE_DAYS`` of leaving Kalshi's live tier.
 _AT_RISK_COUNT_SQL = """
     /* at_risk_pass_count */
     WITH matched_markets AS MATERIALIZED (
@@ -415,14 +437,14 @@ _AT_RISK_COUNT_SQL = """
           AND fm.status = 'resolved'
           AND fm.resolution_date IS NOT NULL
           AND fm.resolution_date >= now() - make_interval(days => :purge_days)
-          AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
+          AND fm.resolution_date >= :live_cutoff
+          AND fm.resolution_date <  :live_upper
           AND fm.resolution_date >= :cursor_date
     )
     SELECT
         count(*) AS ahead,
         count(*) FILTER (
-            WHERE fm.resolution_date
-                  < now() - make_interval(days => :expiry_edge_days)
+            WHERE fm.resolution_date < :live_expiry_edge
         ) AS expiring_soon
     FROM matched_markets fm
     CROSS JOIN LATERAL (
@@ -438,8 +460,8 @@ _AT_RISK_COUNT_SQL = """
     ) sub
 """
 
-#: Narrow (``<= AT_RISK_GRACE_DAYS``) sub-count run independently so the
-#: loss-alert signal cannot be blinded by a timeout on the wider backlog count.
+#: Narrow (``<= AT_RISK_GRACE_DAYS`` before ``live_cutoff``) sub-count run
+#: independently so the live-tier expiry signal cannot be blinded by a wider scan.
 _AT_RISK_EXPIRING_COUNT_SQL = """
     /* at_risk_expiring_count */
     WITH matched_markets AS MATERIALIZED (
@@ -449,7 +471,8 @@ _AT_RISK_EXPIRING_COUNT_SQL = """
           AND fm.status = 'resolved'
           AND fm.resolution_date IS NOT NULL
           AND fm.resolution_date >= now() - make_interval(days => :purge_days)
-          AND fm.resolution_date <  now() - make_interval(days => :expiry_edge_days)
+          AND fm.resolution_date >= :live_cutoff
+          AND fm.resolution_date <  :live_expiry_edge
           AND fm.resolution_date >= :cursor_date
     )
     SELECT count(*) FROM (
@@ -470,7 +493,7 @@ _AT_RISK_EXPIRING_COUNT_SQL = """
     ) t
 """
 
-#: Backlog remaining ahead of the at-risk cursor inside the band, bounded to ``:cap``.
+#: Backlog remaining ahead of the at-risk cursor inside the live band, bounded to ``:cap``.
 _AT_RISK_AHEAD_COUNT_SQL = """
     /* at_risk_ahead_count */
     WITH matched_markets AS MATERIALIZED (
@@ -480,7 +503,8 @@ _AT_RISK_AHEAD_COUNT_SQL = """
           AND fm.status = 'resolved'
           AND fm.resolution_date IS NOT NULL
           AND fm.resolution_date >= now() - make_interval(days => :purge_days)
-          AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
+          AND fm.resolution_date >= :live_cutoff
+          AND fm.resolution_date <  :live_upper
           AND fm.resolution_date >= :cursor_date
     )
     SELECT count(*) FROM (
@@ -492,6 +516,36 @@ _AT_RISK_AHEAD_COUNT_SQL = """
             WHERE fo.market_id = fm.id
               AND fo.external_id IS NOT NULL
               AND (fm.resolution_date, fo.id) > (:cursor_date, :cursor_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM futures_odds_snapshots fos
+                  WHERE fos.outcome_id = fo.id
+              )
+        ) sub
+        LIMIT :cap
+    ) t
+"""
+
+#: Uncovered outcomes inside ``PROVABLY_PURGED_AGE_DAYS`` that are already past
+#: Kalshi's live cutoff and therefore live on ``/historical/*``, bounded to ``:cap``.
+_AT_RISK_HISTORICAL_COUNT_SQL = """
+    /* at_risk_historical_count */
+    WITH matched_markets AS MATERIALIZED (
+        SELECT fm.id, fm.resolution_date
+        FROM futures_markets fm
+        WHERE fm.source = 'kalshi'
+          AND fm.status = 'resolved'
+          AND fm.resolution_date IS NOT NULL
+          AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+          AND fm.resolution_date <  :live_cutoff
+    )
+    SELECT count(*) FROM (
+        SELECT 1
+        FROM matched_markets fm
+        CROSS JOIN LATERAL (
+            SELECT fo.id
+            FROM futures_outcomes fo
+            WHERE fo.market_id = fm.id
+              AND fo.external_id IS NOT NULL
               AND NOT EXISTS (
                   SELECT 1 FROM futures_odds_snapshots fos
                   WHERE fos.outcome_id = fo.id
@@ -736,13 +790,60 @@ def convergence(history: list[dict[str, Any]]) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
+def _live_at_risk_window(
+    now: datetime, live_cutoff: datetime
+) -> tuple[datetime, datetime, datetime]:
+    """Bounds `(floor_ts, upper_ts, expiry_edge_ts)` for outcomes still on live tier."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if live_cutoff.tzinfo is None:
+        live_cutoff = live_cutoff.replace(tzinfo=timezone.utc)
+    floor_ts = max(now - timedelta(days=PROVABLY_PURGED_AGE_DAYS), live_cutoff)
+    upper_ts = min(
+        now,
+        max(
+            now - timedelta(days=AT_RISK_AGE_DAYS),
+            floor_ts + timedelta(days=AT_RISK_LIVE_LEAD_DAYS),
+        ),
+    )
+    expiry_edge_ts = min(upper_ts, floor_ts + timedelta(days=AT_RISK_GRACE_DAYS))
+    return floor_ts, upper_ts, expiry_edge_ts
+
+
+async def _resolve_historical_cutoff(service: Any) -> tuple[datetime, str]:
+    """Read Kalshi's `market_settled_ts` once per run; fail open to measured fallback."""
+    getter = getattr(service, "get_historical_cutoff", None)
+    if callable(getter):
+        try:
+            payload = await getter()
+            parsed = archive_settled_cutoff(payload)
+            if parsed is not None:
+                return parsed, "kalshi_api"
+        except Exception as exc:
+            logger.warning(
+                "cliff drain: /historical/cutoff read failed (%s) — using %dd fallback",
+                exc,
+                OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS,
+            )
+    return (
+        _now() - timedelta(days=OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS),
+        "fallback_constant",
+    )
+
+
 async def run_cliff_drain(
     limit: int = 400,
     deadline: Optional[float] = None,
     probe_empties: bool = True,
     at_risk_limit: Optional[int] = None,
+    include_diagnostics: bool = False,
 ) -> dict[str, Any]:
     """Fetch price history for the oldest still-recoverable Kalshi outcomes.
+
+    Reads ``GET /historical/cutoff`` (``market_settled_ts``) once at run start
+    and routes each outcome to Kalshi's live ``/markets/candlesticks`` tier at/after
+    the cutoff or to ``/historical/markets/{ticker}/candlesticks`` before it, writing
+    into ``futures_odds_snapshots``.
 
     ``deadline`` is a ``time.monotonic()`` timestamp (the caller's budget). The
     loop checks it before every outcome — one outcome is the longest single
@@ -751,22 +852,16 @@ async def run_cliff_drain(
 
     Two passes, in this order and deliberately:
 
-    1. **at-risk** (``at_risk_limit``, default ``limit // 4``) — the
-       ``AT_RISK_AGE_DAYS``–``PROVABLY_PURGED_AGE_DAYS`` band (47–86 as measured
-       2026-08-24; this docstring said 74–86 until then, and the constants are
-       the authority — gotcha #35 forbids a prose day count precisely because a
-       predicate cannot consume one), on its own watermark. It goes FIRST
-       because it is the only work
-       here that cannot be done tomorrow, and because a step promised "later,
-       bounded" is a step that never runs (poll_kalshi's empty-event backfill
-       is sitting on exactly that promise today).
-    2. **main** (``limit``) — the one-way drain through the rest of the window.
+    1. **at-risk live tier** (``at_risk_limit``, default ``3 * limit // 4``) —
+       outcomes still on the live tier nearest ``live_cutoff``, oldest first on
+       their own watermark, so live outcomes leave captured before crossing into
+       historical-only storage.
+    2. **main** (``limit``) — the one-way drain across the full recovery window,
+       routing each row to live or historical based on ``historical_cutoff``.
 
-    The returned summary carries a ``terminal`` so ``task_verdict`` can read it:
-    a run that fetched nothing must not be recorded as a healthy one. It also
-    carries ``convergence`` and ``saturation``, because "the task is alive" is
-    the reading that let both #1892 and #1586 sit green while their populations
-    were not being drained.
+    ``include_diagnostics`` defaults to ``False`` so hourly scheduled runs skip
+    the non-verdict 5-query age-band + 7d scan sweep unless an operator explicitly
+    requests it.
     """
     started = _monotonic()
     state = load_state()
@@ -775,7 +870,10 @@ async def run_cliff_drain(
         state["started_at"] = _now().isoformat()
 
     if at_risk_limit is None:
-        at_risk_limit = max(MIN_AT_RISK_LIMIT, limit // AT_RISK_BUDGET_DIVISOR)
+        at_risk_limit = max(
+            MIN_AT_RISK_LIMIT,
+            (limit * AT_RISK_BUDGET_NUMERATOR) // AT_RISK_BUDGET_DENOMINATOR,
+        )
     at_risk_limit = max(0, min(int(at_risk_limit), limit))
 
     run = {
@@ -789,6 +887,11 @@ async def run_cliff_drain(
         "degenerate_candles": 0,
         "at_risk_outcomes_seen": 0,
         "at_risk_with_history": 0,
+        "live_tier_outcomes": 0,
+        "live_tier_with_history": 0,
+        "historical_tier_outcomes": 0,
+        "historical_tier_with_history": 0,
+        "live_fallback_to_historical": 0,
         "fetch_errors": 0,
     }
     # Cumulative totals as they stood BEFORE this run — the base every
@@ -803,6 +906,11 @@ async def run_cliff_drain(
     from app.services.kalshi_api import KalshiAPIService
 
     service = KalshiAPIService()
+    historical_cutoff, cutoff_source = await _resolve_historical_cutoff(service)
+    run_now = _now()
+    live_cutoff_ts, live_upper_ts, _ = _live_at_risk_window(
+        run_now, historical_cutoff
+    )
     try:
         # Bound the longest single DB op. A hung statement cannot be
         # interrupted by a loop-boundary check (gotcha: budget-guard-inner-op).
@@ -812,14 +920,15 @@ async def run_cliff_drain(
             statement_timeout_ms=60_000, lock_timeout_ms=15_000
         ) as session:
 
-            # --- pass 1: the at-risk band, on its own watermark -------------
+            # --- pass 1: live outcomes nearest Kalshi's live cutoff ----------
             if at_risk_limit > 0:
                 at_risk_rows = (
                     await session.execute(
                         text(_AT_RISK_SQL),
                         {
                             "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                            "at_risk_days": AT_RISK_AGE_DAYS,
+                            "live_cutoff": live_cutoff_ts,
+                            "live_upper": live_upper_ts,
                             "limit": at_risk_limit,
                             **_at_risk_cursor_params(state),
                         },
@@ -832,19 +941,31 @@ async def run_cliff_drain(
                         break
                     run["at_risk_outcomes_seen"] += 1
                     before = run["outcomes_with_history"]
+                    before_fb = run["live_fallback_to_historical"]
+                    res_dt = (
+                        row.resolution_date.replace(tzinfo=timezone.utc)
+                        if row.resolution_date.tzinfo is None
+                        else row.resolution_date
+                    )
                     created = await _drain_one(
                         session=session,
                         service=service,
                         outcome_id=row.outcome_id,
                         ticker=row.ticker,
-                        resolution_date=row.resolution_date,
+                        resolution_date=res_dt,
                         run=run,
                         errors=errors,
                         probe_empties=(
                             probe_empties and probes_used < MAX_EXISTENCE_PROBES
                         ),
+                        historical_cutoff=historical_cutoff,
+                        deadline=deadline,
                     )
-                    if created is None:
+                    used_hist = (
+                        res_dt < historical_cutoff
+                        or run["live_fallback_to_historical"] > before_fb
+                    )
+                    if created is None or run["live_fallback_to_historical"] > before_fb:
                         probes_used += 1
                     if run["outcomes_with_history"] > before:
                         run["at_risk_with_history"] += 1
@@ -859,7 +980,9 @@ async def run_cliff_drain(
                         await session.commit()
                         checkpoint_ok = _checkpoint(state, base, run) and checkpoint_ok
 
-                    await asyncio.sleep(0.05)
+                    await asyncio.sleep(
+                        HISTORICAL_PACING_S if used_hist else LIVE_PACING_S
+                    )
 
                 if at_risk_rows:
                     await session.commit()
@@ -896,17 +1019,29 @@ async def run_cliff_drain(
                     break
 
                 run["outcomes_seen"] += 1
+                before_fb = run["live_fallback_to_historical"]
+                res_dt = (
+                    row.resolution_date.replace(tzinfo=timezone.utc)
+                    if row.resolution_date.tzinfo is None
+                    else row.resolution_date
+                )
                 created = await _drain_one(
                     session=session,
                     service=service,
                     outcome_id=row.outcome_id,
                     ticker=row.ticker,
-                    resolution_date=row.resolution_date,
+                    resolution_date=res_dt,
                     run=run,
                     errors=errors,
                     probe_empties=probe_empties and probes_used < MAX_EXISTENCE_PROBES,
+                    historical_cutoff=historical_cutoff,
+                    deadline=deadline,
                 )
-                if created is None:
+                used_hist = (
+                    res_dt < historical_cutoff
+                    or run["live_fallback_to_historical"] > before_fb
+                )
+                if created is None or run["live_fallback_to_historical"] > before_fb:
                     probes_used += 1
 
                 # Advance the watermark for EVERY outcome examined, including
@@ -926,7 +1061,9 @@ async def run_cliff_drain(
                         run["empty_unprobed"],
                     )
 
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(
+                    HISTORICAL_PACING_S if used_hist else LIVE_PACING_S
+                )
 
             await session.commit()
     except Exception as exc:
@@ -941,23 +1078,30 @@ async def run_cliff_drain(
     checkpoint_ok = _checkpoint(state, base, run) and checkpoint_ok
 
     # All post-drain counts share one bounded budget anchored inside the task's
-    # soft-limit headroom (900 - 780 = 120s). The three verdict counts run first;
-    # diagnostics share only whatever remains and stop on the first failure.
+    # soft-limit headroom (900 - 780 = 120s). Only the verdict counts run by
+    # default; non-verdict 5-query diagnostics require `include_diagnostics=True`.
     now_m = _monotonic()
     count_deadline = now_m + POST_DRAIN_COUNT_BUDGET_S
     if deadline is not None:
         count_deadline = min(count_deadline, deadline + POST_DRAIN_COUNT_BUDGET_S)
 
-    at_risk = await _count_at_risk(state, deadline=count_deadline)
+    at_risk = await _count_at_risk(
+        state, deadline=count_deadline, live_cutoff=historical_cutoff
+    )
     remaining = await _count_remaining(state, deadline=count_deadline)
-    age_bands = await _count_age_bands(deadline=count_deadline)
-    if (
-        age_bands.get("stopped_early")
-        or _remaining_probe_timeout_s(count_deadline, TASK_PROBE_TIMEOUT_S) < 1
-    ):
-        crossed_7d = _empty_crossed_7d("skipped after diagnostic budget/timeout")
+    if include_diagnostics:
+        age_bands = await _count_age_bands(deadline=count_deadline)
+        if (
+            age_bands.get("stopped_early")
+            or _remaining_probe_timeout_s(count_deadline, TASK_PROBE_TIMEOUT_S) < 1
+        ):
+            crossed_7d = _empty_crossed_7d("skipped after diagnostic budget/timeout")
+        else:
+            crossed_7d = await _count_crossed_7d(deadline=count_deadline)
     else:
-        crossed_7d = await _count_crossed_7d(deadline=count_deadline)
+        age_bands = {"skipped": True, "bands": {}}
+        crossed_7d = _empty_crossed_7d("diagnostic scans disabled on hourly run")
+        crossed_7d["skipped"] = True
 
     cap_bound = run["outcomes_seen"] >= limit > 0
     state["cap_bound_streak"] = (
@@ -988,12 +1132,26 @@ async def run_cliff_drain(
             "below its inflow never converges (gotcha #41)."
         )
     expiring = at_risk.get("expiring_soon")
+    historical_only = at_risk.get("historical_only")
+    hist_phrase = (
+        f"{historical_only} uncovered outcome(s) inside the {PROVABLY_PURGED_AGE_DAYS}d "
+        "window are already historical-only (recoverable via /historical/*)"
+        if isinstance(historical_only, int)
+        else "historical-only backlog unmeasured"
+    )
     if isinstance(expiring, int) and expiring > 0:
         notes.append(
-            f"IMMINENT LOSS: {expiring} uncovered outcome(s) are within "
-            f"{AT_RISK_GRACE_DAYS}d of the {PROVABLY_PURGED_AGE_DAYS}d floor "
-            "and are AHEAD of the at-risk watermark — they will expire "
-            "unexamined and nothing recovers them afterwards."
+            f"LIVE-TIER BACKLOG: {expiring} uncovered outcome(s) are within "
+            f"{AT_RISK_GRACE_DAYS}d of leaving Kalshi's live tier "
+            f"(cutoff {historical_cutoff.date().isoformat()}) and are ahead of "
+            f"the at-risk watermark — Kalshi's /historical/* archive holds "
+            f"them; {hist_phrase}."
+        )
+    elif isinstance(historical_only, int) and historical_only > 0:
+        notes.append(
+            f"HISTORICAL TIER: 0 uncovered outcome(s) within {AT_RISK_GRACE_DAYS}d "
+            f"of leaving live tier (cutoff {historical_cutoff.date().isoformat()}); "
+            f"{hist_phrase}."
         )
 
     duration = round(_monotonic() - started, 1)
@@ -1014,6 +1172,11 @@ async def run_cliff_drain(
             "degenerate_candles": state["degenerate_candles"],
             "at_risk_outcomes_seen": state["at_risk_outcomes_seen"],
             "at_risk_with_history": state["at_risk_with_history"],
+            "live_tier_outcomes": state["live_tier_outcomes"],
+            "live_tier_with_history": state["live_tier_with_history"],
+            "historical_tier_outcomes": state["historical_tier_outcomes"],
+            "historical_tier_with_history": state["historical_tier_with_history"],
+            "live_fallback_to_historical": state["live_fallback_to_historical"],
             "runs": state["runs"],
         },
         "fetched": state["outcomes_seen"],
@@ -1043,6 +1206,8 @@ async def run_cliff_drain(
             "floor_days": PROVABLY_PURGED_AGE_DAYS,
             "at_risk_days": AT_RISK_AGE_DAYS,
             "grace_days": AT_RISK_GRACE_DAYS,
+            "historical_cutoff": historical_cutoff.isoformat(),
+            "cutoff_source": cutoff_source,
         },
         "duration_s": duration,
         "notes": notes,
@@ -1050,32 +1215,36 @@ async def run_cliff_drain(
     }
     logger.info(
         "cliff drain: terminal=%s fetched=%s remaining=%s convergence=%s "
-        "(%s/run) at_risk_ahead=%s expiring=%s snapshots=%d skipped_dup=%d in %.1fs",
+        "(%s/run) at_risk_ahead=%s expiring=%s hist_only=%s cutoff=%s (%s) "
+        "snapshots=%d skipped_dup=%d in %.1fs",
         summary["terminal"], summary["fetched"], remaining.get("count"),
         conv.get("verdict"), conv.get("per_run"), at_risk.get("ahead"),
-        expiring, run["snapshots_created"], run["snapshots_skipped_duplicate"], duration,
+        expiring, historical_only, historical_cutoff.date().isoformat(),
+        cutoff_source, run["snapshots_created"], run["snapshots_skipped_duplicate"],
+        duration,
     )
-    bands_map = (age_bands or {}).get("bands") or {}
-    logger.info(
-        "cliff drain diagnostics: age_bands=[0-%d:%s, %d-%d:%s, %d-%d:%s, %d-%d:%s] "
-        "crossed_7d=[total=%s saved=%s zero_vol=%s pos_vol=%s unknown_vol=%s]",
-        AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS,
-        (bands_map.get("young") or {}).get("count"),
-        AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS,
-        AT_RISK_AGE_DAYS,
-        (bands_map.get("early_look") or {}).get("count"),
-        AT_RISK_AGE_DAYS,
-        PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
-        (bands_map.get("at_risk_non_expiring") or {}).get("count"),
-        PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
-        PROVABLY_PURGED_AGE_DAYS,
-        (bands_map.get("at_risk_expiring") or {}).get("count"),
-        crossed_7d.get("total_crossed"),
-        crossed_7d.get("saved_history"),
-        crossed_7d.get("unsaved_zero_volume"),
-        crossed_7d.get("unsaved_positive_volume"),
-        crossed_7d.get("unsaved_volume_unknown"),
-    )
+    if include_diagnostics:
+        bands_map = (age_bands or {}).get("bands") or {}
+        logger.info(
+            "cliff drain diagnostics: age_bands=[0-%d:%s, %d-%d:%s, %d-%d:%s, %d-%d:%s] "
+            "crossed_7d=[total=%s saved=%s zero_vol=%s pos_vol=%s unknown_vol=%s]",
+            AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS,
+            (bands_map.get("young") or {}).get("count"),
+            AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS,
+            AT_RISK_AGE_DAYS,
+            (bands_map.get("early_look") or {}).get("count"),
+            AT_RISK_AGE_DAYS,
+            PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
+            (bands_map.get("at_risk_non_expiring") or {}).get("count"),
+            PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
+            PROVABLY_PURGED_AGE_DAYS,
+            (bands_map.get("at_risk_expiring") or {}).get("count"),
+            crossed_7d.get("total_crossed"),
+            crossed_7d.get("saved_history"),
+            crossed_7d.get("unsaved_zero_volume"),
+            crossed_7d.get("unsaved_positive_volume"),
+            crossed_7d.get("unsaved_volume_unknown"),
+        )
     for note in notes:
         logger.warning("cliff drain: %s", note)
     return summary
@@ -1097,20 +1266,19 @@ def _terminal(
     its watermark is ``failed`` even if it wrote snapshots, because the work it
     did will be done again and the progress it reports is fiction.
 
-    ``failed`` also covers the one condition on this rail that is a LOSS rather
-    than a backlog: unexamined outcomes within the grace window of the floor,
-    on a run whose at-risk pass was itself capped out. Both halves are
-    required. Rows left ahead of the cursor by a pass that ran out of ROWS is
-    a contradiction; rows left ahead of a pass that ran out of BUDGET is the
-    rail failing at the only job that has a deadline. An unmeasurable count is
-    ``None`` and never trips this — a missing probe is a finding, not a zero.
+    ``failed`` is reserved for real failures (unpersisted watermark or an
+    unhandled ``run_error``) so check-in alerts keep meaning a real fault.
+    Expiring outcomes left ahead of a capped at-risk pass are a backlog rather
+    than an unrecoverable loss because Kalshi's ``/historical/*`` archive still
+    serves settled candles past the live cutoff (#14296), so that state ends
+    ``partial`` rather than ``failed``.
     """
     if not checkpoint_ok:
         return "failed"
     if any(e.startswith("run_error") for e in errors):
         return "failed"
     if isinstance(at_risk_expiring, int) and at_risk_expiring > 0 and at_risk_cap_bound:
-        return "failed"
+        return "partial"
     if exhausted and run["outcomes_seen"] == 0:
         return "complete"
     if run["outcomes_seen"] == 0:
@@ -1240,29 +1408,40 @@ async def _count_at_risk(
     state: dict[str, Any],
     timeout_s: int = TASK_PROBE_TIMEOUT_S,
     deadline: Optional[float] = None,
+    live_cutoff: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    """Unexamined rows in the ``AT_RISK_AGE_DAYS``-``PROVABLY_PURGED_AGE_DAYS`` band, and how many are out of time.
+    """Uncovered rows near Kalshi's live cutoff vs already historical-only.
 
-    ``ahead`` is a backlog — recoverable, just not yet reached.
-    ``expiring_soon`` is a LOSS in progress: within ``AT_RISK_GRACE_DAYS`` of
-    the floor and still unexamined. The two run as separate statements so a slow
-    full-band ``ahead`` scan cannot blind the ``<= 2d`` ``expiring_soon`` alarm.
+    ``ahead`` counts uncovered outcomes ahead of the at-risk watermark still in
+    the live-tier band ``[live_cutoff, live_upper)``.
+    ``expiring_soon`` counts uncovered outcomes ahead of the watermark within
+    ``AT_RISK_GRACE_DAYS`` of leaving the live tier.
+    ``historical_only`` counts uncovered outcomes inside ``PROVABLY_PURGED_AGE_DAYS``
+    that are already past ``live_cutoff`` (served via ``/historical/*``).
 
-    Both are ``None`` on failure, never 0. A count that could not be taken and
-    a count that came back empty are the same response shape (gotcha #53) and
-    opposite facts — reading the emptier one as "nothing at risk" is exactly
-    the false GREEN this rail exists to end.
+    Every unmeasured field is ``None`` on failure, never 0.
     """
     cursor_params = _at_risk_cursor_params(state)
     probe_deadline = deadline
     if probe_deadline is None and timeout_s <= PROGRESS_PROBE_TIMEOUT_S:
         probe_deadline = _monotonic() + float(timeout_s)
 
+    now = _now()
+    cutoff = (
+        live_cutoff
+        if live_cutoff is not None
+        else now - timedelta(days=OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS)
+    )
+    live_cutoff_ts, live_upper_ts, live_expiry_edge_ts = _live_at_risk_window(
+        now, cutoff
+    )
+
     expiring_res = await _run_bounded_count(
         _AT_RISK_EXPIRING_COUNT_SQL,
         {
             "purge_days": PROVABLY_PURGED_AGE_DAYS,
-            "expiry_edge_days": PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
+            "live_cutoff": live_cutoff_ts,
+            "live_expiry_edge": live_expiry_edge_ts,
             "cap": _AT_RISK_COUNT_CAP,
             **cursor_params,
         },
@@ -1275,7 +1454,8 @@ async def _count_at_risk(
         _AT_RISK_AHEAD_COUNT_SQL,
         {
             "purge_days": PROVABLY_PURGED_AGE_DAYS,
-            "at_risk_days": AT_RISK_AGE_DAYS,
+            "live_cutoff": live_cutoff_ts,
+            "live_upper": live_upper_ts,
             "cap": _AT_RISK_COUNT_CAP,
             **cursor_params,
         },
@@ -1284,19 +1464,37 @@ async def _count_at_risk(
         deadline=probe_deadline,
     )
 
+    historical_res = await _run_bounded_count(
+        _AT_RISK_HISTORICAL_COUNT_SQL,
+        {
+            "purge_days": PROVABLY_PURGED_AGE_DAYS,
+            "live_cutoff": live_cutoff_ts,
+            "cap": _AT_RISK_COUNT_CAP,
+        },
+        timeout_s=timeout_s,
+        label="at-risk historical-only count",
+        deadline=probe_deadline,
+    )
+
     out: dict[str, Any] = {
         "ahead": ahead_res.get("count"),
         "expiring_soon": expiring_res.get("count"),
+        "historical_only": historical_res.get("count"),
         "ahead_capped": bool(ahead_res.get("capped")),
         "ahead_cap": _AT_RISK_COUNT_CAP,
         "expiring_capped": bool(expiring_res.get("capped")),
         "expiring_cap": _AT_RISK_COUNT_CAP,
+        "historical_capped": bool(historical_res.get("capped")),
+        "historical_cap": _AT_RISK_COUNT_CAP,
         "grace_days": AT_RISK_GRACE_DAYS,
+        "live_cutoff": live_cutoff_ts.isoformat(),
     }
     if expiring_res.get("error"):
         out["expiring_error"] = expiring_res["error"]
     if ahead_res.get("error"):
         out["ahead_error"] = ahead_res["error"]
+    if historical_res.get("error"):
+        out["historical_error"] = historical_res["error"]
     if expiring_res.get("error") and ahead_res.get("error"):
         out["error"] = ahead_res["error"]
     return out
@@ -1402,66 +1600,23 @@ async def _count_crossed_7d(
         return _empty_crossed_7d(str(exc))
 
 
-async def _drain_one(
+def _candles_to_batch(
+    candles: list[dict[str, Any]],
     *,
-    session,
-    service,
     outcome_id: int,
-    ticker: str,
-    resolution_date: datetime,
-    run: dict[str, int],
-    errors: list[str],
-    probe_empties: bool,
-) -> Optional[int]:
-    """Fetch and store one outcome's history.
-
-    Returns the number of snapshots written, or ``None`` when an existence
-    probe was spent disambiguating an empty answer (so the caller can budget
-    them).
-    """
-    if resolution_date.tzinfo is None:
-        resolution_date = resolution_date.replace(tzinfo=timezone.utc)
-
-    # Anchor the window on the market's OWN settlement. The client default
-    # (now-90d .. now) barely overlaps the life of a market that settled 80
-    # days ago — which is precisely the cohort this rail exists for.
-    start_ts = int((resolution_date - timedelta(days=LOOKBACK_DAYS)).timestamp())
-    end_ts = int((resolution_date + timedelta(days=1)).timestamp())
-
-    try:
-        candles = await service.get_market_candlesticks(
-            ticker=ticker,
-            period_interval=60,
-            start_ts=start_ts,
-            end_ts=end_ts,
-        )
-    except Exception as exc:
-        run["fetch_errors"] += 1
-        errors.append(f"{ticker}: {str(exc)[:80]}")
-        return 0
-
-    if not candles:
-        # gotcha #53: an empty 200 is a response SHAPE, not a fact. Only the
-        # market lookup — which returns None for 404 and only for 404 —
-        # distinguishes "Kalshi deleted this" from "this never traded".
-        if not probe_empties:
-            run["empty_unprobed"] += 1
-            return 0
-        try:
-            market = await service.get_market(ticker)
-        except Exception:
-            run["empty_unprobed"] += 1
-            return None
-        if market is None:
-            run["empty_purged"] += 1
-        else:
-            run["empty_present"] += 1
-        return None
-
+    historical: bool,
+) -> list[dict[str, Any]]:
+    """Normalize live or archive Kalshi candles into snapshot rows (0 < p < 1)."""
     batch: list[dict[str, Any]] = []
     for candle in candles:
-        ts = candle.get("t")
-        prob = candle.get("yes_price")
+        if historical:
+            ts = candle.get("end_period_ts")
+            if ts is None:
+                ts = candle.get("t")
+            prob, _ = archive_candle_price(candle)
+        else:
+            ts = candle.get("t")
+            prob = candle.get("yes_price")
         if ts is None or prob is None:
             continue
         prob = float(prob)
@@ -1476,15 +1631,190 @@ async def _drain_one(
                 "captured_at": datetime.fromtimestamp(ts, tz=timezone.utc),
             }
         )
+    batch.sort(key=lambda row: row["captured_at"])
+    return batch
 
+
+async def _fetch_historical_candles(
+    service: Any,
+    ticker: str,
+    *,
+    start_ts: int,
+    end_ts: int,
+    deadline: Optional[float] = None,
+) -> Optional[list[dict[str, Any]]]:
+    """Fetch raw archive candles; 404 -> ``None``, single retry on 429."""
+    for attempt in range(2):
+        try:
+            return await service.get_historical_market_candlesticks_raw(
+                ticker=ticker,
+                period_interval=60,
+                start_ts=start_ts,
+                end_ts=end_ts,
+            )
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            if status == 404:
+                return None
+            if status == 429 and attempt == 0:
+                if (
+                    deadline is not None
+                    and _monotonic() + HISTORICAL_429_RETRY_S >= deadline
+                ):
+                    raise
+                await asyncio.sleep(HISTORICAL_429_RETRY_S)
+                continue
+            raise
+    return None  # pragma: no cover - defensive
+
+
+async def _try_historical_fallback(
+    *,
+    service: Any,
+    ticker: str,
+    outcome_id: int,
+    start_ts: int,
+    end_ts: int,
+    run: dict[str, int],
+    errors: list[str],
+    deadline: Optional[float],
+) -> Optional[list[dict[str, Any]]]:
+    """Fallback to ``/historical/*`` when live lookup 404s; returns batch or None."""
+    getter = getattr(service, "get_historical_market_candlesticks_raw", None)
+    if not callable(getter):
+        run["empty_purged"] = run.get("empty_purged", 0) + 1
+        return None
+    try:
+        raw_candles = await _fetch_historical_candles(
+            service, ticker, start_ts=start_ts, end_ts=end_ts, deadline=deadline
+        )
+    except Exception as exc:
+        run["fetch_errors"] = run.get("fetch_errors", 0) + 1
+        errors.append(f"{ticker}: hist fallback {str(exc)[:60]}")
+        return None
+    if raw_candles is None or not raw_candles:
+        run["empty_purged"] = run.get("empty_purged", 0) + 1
+        return None
+    batch = _candles_to_batch(raw_candles, outcome_id=outcome_id, historical=True)
     if not batch:
-        # Candles came back and every one was degenerate (0 or 1). That is a
-        # fact about the PRICE, not about whether Kalshi still holds the
-        # market — counting it as `empty_present` overstated how many markets
-        # genuinely never traded, on a rail whose entire purpose is keeping
-        # those two apart.
-        run["degenerate_candles"] += 1
-        return 0
+        run["degenerate_candles"] = run.get("degenerate_candles", 0) + 1
+        return None
+    run["live_fallback_to_historical"] = (
+        run.get("live_fallback_to_historical", 0) + 1
+    )
+    run["historical_tier_outcomes"] = run.get("historical_tier_outcomes", 0) + 1
+    return batch
+
+
+async def _drain_one(
+    *,
+    session,
+    service,
+    outcome_id: int,
+    ticker: str,
+    resolution_date: datetime,
+    run: dict[str, int],
+    errors: list[str],
+    probe_empties: bool,
+    historical_cutoff: Optional[datetime] = None,
+    deadline: Optional[float] = None,
+) -> Optional[int]:
+    """Fetch and store one outcome's history (live or historical tier).
+
+    Returns the number of snapshots written, or ``None`` when an existence
+    probe was spent disambiguating an empty answer (so the caller can budget
+    them).
+    """
+    if resolution_date.tzinfo is None:
+        resolution_date = resolution_date.replace(tzinfo=timezone.utc)
+
+    # Anchor the window on the market's OWN settlement. The client default
+    # (now-90d .. now) barely overlaps the life of a market that settled 80
+    # days ago — which is precisely the cohort this rail exists for.
+    start_ts = int((resolution_date - timedelta(days=LOOKBACK_DAYS)).timestamp())
+    end_ts = int((resolution_date + timedelta(days=1)).timestamp())
+
+    cutoff = historical_cutoff
+    if cutoff is not None and cutoff.tzinfo is None:
+        cutoff = cutoff.replace(tzinfo=timezone.utc)
+    use_historical = (
+        cutoff is not None
+        and resolution_date < cutoff
+        and callable(getattr(service, "get_historical_market_candlesticks_raw", None))
+    )
+
+    if use_historical:
+        run["historical_tier_outcomes"] = run.get("historical_tier_outcomes", 0) + 1
+        try:
+            raw_candles = await _fetch_historical_candles(
+                service, ticker, start_ts=start_ts, end_ts=end_ts, deadline=deadline
+            )
+        except Exception as exc:
+            run["fetch_errors"] = run.get("fetch_errors", 0) + 1
+            errors.append(f"{ticker}: {str(exc)[:80]}")
+            return 0
+        if raw_candles is None:
+            run["empty_purged"] = run.get("empty_purged", 0) + 1
+            return 0
+        if not raw_candles:
+            run["empty_unprobed"] = run.get("empty_unprobed", 0) + 1
+            return 0
+        batch = _candles_to_batch(raw_candles, outcome_id=outcome_id, historical=True)
+        if not batch:
+            run["degenerate_candles"] = run.get("degenerate_candles", 0) + 1
+            return 0
+        used_historical_batch = True
+    else:
+        run["live_tier_outcomes"] = run.get("live_tier_outcomes", 0) + 1
+        try:
+            candles = await service.get_market_candlesticks(
+                ticker=ticker,
+                period_interval=60,
+                start_ts=start_ts,
+                end_ts=end_ts,
+            )
+        except Exception as exc:
+            run["fetch_errors"] = run.get("fetch_errors", 0) + 1
+            errors.append(f"{ticker}: {str(exc)[:80]}")
+            return 0
+
+        if not candles:
+            # gotcha #53: an empty 200 is a response SHAPE, not a fact. Only the
+            # market lookup — which returns None for 404 and only for 404 —
+            # distinguishes "Kalshi deleted/archived this" from "this never traded".
+            if not probe_empties:
+                run["empty_unprobed"] = run.get("empty_unprobed", 0) + 1
+                return 0
+            try:
+                market = await service.get_market(ticker)
+            except Exception:
+                run["empty_unprobed"] = run.get("empty_unprobed", 0) + 1
+                return None
+            if market is None:
+                fallback_batch = await _try_historical_fallback(
+                    service=service,
+                    ticker=ticker,
+                    outcome_id=outcome_id,
+                    start_ts=start_ts,
+                    end_ts=end_ts,
+                    run=run,
+                    errors=errors,
+                    deadline=deadline,
+                )
+                if fallback_batch is None:
+                    return None
+                batch = fallback_batch
+                used_historical_batch = True
+            else:
+                run["empty_present"] = run.get("empty_present", 0) + 1
+                return None
+        else:
+            batch = _candles_to_batch(candles, outcome_id=outcome_id, historical=False)
+            if not batch:
+                # Candles came back and every one was degenerate (0 or 1).
+                run["degenerate_candles"] = run.get("degenerate_candles", 0) + 1
+                return 0
+            used_historical_batch = False
 
     from app.utils.futures_snapshot_dedup import filter_new_snapshot_rows
 
@@ -1502,11 +1832,17 @@ async def _drain_one(
             earliest_ts=min(v["captured_at"] for v in new_batch),
         )
 
-    run["snapshots_created"] += len(new_batch)
+    run["snapshots_created"] = run.get("snapshots_created", 0) + len(new_batch)
     run["snapshots_skipped_duplicate"] = run.get("snapshots_skipped_duplicate", 0) + (
         len(batch) - len(new_batch)
     )
-    run["outcomes_with_history"] += 1
+    run["outcomes_with_history"] = run.get("outcomes_with_history", 0) + 1
+    if used_historical_batch:
+        run["historical_tier_with_history"] = (
+            run.get("historical_tier_with_history", 0) + 1
+        )
+    else:
+        run["live_tier_with_history"] = run.get("live_tier_with_history", 0) + 1
 
     earliest = batch[0]
     await session.execute(
@@ -1555,15 +1891,15 @@ async def cliff_drain_progress() -> dict[str, Any]:
             "floor_days": PROVABLY_PURGED_AGE_DAYS,
             "at_risk_days": AT_RISK_AGE_DAYS,
             "grace_days": AT_RISK_GRACE_DAYS,
+            "live_cutoff": at_risk.get("live_cutoff"),
         },
         "note": (
             "`remaining` counts what is AHEAD of the watermark inside the "
             "retention window. Outcomes behind it were examined, whether or not "
             "they yielded history — that is what makes this a drain and not a "
-            "rescan. `at_risk` is the "
-            f"{AT_RISK_AGE_DAYS}-{PROVABLY_PURGED_AGE_DAYS}d band that expires "
-            "next — read it from `window` above and never from a fixed literal. "
-            "Anything past floor_days is unrecoverable by any rail."
+            "rescan. `at_risk` tracks uncovered outcomes nearing `window.live_cutoff` "
+            "(still on live `/markets/*`) separately from `at_risk.historical_only` "
+            "(past cutoff inside `floor_days`, recoverable via `/historical/*`)."
         ),
     }
 
