@@ -1162,6 +1162,59 @@ async def build_and_cache_movers(
 
 
 _MOVERS_LONG_RUNNING_DECIDED_MIN_AGE = timedelta(days=7)
+_MOVERS_GAME_RESOLUTION_WINDOW = timedelta(days=1)
+
+
+def _to_utc_datetime(dt: datetime | None) -> datetime | None:
+    if not isinstance(dt, datetime):
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _movers_has_sport(market) -> bool:
+    """True when ``market`` carries sport identity without lazy-loading relationships."""
+    if getattr(market, "sport_id", None) is not None:
+        return True
+    if getattr(market, "llm_sport_category", None):
+        return True
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy.exc import NoInspectionAvailable
+
+    try:
+        if "sport" in sa_inspect(market).unloaded:
+            return False
+    except NoInspectionAvailable:
+        pass
+    return bool(getattr(market, "sport", None))
+
+
+def _movers_is_single_game(market) -> bool:
+    """True when ``market`` belongs to one game (#14183 Amended Call 102)."""
+    if market is None:
+        return False
+    if getattr(market, "event_id", None) is not None:
+        return True
+    if getattr(market, "container_of_event_id", None) is not None:
+        return True
+    if not _movers_has_sport(market):
+        return False
+    name = getattr(market, "name", None)
+    if not isinstance(name, str) or not name.strip():
+        return False
+    from app.utils.prediction_market_matching import extract_matchup
+
+    return extract_matchup(name, getattr(market, "external_id", None)) is not None
+
+
+def _movers_game_time_passed(market, *, now_utc: datetime) -> bool:
+    """True when a single-game market's resolution/scheduled window has passed."""
+    res_utc = _to_utc_datetime(getattr(market, "resolution_date", None))
+    if res_utc is not None:
+        return res_utc <= now_utc
+    commence_utc = _to_utc_datetime(getattr(market, "commence_time", None))
+    if commence_utc is not None:
+        return commence_utc + _MOVERS_GAME_RESOLUTION_WINDOW <= now_utc
+    return False
 
 
 def _movers_loaded_siblings(market):
@@ -1230,30 +1283,26 @@ def _movers_market_is_graded(market) -> bool:
 
 
 def _movers_should_exclude_decided(market, *, now: datetime | None = None) -> bool:
-    """Apply Decision 535: A narrowing to Call 77's decided filter (#14183).
+    """Apply Decision 535: A + Amended Call 102 rules to open movers (#14183).
 
-    - Graded/settled markets never appear on the open movers strip (*settled means settled*).
-    - Undecided open markets are kept.
-    - Decided open markets tied to a game/match (`event_id` set) or stored <7 days ago stay off.
-    - Long-running decided open markets (no `event_id`, `created_at` >= 7 days ago) keep their seat.
+    - Graded/settled markets never appear on the open movers strip.
+    - Single-game markets (`event_id`, `container_of_event_id`, or sport + matchup name)
+      stay off once decided or once that game's time has passed.
+    - Non-game markets ignore `resolution_date` completely: undecided stays on;
+      decided stays on iff stored `created_at` >= 7 days before `now`.
     """
+    now_utc = _to_utc_datetime(now) or datetime.now(timezone.utc)
     if _movers_market_is_graded(market):
         return True
+    if _movers_is_single_game(market):
+        return _movers_market_is_decided(market) or _movers_game_time_passed(
+            market, now_utc=now_utc
+        )
     if not _movers_market_is_decided(market):
         return False
-    if getattr(market, "event_id", None) is not None:
+    created_utc = _to_utc_datetime(getattr(market, "created_at", None))
+    if created_utc is None:
         return True
-    created_at = getattr(market, "created_at", None)
-    if not isinstance(created_at, datetime):
-        return True
-    created_utc = (
-        created_at.replace(tzinfo=timezone.utc)
-        if created_at.tzinfo is None
-        else created_at.astimezone(timezone.utc)
-    )
-    now_utc = datetime.now(timezone.utc) if now is None else (
-        now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
-    )
     return (now_utc - created_utc) < _MOVERS_LONG_RUNNING_DECIDED_MIN_AGE
 
 
@@ -1262,6 +1311,7 @@ def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
     # #12658 / #14183: a per-write delta only nominates a candidate. Every venue
     # on /api/futures/movers must carry a fresh 24h dated basis before appearing
     # in the public movers list, matching the market detail route.
+    now_utc = datetime.now(timezone.utc)
     decided_by_market: dict[int, bool] = {}
     verified_outcomes = []
     for o in outcomes:
@@ -1273,7 +1323,9 @@ def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
             continue
         mid = o.market_id
         if mid not in decided_by_market:
-            decided_by_market[mid] = _movers_should_exclude_decided(getattr(o, "market", None))
+            decided_by_market[mid] = _movers_should_exclude_decided(
+                getattr(o, "market", None), now=now_utc
+            )
         if decided_by_market[mid]:
             continue
         chg = dated_movement_points(
@@ -1281,11 +1333,21 @@ def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
         )
         if chg is not None and chg != 0:
             verified_outcomes.append((o, float(chg)))
-    # #14183 Call 77: order the public movers list by the magnitude of the
-    # dated delta it actually prints (ties keep SQL's stored-delta order).
-    verified_outcomes.sort(key=lambda pair: abs(pair[1]), reverse=True)
+    # #14183 Call 77 + Call 102: order by descending printed delta magnitude
+    # (preferring the rising leg on a two-sided tie), then keep one row per market.
+    verified_outcomes.sort(
+        key=lambda pair: (round(abs(pair[1]), 6), pair[1] > 0, pair[1]),
+        reverse=True,
+    )
+    seen_markets: set[int] = set()
+    deduped_outcomes = []
+    for o, chg in verified_outcomes:
+        if o.market_id in seen_markets:
+            continue
+        seen_markets.add(o.market_id)
+        deduped_outcomes.append((o, chg))
     if limit is not None:
-        verified_outcomes = verified_outcomes[:limit]
+        deduped_outcomes = deduped_outcomes[:limit]
     return {
         "movers": [
             {
@@ -1315,7 +1377,7 @@ def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
                 "rank": o.rank,
                 "rank_change_24h": o.rank_change_24h,
             }
-            for o, chg in verified_outcomes
+            for o, chg in deduped_outcomes
         ],
         # ANNOTATED — queue 333, C272/B4 zero-read census (#1620).
         # Request-echo: the window actually applied, which is not always the window
@@ -1354,12 +1416,21 @@ async def get_futures_movers(
         if cached:
             payload = _json.loads(cached)
             # A worker on the previous release can still warm a shared key.
-            payload["movers"] = [
-                row
-                for row in payload["movers"]
-                if row.get("current_probability") is not None
-                and row.get("probability_change_24h") not in (None, 0)
-            ]
+            seen_cached_markets: set[int] = set()
+            filtered_rows = []
+            for row in payload["movers"]:
+                if (
+                    row.get("current_probability") is None
+                    or row.get("probability_change_24h") in (None, 0)
+                ):
+                    continue
+                mid = row.get("market_id")
+                if mid is not None:
+                    if mid in seen_cached_markets:
+                        continue
+                    seen_cached_markets.add(mid)
+                filtered_rows.append(row)
+            payload["movers"] = filtered_rows
             return payload
     except Exception:
         pass
