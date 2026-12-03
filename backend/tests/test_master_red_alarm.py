@@ -265,11 +265,15 @@ def test_pr_reference_reads_squash_and_merge_titles():
 def test_the_workflow_fires_only_on_a_red_push_to_master_and_posts_to_one_issue():
     wf = yaml.safe_load(WORKFLOW.read_text())
     on = wf[True] if True in wf else wf["on"]  # PyYAML reads `on:` as True
-    assert on["workflow_run"] == {
-        "workflows": ["CI"], "types": ["completed"], "branches": ["master"]
-    }
-    job = wf["jobs"]["alarm"]
-    cond = " ".join(job["if"].split())
+    assert "workflow_run" not in on
+    assert "workflow_dispatch" in on
+
+    helpers = yaml.safe_load((WORKFLOW.parent / "post-ci-helpers.yml").read_text())
+    helpers_on = helpers[True] if True in helpers else helpers["on"]
+    assert helpers_on["workflow_run"] == {"workflows": ["CI"], "types": ["completed"]}
+    post_ci_steps = helpers["jobs"]["post-ci"]["steps"]
+    alarm_step = next(s for s in post_ci_steps if "master_red_alarm.py" in str(s.get("run", "")))
+    cond = " ".join(alarm_step["if"].split())
     for clause in (
         "github.event.workflow_run.event == 'push'",
         "github.event.workflow_run.head_branch == 'master'",
@@ -279,14 +283,21 @@ def test_the_workflow_fires_only_on_a_red_push_to_master_and_posts_to_one_issue(
         assert clause in cond
     assert "cancelled" not in cond
     assert "NOW_LINES_ISSUE" not in (wf.get("env") or {})
-    checkout_step = next(s for s in job["steps"] if (s.get("uses") or "").startswith("actions/checkout@"))
+    checkout_step = next(s for s in wf["jobs"]["alarm"]["steps"] if (s.get("uses") or "").startswith("actions/checkout@"))
     sparse = checkout_step["with"]["sparse-checkout"]
     assert ".github/now-lines-issue.txt" in sparse
     assert "backend/scripts/master_red_alarm.py" in sparse
-    post_step = next(s for s in job["steps"] if s.get("name") == "Post the stuck line")
+    post_step = next(s for s in wf["jobs"]["alarm"]["steps"] if s.get("name") == "Post the stuck line")
     assert ".github/now-lines-issue.txt" in post_step["run"]
     assert "export NOW_LINES_ISSUE" in post_step["run"]
-    assert wf["permissions"] == {"actions": "write", "contents": "read", "issues": "write"}
+    assert helpers["permissions"] == {
+        "actions": "write",
+        "checks": "read",
+        "contents": "write",
+        "issues": "write",
+        "pull-requests": "read",
+        "statuses": "read",
+    }
     assert alarm.RED_CONCLUSIONS == ("failure", "timed_out")
 
 
@@ -439,3 +450,55 @@ def test_head_ci_alarm_workflow_reads_now_lines_issue_without_hardcoding():
     assert "--check-head-timeout" in wf_text
     wf = yaml.safe_load(wf_text)
     assert wf["permissions"] == {"actions": "read", "contents": "read", "issues": "write"}
+
+
+def test_commits_since_last_green_and_compose_list_covered_merges():
+    head = "d" * 40
+    last_green = "a" * 40
+    older_green = "0" * 40
+    runs = [
+        {"event": "push", "head_branch": "master", "conclusion": "success", "head_sha": older_green, "created_at": "2026-12-01T10:00:00Z"},
+        {"event": "push", "head_branch": "master", "conclusion": "failure", "head_sha": "b" * 40, "created_at": "2026-12-01T12:00:00Z"},
+        {"event": "push", "head_branch": "master", "conclusion": "success", "head_sha": last_green, "created_at": "2026-12-01T11:00:00Z"},
+        {"event": "pull_request", "head_branch": "master", "conclusion": "success", "head_sha": "e" * 40, "created_at": "2026-12-01T12:30:00Z"},
+    ]
+    seen_paths: list[str] = []
+
+    def fake_gh(path: str) -> str:
+        seen_paths.append(path)
+        return json.dumps({
+            "commits": [
+                {"sha": f"{i:02x}" * 20, "commit": {"message": f"fix item {i} (#14{i:02d})\n\nbody"}}
+                for i in range(1, 11)
+            ]
+        })
+
+    green_sha, commits = alarm.commits_since_last_green(repo="o/r", head_sha=head, ci_runs=runs, gh_fn=fake_gh)
+    assert green_sha == last_green
+    assert seen_paths == [f"repos/o/r/compare/{last_green}...{head}"]
+    assert len(commits) == 10
+    assert commits[0] == {"sha": "0101010101", "title": "fix item 1 (#1401)"}
+
+    msg = alarm.compose(
+        run_id=99,
+        attempt=1,
+        run_url="https://github.com/o/r/actions/runs/99",
+        sha=head,
+        title="fix item 10 (#1410)",
+        conclusion="failure",
+        tests=["tests/test_a.py::test_1"],
+        failed_jobs=["backend-tests (1)"],
+        last_green_sha=green_sha,
+        covered_merges=commits,
+    )
+    assert f"Merges covered since last green `{last_green[:10]}`:" in msg
+    assert "fix item 8 (#1408)" in msg
+    assert "fix item 9 (#1409)" not in msg
+    assert "(+2 more)" in msg
+
+    assert alarm.commits_since_last_green(repo="o/r", head_sha=head, ci_runs=[], gh_fn=fake_gh) == (None, [])
+
+    def failing_gh(_path: str) -> str:
+        raise RuntimeError("boom")
+
+    assert alarm.commits_since_last_green(repo="o/r", head_sha=head, ci_runs=runs, gh_fn=failing_gh) == (last_green, [])

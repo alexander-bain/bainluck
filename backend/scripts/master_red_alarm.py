@@ -223,6 +223,42 @@ def pr_reference(title: str) -> Optional[str]:
     return f"#{match.group(1)}" if match else None
 
 
+def commits_since_last_green(
+    *,
+    repo: str,
+    head_sha: str,
+    ci_runs: list[dict],
+    gh_fn=None,
+) -> tuple[Optional[str], list[dict[str, str]]]:
+    """Return `(last_green_sha, [{'sha': ..., 'title': ...}])` for commits covered by a red run."""
+    caller = gh_fn or _gh
+    green_runs = [
+        r
+        for r in ci_runs
+        if r.get("event") == "push"
+        and r.get("head_branch") == "master"
+        and r.get("conclusion") == "success"
+        and r.get("head_sha")
+        and r.get("head_sha") != head_sha
+    ]
+    if not green_runs:
+        return None, []
+    green_runs.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    last_green_sha = str(green_runs[0]["head_sha"])
+    try:
+        raw = caller(f"repos/{repo}/compare/{last_green_sha}...{head_sha}")
+        data = json.loads(raw)
+    except (RuntimeError, subprocess.TimeoutExpired, ValueError, TypeError):
+        return last_green_sha, []
+    commits: list[dict[str, str]] = []
+    for entry in data.get("commits") or []:
+        csha = str(entry.get("sha") or "")[:10]
+        msg = str(((entry.get("commit") or {}).get("message")) or "").splitlines()[0][:90]
+        if csha:
+            commits.append({"sha": csha, "title": msg})
+    return last_green_sha, commits
+
+
 def compose(
     *,
     run_id: int,
@@ -235,6 +271,8 @@ def compose(
     failed_jobs: list[str],
     deployed: bool = False,
     rerun: Optional[str] = None,
+    last_green_sha: Optional[str] = None,
+    covered_merges: Optional[list[dict[str, str]]] = None,
 ) -> str:
     if tests:
         shown = ", ".join(f"`{t}`" for t in tests[:MAX_TESTS])
@@ -312,12 +350,20 @@ def compose(
         )
         procedure = f"\n\n{line1}\n{line2}"
     release_label = f" beside release `{sha[:10]}`{f' ({ref})' if ref else ''}" if (deployed and not canary_only) else ""
+    covered_line = ""
+    if covered_merges:
+        shown_commits = "; ".join(f"`{c['sha']}` {c['title']}" for c in covered_merges[:8])
+        if len(covered_merges) > 8:
+            shown_commits += f" (+{len(covered_merges) - 8} more)"
+        since_label = f" since last green `{last_green_sha[:10]}`" if last_green_sha else ""
+        covered_line = f"\nMerges covered{since_label}: {shown_commits}"
     return (
         f"stuck: master red{release_label}, {hold}{shown}, [run {run_id}]({run_url})"
         + (f" (attempt {attempt})" if attempt > 1 else "")
         + f"\n\nMaster `{sha[:10]}` — {what}{headline}. "
         "Posted automatically by `master-red-alarm.yml`. "
         + policy
+        + covered_line
         + procedure
         + "\n\n"
         + marker(run_id, attempt)
@@ -469,17 +515,36 @@ def main(argv: Optional[list[str]] = None) -> int:
             rerun_state = f"failed:{str(err).splitlines()[0][:140]}"
             print(f"rerun-failed-jobs failed for run {run_id}: {err}")
 
+    head_sha = str(run.get("head_sha") or "")
+    last_green_sha = None
+    covered_merges: list[dict[str, str]] = []
+    if head_sha:
+        try:
+            ci_runs = list(
+                json.loads(
+                    _gh(f"repos/{repo}/actions/workflows/ci.yml/runs?event=push&branch=master&per_page=20")
+                ).get("workflow_runs")
+                or []
+            )
+            last_green_sha, covered_merges = commits_since_last_green(
+                repo=repo, head_sha=head_sha, ci_runs=ci_runs
+            )
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            pass
+
     line = compose(
         run_id=run_id,
         attempt=attempt,
         run_url=run.get("html_url") or f"https://github.com/{repo}/actions/runs/{run_id}",
-        sha=run.get("head_sha") or "",
+        sha=head_sha,
         title=(run.get("head_commit") or {}).get("message") or run.get("display_title") or "",
         conclusion=conclusion,
         tests=tests,
         failed_jobs=[j.get("name", "?") for j in failed],
         deployed=deployed,
         rerun=rerun_state,
+        last_green_sha=last_green_sha,
+        covered_merges=covered_merges,
     )
     print(line)
     if args.dry_run:

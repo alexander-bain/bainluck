@@ -50,7 +50,7 @@ esac
 # markdown under backend/ releases like anything else under backend/.
 is_frontend_only_path () {
   case "$1" in
-    frontend/*|ios/*|docs/*|tools/*|.claude/*|alex-inbox/*) return 0 ;;
+    frontend/*|ios/*|docs/*|tools/*|.claude/*|alex-inbox/*|backend/tests/*) return 0 ;;
     */*) return 1 ;;          # any other nested path: not safe
     *.md) return 0 ;;         # root-level markdown only (README.md, CLAUDE.md)
     *) return 1 ;;

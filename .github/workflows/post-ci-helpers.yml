@@ -1,0 +1,219 @@
+name: Post-CI helpers
+
+# Call 95 / #14355 (553: A): fold the six `workflow_run: [CI]` helpers that fired
+# separately after every CI completion into one workflow / one job without removing
+# any individual workflow file or its scheduled/manual triggers. `heavy-sync.yml`
+# remains isolated because it deploys `bainluck-heavy` using `HEROKU_API_KEY`.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: write
+  issues: write
+  pull-requests: read
+  statuses: read
+
+concurrency:
+  group: >-
+    post-ci-${{
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'master' &&
+       github.event.workflow_run.conclusion != 'success')
+      && format('red-{0}', github.event.workflow_run.id)
+      || (github.event.workflow_run.head_branch == 'master' && 'master' || format('other-{0}', github.event.workflow_run.id))
+    }}
+  cancel-in-progress: false
+
+jobs:
+  post-ci:
+    name: Master alarms, alert intake, shard timings and factory snapshot
+    if: >-
+      github.event.workflow_run.head_branch == 'master' ||
+      github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: ${{ github.event.workflow_run.head_branch == 'master' && '0' || '1' }}
+
+      - name: GitHub Actions alert intake
+        if: github.event.workflow_run.conclusion != 'success'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/alert_intake.py --mode github-workflow-run
+
+      - name: Master red alarm (#241-A)
+        if: >-
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'master' &&
+          (github.event.workflow_run.conclusion == 'failure' ||
+           github.event.workflow_run.conclusion == 'timed_out')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          NOW_LINES_ISSUE="$(tr -d '[:space:]' < .github/now-lines-issue.txt)"
+          case "$NOW_LINES_ISSUE" in
+            ''|*[!0-9]*) echo "::error::invalid .github/now-lines-issue.txt: $NOW_LINES_ISSUE" >&2; exit 1 ;;
+          esac
+          export NOW_LINES_ISSUE
+          python3 backend/scripts/master_red_alarm.py
+
+      - name: Check master head CI run age (#14175)
+        if: github.event.workflow_run.head_branch == 'master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          NOW_LINES_ISSUE="$(tr -d '[:space:]' < .github/now-lines-issue.txt)"
+          case "$NOW_LINES_ISSUE" in
+            ''|*[!0-9]*) echo "::error::invalid .github/now-lines-issue.txt: $NOW_LINES_ISSUE" >&2; exit 1 ;;
+          esac
+          export NOW_LINES_ISSUE
+          python3 backend/scripts/master_red_alarm.py --check-head-timeout
+
+      - name: Deploy staleness inside 8 AM-10 PM Pacific?
+        id: hours
+        if: github.event.workflow_run.head_branch == 'master'
+        run: |
+          h=$(TZ=America/Los_Angeles date +%-H)
+          if [ "$h" -ge 8 ] && [ "$h" -lt 22 ]; then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "outside 8 AM-10 PM PT (hour $h); nothing read"
+            echo "open=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compare production with master (plan)
+        id: staleness_plan
+        if: github.event.workflow_run.head_branch == 'master' && steps.hours.outputs.open == 'true'
+        working-directory: backend
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/deploy_staleness_alert.py --plan
+
+      - name: Shard timings refresh due? (#3497)
+        id: hints_staleness
+        if: >-
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'master'
+        working-directory: backend
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_FOR: ${{ github.event.workflow_run.id }}
+          HOLD_AT_OR_BELOW: "10"
+        run: |
+          set -uo pipefail
+          TMP="${RUNNER_TEMP:-/tmp}"
+          python3 scripts/ci_shard_hints_fetch.py
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::fetching the newest shard timings exited $RC"
+            exit 1
+          fi
+          python3 scripts/ci_shard.py --staleness > "$TMP/staleness.json"
+          RC=$?
+          cat "$TMP/staleness.json"
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::--staleness exited $RC"
+            exit 1
+          fi
+          UNMEASURED="$(python3 -c "import json;print(json.load(open('$TMP/staleness.json'))['unmeasured'])")"
+          echo "unmeasured=$UNMEASURED" >> "$GITHUB_OUTPUT"
+          if [ "$UNMEASURED" -le "$HOLD_AT_OR_BELOW" ]; then
+            echo "HOLD — $UNMEASURED unmeasured files (refresh above $HOLD_AT_OR_BELOW)."
+          else
+            echo "due=1" >> "$GITHUB_OUTPUT"
+            echo "REFRESH — $UNMEASURED unmeasured files."
+          fi
+
+      - name: Fetch shard logs for timing refresh
+        id: hints_logs
+        if: steps.hints_staleness.outputs.due
+        working-directory: backend
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -uo pipefail
+          TMP="${RUNNER_TEMP:-/tmp}"
+          python3 scripts/ci_shard_hints_fetch.py job-logs "$TMP/shards.log"
+          RC=$?
+          if [ "$RC" -eq 3 ]; then
+            exit 0
+          fi
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::job-logs exited $RC; refusing to record."
+            exit 1
+          fi
+          echo "have=1" >> "$GITHUB_OUTPUT"
+          echo "$(wc -l < "$TMP/shards.log" | tr -d ' ') log lines"
+
+      - uses: actions/setup-python@v7
+        if: steps.staleness_plan.outputs.act == 'true' || steps.hints_logs.outputs.have
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies (staleness or shard hints refresh)
+        if: steps.staleness_plan.outputs.act == 'true' || steps.hints_logs.outputs.have
+        working-directory: backend
+        run: pip install -r requirements.txt
+
+      - name: File, update or close the one Deploy stale issue
+        if: steps.staleness_plan.outputs.act == 'true'
+        working-directory: backend
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/deploy_staleness_alert.py
+
+      - name: Record refreshed shard timings (#3497)
+        if: steps.hints_logs.outputs.have
+        working-directory: backend
+        run: |
+          set -uo pipefail
+          TMP="${RUNNER_TEMP:-/tmp}"
+          python3 scripts/ci_shard.py --record "$TMP/shards.log" --require-census
+          BEFORE="${{ steps.hints_staleness.outputs.unmeasured }}"
+          python3 scripts/ci_shard.py --staleness > "$TMP/staleness-after.json"
+          AFTER="$(python3 -c "import json;print(json.load(open('$TMP/staleness-after.json'))['unmeasured'])")"
+          echo "unmeasured: $BEFORE -> $AFTER"
+          if [ "$AFTER" -ge "$BEFORE" ]; then
+            echo "::error::the refresh did not reduce the unmeasured count ($BEFORE -> $AFTER); not uploading."
+            exit 1
+          fi
+          python3 scripts/ci_shard.py --verify --of 8
+
+      - name: Upload refreshed shard timings artifact
+        if: steps.hints_logs.outputs.have
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-shard-durations
+          path: backend/scripts/ci_shard_durations.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Factory public snapshot from master
+        if: github.event.workflow_run.head_branch == 'master'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          LLM_MODEL_FACTORY_NOTES: gpt-6-luna
+          LLM_MODEL_FACTORY_PICTURE: gpt-image-2.6-flare
+          FACTORY_MEASURE_PICTURE: "false"
+        run: |
+          git fetch origin master
+          git checkout -B master origin/master
+          python3 scripts/factory/collect.py --output /tmp/factory.json --publish

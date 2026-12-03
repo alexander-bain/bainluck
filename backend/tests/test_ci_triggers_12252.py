@@ -29,6 +29,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CI = Path(os.environ.get("CI_WORKFLOW_PATH") or ROOT / ".github" / "workflows" / "ci.yml")
 
+BOUNDED = ["change-scope", "fast-gate", "backend-tests", "e2e-contract"]
 FULL = ["change-scope", "fast-gate", "backend-tests", "database-integration", "frontend-build", "search-recall", "shard-completeness"]
 
 EVALUATOR = r"""
@@ -49,11 +50,11 @@ function shape(action, labels = ['tier-b'], draft = false) {
     : {event_name: 'pull_request', ref: 'refs/pull/777/merge', sha: 'abc1234', run_id: 42,
        event: {action, pull_request: {number: 777, draft, labels: labels.map(name => ({name}))}}};
 }
-function queued(github) {
+function queued(github, scopeOutputs = {}) {
   const states = {}, selected = [];
   for (const [name, job] of Object.entries(jobs)) {
     const deps = typeof job.needs === 'string' ? [job.needs] : job.needs || [];
-    const needs = Object.fromEntries(deps.map(id => [id, {result: states[id], outputs: {}}]));
+    const needs = Object.fromEntries(deps.map(id => [id, {result: states[id], outputs: id === 'change-scope' ? scopeOutputs : {}}]));
     const parentsPassed = deps.every(id => states[id] === 'success');
     const explicit = /\b(?:always|cancelled|success|failure)\(/.test(String(job.if ?? ''));
     const enabled = (explicit || parentsPassed) && Boolean(evaluate(job.if, github, needs, parentsPassed));
@@ -62,13 +63,15 @@ function queued(github) {
   }
   return selected;
 }
+const fullScope = {pr_mode: 'full_pr', run_db_groups: 'true', has_frontend: 'true'};
 const out = {};
 for (const [k, g] of Object.entries({
   opened: shape('opened'), synchronize: shape('synchronize'), reopened: shape('reopened'),
   ready_for_review: shape('ready_for_review'),
   draft_opened: shape('opened', ['tier-b'], true),
   eval_synchronize: shape('synchronize', ['tier-b', 'eval-candidate']), push: shape('push'),
-})) out[k] = {selected: queued(g),
+})) out[k] = {selected: queued(g, fullScope),
+              bounded: queued(g, {pr_mode: 'subset', run_db_groups: 'false', has_frontend: 'false'}),
               slot: [evaluate(wf.concurrency.group, g), Boolean(evaluate(wf.concurrency['cancel-in-progress'], g))]};
 process.stdout.write(JSON.stringify(out));
 """
@@ -107,6 +110,10 @@ def test_a_commit_runs_everything_and_supersedes_the_older_run():
     for case in ("opened", "synchronize", "reopened", "ready_for_review"):
         for job in FULL:
             assert job in out[case]["selected"], (case, job)
+        for job in BOUNDED:
+            assert job in out[case]["bounded"], (case, job)
+        for skipped_bounded in ("database-integration", "frontend-build", "search-recall", "shard-completeness"):
+            assert skipped_bounded not in out[case]["bounded"], (case, skipped_bounded)
         assert out[case]["slot"] == ["ci-pr-777", True], (case, out[case]["slot"])
 
 
@@ -125,5 +132,6 @@ def test_an_eval_candidate_pr_still_queues_nothing_on_its_next_commit():
 
 def test_master_pushes_keep_their_release_path_and_group():
     out = _run()
-    assert "deploy" in out["push"]["selected"] or "deploy-after-full" in out["push"]["selected"]
-    assert out["push"]["slot"] == ["ci-push-master-abc1234", False]
+    assert "deploy-after-full" in out["push"]["selected"]
+    assert "deploy" not in out["push"]["selected"]
+    assert out["push"]["slot"] == ["ci-master", False]

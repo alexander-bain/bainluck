@@ -12,10 +12,7 @@ name: Master red alarm
 # Script and its tests: backend/scripts/master_red_alarm.py,
 # backend/tests/test_master_red_alarm.py.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [master]
+  # `workflow_run: [CI]` moved to `.github/workflows/post-ci-helpers.yml` (#14355).
   workflow_dispatch:
     inputs:
       run_id:

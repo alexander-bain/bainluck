@@ -46,6 +46,7 @@ is why the new root is scanned non-recursively (see ``BACKEND_TOPLEVEL_ROOT``).
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 import importlib.metadata as importlib_metadata
 import re
 import sys
@@ -162,6 +163,21 @@ def _top_level_imports(tree: ast.AST) -> set[str]:
     return modules
 
 
+@lru_cache(maxsize=4)
+def _cached_repo_scan(
+    tests_root_str: str,
+    requirements_str: str,
+    local_names_key: frozenset[str],
+    allowed_key: tuple[tuple[str, str], ...],
+) -> tuple[dict[str, list[str]], list[str], int]:
+    return _scan_undeclared_imports_uncached(
+        Path(tests_root_str),
+        Path(requirements_str),
+        set(local_names_key),
+        dict(allowed_key),
+    )
+
+
 def scan_undeclared_imports(
     tests_root: Path,
     requirements_path: Path,
@@ -175,6 +191,22 @@ def scan_undeclared_imports(
     rather than let a shrunken population read as a clean sweep.
     """
     allowed = allowed or {}
+    if tests_root == TESTS_ROOT and requirements_path == REQUIREMENTS:
+        return _cached_repo_scan(
+            str(tests_root),
+            str(requirements_path),
+            frozenset(local_names),
+            tuple(sorted(allowed.items())),
+        )
+    return _scan_undeclared_imports_uncached(tests_root, requirements_path, local_names, allowed)
+
+
+def _scan_undeclared_imports_uncached(
+    tests_root: Path,
+    requirements_path: Path,
+    local_names: set[str],
+    allowed: dict[str, str],
+) -> tuple[dict[str, list[str]], list[str], int]:
     declared = declared_distributions(requirements_path)
     package_map = importlib_metadata.packages_distributions()
     stdlib = set(sys.stdlib_module_names)
