@@ -10,15 +10,19 @@ import app.utils.discover_fun_scout as dfs
 from app.utils.discover_fun_scout import (
     ScoutMarketRow,
     ScoutProposedSet,
+    _has_unified_parent_frame,
     detect_scout_split_set,
     trim_scout_split_set,
     validate_scout_proposed_set,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DECK2_PATH = REPO_ROOT / "backend" / "data" / "discover" / "fun_scout_blind_40_deck_v2_2026_11_23.json"
-KEY_PATH = REPO_ROOT / "backend" / "data" / "discover" / "fun_scout_blind_40_key_2026_11_23.json"
-GRADES_PATH = REPO_ROOT / "handoffs" / "sets-v2-deck-2026-11-23" / "sets_v2_blind_40_grades_alex_2026_11_24.json"
+SCOUT_GRADED_SETS_PATH = (
+    REPO_ROOT / "backend" / "data" / "discover" / "scout_graded_sets.json"
+)
+DECK2_KEY_PATH = (
+    REPO_ROOT / "backend" / "data" / "discover" / "fun_scout_blind_40_key_2026_11_23.json"
+)
 FROZEN_NOW = datetime(2026, 11, 24, 18, 0, tzinfo=timezone.utc)
 
 
@@ -56,8 +60,20 @@ def test_title_and_punctuation_independent_member_coherence_checks():
     assert len(kept) == 3
     assert len(trimmed) == 1
 
-    # Explicit contrast ("Moon vs. Mars") must stay allowed
+    # Explicit contrast ("Moon vs. Mars") leaves through _has_unified_parent_frame;
+    # "Mars and Deep Space Milestones" (no "vs", majority uses "lunar") bypasses
+    # title_subject_split and reaches celestial_destination_split's title exemption.
     assert detect_scout_split_set("Moon vs. Mars: Next Human Step", space_members) is None
+    lunar_mars_members = [
+        _row(1, "First crewed lunar base by 2028?", category="tech"),
+        _row(2, "Permanent lunar outpost funded?", category="tech"),
+        _row(3, "Commercial cargo delivery to lunar orbit?", category="tech"),
+        _row(4, "Will a humanoid robot walk on Mars before a human does?", category="tech"),
+    ]
+    assert _has_unified_parent_frame("Mars and Deep Space Milestones", [r.title for r in lunar_mars_members]) is False
+    lunar_split = detect_scout_split_set("Offworld Exploration", lunar_mars_members)
+    assert lunar_split is not None and lunar_split.reason == "celestial_destination_split"
+    assert detect_scout_split_set("Mars and Deep Space Milestones", lunar_mars_members) is None
 
     # 2 Critics Choice + 2 unrelated TV markets without colons: caught
     tv_members = [
@@ -94,60 +110,77 @@ def test_title_and_punctuation_independent_member_coherence_checks():
     assert price_finding.shared_feature == "gas_price"
     assert price_finding.coherent_indices == (0, 1)
 
+    # Lower bound: 1 gas-price row alone does NOT trigger member_coherence_split (requires >= 2)
+    single_gas_members = [
+        _row(30, "How high will gas prices in California get this year?"),
+        _row(32, "Costco raises hot dog combo price?"),
+        _row(33, "Disneyland ticket price at year-end 2026"),
+        _row(34, "Dozen eggs price in November?"),
+    ]
+    assert detect_scout_split_set("What Things Cost", single_gas_members) is None
 
-def test_blind_40_coherence_gate_catches_model_failures_with_zero_keep_false_rejections(monkeypatch):
+
+def test_both_graded_decks_from_scout_graded_sets_json(monkeypatch):
     monkeypatch.setattr(dfs, "datetime", _FrozenDateTime)
-    deck = json.loads(DECK2_PATH.read_text(encoding="utf-8"))
-    key = json.loads(KEY_PATH.read_text(encoding="utf-8"))
-    by_id = {c["card_id"]: c for c in deck["cards"]}
+    graded = json.loads(SCOUT_GRADED_SETS_PATH.read_text(encoding="utf-8"))["graded_sets"]
+    deck2_key = json.loads(DECK2_KEY_PATH.read_text(encoding="utf-8"))["cards"]
 
-    keep_wrong_rejects: list[str] = []
-    model_non_keep_caught: list[str] = []
-    all_non_keep_caught: list[str] = []
+    def _measure_deck(deck_id: str):
+        sets = [s for s in graded if s["deck_id"] == deck_id]
+        keep_whole = 0
+        keep_trimmed = 0
+        keep_dropped = 0
+        keep_total = 0
+        non_keep_caught: list[str] = []
+        non_keep_total = 0
 
-    grades_rows = None
-    if GRADES_PATH.exists():
-        grades_rows = json.loads(GRADES_PATH.read_text(encoding="utf-8"))["grades"]
-    else:
-        # CI environments do not mount gitignored/local handoffs; validate using key origins + known grade IDs.
-        grades_rows = [
-            {
-                "item_id": cid,
-                "grade": "Fix" if cid in {
-                    "blind-05", "blind-06", "blind-10", "blind-12", "blind-13",
-                    "blind-25", "blind-26", "blind-28", "blind-29", "blind-32",
-                    "blind-33", "blind-36", "blind-38", "blind-39",
-                } else "Keep",
-            }
-            for cid in sorted(by_id)
-        ]
+        for s in sets:
+            rows = [_row(i + 1, title) for i, title in enumerate(s["member_titles"])]
+            finding = detect_scout_split_set(s["name"], rows)
+            if s["grade"] == "Keep":
+                keep_total += 1
+                if finding is None:
+                    keep_whole += 1
+                else:
+                    kept, _, _ = trim_scout_split_set(s["name"], rows)
+                    if len(kept) < 3:
+                        keep_dropped += 1
+                    else:
+                        keep_trimmed += 1
+            else:
+                non_keep_total += 1
+                if finding is not None:
+                    non_keep_caught.append(s["card_id"])
+        return {
+            "keep_total": keep_total,
+            "keep_whole": keep_whole,
+            "keep_trimmed": keep_trimmed,
+            "keep_dropped": keep_dropped,
+            "non_keep_total": non_keep_total,
+            "non_keep_caught": non_keep_caught,
+        }
 
-    for row in grades_rows:
-        cid = row["item_id"]
-        grade = row["grade"]
-        card = by_id[cid]
-        rows = [_row(i + 1, m.get("title") or m.get("name") or "") for i, m in enumerate(card["members"])]
-        finding = detect_scout_split_set(card["title"], rows)
-        if grade == "Keep":
-            if finding is not None:
-                keep_wrong_rejects.append(f"{cid}:{finding.reason}")
-        else:
-            if finding is not None:
-                all_non_keep_caught.append(cid)
-                if key["cards"][cid]["origin"] == "model_proposed":
-                    model_non_keep_caught.append(cid)
+    deck2 = _measure_deck("discover-blind-40-v2-2026-11-23")
+    assert deck2["keep_total"] == 26
+    assert deck2["keep_whole"] == 26
+    assert deck2["keep_dropped"] == 0
+    assert deck2["keep_trimmed"] == 0
+    assert deck2["non_keep_total"] == 14
+    assert "blind-25" in deck2["non_keep_caught"]
+    assert len(deck2["non_keep_caught"]) == 12
+    assert {
+        cid
+        for cid in deck2["non_keep_caught"]
+        if deck2_key[cid]["origin"] == "model_proposed"
+    } == {"blind-06", "blind-26", "blind-32", "blind-33", "blind-36", "blind-39"}
 
-    assert keep_wrong_rejects == []
-    assert set(model_non_keep_caught) == {
-        "blind-06",
-        "blind-26",
-        "blind-32",
-        "blind-33",
-        "blind-36",
-        "blind-39",
-    }
-    assert "blind-25" in all_non_keep_caught
-    assert len(all_non_keep_caught) == 12
+    deck1 = _measure_deck("discover-blind-40-2026-11-23")
+    assert deck1["keep_total"] == 30
+    assert deck1["keep_whole"] == 24
+    assert deck1["keep_dropped"] == 5
+    assert deck1["keep_trimmed"] == 1
+    assert deck1["non_keep_total"] == 10
+    assert len(deck1["non_keep_caught"]) == 3
 
     # End-to-end validate_scout_proposed_set still rejects incoherent <3 sets & preserves trimmable >=3
     bad_tv = ScoutProposedSet(
