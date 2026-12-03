@@ -253,12 +253,13 @@ def test_discover_benchmark_3424_non_game_titles_stay_off_single_game_detector()
     import json
     from pathlib import Path
 
-    benchmark_path = (
-        Path(__file__).resolve().parents[1]
-        / "data"
-        / "discover"
-        / "fun-scout-benchmark-2026-11-19.json"
+    benchmark_files = sorted(
+        (Path(__file__).resolve().parents[1] / "data" / "discover").glob(
+            "fun-scout-benchmark-*.json"
+        )
     )
+    assert benchmark_files, "discover benchmark file missing"
+    benchmark_path = benchmark_files[-1]
     data = json.loads(benchmark_path.read_text(encoding="utf-8"))
     markets = data["markets"]
     assert len(markets) == 3424
