@@ -673,10 +673,10 @@ def aggregate_probabilities(
         sorted_probs = sorted(valid_probs)
         trimmed = sorted_probs[1:-1]
         if trimmed:
-            return sum(trimmed) / len(trimmed)
-        return sum(valid_probs) / len(valid_probs)
+            return math.fsum(trimmed) / len(trimmed)
+        return math.fsum(valid_probs) / len(valid_probs)
     else:  # Default to mean
-        return sum(valid_probs) / len(valid_probs)
+        return math.fsum(valid_probs) / len(valid_probs)
 
 
 def detect_reversed_bookmakers(snapshots) -> set:

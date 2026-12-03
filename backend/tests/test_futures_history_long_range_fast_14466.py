@@ -188,6 +188,9 @@ def test_aggregate_probabilities_and_allocate_whole_false_preserve_exact_parity(
     assert aggregate_probabilities(sample, method="trimmed_mean") == pytest.approx(
         statistics.mean(sorted(sample)[1:-1]), abs=1e-12
     )
+    # Order-independent C Shewchuk summation avoids PYTHONHASHSEED rounding drift (#11105 / #14466).
+    assert round(aggregate_probabilities([0.6744, 0.6744, 0.6744, 0.6654]), 4) == 0.6722
+    assert round(aggregate_probabilities([0.6654, 0.6744, 0.6744, 0.6744]), 4) == 0.6722
 
     # Scaled normal field
     rows_a = [{"name": f"Team {i}", "probability": p} for i, p in enumerate([0.60, 0.50, 0.25])]
