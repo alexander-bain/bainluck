@@ -267,4 +267,50 @@ final class Contrast12317Tests: XCTestCase {
             "My Stuff Dark count badge ink failed WCAG AA"
         )
     }
+
+    func testPairedMetricFooterLinksMeetWCAGAAInLightAndDark() throws {
+        let lightCard = Color(red: 1.0, green: 1.0, blue: 1.0)
+        let darkCard = Color(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 30.0 / 255.0)
+        let dsDarkCard = Color(hex: "#1A1D24")
+
+        XCTAssertGreaterThanOrEqual(
+            contrast(DiscoverPairedMetricCardView.readableGreenInk(for: .light), against: lightCard, isDark: false),
+            4.5,
+            "DiscoverPairedMetricCardView footer link ink failed Light WCAG AA"
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(DiscoverPairedMetricCardView.readableGreenInk(for: .dark), against: darkCard, isDark: true),
+            4.5,
+            "DiscoverPairedMetricCardView footer link ink failed Dark WCAG AA (#1C1C1E)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(DiscoverPairedMetricCardView.readableGreenInk(for: .dark), against: dsDarkCard, isDark: true),
+            4.5,
+            "DiscoverPairedMetricCardView footer link ink failed Dark WCAG AA (#1A1D24)"
+        )
+
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck")
+        let cardSrc = try String(
+            contentsOf: root.appendingPathComponent("Components/DiscoverPairedMetricCardView.swift"),
+            encoding: .utf8
+        )
+        let footerMarker = "private func marketFooterLink"
+        guard let footerStart = cardSrc.range(of: footerMarker)?.lowerBound,
+              let rowEnd = cardSrc.range(of: "private var footerBlock", range: footerStart..<cardSrc.endIndex)?.lowerBound else {
+            XCTFail("Expected marketFooterLink...footerBlock section in DiscoverPairedMetricCardView.swift")
+            return
+        }
+        let footerSection = String(cardSrc[footerStart..<rowEnd])
+        XCTAssertFalse(
+            footerSection.contains("foregroundStyle(DS.emerald)"),
+            "#14411: PairedMetric footer links must use greenReadableInk, not DS.emerald"
+        )
+        XCTAssertTrue(
+            footerSection.contains("foregroundStyle(greenReadableInk)"),
+            "#14411: PairedMetric footer links should use greenReadableInk"
+        )
+    }
 }
