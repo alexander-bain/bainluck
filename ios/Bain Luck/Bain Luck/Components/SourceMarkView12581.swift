@@ -334,6 +334,9 @@ struct SourceMarkSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    SourceAttributionSentenceView14490()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("source-mark-explanation-14490")
                     if contextText != nil || subtitleText != nil || headlineText != nil {
                         VStack(alignment: .leading, spacing: 2) {
                             if let contextText {

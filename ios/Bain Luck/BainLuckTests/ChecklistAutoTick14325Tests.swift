@@ -116,6 +116,31 @@ final class ChecklistAutoTick14325Tests: XCTestCase {
         XCTAssertEqual(store.state.progressText, "1 of 5 done")
     }
 
+    // #14488 Item 2: alerts step ticks ONLY when the phone allows alerts, never on refusal
+    func testRow5AlertsTicksWhenAllowedAndStaysOpenWhenRefused14488() async {
+        let defs = freshDefaults("alerts-14488")
+        let store = FirstRunChecklistStore364A(defaults: defs)
+        let pref = GameAlertsPreference13083(defaults: defs, checklistStore: store)
+
+        // 1. Phone refuses notifications -> preference stays off and checklist row remains open.
+        let deniedStatus = await pref.optInAndRequestPermission { .denied }
+        let deniedAllowed = store.handleAlertsAuthorizationResult(deniedStatus)
+        XCTAssertEqual(deniedStatus, .denied)
+        XCTAssertFalse(deniedAllowed)
+        XCTAssertFalse(pref.isEnabled, "GameAlertsPreference13083.isEnabled must stay false after refusal")
+        XCTAssertFalse(store.state.completedRows.contains(.alerts), "Refusal must never tick .alerts")
+        XCTAssertEqual(store.state.progressText, "0 of 5 done")
+
+        // 2. Phone allows notifications -> preference turns on and checklist row ticks done.
+        let allowedStatus = await pref.optInAndRequestPermission { .authorized }
+        let grantedAllowed = store.handleAlertsAuthorizationResult(allowedStatus)
+        XCTAssertEqual(allowedStatus, .authorized)
+        XCTAssertTrue(grantedAllowed)
+        XCTAssertTrue(pref.isEnabled)
+        XCTAssertTrue(store.state.completedRows.contains(.alerts))
+        XCTAssertEqual(store.state.progressText, "1 of 5 done")
+    }
+
     func testAllFiveProgressBannerStatesAndOptionalRenderSheet() throws {
         let defs = freshDefaults("sheet")
         let store = FirstRunChecklistStore364A(defaults: defs)
