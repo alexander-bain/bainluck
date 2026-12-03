@@ -53,10 +53,7 @@ nonisolated enum AboutCopy12672 {
     static let oneNumberTitle = "One number."
     static let oneNumberBody = SourceAttributionCopy14490.sentence
 
-    static let howToReadTitle = "How to read it."
-    static let howToReadBody = "64% means it happens about two times in three. It's the world's best guess, not a promise. Watch it move; the movement is the story."
     static let examplePercent = "64%"
-    static let exampleCaption = "Example: about 2 times in 3"
 
     static let keepScoreTitle = "We keep score on ourselves."
     static let keepScoreBody = "Every finished game and settled market is checked against what we showed."
@@ -72,10 +69,7 @@ nonisolated enum AboutCopy12672 {
         heroLead,
         oneNumberTitle,
         oneNumberBody,
-        howToReadTitle,
-        howToReadBody,
         examplePercent,
-        exampleCaption,
         keepScoreTitle,
         keepScoreBody,
         keepScoreLink,
@@ -128,17 +122,13 @@ struct AboutView: View {
                     heroSection
 
                     if usesTwoColumnGrid {
-                        VStack(spacing: 16) {
+                        HStack(alignment: .top, spacing: 16) {
                             oneNumberCard
-                            HStack(alignment: .top, spacing: 16) {
-                                howToReadCard
-                                keepScoreCard
-                            }
+                            keepScoreCard
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 14) {
                             oneNumberCard
-                            howToReadCard
                             keepScoreCard
                         }
                     }
@@ -351,69 +341,6 @@ struct AboutView: View {
                 .padding(.vertical, 3)
                 .background(DS.emerald.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-    }
-
-    private var howToReadCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(AboutCopy12672.howToReadTitle)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(DS.textPrimary)
-                    Spacer(minLength: 4)
-                    Text(AboutCopy12672.examplePercent)
-                        .font(.title2.weight(.heavy).monospacedDigit())
-                        .foregroundStyle(DS.greenReadable)
-                        .accessibilityHidden(true)
-                }
-
-                Text(AboutCopy12672.howToReadBody)
-                    .font(.subheadline)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Capsule()
-                        .fill(DS.emeraldDark)
-                        .frame(height: 8)
-                    Capsule()
-                        .fill(DS.emeraldDark)
-                        .frame(height: 8)
-                    Capsule()
-                        .fill(DS.border)
-                        .frame(height: 8)
-                }
-
-                HStack {
-                    Text(AboutCopy12672.exampleCaption)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(DS.textSecondaryReadable)
-                    Spacer(minLength: 4)
-                    Text(AboutCopy12672.examplePercent)
-                        .font(.caption2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(DS.greenReadable)
-                }
-            }
-            .padding(12)
-            .background(DS.trackBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(DS.border, lineWidth: 1)
-            )
-            .accessibilityHidden(true)
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(DS.border, lineWidth: 1)
-        )
     }
 
     private var keepScoreCard: some View {

@@ -210,7 +210,7 @@ final class AboutFoldPercentageMeans14343Tests: XCTestCase {
                 "36% happening.",
                 "the real score for everything.",
                 "one number.",
-                "not betting.",
+                "this is not a gambling product.",
                 "we keep score on ourselves.",
                 "start exploring",
             ] {
