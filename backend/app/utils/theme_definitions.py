@@ -668,7 +668,13 @@ def _prefix_upper_bound(prefix: str) -> str:
 
 def _oscars_population(defn: "ThemeDefinition", *, container_id: int, now: datetime) -> dict:
     """(K) the ceremony's own ticker family + (P) structurally titled Polymarket
-    rows + prior decisions (#14183: keep every arm indexed so 2.6M-row scans never run)."""
+    rows + prior decisions (#14183: keep every arm indexed so 2.6M-row scans never run).
+
+    Intentionally narrows the ``event_title`` fallback arm to ``status == "open"``
+    and ``llm_sport_category == "entertainment"`` so it uses ``ix_fm_open_category``;
+    all 422 shown ``oscars-2027`` members qualify by ``name`` alone, so no member
+    a reader sees depends on this fallback.
+    """
     del now  # finite scope has no time cutoff
     from sqlalchemy import select, union
 
