@@ -2164,10 +2164,7 @@ struct FuturesAtlasDetailsSheetView11666: View {
                             .foregroundStyle(DS.textSecondary)
                     }
 
-                    Text(SourceAttributionCopy14490.sentence)
-                        .font(.footnote)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: false, vertical: true)
+                    SourceAttributionSentenceView14490()
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                         .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

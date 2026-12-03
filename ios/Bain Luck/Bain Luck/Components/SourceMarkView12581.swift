@@ -334,10 +334,7 @@ struct SourceMarkSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(SourceAttributionCopy14490.sentence)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    SourceAttributionSentenceView14490()
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("source-mark-explanation-14490")
                     if contextText != nil || subtitleText != nil || headlineText != nil {

@@ -7,6 +7,40 @@ nonisolated enum SourceAttributionCopy14490 {
     static let sentence = "This is NOT a gambling product. We show you one clean number, thoughtfully blended from algorithms, prediction markets, and sportsbooks. Nothing to bet, nothing to buy."
     static let sourcesListLowercase = "algorithms, prediction markets, and sportsbooks"
     static let sourcesDiagramLine = "Algorithms + Prediction markets + Sportsbooks"
+
+    /// Splits `sentence` after the first sentence so views can emphasize the lead statement
+    /// in `.subheadline.weight(.semibold)` while keeping the source sentence regular weight,
+    /// all in primary text color (`DS.textPrimary`).
+    static var splitLeadAndTrailing: (lead: String, trailing: String) {
+        guard let dot = sentence.firstIndex(of: ".") else {
+            return (sentence, "")
+        }
+        let endOfLead = sentence.index(after: dot)
+        let lead = String(sentence[..<endOfLead])
+        let trailing = String(sentence[endOfLead...]).trimmingCharacters(in: .whitespaces)
+        return (lead, trailing)
+    }
+
+    static var leadSentence: String { splitLeadAndTrailing.lead }
+    static var trailingSentences: String { splitLeadAndTrailing.trailing }
+}
+
+/// Canonical styled renderer for `SourceAttributionCopy14490.sentence` on the first screen
+/// and the sheet behind a number: bold/semibold lead statement + regular trailing sentences,
+/// both in primary text color (`DS.textPrimary`) with uncapped Dynamic Type wrapping.
+struct SourceAttributionSentenceView14490: View {
+    var body: some View {
+        let lead = SourceAttributionCopy14490.leadSentence
+        let trailing = SourceAttributionCopy14490.trailingSentences
+        let combined: Text = trailing.isEmpty
+            ? Text(lead).font(.subheadline.weight(.semibold))
+            : Text(lead).font(.subheadline.weight(.semibold))
+                + Text(" " + trailing).font(.subheadline.weight(.regular))
+        return combined
+            .foregroundStyle(DS.textPrimary)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 /// Verbatim approved About copy (`#12672`, Decision 189; updated for `#14490` / `579`).

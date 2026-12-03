@@ -263,11 +263,7 @@ struct FirstRunChecklistView364A: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("checklist364A.ownerLine1")
 
-            Text(SourceAttributionCopy14490.sentence)
-                .font(.footnote)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
+            SourceAttributionSentenceView14490()
                 .accessibilityIdentifier("checklist364A.ownerExplanation")
         }
     }

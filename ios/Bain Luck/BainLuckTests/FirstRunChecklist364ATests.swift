@@ -568,7 +568,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
         XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine1"))
         XCTAssertFalse(viewSrc.contains("firstScreenOwnerLine2"))
         XCTAssertFalse(viewSrc.contains("firstScreenOwnerLine3"))
-        XCTAssertTrue(viewSrc.contains("SourceAttributionCopy14490.sentence"))
+        XCTAssertTrue(viewSrc.contains("SourceAttributionSentenceView14490()"))
 
         // Fix c: zero lab words
         XCTAssertFalse(viewSrc.contains("Live served"))

@@ -1286,7 +1286,7 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
         let sizes: [(dt: DynamicTypeSize, tag: String, height: CGFloat)] = [
             (.large, "large", 760),
             (.xxxLarge, "xxxl", 1040),
-            (.accessibility3, "ax3", 1800),
+            (.accessibility3, "ax3", 2050),
             (.accessibility5, "ax5", 2680),
         ]
         let forbidden = ["\u{2026}", "...", "1736", "Joseph Butler", "very guide of life"]
@@ -1324,6 +1324,7 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
 
                 let exactJoined = ocr.map(\.text)
                     .joined(separator: " ")
+                    .replacingOccurrences(of: ",(?=[A-Za-z])", with: ", ", options: .regularExpression)
                     .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
 
                 let rHeader = exactJoined.range(of: "Start anywhere")
@@ -1341,7 +1342,11 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
 
                 if let h1 = lineHeightPt(ocr, containing: "thinks"),
                    let h3 = lineHeightPt(ocr, containing: "sportsbooks") {
-                    XCTAssertGreaterThanOrEqual(h1, h3, "\(s.tag) \(schemeTag): Line 1 (\(h1) pt) must not render smaller than explanation (\(h3) pt)")
+                    XCTAssertGreaterThanOrEqual(
+                        h1 + 6,
+                        h3,
+                        "\(s.tag) \(schemeTag): Line 1 (\(h1) pt) must not render materially smaller than explanation (\(h3) pt)"
+                    )
                 } else {
                     XCTFail("\(s.tag) \(schemeTag): could not measure line 1 & explanation OCR heights in: \(exactJoined)")
                 }

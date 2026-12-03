@@ -111,6 +111,15 @@ final class AboutApprovedCopy12672Tests: XCTestCase {
         let canonicalSentence = "This is NOT a gambling product. We show you one clean number, thoughtfully blended from algorithms, prediction markets, and sportsbooks. Nothing to bet, nothing to buy."
         let canonicalOrder = "algorithms, prediction markets, and sportsbooks"
         XCTAssertEqual(SourceAttributionCopy14490.sentence, canonicalSentence)
+        XCTAssertEqual(SourceAttributionCopy14490.leadSentence, "This is NOT a gambling product.")
+        XCTAssertEqual(
+            SourceAttributionCopy14490.trailingSentences,
+            "We show you one clean number, thoughtfully blended from algorithms, prediction markets, and sportsbooks. Nothing to bet, nothing to buy."
+        )
+        XCTAssertEqual(
+            "\(SourceAttributionCopy14490.leadSentence) \(SourceAttributionCopy14490.trailingSentences)",
+            SourceAttributionCopy14490.sentence
+        )
         XCTAssertTrue(
             SourceAttributionCopy14490.sentence.contains(canonicalOrder),
             "sentence must list sources in exact canonical order"
@@ -153,8 +162,8 @@ final class AboutApprovedCopy12672Tests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(
-            firstRunSrc.contains("Text(SourceAttributionCopy14490.sentence)"),
-            "579 requires FirstRunChecklistView364A to print SourceAttributionCopy14490.sentence"
+            firstRunSrc.contains("SourceAttributionSentenceView14490()"),
+            "579 requires FirstRunChecklistView364A to render SourceAttributionSentenceView14490"
         )
         XCTAssertFalse(firstRunSrc.contains("firstScreenOwnerLine2"))
         XCTAssertFalse(firstRunSrc.contains("firstScreenOwnerLine3"))
@@ -164,8 +173,8 @@ final class AboutApprovedCopy12672Tests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(
-            sourceMarkSrc.contains("Text(SourceAttributionCopy14490.sentence)"),
-            "579 requires SourceMarkSheet to print SourceAttributionCopy14490.sentence"
+            sourceMarkSrc.contains("SourceAttributionSentenceView14490()"),
+            "579 requires SourceMarkSheet to render SourceAttributionSentenceView14490"
         )
 
         let futuresAtlasSrc = try String(
@@ -173,11 +182,11 @@ final class AboutApprovedCopy12672Tests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(
-            futuresAtlasSrc.contains("Text(SourceAttributionCopy14490.sentence)"),
-            "579 requires Market Details sheet to print SourceAttributionCopy14490.sentence"
+            futuresAtlasSrc.contains("SourceAttributionSentenceView14490()"),
+            "579 requires Market Details sheet to render SourceAttributionSentenceView14490"
         )
 
-        // Export 390pt SourceMarkSheet capture showing the 579 sentence at the top of the sheet.
+        // Export Default + Accessibility 3 SourceMarkSheet captures at 390pt showing semibold lead + primary body.
         let sampleMark = SourceMark(
             state: .blend,
             sources: [
@@ -187,20 +196,48 @@ final class AboutApprovedCopy12672Tests: XCTestCase {
             ],
             method: "Bain Luck blend · the weighted middle of these sources"
         )
-        let sheetHeight: CGFloat = 560
-        let sheetScreen = SourceMarkSheet(
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["ABOUT_12672_EXPORT_DIR"]
+            ?? env["TEST_RUNNER_ABOUT_12672_EXPORT_DIR"]
+            ?? env["SIMCTL_CHILD_ABOUT_12672_EXPORT_DIR"]
+            ?? ""
+
+        try exportSourceMarkRender14490(
             mark: sampleMark,
+            dynamicTypeSize: .large,
+            height: 600,
+            filename: "source-mark-sheet-14490-390.png",
+            exportDir: exportDir
+        )
+        try exportSourceMarkRender14490(
+            mark: sampleMark,
+            dynamicTypeSize: .accessibility3,
+            height: 1160,
+            filename: "source-mark-sheet-14490-ax3-390.png",
+            exportDir: exportDir
+        )
+    }
+
+    private func exportSourceMarkRender14490(
+        mark: SourceMark,
+        dynamicTypeSize: DynamicTypeSize,
+        height: CGFloat,
+        filename: String,
+        exportDir: String
+    ) throws {
+        let sheetScreen = SourceMarkSheet(
+            mark: mark,
             number: 0.64,
             subject: "UCF Knights",
             isPregame: false,
             showsTenths: false
         )
-        .environment(\.colorScheme, .light)
-        .frame(width: 390, height: sheetHeight)
+        .environment(\.colorScheme, ColorScheme.light)
+        .frame(width: 390, height: height)
 
-        let host = hostForMeasurement(sheetScreen, at: .large)
-        host.overrideUserInterfaceStyle = .light
-        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: sheetHeight)
+        let host = hostForMeasurement(sheetScreen, at: dynamicTypeSize)
+        host.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: height)
         let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
         let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: host.view.frame)
         window.frame = host.view.frame
@@ -223,15 +260,11 @@ final class AboutApprovedCopy12672Tests: XCTestCase {
         let img = UIGraphicsImageRenderer(bounds: host.view.bounds, format: fmt).image { _ in
             _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
         }
-        let env = ProcessInfo.processInfo.environment
-        let exportDir = env["ABOUT_12672_EXPORT_DIR"]
-            ?? env["TEST_RUNNER_ABOUT_12672_EXPORT_DIR"]
-            ?? env["SIMCTL_CHILD_ABOUT_12672_EXPORT_DIR"]
-            ?? ""
         if !exportDir.isEmpty {
             let dirURL = URL(fileURLWithPath: exportDir, isDirectory: true)
             try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-            try XCTUnwrap(img.pngData()).write(to: dirURL.appendingPathComponent("source-mark-sheet-14490-390.png"))
+            let pngData: Data = try XCTUnwrap(img.pngData())
+            try pngData.write(to: dirURL.appendingPathComponent(filename))
         }
     }
 
