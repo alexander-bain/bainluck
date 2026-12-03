@@ -1700,8 +1700,104 @@ def detect_scout_split_set(
                 trimmable=True,
             )
 
+    coherence_finding = _detect_member_coherence_split(set_title, stripped_folded)
+    if coherence_finding is not None:
+        return coherence_finding
+
     return None
 
+
+_SPLIT_MUTUAL_CELESTIAL_BODIES: dict[str, tuple[str, ...]] = {
+    "moon": ("moon", "lunar"),
+    "mars": ("mars", "martian"),
+    "venus": ("venus",),
+    "jupiter": ("jupiter",),
+    "saturn": ("saturn",),
+    "mercury": ("mercury",),
+}
+_SPLIT_SUBTOPIC_PHRASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("gas_price", ("gas price", "gas prices")),
+    ("cover_model", ("cover model", "cover models")),
+    ("critics_choice", ("critics choice",)),
+    ("the_voice", ("the voice",)),
+    ("golden_globe", ("golden globe", "golden globes")),
+    ("dancing_with_the_stars", ("dancing with the stars",)),
+    ("saturday_night_live", ("saturday night live", "snl")),
+    ("taylor_swift", ("taylor swift",)),
+)
+
+
+def _detect_member_coherence_split(
+    set_title: str,
+    stripped_folded: Sequence[str],
+) -> Optional[ScoutSplitSetFinding]:
+    """Catch partial-entity / incompatible-destination splits even without title hints (#14083).
+
+    Runs after the title/prefix/season/person detectors inside
+    :func:`detect_scout_split_set`:
+
+    - If ``2 <= k < N`` members target one celestial destination (e.g. Moon)
+      while ``>= 1`` member targets another (e.g. Mars) and the set title does
+      not contrast them, flag the minority destination as an outlier even when
+      the set title omits the destination.
+    - If ``2 <= k < N`` members share a concrete show/franchise/commodity
+      sub-topic phrase regardless of colon syntax or title wording, flag it.
+    """
+    n = len(stripped_folded)
+    if n < 3:
+        return None
+    title_folded = _split_fold(set_title)
+
+    # E1: Mutually exclusive celestial destination subsets (title-independent)
+    body_hits: dict[str, list[int]] = {}
+    for body, aliases in _SPLIT_MUTUAL_CELESTIAL_BODIES.items():
+        idxs = [
+            i
+            for i, sf in enumerate(stripped_folded)
+            if any(re.search(rf"\b{re.escape(alias)}\b", sf) for alias in aliases)
+        ]
+        if idxs:
+            body_hits[body] = idxs
+    if len(body_hits) >= 2:
+        for body, idxs in sorted(body_hits.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            if 2 <= len(idxs) < n:
+                other_bodies = [b for b in body_hits if b != body]
+                # Only treat as unified if the title explicitly names the contrasting body.
+                title_mentions_other = any(
+                    re.search(rf"\b{re.escape(a)}\b", title_folded)
+                    for ob in other_bodies
+                    for a in _SPLIT_MUTUAL_CELESTIAL_BODIES[ob]
+                )
+                if title_mentions_other:
+                    continue
+                matched = tuple(idxs)
+                outliers = tuple(i for i in range(n) if i not in idxs)
+                return ScoutSplitSetFinding(
+                    reason="celestial_destination_split",
+                    shared_feature=body,
+                    coherent_indices=matched,
+                    outlier_indices=outliers,
+                    trimmable=True,
+                )
+
+    # E2: Title/punctuation-independent repeated sub-topic phrase in a strict subset
+    for feature, phrases in _SPLIT_SUBTOPIC_PHRASES:
+        matched = tuple(
+            i
+            for i, sf in enumerate(stripped_folded)
+            if any(re.search(rf"\b{re.escape(phrase)}\b", sf) for phrase in phrases)
+        )
+        if 2 <= len(matched) < n:
+            outliers = tuple(i for i in range(n) if i not in matched)
+            return ScoutSplitSetFinding(
+                reason="member_coherence_split",
+                shared_feature=feature,
+                coherent_indices=matched,
+                outlier_indices=outliers,
+                trimmable=True,
+            )
+
+    return None
 
 def trim_scout_split_set(
     set_title: str,
