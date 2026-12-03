@@ -3,6 +3,7 @@ import SwiftUI
 import WidgetKit
 #if canImport(UIKit)
 import UIKit
+import Vision
 #endif
 @testable import Bain_Luck
 
@@ -296,10 +297,11 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Will Fed cut?", isGame: false), "Fed cut")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Will Paris Saint-Germain?", isGame: false), "PSG")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Fed?", isGame: false), "No Fed")
-        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Rate Cut", isGame: false), "No")
-        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics?", isGame: false), "No")
-        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Rate Cut by Dec", isGame: false), "Yes")
-        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics win a championship?", isGame: false), "No")
+        // #14461: "Yes" or "No" never stands alone when a market subject is present.
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Rate Cut", isGame: false), "Rate Cut")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics?", isGame: false), "Celtics")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Rate Cut by Dec", isGame: false), "Rate Cut")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics win a championship?", isGame: false), "Celtics")
 
         // A two-row Yes/No market (outcomeID == nil) keeps isGame == false across Lock Screen surfaces.
         let twoRowYesJSON = """
@@ -328,7 +330,7 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
                 subject: noReading.shortSubject,
                 isGame: noReading.isGame
             ),
-            "No"
+            "Rate Cut"
         )
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Under", isGame: false), "Under")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Celtics", isGame: false), "Celtics")
@@ -410,10 +412,194 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
             try png.write(to: outDir.appendingPathComponent(fileName))
         }
     }
+
+    // MARK: - #14461 Binary vs Multi-Outcome circular widget labels + Light/Dark Lock Screen renders
+
+    func testBinaryCircularNeverShowsStandaloneYesOrNoAndShortensLongTitles14461() throws {
+        // Yes-or-no markets across short titles, long questions, people/teams, and single words too long to fit.
+        let binaryCases: [(outcome: String, subject: String, expected: String)] = [
+            ("Yes", "Will the Fed cut rates in December?", "Fed cut"),
+            ("Yes", "Will Bitcoin be above $100k on Dec 31?", "Bitcoin"),
+            ("Yes", "Will Donald Trump win the election?", "Trump"),
+            ("Yes", "2026 NBA Eastern Conference Champion", "NBA East"),
+            ("No", "Rate Cut by Dec", "Rate Cut"),
+            ("No", "Will the Celtics win a championship?", "Celtics"),
+            ("No", "Fed?", "No Fed"),
+            ("Yes", "Unemployment?", "Unemploy"),
+        ]
+        for tc in binaryCases {
+            let label = LockScreenSmallSlotFit13430.circularSubjectLabel(
+                tc.outcome,
+                subject: tc.subject,
+                isGame: false
+            )
+            XCTAssertNotEqual(label.lowercased(), "yes", "Standalone Yes for \(tc.subject)")
+            XCTAssertNotEqual(label.lowercased(), "no", "Standalone No for \(tc.subject)")
+            XCTAssertLessThanOrEqual(label.count, LockScreenSmallSlotFit13430.circularLabelLimit, "\(tc.subject) exceeded limit: \(label)")
+            XCTAssertEqual(label, tc.expected, "Unexpected circular label for \(tc.outcome) / \(tc.subject)")
+        }
+
+        // Real decoded reading flow for a realistic long yes-or-no question (never shows bare "Yes").
+        let fedJSON = """
+        {"id": 9501, "name": "Will the Fed cut rates in December?", "status": "open", "lead_outcome_id": 1,
+         "outcomes": [
+           {"id": 1, "name": "Yes", "probability": 0.74, "observed_at": "\(iso(t0.addingTimeInterval(-60)))"},
+           {"id": 2, "name": "No", "probability": 0.26, "observed_at": "\(iso(t0.addingTimeInterval(-60)))"}
+         ]}
+        """
+        let fedMarket = try SavedWidgetDetailDecoding10875.decoder().decode(SavedWidgetMarketDetail10875.self, from: Data(fedJSON.utf8))
+        let fedYes = SavedWidgetReadingRules10875.market(fedMarket, outcomeID: nil, now: t0)
+        XCTAssertEqual(
+            LockScreenSmallSlotFit13430.circularSubjectLabel(
+                try XCTUnwrap(SavedLockScreenFit10875.ringHeadline(fedYes)?.shortLabel),
+                subject: fedYes.shortSubject,
+                isGame: fedYes.isGame
+            ),
+            "Fed cut"
+        )
+
+        // Multi-outcome markets keep the outcome's short label as today.
+        let multiJSON = """
+        {"id": 9502, "name": "2026 NBA Eastern Conference Champion", "status": "open", "lead_outcome_id": 10,
+         "outcomes": [
+           {"id": 10, "name": "Boston Celtics", "probability": 0.41, "observed_at": "\(iso(t0.addingTimeInterval(-60)))"},
+           {"id": 11, "name": "New York Knicks", "probability": 0.24, "observed_at": "\(iso(t0.addingTimeInterval(-60)))"}
+         ]}
+        """
+        let multiMarket = try SavedWidgetDetailDecoding10875.decoder().decode(SavedWidgetMarketDetail10875.self, from: Data(multiJSON.utf8))
+        let multiReading = SavedWidgetReadingRules10875.market(multiMarket, outcomeID: 10, now: t0)
+        XCTAssertEqual(
+            LockScreenSmallSlotFit13430.circularSubjectLabel(
+                try XCTUnwrap(SavedLockScreenFit10875.ringHeadline(multiReading)?.shortLabel),
+                subject: multiReading.shortSubject,
+                isGame: multiReading.isGame
+            ),
+            "Celtics"
+        )
+    }
+
+    func testLockScreenBinaryAndMultiOutcomeCircularLightAndDark14461() throws {
+        let stamp = iso(t0.addingTimeInterval(-60))
+        func marketEntry(id: Int, marketName: String, outcomeID: Int, outcomeName: String, prob: Double) throws -> SavedItemWidgetEntry10875 {
+            let json = """
+            {"id": \(id), "name": "\(marketName)", "status": "open", "lead_outcome_id": \(outcomeID),
+             "outcomes": [{"id": \(outcomeID), "name": "\(outcomeName)", "probability": \(prob), "observed_at": "\(stamp)"}]}
+            """
+            let m = try SavedWidgetDetailDecoding10875.decoder().decode(SavedWidgetMarketDetail10875.self, from: Data(json.utf8))
+            let subject = SavedWidgetSubject10875(kind: .market, id: id)
+            let selection = SavedWidgetSelection10875(scope: "guest", subject: subject, side: nil, outcomeID: outcomeID)
+            return SavedItemWidgetEntry10875(
+                date: t0,
+                selection: selection,
+                content: .detail(.market(m), offline: false)
+            )
+        }
+
+        let fedEntry = try marketEntry(id: 9511, marketName: "Will the Fed cut rates in December?", outcomeID: 1, outcomeName: "Yes", prob: 0.74)
+        let btcEntry = try marketEntry(id: 9512, marketName: "Will Bitcoin be above $100k on Dec 31?", outcomeID: 2, outcomeName: "Yes", prob: 0.58)
+        let unempEntry = try marketEntry(id: 9513, marketName: "Unemployment?", outcomeID: 3, outcomeName: "Yes", prob: 0.31)
+        let celticsEntry = try marketEntry(id: 9514, marketName: "NBA Champion", outcomeID: 4, outcomeName: "Boston Celtics", prob: 0.32)
+
+        let outDir = URL(fileURLWithPath: "/tmp/render_14461", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        for (fileName, scheme, dt, label) in [
+            ("lockscreen-14461-light-default-390.png", ColorScheme.light, DynamicTypeSize.large, "Light · Default (.large)"),
+            ("lockscreen-14461-dark-default-390.png", ColorScheme.dark, DynamicTypeSize.large, "Dark · Default (.large)"),
+            ("lockscreen-14461-light-xxxl-390.png", ColorScheme.light, DynamicTypeSize.xxxLarge, "Light · Large (.xxxLarge)"),
+            ("lockscreen-14461-dark-xxxl-390.png", ColorScheme.dark, DynamicTypeSize.xxxLarge, "Dark · Large (.xxxLarge)"),
+        ] {
+            let composite = LockScreenCompositePreview14461(
+                subtitle: "390pt Lock Screen · \(label)",
+                isLight: scheme == .light,
+                slots: [
+                    ("Fed Dec", SavedLookModel12466(reading: try XCTUnwrap(fedEntry.reading), entry: fedEntry)),
+                    ("BTC $100k", SavedLookModel12466(reading: try XCTUnwrap(btcEntry.reading), entry: btcEntry)),
+                    ("Long word", SavedLookModel12466(reading: try XCTUnwrap(unempEntry.reading), entry: unempEntry)),
+                    ("Multi", SavedLookModel12466(reading: try XCTUnwrap(celticsEntry.reading), entry: celticsEntry)),
+                ]
+            )
+            .environment(\.colorScheme, scheme)
+            .environment(\.widgetRenderingMode, .vibrant)
+
+            let renderer = rendererForMeasurement(composite, at: dt)
+            renderer.scale = 3
+            let image = try XCTUnwrap(renderer.uiImage)
+            let ocr = try recognizeTextLines(in: image).joined(separator: " ")
+            XCTAssertFalse(ocr.contains("…"), "\(fileName) clipped with ellipsis: \(ocr)")
+            for expected in ["Fed cut", "Bitcoin", "Unemploy", "Celtics"] {
+                XCTAssertTrue(ocr.contains(expected), "\(fileName) missing '\(expected)' in OCR: \(ocr)")
+            }
+            let tokens = ocr.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { $0.lowercased() }
+            XCTAssertFalse(tokens.contains("yes"), "\(fileName) showed standalone Yes in OCR: \(ocr)")
+            XCTAssertFalse(tokens.contains("no"), "\(fileName) showed standalone No in OCR: \(ocr)")
+            let png = try XCTUnwrap(image.pngData())
+            try png.write(to: outDir.appendingPathComponent(fileName))
+        }
+    }
+
+    private func recognizeTextLines(in image: UIImage) throws -> [String] {
+        let cg = try XCTUnwrap(image.cgImage)
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cg).perform([req])
+        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    }
     #endif
 }
 
 #if os(iOS)
+private struct LockScreenCompositePreview14461: View {
+    let subtitle: String
+    let isLight: Bool
+    let slots: [(String, SavedLookModel12466)]
+
+    var body: some View {
+        let textPrimary: Color = isLight ? Color(red: 0.08, green: 0.11, blue: 0.17) : .white
+        let textSecondary: Color = isLight ? Color(red: 0.25, green: 0.30, blue: 0.40) : .white.opacity(0.75)
+        let bgColors: [Color] = isLight
+            ? [Color(red: 0.89, green: 0.93, blue: 0.98), Color(red: 0.82, green: 0.87, blue: 0.95)]
+            : [Color(red: 0.11, green: 0.17, blue: 0.28), Color(red: 0.06, green: 0.09, blue: 0.16)]
+
+        ZStack {
+            LinearGradient(colors: bgColors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(spacing: 14) {
+                Text("Thursday, Dec 3")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(textSecondary)
+                Text("9:41")
+                    .font(.system(size: 76, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(textPrimary.opacity(0.92))
+                HStack(spacing: 18) {
+                    ForEach(Array(slots.enumerated()), id: \.offset) { _, item in
+                        VStack(spacing: 6) {
+                            ZStack {
+                                Circle().fill(isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.14))
+                                SavedLockCircle12466(model: item.1)
+                                    .frame(width: 58, height: 58)
+                            }
+                            .frame(width: 62, height: 62)
+                            Text(item.0)
+                                .font(.caption2)
+                                .foregroundStyle(textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                    }
+                }
+                .foregroundStyle(textPrimary)
+                Text(subtitle)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(textSecondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 24)
+        }
+        .frame(width: 390, height: 340)
+    }
+}
+
 private struct LockScreenCompositePreview14342: View {
     let subtitle: String
     let celticsModel: SavedLookModel12466
