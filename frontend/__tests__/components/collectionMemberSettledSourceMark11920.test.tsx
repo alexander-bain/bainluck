@@ -1,9 +1,121 @@
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { minimalDom } from "../helpers/minimalDom";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
 
 import { CollectionMemberCard } from "@/components/collections/CollectionMemberCard";
 import type { CollectionMember } from "@/lib/collections";
 import type { FeedFuturesData } from "@/lib/types";
+
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({
+    children,
+    href,
+    ...props
+  }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
+    <a href={href} {...props}>
+      {children}
+    </a>
+  ),
+}));
+
+type DomNode = {
+  nodeType: number;
+  tagName?: string;
+  id?: string;
+  textContent: string;
+  childNodes: DomNode[];
+  parentNode: DomNode | null;
+  style: Record<string, string>;
+  appendChild: (child: DomNode) => DomNode;
+  removeChild: (child: DomNode) => DomNode;
+  focus?: () => void;
+  contains?: (target: DomNode | null) => boolean;
+  [extra: string]: unknown;
+};
+
+class MockHTMLElement {
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return Boolean(
+      value &&
+        typeof value === "object" &&
+        (value as { nodeType?: number }).nodeType === 1,
+    );
+  }
+}
+
+(globalThis as Record<string, unknown>).HTMLElement = MockHTMLElement;
+
+const doc = minimalDom.document as unknown as DomNode & {
+  createElement: (tag: string) => DomNode;
+  activeElement: DomNode | null;
+};
+
+const rawCreateElement = doc.createElement;
+doc.createElement = (tag: string) => {
+  const el = rawCreateElement(tag);
+  el.focus = () => {
+    doc.activeElement = el;
+  };
+  el.contains = (target: DomNode | null): boolean => {
+    let cur = target;
+    while (cur) {
+      if (cur === el) return true;
+      cur = cur.parentNode ?? null;
+    }
+    return false;
+  };
+  return el;
+};
+
+const bodyNode = minimalDom.body as unknown as DomNode;
+bodyNode.focus = () => {
+  doc.activeElement = bodyNode;
+};
+
+const win = (globalThis as unknown as { window: Record<string, unknown> }).window;
+const windowListeners = new Map<string, Set<(event: unknown) => void>>();
+win.addEventListener = (type: string, listener: (event: unknown) => void) => {
+  let listeners = windowListeners.get(type);
+  if (!listeners) {
+    listeners = new Set();
+    windowListeners.set(type, listeners);
+  }
+  listeners.add(listener);
+};
+win.removeEventListener = (
+  type: string,
+  listener: (event: unknown) => void,
+) => {
+  windowListeners.get(type)?.delete(listener);
+};
+win.dispatchEvent = (event: { type: string; [extra: string]: unknown }) => {
+  windowListeners.get(event.type)?.forEach((listener) => listener(event));
+  return true;
+};
+
+function walk(node: DomNode): DomNode[] {
+  return [node, ...node.childNodes.flatMap((child) => walk(child))];
+}
+
+function findByAttr(
+  root: DomNode,
+  attr: string,
+  value: unknown,
+): DomNode | undefined {
+  return walk(root).find((node) => node[attr] === value);
+}
+
+function invokeClick(node: DomNode, eventArg?: Record<string, unknown>): void {
+  const propsKey = Object.keys(node).find((k) => k.startsWith("__reactProps$"));
+  const onClick = propsKey
+    ? (node[propsKey] as { onClick?: (e?: unknown) => unknown }).onClick
+    : undefined;
+  if (!onClick) {
+    throw new Error(`Missing React onClick handler on <${node.tagName ?? "?"}>`);
+  }
+  onClick(eventArg ?? { target: node, currentTarget: node });
+}
 
 function makeSettledMember(withSourceMark: boolean): CollectionMember {
   const data: FeedFuturesData & { settled_winner?: string } = {
@@ -56,6 +168,9 @@ function makeSettledMember(withSourceMark: boolean): CollectionMember {
 }
 
 describe("#11920 settled collection card carries quiet info mark and source sheet", () => {
+  let host: DomNode;
+  let root: Root;
+
   beforeAll(() => {
     jest.useFakeTimers({ now: new Date("2026-12-02T12:00:00Z") });
   });
@@ -64,28 +179,130 @@ describe("#11920 settled collection card carries quiet info mark and source shee
     jest.useRealTimers();
   });
 
-  it("renders quiet info control with no venue name on card face, and sheet shows official result source and time", () => {
-    const member = makeSettledMember(true);
-    const closedHtml = renderToStaticMarkup(<CollectionMemberCard member={member} presentation="duel" />);
-    expect(closedHtml).toContain('aria-label="Where this result comes from"');
-    expect(closedHtml).toContain("Settled - Roger Marshall");
-    expect(closedHtml).not.toContain("Kalshi");
-    expect(closedHtml).not.toContain("Polymarket");
+  beforeEach(() => {
+    host = doc.createElement("div");
+    bodyNode.appendChild(host);
+    doc.activeElement = bodyNode;
+    root = createRoot(host as unknown as Element);
+  });
 
-    const openHtml = renderToStaticMarkup(
-      <CollectionMemberCard member={member} presentation="duel" initialSheetOpen />,
-    );
-    expect(openHtml).toContain('role="dialog"');
-    expect(openHtml).toContain("Official result");
-    expect(openHtml).toContain("Roger Marshall");
-    expect(openHtml).toContain("Kalshi");
-    expect(openHtml).toContain("Nov 3, 2026, 9:12 PM PT");
-    expect(openHtml).not.toContain("UTC");
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    if (host.parentNode) {
+      bodyNode.removeChild(host);
+    }
+    bodyNode.style.overflow = "";
+    doc.activeElement = bodyNode;
+    windowListeners.clear();
+  });
+
+  it("opens source sheet with focus inside, closes on Escape/Close/backdrop returning focus to trigger", () => {
+    const member = makeSettledMember(true);
+    act(() => {
+      root.render(<CollectionMemberCard member={member} presentation="duel" />);
+    });
+
+    const trigger = findByAttr(host, "data-testid", "settled-source-mark-trigger");
+    expect(trigger).toBeDefined();
+    expect(trigger?.["aria-label"]).toBe("Where this result comes from");
+    expect(host.textContent).toContain("Settled - Roger Marshall");
+    expect(host.textContent).not.toContain("Kalshi");
+    expect(host.textContent).not.toContain("Polymarket");
+    expect(findByAttr(host, "role", "dialog")).toBeUndefined();
+
+    act(() => {
+      trigger?.focus?.();
+      expect(doc.activeElement).toBe(trigger);
+      invokeClick(trigger!);
+    });
+
+    const dialog = findByAttr(host, "role", "dialog");
+    expect(dialog).toBeDefined();
+    expect(dialog?.["aria-modal"]).toBe("true");
+    const labelledBy = dialog?.["aria-labelledby"];
+    expect(typeof labelledBy).toBe("string");
+    expect(
+      walk(dialog!).some((node) => node.id === labelledBy),
+    ).toBe(true);
+    expect(dialog?.textContent).toContain("Official result");
+    expect(dialog?.textContent).toContain("Roger Marshall");
+    expect(dialog?.textContent).toContain("Kalshi");
+    expect(dialog?.textContent).toContain("Nov 3, 2026, 9:12 PM PT");
+    expect(dialog?.textContent).not.toContain("UTC");
+    expect(dialog?.contains?.(doc.activeElement)).toBe(true);
+    expect(doc.activeElement?.["aria-label"]).toBe("Close");
+    expect(bodyNode.style.overflow).toBe("hidden");
+
+    const escapePreventDefault = jest.fn();
+    act(() => {
+      (
+        win.dispatchEvent as (e: {
+          type: string;
+          key: string;
+          preventDefault: () => void;
+        }) => boolean
+      )({
+        type: "keydown",
+        key: "Escape",
+        preventDefault: escapePreventDefault,
+      });
+    });
+
+    expect(escapePreventDefault).toHaveBeenCalledTimes(1);
+
+    expect(findByAttr(host, "role", "dialog")).toBeUndefined();
+    expect(doc.activeElement).toBe(trigger);
+    expect(bodyNode.style.overflow).toBe("");
+
+    act(() => {
+      invokeClick(trigger!);
+    });
+    const reopenDialog = findByAttr(host, "role", "dialog");
+    expect(reopenDialog).toBeDefined();
+    const closeBtn = findByAttr(reopenDialog!, "aria-label", "Close");
+    expect(closeBtn).toBeDefined();
+    act(() => {
+      invokeClick(closeBtn!);
+    });
+
+    expect(findByAttr(host, "role", "dialog")).toBeUndefined();
+    expect(doc.activeElement).toBe(trigger);
+
+    act(() => {
+      invokeClick(trigger!);
+    });
+    const backdrop = findByAttr(host, "data-testid", "settled-source-mark-backdrop");
+    const dialogOnBackdrop = findByAttr(host, "role", "dialog");
+    expect(backdrop).toBeDefined();
+    expect(dialogOnBackdrop).toBeDefined();
+    act(() => {
+      invokeClick(backdrop!, {
+        target: dialogOnBackdrop,
+        currentTarget: backdrop,
+      });
+    });
+    expect(findByAttr(host, "role", "dialog")).toBeDefined();
+
+    act(() => {
+      invokeClick(backdrop!, {
+        target: backdrop,
+        currentTarget: backdrop,
+      });
+    });
+
+    expect(findByAttr(host, "role", "dialog")).toBeUndefined();
+    expect(doc.activeElement).toBe(trigger);
   });
 
   it("renders no info control when server source_mark is absent (ruling 137: A)", () => {
     const member = makeSettledMember(false);
-    const html = renderToStaticMarkup(<CollectionMemberCard member={member} presentation="duel" />);
-    expect(html).not.toContain('aria-label="Where this result comes from"');
+    act(() => {
+      root.render(<CollectionMemberCard member={member} presentation="duel" />);
+    });
+    expect(
+      findByAttr(host, "aria-label", "Where this result comes from"),
+    ).toBeUndefined();
   });
 });

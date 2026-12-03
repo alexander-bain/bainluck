@@ -2,7 +2,7 @@
 
 import { formatAtlasTimestampPT } from "@/components/atlas/atlasStateCopy";
 
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import FeedCard from "@/components/FeedCard";
 import ErrorBoundary from "@/components/ErrorBoundary";
@@ -47,8 +47,41 @@ function settledTimeLabel(at: string | null | undefined): string {
   return formatAtlasTimestampPT(at) ?? "Settlement time unavailable";
 }
 
-export function CollectionMemberCard({ member, relatedGame, presentation, initialSheetOpen = false }: { member: CollectionMember; relatedGame?: CollectionMember; presentation?: string; initialSheetOpen?: boolean }) {
-  const [sheetOpen, setSheetOpen] = useState(initialSheetOpen);
+export function CollectionMemberCard({ member, relatedGame, presentation }: { member: CollectionMember; relatedGame?: CollectionMember; presentation?: string }) {
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const sheetTitleId = useId();
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!sheetOpen) return;
+    let previousOverflow: string | undefined;
+    if (typeof document !== "undefined") {
+      previousOverflow = document.body.style.overflow ?? "";
+      document.body.style.overflow = "hidden";
+      if (document.activeElement instanceof HTMLElement) {
+        previousFocusRef.current = document.activeElement;
+      }
+    }
+    closeButtonRef.current?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSheetOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      if (typeof document !== "undefined" && previousOverflow !== undefined) {
+        document.body.style.overflow = previousOverflow;
+      }
+      if (previousFocusRef.current && typeof previousFocusRef.current.focus === "function") {
+        previousFocusRef.current.focus();
+      }
+    };
+  }, [sheetOpen]);
   const market = member.type === "market" ? member.item.data as FeedFuturesData : null;
   if (market && isRelatedMixedListing(member, relatedGame)) {
     const count = market.outcome_count > 0 ? market.outcome_count : 0;
@@ -136,22 +169,23 @@ export function CollectionMemberCard({ member, relatedGame, presentation, initia
       </button>
       {sheetOpen && (
         <div
+          data-testid="settled-source-mark-backdrop"
           className="fixed inset-0 z-[100] flex items-end justify-center bg-text-primary/30 p-3 sm:items-center"
           onClick={(e) => { if (e.target === e.currentTarget) setSheetOpen(false); }}
-          onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setSheetOpen(false); } }}
         >
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Where this result comes from"
+            aria-labelledby={sheetTitleId}
             className="w-full max-w-md rounded-2xl border border-surface-border bg-surface-card p-5 shadow-lg"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h4 className="text-base font-semibold text-text-primary">Where this result comes from</h4>
+                <h4 id={sheetTitleId} className="text-base font-semibold text-text-primary">Where this result comes from</h4>
                 <p className="mt-1 text-sm text-text-secondary">{market.name}</p>
               </div>
               <button
+                ref={closeButtonRef}
                 type="button"
                 aria-label="Close"
                 onClick={() => setSheetOpen(false)}
@@ -171,7 +205,7 @@ export function CollectionMemberCard({ member, relatedGame, presentation, initia
               </div>
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-text-secondary">Recorded</span>
-                <span className="text-text-secondary">{settledTimeLabel(settledMark.at)}</span>
+                <span className="font-medium text-text-primary">{settledTimeLabel(settledMark.at)}</span>
               </div>
             </div>
           </div>
