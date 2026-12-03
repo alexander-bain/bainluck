@@ -152,7 +152,9 @@ async def test_batch1_three_fun_groupings_build_cleanly_with_full_parity_and_twi
 
 
 @pytest.mark.asyncio
-async def test_preview_stage_hidden_from_public_machinery_feed_and_search_but_served_on_preview() -> None:
+async def test_preview_stage_hidden_from_public_machinery_feed_and_search_but_served_on_preview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from unittest.mock import patch
 
     from app.utils.feed_cache import feed_response_cache_key
@@ -186,6 +188,13 @@ async def test_preview_stage_hidden_from_public_machinery_feed_and_search_but_se
     ]
 
     with patch.dict(ROUNDUP_PRODUCERS, {}, clear=True):
+        monkeypatch.setattr(
+            "app.utils.roundup_containers.ensure_optional_roundup_candidates", lambda: None
+        )
+        monkeypatch.setattr(
+            "app.utils.container_machinery._build_dynamic_title_from_set",
+            lambda _defn, _secs: "White Christmas",
+        )
         register_roundup_producer(wc_prod)
         reset_roundup_cache_for_tests()
 

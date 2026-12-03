@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 MACHINERY_PROPOSAL_SURFACE = "machinery_proposal"
 MACHINERY_PROPOSAL_ITEM_TYPE = "roundup"
 MACHINERY_PROPOSAL_PREFIX = "roundup:machinery-"
+MACHINERY_KILLED_SLUGS_KEY = "roundup:machinery:killed_slugs"
+MACHINERY_KILLED_SLUGS_TTL_S = 600
 VALID_PROPOSAL_LABELS: tuple[str, ...] = ("keep", "kill")
 PT_TZ = ZoneInfo("America/Los_Angeles")
 
@@ -195,3 +197,110 @@ def format_keep_rate_table(summary: Mapping[str, Any]) -> str:
         f"{'Overall':<10}  {overall['keep']:>4}  {overall['kill']:>4}  {overall['total']:>5}  {overall_rate:>9}"
     )
     return "\n".join(lines)
+
+
+def killed_machinery_grouping_slugs_from_rows(rows: Sequence[Mapping[str, Any]]) -> frozenset[str]:
+    """Return machinery grouping slugs whose latest owner verdict is ``kill`` (572: C)."""
+    if not rows:
+        return frozenset()
+    latest = compute_keep_rate_by_day(rows).get("latest_by_grouping") or {}
+    killed: set[str] = set()
+    for grouping_id, entry in latest.items():
+        if not isinstance(entry, Mapping):
+            continue
+        if str(entry.get("label") or "").strip().lower() != "kill":
+            continue
+        slug = str(grouping_id or "").strip().removeprefix("roundup:")
+        if slug:
+            killed.add(slug)
+    return frozenset(killed)
+
+
+async def load_killed_machinery_grouping_slugs(db: Any) -> frozenset[str]:
+    """Load latest ``kill``ed grouping slugs from ``ranking_judgments`` (fail-open on non-DB/errors)."""
+    if db is None or not callable(getattr(db, "execute", None)):
+        return frozenset()
+    try:
+        from sqlalchemy import select
+        from app.models.models import RankingJudgment
+
+        result = await db.execute(
+            select(RankingJudgment)
+            .where(RankingJudgment.surface == MACHINERY_PROPOSAL_SURFACE)
+            .order_by(RankingJudgment.created_at.asc(), RankingJudgment.id.asc())
+        )
+        rows = result.scalars().all()
+    except Exception:  # noqa: BLE001 — fail open so a transient read error never empties Discover
+        return frozenset()
+    raw_rows: list[dict[str, Any]] = []
+    for row in rows:
+        meta = row.label_metadata if isinstance(getattr(row, "label_metadata", None), dict) else {}
+        raw_rows.append(
+            {
+                "grouping_id": meta.get("grouping_id") or getattr(row, "market_name", ""),
+                "label": getattr(row, "label", ""),
+                "review_day": meta.get("review_day"),
+                "created_at": getattr(row, "created_at", None),
+            }
+        )
+    return killed_machinery_grouping_slugs_from_rows(raw_rows)
+
+
+def machinery_feed_item_has_percentage_title(item: Mapping[str, Any]) -> bool:
+    """True when an emitted machinery feed card's title contains ``%`` or ``<N> percent`` (572: C)."""
+    import re
+
+    data = item.get("data") if isinstance(item.get("data"), Mapping) else {}
+    roundup = data.get("roundup") if isinstance(data.get("roundup"), Mapping) else {}
+    card = roundup.get("machinery_card") if isinstance(roundup.get("machinery_card"), Mapping) else {}
+    title = str(card.get("title") or data.get("title") or item.get("headline") or "").strip()
+    if not title:
+        return False
+    return bool(re.search(r"(?:%|\b\d+(?:\.\d+)?\s*percent\b)", title, re.IGNORECASE))
+
+
+def load_killed_machinery_grouping_slugs_sync(rc: Any) -> frozenset[str]:
+    """Read cached ``kill``ed grouping slugs from sync Redis (fails open to empty)."""
+    import json
+
+    if rc is None or not callable(getattr(rc, "get", None)):
+        return frozenset()
+    try:
+        raw = rc.get(MACHINERY_KILLED_SLUGS_KEY)
+        if not raw:
+            return frozenset()
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode("utf-8", errors="ignore")
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(parsed, list):
+            return frozenset()
+        return frozenset(str(s).strip() for s in parsed if str(s).strip())
+    except Exception:  # noqa: BLE001 — fail open
+        return frozenset()
+
+
+def store_killed_machinery_grouping_slugs_sync(rc: Any, killed_slugs: frozenset[str] | set[str]) -> bool:
+    """Cache latest ``kill``ed grouping slugs in sync Redis for prewarm (<1ms reads)."""
+    import json
+
+    if rc is None or not callable(getattr(rc, "setex", None)):
+        return False
+    try:
+        payload = json.dumps(sorted(str(s).strip() for s in killed_slugs if str(s).strip()))
+        rc.setex(MACHINERY_KILLED_SLUGS_KEY, MACHINERY_KILLED_SLUGS_TTL_S, payload)
+        return True
+    except Exception:  # noqa: BLE001 — best effort
+        return False
+
+
+async def sync_killed_machinery_grouping_slugs_cache(db: Any) -> frozenset[str]:
+    """Refresh Redis cache of killed grouping slugs from Postgres ``ranking_judgments``."""
+    killed = await load_killed_machinery_grouping_slugs(db)
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        rc = get_redis_client()
+        store_killed_machinery_grouping_slugs_sync(rc, killed)
+    except Exception:  # noqa: BLE001 — tests/local without Redis
+        pass
+    return killed

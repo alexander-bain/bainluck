@@ -2759,6 +2759,7 @@ def _publish_machinery_feed_from_prewarm_base(
     *,
     mach_base: dict,
     label: str,
+    killed_slugs: frozenset[str] | set[str] | None = None,
 ) -> dict:
     """Splice cached machinery groupings onto a freshly built Discover base via sync Redis (#12288).
 
@@ -2772,6 +2773,10 @@ def _publish_machinery_feed_from_prewarm_base(
 
     from app.routes.containers import containers_read_enabled
     from app.utils.container_machinery import container_machinery_enabled
+    from app.utils.machinery_proposal_feedback import (
+        load_killed_machinery_grouping_slugs_sync,
+        machinery_feed_item_has_percentage_title,
+    )
     from app.utils.roundup_containers import (
         ROUNDUP_MACHINERY_NON_LIVE_STALE_TTL_S,
         ROUNDUP_PRODUCERS,
@@ -2785,33 +2790,48 @@ def _publish_machinery_feed_from_prewarm_base(
     if not container_machinery_enabled() or not containers_read_enabled():
         return {"outcome": "disabled"}
 
+    resolved_killed = (
+        frozenset(str(s) for s in killed_slugs if s)
+        if killed_slugs is not None
+        else load_killed_machinery_grouping_slugs_sync(rc)
+    )
     ensure_optional_roundup_candidates()
-    producers = [
+    all_machinery = [
         p
         for p in ROUNDUP_PRODUCERS.values()
         if _is_machinery_producer_slug(p.slug)
         and (p.enabled is None or p.enabled())
-        and getattr(p, "stage", "public") == "public"
+        and p.slug not in resolved_killed
     ]
-    if not producers:
+    producers = [
+        p for p in all_machinery if getattr(p, "stage", "public") != "preview"
+    ]
+    preview_producers = [
+        p for p in all_machinery if getattr(p, "stage", "public") == "preview"
+    ]
+    if not producers and not preview_producers:
         return {"outcome": "empty"}
 
-    parsed_by_slug = _load_machinery_snapshots(rc, producers)
+    parsed_by_slug = _load_machinery_snapshots(rc, [*producers, *preview_producers])
     produced: list[dict] = []
     clean_empty_slugs: list[str] = []
     clean_empty_reasons: dict[str, str] = {}
     absent_slugs: list[str] = []
     oldest_live_built_at: float | None = None
     now_ts = _time.time()
-    for prod in producers:
+
+    def _collect_snapshot(prod, *, best_effort: bool) -> None:
+        nonlocal oldest_live_built_at
         parsed = parsed_by_slug.get(prod.slug)
         if not isinstance(parsed, dict):
-            absent_slugs.append(prod.slug)
-            continue
+            if not best_effort:
+                absent_slugs.append(prod.slug)
+            return
         built_at = parsed.get("built_at")
         if not isinstance(built_at, (int, float)):
-            absent_slugs.append(prod.slug)
-            continue
+            if not best_effort:
+                absent_slugs.append(prod.slug)
+            return
         raw_stale_ttl = parsed.get("stale_ttl_s")
         stored_stale_ttl = (
             float(raw_stale_ttl) if isinstance(raw_stale_ttl, (int, float)) else None
@@ -2822,19 +2842,21 @@ def _publish_machinery_feed_from_prewarm_base(
                 stored_stale_ttl or ROUNDUP_MACHINERY_NON_LIVE_STALE_TTL_S
             )
             if age_s >= lifetime_s:
-                # #13183: a clean-empty marker older than its lifetime is treated as absent.
-                absent_slugs.append(prod.slug)
-                continue
+                if not best_effort:
+                    # #13183: a clean-empty marker older than its lifetime is treated as absent.
+                    absent_slugs.append(prod.slug)
+                return
             clean_empty_slugs.append(prod.slug)
             clean_empty_reasons[prod.slug] = str(
                 parsed.get("clean_empty_reason") or "unspecified"
             )
-            continue
+            return
         fi = parsed.get("feed_item")
         cp = parsed.get("container_payload")
         if not isinstance(fi, dict) or not isinstance(cp, dict):
-            absent_slugs.append(prod.slug)
-            continue
+            if not best_effort:
+                absent_slugs.append(prod.slug)
+            return
         # #13184 follow-up: apply the serve-time clock rule to groupings' own kept copies.
         keep_s = _roundup_effective_keep_seconds(
             prod.slug,
@@ -2843,12 +2865,21 @@ def _publish_machinery_feed_from_prewarm_base(
             stored_stale_ttl=stored_stale_ttl,
         )
         if age_s >= keep_s:
-            absent_slugs.append(prod.slug)
-            continue
+            if not best_effort:
+                absent_slugs.append(prod.slug)
+            return
+        if machinery_feed_item_has_percentage_title(fi):
+            logger.info("machinery_grouping_held_percentage_title slug=%s", prod.slug)
+            return
         if _roundup_payload_has_live_event(cp):
             if oldest_live_built_at is None or float(built_at) < oldest_live_built_at:
                 oldest_live_built_at = float(built_at)
         produced.append(copy.deepcopy(fi))
+
+    for prod in producers:
+        _collect_snapshot(prod, best_effort=False)
+    for prod in preview_producers:
+        _collect_snapshot(prod, best_effort=True)
 
     # All-or-nothing against failed/absent groupings (#12288, #13183):
     # publish when every registered grouping is either active OR cleanly empty

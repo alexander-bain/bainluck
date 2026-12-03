@@ -530,13 +530,8 @@ _PALETTE_FALLBACK: tuple[str, ...] = (
 
 
 def container_machinery_enabled() -> bool:
-    """Strictly switched OFF unless explicitly enabled via env flag."""
-    return os.environ.get("CONTAINER_MACHINERY_SLICE1_ENABLED", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    """Groupings are ON in code by default (#14353, 572: C)."""
+    return True
 
 
 def _half_up_pct(prob: float) -> int:

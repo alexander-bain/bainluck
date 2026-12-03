@@ -6127,7 +6127,7 @@ async def get_feed(
                         now=_request_now,
                         include_machinery=True,
                         machinery_only=True,
-                        include_preview=_include_machinery_preview,
+                        include_preview=_include_machinery_preview or _include_machinery_feed,
                         apply_opening_mix=bool(_opening_seating),
                         defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
@@ -7582,7 +7582,7 @@ async def get_feed(
                     ),
                     include_machinery=True,
                     machinery_only=True,
-                    include_preview=_include_machinery_preview,
+                    include_preview=_include_machinery_preview or _include_machinery_feed,
                     apply_opening_mix=bool(_opening_seating),
                     defer_odd_from_first_three=_defer_odd_for_new_reader,
                 )
