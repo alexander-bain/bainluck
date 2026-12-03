@@ -5237,7 +5237,7 @@ def cap_futures_supply_category_window(
         ]
         top_positions = futures_positions[:window_size]
         tail_positions = futures_positions[window_size:]
-        if not top_positions:
+        if not top_positions or not tail_positions:
             break
 
         counts = _category_counts(top_positions)
@@ -5247,14 +5247,6 @@ def cap_futures_supply_category_window(
         for cat in sorted(over_cats):
             if cat not in over_cap_seen:
                 over_cap_seen.append(cat)
-
-        if not tail_positions:
-            unswapped = sum(
-                max(0, count - max_per_category)
-                for cat, count in counts.items()
-                if cat in over_cats
-            )
-            break
 
         swapped_this_round = False
         for replace_pos in reversed(top_positions):
