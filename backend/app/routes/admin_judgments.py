@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -52,6 +52,14 @@ from app.utils.gold_label_store import (
 )
 from app.utils.gold_progress import gold_progress
 from app.utils.labeling_queue import load_reviewed_ranking_keys
+from app.utils.machinery_proposal_feedback import (
+    MACHINERY_PROPOSAL_ITEM_TYPE,
+    MACHINERY_PROPOSAL_SURFACE,
+    compute_keep_rate_by_day,
+    is_proposed_machinery_grouping_id,
+    normalize_proposal_label,
+    review_day_pt,
+)
 from app.utils.reviewer_tier import TIER_ALEX
 
 #: Alex's timezone. The gold-set day boundary, and the only place it is written.
@@ -2473,4 +2481,122 @@ async def list_curation_signals(
             }
             for s in signals
         ],
+    }
+
+
+class MachineryProposalFeedbackIn(BaseModel):
+    grouping_id: str = Field(..., min_length=1, max_length=200)
+    label: str = Field(..., min_length=1, max_length=16)
+    why: str | None = Field(None, max_length=500)
+    title: str | None = Field(None, max_length=300)
+    member_ids: list[int] = Field(default_factory=list)
+    member_names: list[str] = Field(default_factory=list)
+    review_day: str | None = Field(None, max_length=16)
+    secret: str | None = None
+
+
+@router.get("/machinery-proposals")
+async def get_machinery_proposal_feedback(
+    request: Request,
+    secret: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """List owner Keep/Kill verdicts and daily keep rates for proposed groupings (#14353)."""
+    if not await _check_admin_auth(secret, request, db):
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    rows = (
+        await db.execute(
+            select(RankingJudgment)
+            .where(RankingJudgment.surface == MACHINERY_PROPOSAL_SURFACE)
+            .order_by(RankingJudgment.created_at.asc(), RankingJudgment.id.asc())
+        )
+    ).scalars().all()
+
+    raw_rows: list[dict[str, Any]] = []
+    for row in rows:
+        meta = row.label_metadata if isinstance(row.label_metadata, dict) else {}
+        raw_rows.append(
+            {
+                "grouping_id": meta.get("grouping_id") or row.market_name,
+                "label": row.label,
+                "why": row.notes,
+                "review_day": meta.get("review_day"),
+                "title": meta.get("title"),
+                "member_ids": meta.get("member_ids") or [],
+                "member_names": meta.get("member_names") or [],
+                "reviewer": row.reviewer,
+                "created_at": row.created_at,
+            }
+        )
+
+    summary = compute_keep_rate_by_day(raw_rows)
+    today = review_day_pt()
+    today_verdicts = {
+        gid: entry
+        for gid, entry in summary["latest_by_grouping"].items()
+        if entry.get("review_day") == today
+    }
+    return {
+        "today": today,
+        "today_verdicts": today_verdicts,
+        "by_day": summary["by_day"],
+        "overall": summary["overall"],
+        "total_rows": len(raw_rows),
+    }
+
+
+@router.post("/machinery-proposals")
+async def post_machinery_proposal_feedback(
+    body: MachineryProposalFeedbackIn,
+    request: Request,
+    secret: str | None = Query(None),
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Record one owner Keep/Kill verdict on a proposed grouping in `ranking_judgments` (#14353)."""
+    if not await _check_admin_auth(body.secret or secret, request, db):
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    grouping_id = body.grouping_id.strip()
+    if not is_proposed_machinery_grouping_id(grouping_id):
+        raise HTTPException(
+            status_code=422,
+            detail="grouping_id must start with 'roundup:machinery-'",
+        )
+    try:
+        clean_label = normalize_proposal_label(body.label)
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+
+    reviewer = await _resolve_admin_email(request, db) or "alex"
+    pt_day = review_day_pt(body.review_day)
+    clean_why = (body.why or "").strip()[:500] or None
+
+    judgment = gold_label_row(
+        surface=MACHINERY_PROPOSAL_SURFACE,
+        item_type=MACHINERY_PROPOSAL_ITEM_TYPE,
+        market_name=grouping_id,
+        label=clean_label,
+        notes=clean_why,
+        metadata={
+            "grouping_id": grouping_id,
+            "title": (body.title or "").strip() or None,
+            "member_ids": [int(mid) for mid in body.member_ids],
+            "member_names": [str(name) for name in body.member_names if str(name).strip()],
+            "review_day": pt_day,
+        },
+        origin=label_origin(surface=MACHINERY_PROPOSAL_SURFACE, mapping="direct"),
+        tier=TIER_ALEX,
+        reviewer=reviewer,
+    )
+    db.add(judgment)
+    await db.commit()
+    await db.refresh(judgment)
+    return {
+        "status": "ok",
+        "id": judgment.id,
+        "grouping_id": grouping_id,
+        "label": clean_label,
+        "why": judgment.notes,
+        "review_day": pt_day,
     }
