@@ -149,9 +149,10 @@ SEARCH_THIN_RESPONSE_TTL_SECONDS = 30
 #: #14162: How long the most recent COMPLETE ``/search`` answer is kept in a
 #: sibling Redis key so a freshly-restarted worker whose cold futures arm exceeds
 #: its 1,000 ms bound serves the last complete answer on the first ask instead
-#: of a partial answer missing the leading market. Bounded, read-only against the
-#: live key on normal hits, and written ONLY for complete answers.
-SEARCH_LAST_GOOD_TTL_SECONDS = 600
+#: of a partial answer missing the leading market. Capped at the D81 reader
+#: ceiling (180s) for reader builds and ``SEARCH_HEAD_WARMER_TTL_SECONDS`` (600s)
+#: for warmer rebuilds.
+SEARCH_LAST_GOOD_TTL_SECONDS = SEARCH_RESPONSE_TTL_SECONDS
 
 #: The futures outcome-arm states that mean the page carries the name matches
 #: ALONE. ``not_reached`` is absent on purpose: it only occurs when the futures

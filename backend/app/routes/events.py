@@ -280,7 +280,9 @@ from app.utils.explicit_search import explicit_search
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
 from app.utils.search_cache import (
     SEARCH_CACHE_HEADER,
+    SEARCH_HEAD_WARMER_TTL_SECONDS,
     SEARCH_LAST_GOOD_TTL_SECONDS,
+    SEARCH_THIN_RESPONSE_TTL_SECONDS,
     THIN_FUTURES_OUTCOME_ARM_STATES,
     is_complete_search_answer,
     search_last_good_cache_key,
@@ -15448,7 +15450,11 @@ async def search_events(
         except Exception:  # noqa: BLE001 — a cache write never breaks a response
             pass
         if _is_complete_answer and not _served_last_good:
-            _write_search_last_good_answer(_search_cache_key, _payload)
+            _write_search_last_good_answer(
+                _search_cache_key,
+                _payload,
+                warmer_rebuild=_force_search_cache_rebuild.get(),
+            )
     elif _served_last_good and not debug_timing:
         _publish_shed_search_answer(
             _search_cache_key, _served_payload, SEARCH_THIN_RESPONSE_TTL_SECONDS
@@ -15491,7 +15497,9 @@ def _read_search_last_good_answer(cache_key: str) -> dict | None:
         return None
 
 
-def _write_search_last_good_answer(cache_key: str, payload: dict) -> None:
+def _write_search_last_good_answer(
+    cache_key: str, payload: dict, *, warmer_rebuild: bool = False
+) -> None:
     """Persist the latest complete non-empty ``/search`` answer to a sibling key (#14162)."""
     try:
         from app.tasks.redis_state import get_redis_client as _get_rc
@@ -15500,9 +15508,14 @@ def _write_search_last_good_answer(cache_key: str, payload: dict) -> None:
             return
         if not any(payload.get(k) for k in ("results", "futures", "teams", "event_concepts")):
             return
+        ttl = (
+            SEARCH_HEAD_WARMER_TTL_SECONDS
+            if warmer_rebuild
+            else SEARCH_LAST_GOOD_TTL_SECONDS
+        )
         _get_rc().setex(
             search_last_good_cache_key(cache_key),
-            SEARCH_LAST_GOOD_TTL_SECONDS,
+            ttl,
             json.dumps(payload, default=str),
         )
     except Exception:  # noqa: BLE001 — fail open

@@ -359,7 +359,11 @@ async def test_restart_and_ask_once_serves_complete_last_good_on_partial_cold_bu
     events_route._write_search_last_good_answer(cache_key, complete_payload)
     lg_key = sc_mod.search_last_good_cache_key(cache_key)
     assert lg_key in fake_rc.store
-    assert fake_rc.ttls[lg_key] == sc_mod.SEARCH_LAST_GOOD_TTL_SECONDS
+    assert fake_rc.ttls[lg_key] == sc_mod.SEARCH_RESPONSE_TTL_SECONDS == 180
+    events_route._write_search_last_good_answer(
+        cache_key, complete_payload, warmer_rebuild=True
+    )
+    assert fake_rc.ttls[lg_key] == sc_mod.SEARCH_HEAD_WARMER_TTL_SECONDS == 600
 
     # Simulate a server restart: process caches cold, worker just booted, live Redis cache miss.
     events_route._ei_cache = {}
@@ -552,5 +556,105 @@ async def test_restart_and_ask_once_serves_complete_last_good_on_partial_cold_bu
         "search_partial_response" in rec.message
         and "within_5m_of_restart=0" in rec.message
         and "served_last_good=0" in rec.message
+        for rec in caplog.records
+    )
+
+    # Planted-fault guard 1: a partial build WITH non-empty rows (e.g. title matches
+    # without the outcome arm) must NOT write the last-good key.
+    from datetime import datetime, timedelta, timezone
+    from app.models.models import FuturesMarket, FuturesOutcome
+
+    caplog.clear()
+    fake_rc.store.clear()
+    fake_rc.ttls.clear()
+    monkeypatch.setattr(events_route, "_search_worker_age_seconds", lambda: 0.0)
+    now_utc = datetime.now(timezone.utc)
+    partial_fm = FuturesMarket(
+        id=199002,
+        source="kalshi",
+        external_id="KX-CELTICS-TITLE",
+        name="Celtics Title Match",
+        status="open",
+        mutually_exclusive=True,
+        market_tier=1,
+        market_type="binary",
+        category="sports",
+        llm_sport_category="basketball",
+        resolution_date=now_utc + timedelta(days=90),
+        updated_at=now_utc,
+    )
+    partial_fm.sport = None
+    partial_fm.outcomes = [
+        FuturesOutcome(
+            id=199021,
+            market_id=199002,
+            external_id="KX-CELTICS-YES",
+            name="Boston Celtics",
+            current_probability=0.35,
+            current_american_odds=None,
+            probability_change_24h=0.0,
+            rank=1,
+            is_winner=None,
+            resolution_source=None,
+            last_updated=now_utc,
+        )
+    ]
+
+    async def _partial_window_with_rows(db, window_query, candidates_in, tier1_arms, outcome_arm, deadline, **kw):
+        if kw.get("split_report") is not None:
+            kw["split_report"]["state"] = "absent"
+        return [partial_fm], "budget_exceeded"
+
+    monkeypatch.setattr(events_route, "_fetch_futures_window", _partial_window_with_rows)
+    resp_partial_rows = Response()
+    res_partial_rows = await events_route.search_events(
+        request=_make_request(),
+        response=resp_partial_rows,
+        q="celtics",
+        sport=None,
+        tags=None,
+        page=1,
+        per_page=25,
+        days_back=30,
+        include_upcoming=True,
+        debug_timing=False,
+        db=db,
+        current_user=None,
+    )
+    assert [f["name"] for f in res_partial_rows["futures"]] == ["Celtics Title Match"]
+    assert lg_key not in fake_rc.store
+    assert fake_rc.ttls[cache_key] == sc_mod.SEARCH_THIN_RESPONSE_TTL_SECONDS
+
+    # Planted-fault guard 2: a warmer rebuild (_force_search_cache_rebuild=True)
+    # inside the restart window must NOT be served stale last-good fallback.
+    caplog.clear()
+    fake_rc.store.clear()
+    fake_rc.ttls.clear()
+    events_route._write_search_last_good_answer(cache_key, complete_payload, warmer_rebuild=True)
+    monkeypatch.setattr(events_route, "_fetch_futures_window", _partial_window)
+    resp_warmer = Response()
+    tok = events_route._force_search_cache_rebuild.set(True)
+    try:
+        with caplog.at_level(logging.WARNING):
+            res_warmer = await events_route.search_events(
+                request=_make_request(),
+                response=resp_warmer,
+                q="celtics",
+                sport=None,
+                tags=None,
+                page=1,
+                per_page=25,
+                days_back=30,
+                include_upcoming=True,
+                debug_timing=False,
+                db=db,
+                current_user=None,
+            )
+    finally:
+        events_route._force_search_cache_rebuild.reset(tok)
+    assert res_warmer["futures"] == []
+    assert resp_warmer.headers.get(sc_mod.SEARCH_CACHE_HEADER) != "stale-fallback"
+    assert any(
+        "search_partial_response" in rec.message and "served_last_good=0" in rec.message
         for rec in caplog.records
     )
