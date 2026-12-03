@@ -16,6 +16,8 @@ private let logger = Logger(subsystem: "com.bainluck", category: "mystuff")
 protocol MyStuffFeedProviding: Sendable {
     /// The required team-only feed (`my_teams_only=true`, events only).
     nonisolated func fetchMyTeamsFeed() async throws -> FeedResponse
+    /// Same required team-only feed with explicit cache bypass on periodic/reader refreshes (#14363).
+    nonisolated func fetchMyTeamsFeed(bypassCache: Bool) async throws -> FeedResponse
     /// Optional team futures; non-fatal.
     nonisolated func fetchMyTeamFuturesSection(limit: Int) async throws -> TeamFuturesResponse
     /// The CURRENT opaque principal (`user:<id>` or `anon:<session>`), resolved at
@@ -26,6 +28,11 @@ protocol MyStuffFeedProviding: Sendable {
 }
 
 extension MyStuffFeedProviding {
+    nonisolated func fetchMyTeamsFeed(bypassCache: Bool) async throws -> FeedResponse {
+        _ = bypassCache
+        return try await fetchMyTeamsFeed()
+    }
+
     /// Default: the neutral empty principal, so `principalAtDispatch ==
     /// currentPrincipal` holds for principal-agnostic fakes and the gate stays
     /// publish-always — behaviorally identical for tests that only model requests.
@@ -35,6 +42,7 @@ extension MyStuffFeedProviding {
 @MainActor
 final class MyStuffViewModel: ObservableObject {
     @Published private(set) var items: [FeedItem] = []
+    @Published private(set) var feedPublishRevision: Int = 0
     @Published private(set) var teamFutures: TeamFuturesResponse?
     @Published private(set) var teamFuturesFailed = false
     @Published private(set) var teamFuturesLoading = false
@@ -193,6 +201,22 @@ final class MyStuffViewModel: ObservableObject {
 
     var hasLiveGames: Bool { !liveNow.isEmpty }
 
+    /// True when an upcoming game is within 15 minutes of tip-off (or within 30 minutes
+    /// after scheduled start while awaiting live status), so auto-refresh arms ahead of tip-off (#14363).
+    var hasImminentTipOff: Bool {
+        let now = clock()
+        return items.contains { item in
+            guard item.type == "event",
+                  let ev = item.event,
+                  EventState.section(of: ev, now: now) == .upcoming,
+                  let tipOff = ev.commenceTime?.asDate else {
+                return false
+            }
+            let delta = tipOff.timeIntervalSince(now)
+            return delta <= 15 * 60 && delta >= -30 * 60
+        }
+    }
+
     /// True while a live-game auto-refresh timer is armed. Observable so a test can
     /// prove refresh is armed right after the required publish, even while the
     /// optional futures request is still hung.
@@ -213,7 +237,7 @@ final class MyStuffViewModel: ObservableObject {
     /// The single owned-load entry point. Cancels the prior owned load and installs
     /// this one as the sole owner; the replacement JOINS the prior (awaits its
     /// termination) before running its body, so at most one load executes at a time.
-    func startLoad() async {
+    func startLoad(bypassCache: Bool = false) async {
         // A refresh-timer callback queued just as the view disappeared must not
         // resurrect a load after teardown.
         guard !isStopped else { return }
@@ -225,7 +249,7 @@ final class MyStuffViewModel: ObservableObject {
         let task = Task { @MainActor [weak self] in
             await prior?.value
             guard let self, !Task.isCancelled else { return }
-            await self.load()
+            await self.load(bypassCache: bypassCache)
         }
         loadTask = task
         await task.value
@@ -265,6 +289,7 @@ final class MyStuffViewModel: ObservableObject {
         optionalTask = nil
         stopRefresh()
         items = []
+        feedPublishRevision = 0
         teamFutures = nil
         teamFuturesFailed = false
         teamFuturesLoading = false
@@ -276,7 +301,7 @@ final class MyStuffViewModel: ObservableObject {
 
     // MARK: - Load
 
-    func load() async {
+    func load(bypassCache: Bool = false) async {
         // Terminate any optional sibling still in flight from a prior load body.
         optionalTask?.cancel()
         optionalTask = nil
@@ -302,7 +327,7 @@ final class MyStuffViewModel: ObservableObject {
         while attempt < max(1, requiredAttempts) {
             attempt += 1
             do {
-                let feed = try await client.fetchMyTeamsFeed()
+                let feed = try await client.fetchMyTeamsFeed(bypassCache: bypassCache)
                 guard generation == loadGeneration else { return }
 
                 // Publication authority (L2-217 Item 2 / C88): an exact
@@ -334,6 +359,7 @@ final class MyStuffViewModel: ObservableObject {
                 // it is never held behind the optional futures request below.
                 loading = false
                 published = true
+                feedPublishRevision &+= 1
 
                 // Freeze the render token before any optional merge can change the
                 // live count. An empty required response leaves it nil, so an
@@ -543,13 +569,14 @@ final class MyStuffViewModel: ObservableObject {
     private func configureAutoRefresh() {
         guard autoRefreshEnabled else { return }
         refreshTimer?.invalidate()
-        guard hasLiveGames else { refreshArmed = false; return }
+        guard hasLiveGames || hasImminentTipOff else { refreshArmed = false; return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             guard let self else { return }
             // Route the timer through the single owned rail: the refresh supersedes
-            // (cancels + joins) any prior owned load rather than overlapping it.
+            // (cancels + joins) any prior owned load rather than overlapping it, and
+            // bypasses APIClient's cache so live score/odds changes land every tick (#14363).
             Task { @MainActor in
-                await self.startLoad()
+                await self.startLoad(bypassCache: true)
             }
         }
         refreshArmed = true
@@ -568,7 +595,15 @@ extension APIClient: MyStuffFeedProviding {
     /// The required team-only feed. Unchanged request shape — events only, with
     /// futures handled by the separate optional section.
     nonisolated func fetchMyTeamsFeed() async throws -> FeedResponse {
-        try await fetchFeed(myTeamsOnly: true, includeFutures: false)
+        try await fetchMyTeamsFeed(bypassCache: false)
+    }
+
+    nonisolated func fetchMyTeamsFeed(bypassCache: Bool) async throws -> FeedResponse {
+        try await fetchFeed(
+            myTeamsOnly: true,
+            includeFutures: false,
+            cacheTTL: bypassCache ? 0 : 10
+        )
     }
 
     /// The optional team-futures section. Goes through the same principal-
