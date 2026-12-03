@@ -7405,6 +7405,38 @@ def send_morning_digest(self):
 # stale). Memory is unchanged (same payload); the heavy lane (concurrency 2,
 # hourly cadence, siblings 6h-staggered) absorbs the longer hold. The underlying
 # query cost / backfill DB-contention is a separate perf follow-up (#1197 stays
+def _prewarm_calibration_examples_best_effort() -> dict | None:
+    """Refresh Redis examples buckets after a successful calibration publish (#11527)."""
+    try:
+        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+        from app.routes.calibration import prewarm_calibration_examples
+        from app.tasks.base import _get_task_engine
+
+        async def _warm():
+            engine = _get_task_engine()
+            session_maker = async_sessionmaker(
+                engine,
+                class_=AsyncSession,
+                expire_on_commit=False,
+            )
+            try:
+                return await prewarm_calibration_examples(
+                    db_factory=session_maker,
+                    skip_warm=False,
+                    budget_seconds=120.0,
+                )
+            finally:
+                await engine.dispose()
+
+        summary = run_async(_warm())
+        logger.info("calibration examples prewarm summary: %s", summary)
+        return summary
+    except Exception as exc:  # noqa: BLE001 — best-effort warm never fails calibration beat
+        logger.warning("calibration examples prewarm skipped: %s", exc)
+        return None
+
+
 # open) — this queue restores availability, not compute speed.
 @celery_app.task(bind=True, soft_time_limit=1500, time_limit=1560, name="app.tasks.precompute_calibration_main")
 def precompute_calibration_main(self):
@@ -7434,7 +7466,10 @@ def precompute_calibration_main(self):
             )
         turns.clear_calibration_pending()
         try:
-            return _tracked_run("precompute_calibration_main", _precompute_calibration_main())
+            result = _tracked_run("precompute_calibration_main", _precompute_calibration_main())
+            if isinstance(result, dict) and result.get("status") in ("ok", "published"):
+                _prewarm_calibration_examples_best_effort()
+            return result
         finally:
             turns.log_memory("precompute_calibration_main", start_mb)
 

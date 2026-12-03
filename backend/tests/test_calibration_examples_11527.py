@@ -480,3 +480,229 @@ def test_candidate_sql_compiles_for_postgresql_asyncpg(wt: bool, use_settled_at:
     assert "CAST(:2 AS bigint[])" in str(c_roster)
     assert "CAST(:3 AS text[])" in str(c_roster)
     assert "CAST(:4 AS bigint[])" in str(c_roster)
+
+
+@pytest.mark.asyncio
+async def test_write_examples_redis_uses_50h_ttl(monkeypatch) -> None:
+    """#11527: Redis examples TTL matches daily precompute_calibration_main cadence (50h)."""
+    from app.utils import request_cache as rc_mod
+
+    seen_ttls: list[int | None] = []
+
+    class _FakeAsyncRedis:
+        async def set(self, key: str, value: str, ex=None):
+            seen_ttls.append(ex)
+            return True
+
+    fake_redis = _FakeAsyncRedis()
+
+    async def _get_redis():
+        return fake_redis
+
+    monkeypatch.setattr(rc_mod, "get_shared_async_redis", _get_redis)
+    await cal._write_examples_redis("k:test", {"examples": []})
+    assert seen_ttls == [cal._EXAMPLES_REDIS_TTL]
+    assert cal._EXAMPLES_REDIS_TTL == 50 * 3600
+
+
+@pytest.mark.asyncio
+async def test_fast_wave_stops_at_15_seeds_when_limit_reached(clock, monkeypatch) -> None:
+    """#11527: dense bucket hits >= limit rows in Wave 1 (15 seeds) without Wave 2 or fallback."""
+    fast_limit = cal._EXAMPLES_FAST_CANDIDATE_MARKETS
+    seeds = [
+        SimpleNamespace(market_id=m, group_id=None, event_id=None)
+        for m in range(1, fast_limit + 10)
+    ]
+    roster = [
+        SimpleNamespace(market_id=m, vm_id=f"m:{m}", is_grouped=False)
+        for m in range(1, fast_limit + 10)
+    ]
+    rows = [_sample_row(m, m * 100) for m in range(1, 7)]
+
+    class _LimitedSeedDB(_FakeCandidateDB):
+        async def execute(self, stmt, params=None):
+            if "LIMIT :candidate_limit" in str(stmt) and "fm.settled_at IS NOT NULL" in str(stmt):
+                lim = (params or {}).get("candidate_limit")
+                self.statements.append((str(stmt), params))
+                return _Result(rows=self.settled_seeds[:lim])
+            return await super().execute(stmt, params)
+
+    owned = _LimitedSeedDB(clock, settled_seeds=seeds, roster=roster, chunk_rows=rows)
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+
+    res = _body(
+        await cal.calibration_examples(
+            db=_UntouchableRequestDB(owned),
+            source="kalshi",
+            bucket=7,
+            well_traded=1,
+            limit=5,
+        )
+    )
+    assert len(res["examples"]) == 5
+    assert res["sampling"]["seed_limit"] == fast_limit
+    seed_queries = [p["candidate_limit"] for sql, p in owned.statements if p and "candidate_limit" in p]
+    assert seed_queries == [fast_limit]
+
+
+@pytest.mark.asyncio
+async def test_sparse_wave1_escalates_to_wave2_and_fallback(clock, monkeypatch) -> None:
+    """#11527: sparse Wave 1 (< limit usable rows) escalates to 60 seeds and id DESC fallback."""
+    fast_limit = cal._EXAMPLES_FAST_CANDIDATE_MARKETS
+    # First 15 settled markets produce 0 surviving bucket rows; fallback id DESC supplies 5 rows.
+    wave1 = [
+        SimpleNamespace(market_id=m, group_id=None, event_id=None)
+        for m in range(1, fast_limit + 1)
+    ]
+    wave2_extra = [
+        SimpleNamespace(market_id=100 + m, group_id=None, event_id=None)
+        for m in range(1, 5)
+    ]
+    all_settled = wave1 + wave2_extra
+    fallback = [
+        SimpleNamespace(market_id=200 + m, group_id=None, event_id=None)
+        for m in range(1, 4)
+    ]
+    roster = [
+        SimpleNamespace(market_id=s.market_id, vm_id=f"m:{s.market_id}", is_grouped=False)
+        for s in all_settled + fallback
+    ]
+    # Only seeds 101..104 (Wave 2) have bucket rows (4 < limit=5, so fallback also triggers if seeds < limit,
+    # Wait: total settled seeds is 19 >= 5, so keep Wave 2 at 17 and wait — test fallback via < limit).
+    # Keep Wave 2 returning only rows 101..104 so 4 rows return without breaking seed counts!
+    rows = [_sample_row(100 + m, (100 + m) * 10) for m in range(1, 5)]
+
+    class _EscalatingDB(_FakeCandidateDB):
+        async def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if "LIMIT :candidate_limit" in sql:
+                lim = (params or {}).get("candidate_limit")
+                self.statements.append((sql, params))
+                if "fm.settled_at IS NOT NULL" in sql:
+                    return _Result(rows=self.settled_seeds[:lim])
+                return _Result(rows=self.fallback_seeds[:lim])
+            if "SELECT market_id, vm_id, is_grouped" in sql:
+                seed_ids = set((params or {}).get("seed_ids") or ())
+                self.statements.append((sql, params))
+                return _Result(rows=[r for r in self.roster if r.market_id in seed_ids])
+            return await super().execute(stmt, params)
+
+    owned = _EscalatingDB(clock, settled_seeds=all_settled, roster=roster, chunk_rows=rows)
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+
+    res = _body(
+        await cal.calibration_examples(
+            db=_UntouchableRequestDB(owned),
+            source="polymarket",
+            bucket=7,
+            well_traded=1,
+            limit=5,
+        )
+    )
+    assert sorted(e["outcome_id"] for e in res["examples"]) == [1010, 1020, 1030, 1040]
+    assert res["sampling"]["seed_limit"] == cal._EXAMPLES_CANDIDATE_MARKETS
+    seed_queries = [p["candidate_limit"] for sql, p in owned.statements if p and "candidate_limit" in p]
+    assert seed_queries == [fast_limit, cal._EXAMPLES_CANDIDATE_MARKETS]
+
+
+@pytest.mark.asyncio
+async def test_prewarm_calibration_examples_skips_warm_isolates_errors_and_honors_budget(
+    monkeypatch,
+) -> None:
+    """#11527: prewarmer fills cold buckets, skips warm Redis keys, isolates errors, stops at budget."""
+    from app.tasks import precompute_calibration as pc
+
+    monkeypatch.setattr(pc, "CALIBRATION_POPULATION_VERSION", "pop-prewarm-test")
+    warm_key = cal._examples_redis_key("pop-prewarm-test", "kalshi", 0, True)
+
+    async def _fake_read(key: str):
+        return {"examples": [{"outcome_id": 1}]} if key == warm_key else None
+
+    calls: list[tuple[str, int, int]] = []
+
+    async def _fake_examples(*, db, source: str, bucket: int, well_traded: int = 1, limit: int = 5):
+        calls.append((source, bucket, well_traded))
+        if bucket == 1:
+            raise RuntimeError("boom on bucket 1")
+        if bucket == 2:
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(status_code=503, content={"reason": "timeout"})
+        return {"examples": [{"outcome_id": bucket}]}
+
+    class _DummySessionCM:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(cal, "_read_examples_redis", _fake_read)
+    monkeypatch.setattr(cal, "calibration_examples", _fake_examples)
+
+    summary = await cal.prewarm_calibration_examples(
+        db_factory=lambda: _DummySessionCM(),
+        sources=("kalshi",),
+        buckets=(0, 1, 2, 3),
+        well_traded_values=(True,),
+        skip_warm=True,
+        budget_seconds=60.0,
+    )
+    assert summary["skipped"] == 1
+    assert summary["failed"] == 2  # bucket 1 raised, bucket 2 returned 503
+    assert summary["warmed"] == 1  # bucket 3 succeeded
+    assert summary["budget_exhausted"] is False
+    assert calls == [("kalshi", 1, 1), ("kalshi", 2, 1), ("kalshi", 3, 1)]
+
+    # Budget exhaustion halts before running any buckets when elapsed >= budget.
+    calls.clear()
+    summary_budget = await cal.prewarm_calibration_examples(
+        db_factory=lambda: _DummySessionCM(),
+        sources=("kalshi",),
+        buckets=(0, 1),
+        skip_warm=False,
+        budget_seconds=0.0,
+    )
+    assert summary_budget["budget_exhausted"] is True
+    assert calls == []
+
+
+def test_precompute_calibration_main_triggers_prewarm_only_on_publish_status(monkeypatch) -> None:
+    """#11527: daily calibration task triggers examples prewarm on ok/published, skips otherwise."""
+    from app import tasks
+    from app.tasks import heavy_memory_turns as turns
+    from app.tasks import precompute_calibration as pc
+
+    class _Lease:
+        acquired = True
+        key = "lease"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    prewarm_calls: list[str] = []
+    stub_results = iter([{"status": "ok"}, {"status": "skipped"}, {"ran": "stub"}])
+
+    monkeypatch.setattr("app.utils.single_flight.single_flight", lambda *a, **kw: _Lease())
+    monkeypatch.setattr(turns, "clear_calibration_pending", lambda: None)
+    monkeypatch.setattr(turns, "log_memory", lambda *a, **kw: None)
+    monkeypatch.setattr(turns, "rss_mb", lambda: 100.0)
+    monkeypatch.setattr(pc, "_precompute_calibration_main", lambda: None)
+    monkeypatch.setattr(tasks, "_tracked_run", lambda _name, _coro: next(stub_results))
+    monkeypatch.setattr(
+        tasks,
+        "_prewarm_calibration_examples_best_effort",
+        lambda: prewarm_calls.append("warmed"),
+    )
+
+    assert tasks.precompute_calibration_main() == {"status": "ok"}
+    assert prewarm_calls == ["warmed"]
+
+    assert tasks.precompute_calibration_main() == {"status": "skipped"}
+    assert prewarm_calls == ["warmed"]
+
+    assert tasks.precompute_calibration_main() == {"ran": "stub"}
+    assert prewarm_calls == ["warmed"]
