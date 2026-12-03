@@ -5,21 +5,18 @@ match odds re-open between stumps and the next day's first ball, stamping each
 day's listing with that day's scheduled start (Day 1 + 1..4 days at the same
 session hour, with minor weather/over-rate shifts up to ~30m).
 
-The constants and predicates live here so ingestion
-(:mod:`app.services.event_registry`), serve-time folding
-(:mod:`app.utils.event_twin_fold`), and event-page resolution
+The constants and predicates live here so serve-time folding
+(:mod:`app.utils.event_twin_fold`) and event-page resolution
 (:mod:`app.utils.serve_fold_absorbed` / :mod:`app.routes.events`) share one
 definition of a multi-day Test continuation window.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Optional
 
-from app.services.anchor_channel import DUPLICATE_TAG_PREFIX
 from app.utils.name_normalization import strip_diacritics
 
 MULTIDAY_TEST_SPORT_KEYS = frozenset({"cricket_test_match"})
@@ -89,19 +86,4 @@ def is_consecutive_multiday_test_day(
     """True when ``next_commence`` starts one day after ``prev_commence`` at the same hour."""
     return _within_multiday_window(
         prev_commence, next_commence, MULTIDAY_TEST_CONSECUTIVE_MAX_GAP
-    )
-
-
-def has_proven_duplicate_tag(event_tags: Any) -> bool:
-    """True when ``event_tags`` already names a ``provenance:duplicate-of:`` target."""
-    if isinstance(event_tags, str):
-        try:
-            event_tags = json.loads(event_tags)
-        except ValueError:
-            return DUPLICATE_TAG_PREFIX in event_tags
-    if not isinstance(event_tags, (list, tuple)):
-        return False
-    return any(
-        isinstance(tag, str) and tag.startswith(DUPLICATE_TAG_PREFIX)
-        for tag in event_tags
     )

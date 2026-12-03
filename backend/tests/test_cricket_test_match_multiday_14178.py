@@ -1,4 +1,4 @@
-"""#14178: A cricket Test match is one row across all days, and does not mint per day."""
+"""#14178: A cricket Test match folds to one row across all days at read time (566: A)."""
 
 from __future__ import annotations
 
@@ -15,13 +15,6 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models.models import Base, Event, OddsSnapshot, Sport
 from app.routes.events import get_event_odds_history_cached, list_events, resolve_served_event
-from app.services.event_registry import (
-    ODDS_LISTING_IS_NOT_A_DEREFERENCE,
-    EventClaim,
-    EventIdentity,
-    _sport_id_cache,
-    find_or_create_event,
-)
 from app.utils.event_twin_fold import fold_twin_events
 from app.utils.serve_fold_absorbed import serve_fold_absorbed_rows
 
@@ -168,15 +161,6 @@ class _Res:
         return self._first
 
 
-@pytest.fixture(autouse=True)
-def _seed_registry_sport():
-    _sport_id_cache["cricket_test_match"] = 77
-    _sport_id_cache["baseball_mlb"] = 78
-    yield
-    _sport_id_cache.pop("cricket_test_match", None)
-    _sport_id_cache.pop("baseball_mlb", None)
-
-
 class TestProductionFiveDaySpecimenFold:
     def test_nz_v_india_five_days_collapse_to_day_one_preserving_sources(self):
         days = [
@@ -259,168 +243,6 @@ class TestProductionFiveDaySpecimenFold:
         day3_different_hour = _row(4, "ext4", "2026-09-11T15:30:00Z", home="England", away="Pakistan")
         res = fold_twin_events([day1, day2, day3_early, day3_different_hour])
         assert [e.id for e in res.events] == [1, 4]
-
-
-class TestIngestionGuardDoesNotMintPerDay:
-    @pytest.mark.asyncio
-    async def test_days_two_to_five_anchor_to_day_one_without_minting_rows(self):
-        session = _RegistryMemorySession()
-        day1_id = "193dce1a41e8f2da487d842a132eca0e"
-        day1, created1 = await find_or_create_event(
-            session,
-            EventIdentity(
-                sport_key="cricket_test_match",
-                home_team_name="Australia",
-                away_team_name="New Zealand",
-                commence_time=_utc("2026-12-09T02:20:00Z"),
-                claim=EventClaim(
-                    "odds_api", day1_id, schedule_derived=ODDS_LISTING_IS_NOT_A_DEREFERENCE
-                ),
-                commence_time_source="odds_api",
-                status="scheduled",
-            ),
-        )
-        assert created1 is True
-        assert day1.external_id == day1_id
-
-        # Stumps pass marks Day 1 suspended
-        day1.status = "suspended"
-
-        # Days 2..5 arrive with new Odds API ids (+1d..+4d at same play hour)
-        day_ids = [
-            ("22222222222222222222222222222222", "2026-12-10T02:20:00Z"),
-            ("33333333333333333333333333333333", "2026-12-11T02:10:00Z"),
-            ("44444444444444444444444444444444", "2026-12-12T02:20:00Z"),
-            ("55555555555555555555555555555555", "2026-12-13T02:20:00Z"),
-        ]
-        for did, iso in day_ids:
-            ev, created = await find_or_create_event(
-                session,
-                EventIdentity(
-                    sport_key="cricket_test_match",
-                    home_team_name="Australia",
-                    away_team_name="New Zealand",
-                    commence_time=_utc(iso),
-                    claim=EventClaim(
-                        "odds_api", did, schedule_derived=ODDS_LISTING_IS_NOT_A_DEREFERENCE
-                    ),
-                    commence_time_source="odds_api",
-                    status="scheduled",
-                ),
-            )
-            assert created is False
-            assert ev.id == day1.id
-            assert ev.external_id == day1_id
-            assert ev.commence_time == _utc("2026-12-09T02:20:00Z")
-
-            # Subsequent poll of that day id hits Step 2 via event_provider_anchors (#8278)
-            ev2, created2 = await find_or_create_event(
-                session,
-                EventIdentity(
-                    sport_key="cricket_test_match",
-                    home_team_name="Australia",
-                    away_team_name="New Zealand",
-                    commence_time=_utc(iso),
-                    claim=EventClaim(
-                        "odds_api", did, schedule_derived=ODDS_LISTING_IS_NOT_A_DEREFERENCE
-                    ),
-                    commence_time_source="odds_api",
-                    status="live",
-                ),
-            )
-            assert created2 is False
-            assert ev2.id == day1.id
-
-        assert len(session.events) == 1
-
-        # Second Test in the series (8 days after Test 1 Day 1) MUST mint its own row
-        test2, created_t2 = await find_or_create_event(
-            session,
-            EventIdentity(
-                sport_key="cricket_test_match",
-                home_team_name="Australia",
-                away_team_name="New Zealand",
-                commence_time=_utc("2026-12-17T02:20:00Z"),
-                claim=EventClaim(
-                    "odds_api",
-                    "66666666666666666666666666666666",
-                    schedule_derived=ODDS_LISTING_IS_NOT_A_DEREFERENCE,
-                ),
-                commence_time_source="odds_api",
-                status="scheduled",
-            ),
-        )
-        assert created_t2 is True
-        assert test2.id != day1.id
-        assert len(session.events) == 2
-
-    @pytest.mark.asyncio
-    async def test_ruling_048_refuses_idless_claim_or_non_test_sport(self):
-        session = _RegistryMemorySession()
-        day1, _ = await find_or_create_event(
-            session,
-            EventIdentity(
-                sport_key="cricket_test_match",
-                home_team_name="Australia",
-                away_team_name="New Zealand",
-                commence_time=_utc("2026-12-09T02:20:00Z"),
-                claim=EventClaim(
-                    "odds_api",
-                    "193dce1a41e8f2da487d842a132eca0e",
-                    schedule_derived=ODDS_LISTING_IS_NOT_A_DEREFERENCE,
-                ),
-                commence_time_source="odds_api",
-                status="scheduled",
-            ),
-        )
-        # Id-less Kalshi claim cannot absorb even on consecutive day clock
-        kalshi_ev, kalshi_created = await find_or_create_event(
-            session,
-            EventIdentity(
-                sport_key="cricket_test_match",
-                home_team_name="Australia",
-                away_team_name="New Zealand",
-                commence_time=_utc("2026-12-10T02:20:00Z"),
-                claim=EventClaim("kalshi", "KXCRICKET-TEST-DEC10", schedule_derived=False),
-                commence_time_source="kalshi",
-                status="scheduled",
-            ),
-        )
-        assert kalshi_created is True
-        assert kalshi_ev.id != day1.id
-
-        # Non-Test sport (e.g. MLB series games +24h apart) NEVER merges here
-        mlb1, c1 = await find_or_create_event(
-            session,
-            EventIdentity(
-                sport_key="baseball_mlb",
-                home_team_name="Boston Red Sox",
-                away_team_name="New York Yankees",
-                commence_time=_utc("2026-12-09T23:10:00Z"),
-                claim=EventClaim(
-                    "odds_api", "aaaa1111aaaa1111aaaa1111aaaa1111",
-                    schedule_derived=ODDS_LISTING_IS_NOT_A_DEREFERENCE,
-                ),
-                commence_time_source="odds_api",
-                status="scheduled",
-            ),
-        )
-        mlb2, c2 = await find_or_create_event(
-            session,
-            EventIdentity(
-                sport_key="baseball_mlb",
-                home_team_name="Boston Red Sox",
-                away_team_name="New York Yankees",
-                commence_time=_utc("2026-12-10T23:10:00Z"),
-                claim=EventClaim(
-                    "odds_api", "bbbb2222bbbb2222bbbb2222bbbb2222",
-                    schedule_derived=ODDS_LISTING_IS_NOT_A_DEREFERENCE,
-                ),
-                commence_time_source="odds_api",
-                status="scheduled",
-            ),
-        )
-        assert c1 is True and c2 is True and mlb1.id != mlb2.id
 
 
 class _SyncAsAsync:

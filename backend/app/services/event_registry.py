@@ -55,14 +55,6 @@ from app.services.anchor_channel import (
     find_event_by_anchor,
     record_anchor,
 )
-from app.utils.cricket_test_days import (
-    MULTIDAY_TEST_MAX_SPAN,
-    MULTIDAY_TEST_MIN_GAP,
-    MULTIDAY_TEST_SPORT_KEYS,
-    has_proven_duplicate_tag,
-    is_same_multiday_test_day,
-    squash_multiday_team,
-)
 from app.utils.espn_helpers import commence_correction_inverts_completion
 from app.utils.espn_id_stamp import espn_id_holder
 from app.utils.event_completion import (
@@ -73,7 +65,6 @@ from app.utils.event_completion import (
 from app.utils.game_pairing import Pairing, pair_verdict
 from app.utils.kalshi_occurrence_start import KALSHI_OCCURRENCE_TIMED_SOURCES
 from app.utils.name_normalization import names_match
-from app.utils.proven_duplicates import not_a_proven_duplicate
 from app.utils.provider_anchor_keys import SCALAR_DERIVED_ID_COLUMNS
 
 logger = logging.getLogger(__name__)
@@ -552,12 +543,6 @@ async def find_or_create_event(
                 # next caller rather than a live defect; it is closed by ordering
                 # rather than by a comment telling people to be careful.
                 same_record = claim_is_same_record(event, identity.claim)
-                via_multiday_anchor = (
-                    identity.sport_key in MULTIDAY_TEST_SPORT_KEYS
-                    and identity.claim.source == "odds_api"
-                    and bool(identity.claim.source_id)
-                    and event.external_id != identity.claim.source_id
-                )
                 attached_new = _attach_claim(
                     event, identity.claim,
                     espn_id_is_held=await _espn_claim_id_is_held(
@@ -568,23 +553,6 @@ async def find_or_create_event(
                     event, identity, same_record=same_record,
                 )
                 await session.flush()
-                if via_multiday_anchor and event.external_id:
-                    canonical_key = anchor_key_for_claim(
-                        "odds_api",
-                        event.external_id,
-                        sport_key=identity.sport_key,
-                    )
-                    if canonical_key is not None:
-                        await record_anchor(
-                            session,
-                            event_id=event.id,
-                            key=canonical_key,
-                            claim_context={
-                                "source": "odds_api",
-                                "schedule_derived": identity.claim.schedule_derived,
-                                "commence_time_source": event.commence_time_source,
-                            },
-                        )
                 # A correspondence is established when a previously-empty column
                 # just took this id, or when the provider has no column that
                 # could ever have held it. Anything else is a repeat poll and
@@ -599,7 +567,6 @@ async def find_or_create_event(
                     session, event, identity, sport_id,
                     established=(
                         attached_new
-                        or via_multiday_anchor
                         or identity.claim.source in _SOURCES_WITHOUT_ID_COLUMN
                     ),
                 )
@@ -740,17 +707,6 @@ async def _find_existing(
     if anchored_event:
         return anchored_event, []
 
-    # Step 2b (#14178): Multi-day Test cricket continuation claims carry a
-    # fresh daily `odds_api` id for Days 2..5 of an already-anchored Test.
-    # Strictly gated on `cricket_test_match`, non-empty `odds_api` claim id,
-    # and an existing `odds_api`-anchored Day 1 row (Ruling 048: id-less claims
-    # and non-Test sports never reach this arm).
-    multiday_anchor = await _find_multiday_cricket_test_anchor_event(
-        session, identity, sport_id
-    )
-    if multiday_anchor is not None:
-        return multiday_anchor, []
-
     # Step 3: Structured match — sport + date + teams.
     #
     # RULING 048 GATE. Reachable only for an id-anchored claim (arm B — the claim's
@@ -779,84 +735,6 @@ async def _find_existing(
         return matches[0], list(matches[1:])
 
     return None, []
-
-
-_MULTIDAY_TERMINAL_STATUSES = frozenset({"completed", "closed", "voided", "merged"})
-
-
-async def _find_multiday_cricket_test_anchor_event(
-    session: AsyncSession,
-    identity: EventIdentity,
-    sport_id: int,
-) -> Optional[Event]:
-    """Find Day 1's ``odds_api``-anchored Test row for Days 2..5 (#14178).
-
-    Strictly gated to ``cricket_test_match`` + non-empty ``odds_api`` claim id
-    + an existing ``odds_api``-anchored non-terminal row for the same ordered
-    teams inside ``[16h .. 4d4h]`` of Day 1 at matching daily session hour
-    (``±2h``). Id-less claims and non-Test sports return ``None`` immediately.
-    """
-    if identity.sport_key not in MULTIDAY_TEST_SPORT_KEYS:
-        return None
-    if identity.claim.source != "odds_api" or not (identity.claim.source_id or "").strip():
-        return None
-    if identity.commence_time is None:
-        return None
-    home_sq = squash_multiday_team(identity.home_team_name)
-    away_sq = squash_multiday_team(identity.away_team_name)
-    if not home_sq or not away_sq or home_sq == away_sq:
-        return None
-
-    rows = (
-        (
-            await session.execute(
-                select(Event)
-                .where(
-                    Event.sport_id == sport_id,
-                    Event.external_id.is_not(None),
-                    or_(
-                        Event.status.is_(None),
-                        Event.status.notin_(tuple(_MULTIDAY_TERMINAL_STATUSES)),
-                    ),
-                    not_a_proven_duplicate(),
-                    Event.commence_time.between(
-                        identity.commence_time - MULTIDAY_TEST_MAX_SPAN,
-                        identity.commence_time - MULTIDAY_TEST_MIN_GAP,
-                    ),
-                )
-                .order_by(Event.commence_time.asc(), Event.id.asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
-
-    for candidate in rows:
-        if not getattr(candidate, "external_id", None):
-            continue
-        if str(getattr(candidate, "status", "") or "").strip().lower() in _MULTIDAY_TERMINAL_STATUSES:
-            continue
-        if has_proven_duplicate_tag(getattr(candidate, "event_tags", None)):
-            continue
-        if (
-            squash_multiday_team(getattr(candidate, "home_team_name", None)) != home_sq
-            or squash_multiday_team(getattr(candidate, "away_team_name", None)) != away_sq
-        ):
-            continue
-        if is_same_multiday_test_day(
-            getattr(candidate, "commence_time", None),
-            identity.commence_time,
-        ):
-            logger.info(
-                "#14178: anchored %s continuation id=%s (%s) onto Day 1 event=%s (external_id=%s)",
-                identity.sport_key,
-                identity.claim.source_id,
-                identity.commence_time.isoformat(),
-                candidate.id,
-                candidate.external_id,
-            )
-            return candidate
-    return None
 
 
 async def _find_by_source_id(
