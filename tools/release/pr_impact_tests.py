@@ -3,9 +3,12 @@
 How "the area it touches" is computed
 -------------------------------------
 Given a base..head commit range (`git diff --name-only --no-renames`):
-1. If CI scope is `native` (`ios/` only) or docs/notes only, or pure `frontend/`
+1. If CI scope is `native` (`ios/` only), or pure `frontend/`
    outside `.github/ci-cross-tier-paths.txt`, backend PR impact mode is `none`
    (`native-backend-readers` handles `native`, `frontend-build` handles website).
+   `docs/**`, `alex-inbox/**`, and root `*.md` consult the path-literal graph and
+   return `none` only when no backend test references them; `.claude/` and
+   `.Codex/` fail closed to `pr_mode=full_pr`.
 2. Any migration (`alembic` / `migrations`) or `backend/app/models/*` edit sets
    `run_db_groups=true` and `pr_mode=full_pr` (runs every `database-integration`
    group and all backend shards before merge).
@@ -119,6 +122,29 @@ def module_name(repo_rel: str) -> str:
     return name.removesuffix(".__init__")
 
 
+def _extract_div_path_chain(node: ast.BinOp) -> str | None:
+    """Extract `"a/b/c"` from `BASE / "a" / "b" / "c"` path-join expressions."""
+    parts: list[str] = []
+    cur: ast.AST = node
+    while isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.Div):
+        right = cur.right
+        if not (isinstance(right, ast.Constant) and isinstance(right.value, str)):
+            return None
+        seg = right.value.strip().strip("/")
+        if not seg or len(seg) > 120 or "\n" in seg:
+            return None
+        parts.append(seg)
+        cur = cur.left
+    if isinstance(cur, ast.Constant) and isinstance(cur.value, str):
+        head = cur.value.strip().strip("/")
+        if head and len(head) <= 120 and "\n" not in head:
+            parts.append(head)
+    if len(parts) < 2:
+        return None
+    parts.reverse()
+    return "/".join(parts)
+
+
 def _extract_refs(tree: ast.AST, current_module: str) -> tuple[set[str], set[str]]:
     """Return `(module_refs, literal_path_refs)` from an AST."""
     mod_refs: set[str] = set()
@@ -139,6 +165,10 @@ def _extract_refs(tree: ast.AST, current_module: str) -> tuple[set[str], set[str
                 mod_refs.add(base)
                 for alias in node.names:
                     mod_refs.add(f"{base}.{alias.name}")
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            joined = _extract_div_path_chain(node)
+            if joined:
+                path_refs.add(joined)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             raw = node.value.strip()
             if not raw or len(raw) > 220 or "\n" in raw:
@@ -148,7 +178,9 @@ def _extract_refs(tree: ast.AST, current_module: str) -> tuple[set[str], set[str
                 mod_refs.add(norm)
                 if norm.count(".") >= 2:
                     mod_refs.add(norm.rsplit(".", 1)[0])
-            if "/" in raw or raw.endswith((".yml", ".yaml", ".sh", ".py", ".ts", ".tsx", ".js")):
+            if "/" in raw or raw.endswith(
+                (".yml", ".yaml", ".sh", ".py", ".ts", ".tsx", ".js", ".md", ".json", ".txt", ".toml", ".sql")
+            ):
                 path_refs.add(raw)
     return mod_refs, path_refs
 
@@ -203,9 +235,38 @@ def _matches_changed_module(refs: set[str], target_mod: str) -> bool:
 
 
 def _is_doc_or_notes_path(repo_rel: str) -> bool:
-    if repo_rel.startswith(("docs/", ".claude/", ".Codex/", "alex-inbox/")):
+    if repo_rel.startswith(("docs/", "alex-inbox/")):
         return True
     return "/" not in repo_rel and repo_rel.endswith(".md")
+
+
+def _doc_ref_matches(repo_rel: str, ref: str) -> bool:
+    name = Path(repo_rel).name
+    if ref == repo_rel or ref.endswith("/" + repo_rel) or ("/" in repo_rel and repo_rel in ref):
+        return True
+    if ref == name or ref.endswith("/" + name):
+        return True
+    trimmed = ref.rstrip("/")
+    if trimmed.startswith(("docs/", "alex-inbox/")) and repo_rel.startswith(trimmed + "/"):
+        return True
+    return False
+
+
+def _propagate_test_closure(
+    seed_mods: set[str],
+    mod_deps: dict[str, set[str]],
+) -> set[str]:
+    affected = set(seed_mods)
+    while True:
+        next_set = set(affected)
+        for mod, refs in mod_deps.items():
+            if not mod.startswith("tests."):
+                continue
+            if any(_matches_changed_module(refs, t) for t in affected):
+                next_set.add(mod)
+        if next_set == affected:
+            return affected
+        affected = next_set
 
 
 def _is_migration_or_models(repo_rel: str) -> bool:
@@ -220,7 +281,7 @@ def _is_migration_or_models(repo_rel: str) -> bool:
 
 def _forces_full_pr(repo_rel: str) -> bool:
     name = Path(repo_rel).name
-    if repo_rel.startswith(".github/"):
+    if repo_rel.startswith((".github/", ".claude/", ".Codex/")):
         return True
     if re.fullmatch(r"(?:.*/)?requirements[^/]*\.txt", repo_rel):
         return True
@@ -245,15 +306,11 @@ def analyze_pr_impact(
         return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
     if scope == "native":
         return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
-
-    non_doc_changed = [p for p in clean_changed if not _is_doc_or_notes_path(p)]
-    if not non_doc_changed:
-        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
-    if scope == "frontend" and all(p.startswith("frontend/") for p in non_doc_changed):
+    if scope == "frontend" and all(p.startswith("frontend/") for p in clean_changed):
         return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
 
-    run_db_groups = any(_is_migration_or_models(p) for p in non_doc_changed)
-    if run_db_groups or any(_forces_full_pr(p) for p in non_doc_changed):
+    run_db_groups = any(_is_migration_or_models(p) for p in clean_changed)
+    if run_db_groups or any(_forces_full_pr(p) for p in clean_changed):
         return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
 
     housekeeping = load_housekeeping_tests(root)
@@ -262,9 +319,29 @@ def analyze_pr_impact(
         return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
 
     selected: set[str] = set()
-    for repo_rel in non_doc_changed:
-        # Ignore pure frontend/ios files beside placed backend edits ONLY if frontend-build/native handles them.
+    for repo_rel in clean_changed:
+        # Ignore pure frontend/ios files beside placed backend/doc edits when frontend-build/native handles them.
         if repo_rel.startswith("ios/"):
+            continue
+        if scope == "frontend" and repo_rel.startswith("frontend/"):
+            continue
+        if _is_doc_or_notes_path(repo_rel):
+            doc_seed_mods = {
+                mod
+                for mod, p_refs in path_deps.items()
+                if any(_doc_ref_matches(repo_rel, ref) for ref in p_refs)
+            }
+            if not doc_seed_mods:
+                continue
+            affected_doc = _propagate_test_closure(doc_seed_mods, mod_deps)
+            doc_tests = {
+                mod_to_repo_path[mod].removeprefix("backend/")
+                for mod in affected_doc
+                if _is_test_module(mod_to_repo_path.get(mod, ""))
+            }
+            if any(is_pg_only_test(t) for t in doc_tests):
+                run_db_groups = True
+            selected.update(t for t in doc_tests if not is_pg_only_test(t))
             continue
         if repo_rel.startswith("frontend/"):
             # Cross-tier frontend file (scope != frontend): find backend tests referencing this path.
@@ -352,6 +429,18 @@ def analyze_pr_impact(
                 continue
             return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
         selected.update(non_pg_for_file)
+
+    if (
+        not selected
+        and not run_db_groups
+        and all(
+            _is_doc_or_notes_path(p)
+            or p.startswith("ios/")
+            or (scope == "frontend" and p.startswith("frontend/"))
+            for p in clean_changed
+        )
+    ):
+        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
 
     filtered = {
         rel

@@ -48,6 +48,9 @@ esac
 # under a backend directory into the safe set, and the next extension added to
 # that list may not be inert. Only a ROOT-level .md (no slash at all) is safe;
 # markdown under backend/ releases like anything else under backend/.
+# Per ruling 551: A, `backend/tests/*` is included as non-releasing (test suites
+# are not served by Heroku dynos), while `backend/app/*` and all other
+# `backend/*` paths still trigger a release.
 is_frontend_only_path () {
   case "$1" in
     frontend/*|ios/*|docs/*|tools/*|.claude/*|alex-inbox/*|backend/tests/*) return 0 ;;

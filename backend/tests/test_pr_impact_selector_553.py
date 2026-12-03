@@ -288,3 +288,31 @@ def test_forced_full_rule_covers_every_class_on_real_repo():
         out = pr_impact.analyze_pr_impact(REPO_ROOT, [path], scope="full")
         assert out["pr_mode"] == "full_pr", (path, out)
         assert out["pr_tests"] == [], (path, out)
+
+
+def test_doc_and_claude_paths_consult_graph_on_real_repo():
+    """Docs referenced by tests select them; .claude/ fails closed; unreferenced docs stay none."""
+    charter_out = pr_impact.analyze_pr_impact(
+        REPO_ROOT,
+        ["docs/audits/latency/lat-p099-cold-path-charter.md"],
+        scope="full",
+    )
+    assert charter_out["pr_mode"] == "subset", charter_out
+    assert "tests/test_cold_path_charter.py" in charter_out["pr_tests"], charter_out
+
+    claude_out = pr_impact.analyze_pr_impact(
+        REPO_ROOT,
+        [".claude/approvals.yml"],
+        scope="full",
+    )
+    assert claude_out["pr_mode"] == "full_pr", claude_out
+    assert claude_out["pr_tests"] == [], claude_out
+
+    unreferenced_path = "/".join(("docs", "unreferenced", "absent-553")) + "." + "md"
+    unreferenced_doc_out = pr_impact.analyze_pr_impact(
+        REPO_ROOT,
+        [unreferenced_path],
+        scope="full",
+    )
+    assert unreferenced_doc_out["pr_mode"] == "none", unreferenced_doc_out
+    assert unreferenced_doc_out["pr_tests"] == [], unreferenced_doc_out
