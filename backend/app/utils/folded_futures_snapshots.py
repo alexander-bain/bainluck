@@ -197,20 +197,24 @@ def expand_folded_snapshot_rows(
                     expanded.append(_clone_point(row, eff_start))
                     last_emitted = eff_start
 
-                eff_epoch = (
-                    eff_start.replace(tzinfo=timezone.utc).timestamp()
-                    if eff_start.tzinfo is None
-                    else eff_start.timestamp()
-                )
-                first_grid_epoch = math.ceil((eff_epoch + 1e-6) / grid_s) * grid_s
-                grid_epoch = first_grid_epoch
-                while True:
-                    ts = _epoch_to_like_dt(grid_epoch, eff_start)
-                    if ts >= raw_end or (strict_ceiling is not None and ts >= strict_ceiling):
-                        break
-                    expanded.append(_clone_point(row, ts))
-                    last_emitted = ts
-                    grid_epoch += grid_s
+                max_interior = max(0, rc - 2)
+                if max_interior > 0 and grid_s < eff_span_s:
+                    eff_epoch = (
+                        eff_start.replace(tzinfo=timezone.utc).timestamp()
+                        if eff_start.tzinfo is None
+                        else eff_start.timestamp()
+                    )
+                    first_grid_epoch = math.ceil((eff_epoch + 1e-6) / grid_s) * grid_s
+                    grid_epoch = first_grid_epoch
+                    interior_emitted = 0
+                    while interior_emitted < max_interior:
+                        ts = _epoch_to_like_dt(grid_epoch, eff_start)
+                        if ts >= raw_end or (strict_ceiling is not None and ts >= strict_ceiling):
+                            break
+                        expanded.append(_clone_point(row, ts))
+                        last_emitted = ts
+                        interior_emitted += 1
+                        grid_epoch += grid_s
 
                 if include_end and raw_end > eff_start:
                     if strict_ceiling is None or raw_end < strict_ceiling:

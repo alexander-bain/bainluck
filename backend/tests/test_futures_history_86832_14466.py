@@ -82,6 +82,36 @@ def test_aligned_grid_expansion_collapses_staggered_streams_and_preserves_exact_
     assert fd_interior == [base + timedelta(hours=h) for h in range(1, 6)]
 
 
+def test_aligned_grid_expansion_never_inflates_rc2_or_rc3_sparse_gaps():
+    gap_start = datetime(2026, 10, 29, 10, 0, tzinfo=timezone.utc)
+    gap_end = gap_start + timedelta(days=30)
+    upper = gap_end + timedelta(days=5)
+
+    rc2_row = _snapshot(10, 201, "kalshi", 0.35, gap_start, valid_until=gap_end, reading_count=2)
+    rc2_points = expand_folded_snapshot_rows(
+        [rc2_row],
+        cutoff=gap_start - timedelta(days=1),
+        upper_bound=upper,
+        step_floor_seconds=3600,
+        max_points_per_run=2160,
+        align_interior_to_grid=True,
+    )
+    assert [r.captured_at for r in rc2_points] == [gap_start, gap_end]
+
+    rc3_row = _snapshot(11, 202, "kalshi", 0.45, gap_start, valid_until=gap_end, reading_count=3)
+    rc3_points = expand_folded_snapshot_rows(
+        [rc3_row],
+        cutoff=gap_start - timedelta(days=1),
+        upper_bound=upper,
+        step_floor_seconds=3600,
+        max_points_per_run=2160,
+        align_interior_to_grid=True,
+    )
+    assert rc3_points[0].captured_at == gap_start
+    assert rc3_points[-1].captured_at == gap_end
+    assert len(rc3_points) <= 3
+
+
 def test_carry_and_devig_enforce_budget_deadline_without_full_scan():
     t0 = datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
     raw = {}
