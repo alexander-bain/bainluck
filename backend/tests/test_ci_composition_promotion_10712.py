@@ -55,7 +55,8 @@ DEPLOY_AFTER_FULL_IF = (
     "needs.backend-tests.result == 'success' && needs.e2e-contract.result == 'success' && "
     "(needs.change-scope.outputs.live == 'true' || "
     "(needs.shard-completeness.result == 'success' && needs.database-integration.result == 'success' && "
-    "needs.frontend-build.result == 'success'))"
+    "needs.frontend-build.result == 'success')) && "
+    "needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'"
 )
 
 # Exact approved shell grammar prevents overwriting FILES, component-only tests

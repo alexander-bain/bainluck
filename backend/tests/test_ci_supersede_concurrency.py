@@ -147,13 +147,13 @@ def test_two_different_prs_never_touch_each_other():
 
 
 def test_master_pushes_share_one_group_and_an_in_progress_run_is_never_cancelled():
-    """Ruling 553: A: workflow-level master push runs share `ci-master` with
-    `cancel-in-progress: false` so rapid master merges serialize cleanly behind
-    the release-and-test run without cancelling a previous release or wasting runners.
-    Compose branches keep one non-cancellable group per ref.
+    """Ruling 394 Change 3 + #14355: workflow-level master push runs use one group
+    per SHA so a 2-minute live-path merge starts immediately without queuing behind a
+    full master run, while integrator/compose-* keeps one non-cancellable group per ref.
+    Superseded master commits skip heavy downstream jobs and deploys via ci-master-superseded.sh.
     """
     a, b = _slot(_push("95bd398", 10)), _slot(_push("1074051", 11))
-    assert a[0] == "ci-master" and b[0] == "ci-master", (a, b)
+    assert a[0] == "ci-push-master-95bd398" and b[0] == "ci-push-master-1074051", (a, b)
     assert a[1] is False and b[1] is False, "a master workflow run became cancellable in progress"
 
     compose = {
@@ -167,7 +167,7 @@ def test_master_pushes_share_one_group_and_an_in_progress_run_is_never_cancelled
 
 
 def test_a_rerun_of_a_master_run_rejoins_the_master_group__known_and_operational():
-    """Ruling 553: A + #14175: two runs on master share `ci-master` without
+    """Ruling 394 Change 3 + #14175: two runs on the same master SHA share one group without
     cancellation, compose runs isolate per ref, and full-suite jobs carry no shared
     per-job concurrency group so an older commit can never cancel the head's run.
     """
@@ -176,7 +176,7 @@ def test_a_rerun_of_a_master_run_rejoins_the_master_group__known_and_operational
         _slot(_push("95bd398", 10)),
         _slot(_push("1074051", 11)),
     )
-    assert first == rerun == other and first == ("ci-master", False)
+    assert first == rerun and rerun[0] != other[0] and rerun[1] is False
 
     jobs = _workflow()["jobs"]
     for job_name in (

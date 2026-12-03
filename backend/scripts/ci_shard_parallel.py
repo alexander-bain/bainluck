@@ -133,8 +133,8 @@ def run_files_parallel(
 ) -> int:
     """Execute `files` across up to `workers` parallel pytest processes + serial-only tail."""
     if not files:
-        print("ci_shard_parallel: 0 test files to run.")
-        return 0
+        print("ci_shard_parallel: error: 0 test files to run (fail-closed).", file=sys.stderr)
+        return 1
 
     args_tail = list(extra_args or [])
     parallel_files, serial_files = split_parallel_and_serial(files)

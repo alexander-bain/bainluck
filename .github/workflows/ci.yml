@@ -25,16 +25,17 @@ on:
   push:
     branches: [master, 'integrator/compose-**']
 
-# #14355 (551: A + 553: A):
+# Ruling 394 Change 3 + Decide 76 + #14175 + #14355 (551: A + 553: A):
 # - PRs share one cancellable group per PR (`ci-pr-<number>`).
 # - Compose pushes share one serial non-cancelling group per ref.
-# - Master pushes use GitHub's native `ci-master` concurrency group with
-#   `cancel-in-progress: false`: one full run executes while at most one newest
-#   head run waits in queue, displacing intermediate queued runs without
-#   cancelling an in-progress run or deploy.
-# - `heroku-deploy` serializes actual Heroku pushes with `cancel-in-progress: false`.
+# - Master pushes use per-SHA groups (`ci-push-master-<sha>`) so a 2-minute
+#   live-path merge never queues behind an in-progress full master run, and
+#   out-of-order queue starts never cancel the head commit's run.
+# - Superseded master commits skip heavy downstream jobs and deploys via
+#   commit-ancestry (`ci-master-superseded.sh`) in change-scope and fast-gate;
+#   `heroku-deploy` serializes actual Heroku pushes with `cancel-in-progress: false`.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/master' && 'ci-master' || format('ci-push-{0}', github.ref)) }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/master' && format('ci-push-master-{0}', github.sha) || format('ci-push-{0}', github.ref)) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -59,6 +60,7 @@ jobs:
     timeout-minutes: 2
     outputs:
       scope: ${{ steps.decide.outputs.scope }}
+      superseded: ${{ steps.head_check.outputs.superseded }}
       quarantine: ${{ steps.quarantine.outputs.ids }}
       native_tests: ${{ steps.decide.outputs.native_tests }}
       pr_mode: ${{ steps.pr_impact.outputs.pr_mode }}
@@ -270,9 +272,22 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
+      - name: Check whether master head moved past this commit (#14175)
+        id: head_check
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/master" ]; then
+            SUP="$(bash .github/scripts/ci-master-superseded.sh '${{ github.sha }}' || echo false)"
+            [ "$SUP" = "true" ] || SUP=false
+          else
+            SUP=false
+          fi
+          echo "superseded=$SUP" >> "$GITHUB_OUTPUT"
+          echo "master superseded: $SUP"
   fast-gate:
     needs: change-scope
     runs-on: ubuntu-latest
+    outputs:
+      superseded: ${{ steps.head_check.outputs.superseded }}
     env:
       # #12252 item 2: open `Flaky:` issues; their failures warn, not fail (conftest).
       CI_QUARANTINE: ${{ needs.change-scope.outputs.quarantine }}
@@ -358,6 +373,21 @@ jobs:
               raise SystemExit('No selected tests or missing startup smoke test')
           subprocess.run([sys.executable, '-m', 'pytest', *tests, '-q'], cwd='backend', check=True)
           PYCODE
+      - name: Check whether master head moved past this commit (#14175)
+        id: head_check
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/master" ]; then
+            if [ "${{ needs.change-scope.outputs.superseded }}" = "true" ]; then
+              SUP=true
+            else
+              SUP="$(bash .github/scripts/ci-master-superseded.sh '${{ github.sha }}' || echo false)"
+              [ "$SUP" = "true" ] || SUP=false
+            fi
+          else
+            SUP=false
+          fi
+          echo "superseded=$SUP" >> "$GITHUB_OUTPUT"
+          echo "master superseded: $SUP"
 
   backend-tests:
     # #10708 & #14355 (553: A): `native-backend-readers` and `fast-gate` are in `needs` so
@@ -5490,7 +5520,7 @@ jobs:
     # full run finishes green (`release-required` still skips non-server merges).
     # KEEP THIS CONDITION ON ONE LINE (ciTriggerCoverage.contract.test.js).
     needs: [change-scope, fast-gate, backend-tests, shard-completeness, database-integration, frontend-build, e2e-contract, release-required]
-    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && needs.change-scope.result == 'success' && needs.fast-gate.result == 'success' && needs.backend-tests.result == 'success' && needs.e2e-contract.result == 'success' && (needs.change-scope.outputs.live == 'true' || (needs.shard-completeness.result == 'success' && needs.database-integration.result == 'success' && needs.frontend-build.result == 'success'))
+    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && needs.change-scope.result == 'success' && needs.fast-gate.result == 'success' && needs.backend-tests.result == 'success' && needs.e2e-contract.result == 'success' && (needs.change-scope.outputs.live == 'true' || (needs.shard-completeness.result == 'success' && needs.database-integration.result == 'success' && needs.frontend-build.result == 'success')) && needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'
     runs-on: ubuntu-latest
     # THRU-F: the group SERIALIZES releases; it must not KILL one mid-release.
     concurrency:

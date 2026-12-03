@@ -134,4 +134,4 @@ def test_master_pushes_keep_their_release_path_and_group():
     out = _run()
     assert "deploy-after-full" in out["push"]["selected"]
     assert "deploy" not in out["push"]["selected"]
-    assert out["push"]["slot"] == ["ci-master", False]
+    assert out["push"]["slot"] == ["ci-push-master-abc1234", False]

@@ -240,3 +240,28 @@ def test_package_init_reexports_do_not_fan_out_to_unrelated_siblings(tmp_path):
     out = pr_impact.analyze_pr_impact(root, ["backend/app/routes/cal.py"], scope="full")
     assert out["pr_mode"] == "subset"
     assert out["pr_tests"] == ["tests/test_cal.py", "tests/test_startup.py"]
+
+
+def test_parallel_runner_fails_closed_on_empty_file_list():
+    import subprocess
+    import sys
+    import yaml
+
+    assert ci_shard_parallel.run_files_parallel([], workers=4) == 1
+    proc = subprocess.run(
+        [sys.executable, "scripts/ci_shard_parallel.py", "--files-json", "[]"],
+        cwd=BACKEND_DIR,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "0 test files to run" in proc.stderr
+
+    wf = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    assert "format('ci-push-master-{0}', github.sha)" in wf["concurrency"]["group"]
+    for jn in ("change-scope", "fast-gate"):
+        assert wf["jobs"][jn]["outputs"]["superseded"] == "${{ steps.head_check.outputs.superseded }}"
+        assert any("ci-master-superseded.sh" in str(s.get("run", "")) for s in wf["jobs"][jn]["steps"])
+    deploy_if = wf["jobs"]["deploy-after-full"]["if"]
+    assert "needs.change-scope.outputs.superseded != 'true'" in deploy_if
+    assert "needs.fast-gate.outputs.superseded != 'true'" in deploy_if

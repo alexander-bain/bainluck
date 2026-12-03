@@ -355,9 +355,10 @@ def test_394_change1_deploy_boots_backend_before_release_on_merge():
 
 def test_394_change3_concurrent_master_merges_unblocked_and_superseded_search_recall_skips():
     wf = _workflow()
-    # 553: A: workflow-level master concurrency serializes master runs via `ci-master` (`cancel-in-progress: false`).
+    # #14175 + #14355 (553: A): per-SHA workflow-level master concurrency unblocks live-path merges immediately;
+    # superseded master commits skip heavy downstream jobs and deploys via ci-master-superseded.sh.
     wf_group = wf["concurrency"]["group"]
-    assert "refs/heads/master" in wf_group and "ci-master" in wf_group
+    assert "refs/heads/master" in wf_group and "ci-push-master-" in wf_group
     assert wf["jobs"]["deploy-after-full"]["concurrency"] == {
         "group": "heroku-deploy",
         "cancel-in-progress": False,
