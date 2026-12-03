@@ -51,18 +51,16 @@ final class FuturesListViewModel: ObservableObject {
     private var loadGeneration = 0
     private var searchDebounce: AnyCancellable?
     private let fetchMarkets: MarketsFetcher
-    private let fetchMovers: MoversFetcher
+    private let fetchMoversOverride: MoversFetcher?
 
     init(
         fetchMarkets: @escaping MarketsFetcher = { tags, page, search, sort in
             try await APIClient.shared.fetchFacetedFutures(tags: tags, page: page, search: search, sort: sort)
         },
-        fetchMovers: @escaping MoversFetcher = { hours, limit in
-            try await APIClient.shared.fetchFuturesMovers(hours: hours, limit: limit)
-        }
+        fetchMovers: MoversFetcher? = nil
     ) {
         self.fetchMarkets = fetchMarkets
-        self.fetchMovers = fetchMovers
+        self.fetchMoversOverride = fetchMovers
         // Debounce user search input without firing a redundant load at init (#14341).
         searchDebounce = $searchText
             .dropFirst()
@@ -72,6 +70,10 @@ final class FuturesListViewModel: ObservableObject {
                 guard let self else { return }
                 Task { await self.load() }
             }
+    }
+
+    private nonisolated static func fetchDefaultMovers() async throws -> FuturesMoversResponse {
+        try await APIClient.shared.fetchFuturesMovers(hours: 24, limit: 10)
     }
 
     /// Loads initial markets and 24h Biggest Movers concurrently before clearing
@@ -92,7 +94,7 @@ final class FuturesListViewModel: ObservableObject {
 
         let tags = category.isEmpty ? [] : [category]
         let marketsFetcher = fetchMarkets
-        let moversFetcher = fetchMovers
+        let moversOverride = fetchMoversOverride
         let shouldLoadMovers = movers.isEmpty
         if shouldLoadMovers {
             moversLoading = true
@@ -100,7 +102,9 @@ final class FuturesListViewModel: ObservableObject {
 
         async let marketsTask = marketsFetcher(tags, 1, search.isEmpty ? nil : search, sort.rawValue)
         async let moversTask: [FuturesMover]? = shouldLoadMovers
-            ? (try? await moversFetcher(24, 10).movers)
+            ? (try? await (moversOverride != nil
+                ? moversOverride!(24, 10)
+                : Self.fetchDefaultMovers()).movers)
             : nil
 
         do {
@@ -198,7 +202,11 @@ final class FuturesListViewModel: ObservableObject {
         guard movers.isEmpty else { return }
         moversLoading = true
         do {
-            let response = try await fetchMovers(24, 10)
+            let response = if let fetchMoversOverride {
+                try await fetchMoversOverride(24, 10)
+            } else {
+                try await Self.fetchDefaultMovers()
+            }
             movers = response.movers
             moversLoading = false
         } catch {

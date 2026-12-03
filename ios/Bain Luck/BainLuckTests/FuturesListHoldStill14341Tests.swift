@@ -190,6 +190,24 @@ final class FuturesListHoldStill14341Tests: XCTestCase {
         observations.first { $0.text.localizedCaseInsensitiveContains(needle) }?.topPt
     }
 
+    private actor AsyncGate14341 {
+        private var released = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            if released { return }
+            await withCheckedContinuation { cont in
+                waiters.append(cont)
+            }
+        }
+
+        func release() {
+            released = true
+            for cont in waiters { cont.resume() }
+            waiters.removeAll()
+        }
+    }
+
     func testDelayedMoversNeverInsertsAboveAllMarketsAndHoldsStillAtDefaultAndLargeText() async throws {
         let marketsResp = try decodeMarkets()
         let moversResp = try decodeMovers()
@@ -198,13 +216,16 @@ final class FuturesListHoldStill14341Tests: XCTestCase {
             (DynamicTypeSize.large, "default", CGFloat(920)),
             (DynamicTypeSize.xxxLarge, "xxxl", CGFloat(1200)),
         ] {
+            let marketsGate = AsyncGate14341()
+            let moversGate = AsyncGate14341()
             let vm = FuturesListViewModel(
                 fetchMarkets: { _, _, _, _ in
-                    try? await Task.sleep(for: .milliseconds(60))
+                    try? await Task.sleep(for: .milliseconds(30))
+                    await marketsGate.release()
                     return marketsResp
                 },
                 fetchMovers: { _, _ in
-                    try? await Task.sleep(for: .milliseconds(450))
+                    await moversGate.wait()
                     return moversResp
                 }
             )
@@ -214,9 +235,10 @@ final class FuturesListHoldStill14341Tests: XCTestCase {
                 window.rootViewController = nil
             }
 
-            // Sample at t=220ms: markets finished (60ms), movers still in flight (450ms).
+            // Deterministically wait for markets fetch to finish while movers is still gated.
             // All markets MUST NOT draw above-less and later get pushed 183pt down when movers land.
-            try? await Task.sleep(for: .milliseconds(220))
+            await marketsGate.wait()
+            try? await Task.sleep(for: .milliseconds(150))
             let midObs = try ocrObservations(snapshot(container, height: h), heightPt: h)
             let midText = midObs.map { $0.text }.joined(separator: " ")
             XCTAssertFalse(
@@ -224,10 +246,19 @@ final class FuturesListHoldStill14341Tests: XCTestCase {
                 "All Markets must wait for concurrent movers read rather than painting early and jumping 183pt [\(tag)]: \(midText)"
             )
 
-            // Wait for movers + markets commit, then verify 0.0pt drift across subsequent sample.
-            try? await Task.sleep(for: .milliseconds(450))
-            let imgSettled1 = snapshot(container, height: h)
-            let obsSettled1 = try ocrObservations(imgSettled1, heightPt: h)
+            // Release movers and wait for both sections to settle, then verify 0.0pt drift.
+            await moversGate.release()
+            var obsSettled1: [TextObservation14341] = []
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(100))
+                let candidate = try ocrObservations(snapshot(container, height: h), heightPt: h)
+                let text = candidate.map { $0.text }.joined(separator: " ")
+                if text.localizedCaseInsensitiveContains("Biggest Movers")
+                    && text.localizedCaseInsensitiveContains("All Markets") {
+                    obsSettled1 = candidate
+                    break
+                }
+            }
             let settled1Text = obsSettled1.map { $0.text }.joined(separator: " ")
             XCTAssertTrue(settled1Text.localizedCaseInsensitiveContains("Biggest Movers"), "Missing Biggest Movers [\(tag)] in \(settled1Text)")
             XCTAssertTrue(settled1Text.localizedCaseInsensitiveContains("All Markets"), "Missing All Markets [\(tag)]")
