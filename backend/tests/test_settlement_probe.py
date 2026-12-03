@@ -114,9 +114,17 @@ async def test_both_lookups_404_is_the_only_route_to_not_found():
 
 
 @pytest.mark.asyncio
-async def test_a_throttled_event_lookup_never_becomes_not_found():
+async def test_a_throttled_event_lookup_never_becomes_not_found(monkeypatch):
     """Gotcha #36: a 429 is not an answer about the market. It must stay retryable
     rather than being written off as a bad external_id."""
+    from app.services import settlement_probe
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(settlement_probe.asyncio, "sleep", fake_sleep)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.startswith("/trade-api/v2/markets/"):
@@ -126,6 +134,7 @@ async def test_a_throttled_event_lookup_never_becomes_not_found():
     async with _client(handler) as client:
         outcome = await probe_kalshi(EVENT_TICKER, client)
 
+    assert sleeps and all(delay > 0 for delay in sleeps)
     assert outcome.disposition is Disposition.RATE_LIMITED
     assert outcome.disposition not in {
         Disposition.NOT_FOUND,

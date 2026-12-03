@@ -987,7 +987,7 @@ struct EntertainmentView: View {
         HStack(spacing: 6) {
             Image(systemName: "info.circle")
                 .font(.system(size: 10))
-            Text("\(data.totalMarkets) markets \u{00B7} Not financial advice")
+            Text("\(data.totalMarkets) markets")
         }
         .font(.caption2)
         .foregroundStyle(DS.textMuted)

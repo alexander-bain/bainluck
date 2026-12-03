@@ -6,12 +6,7 @@ name: Deploy Staleness
 # through reconcile_issue, naming the newest master run (re-run that one only). Posts nothing
 # while caught up. Never cancels, re-runs or deploys. Script: backend/scripts/deploy_staleness_alert.py
 on:
-  # Every completed master CI run re-checks, because GitHub's scheduler fires late in this
-  # repo (19-359 min, measured in heavy-sync.yml) and a 30-min cron alone could be hours late.
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [master]
+  # `workflow_run: [CI]` moved to `.github/workflows/post-ci-helpers.yml` (#14355).
   schedule:
     # Every 30 min; the script itself keeps to 8 AM-10 PM Pacific, so DST needs no cron edit.
     - cron: "*/30 * * * *"

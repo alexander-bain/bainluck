@@ -594,9 +594,7 @@ struct PreferencesView: View {
     static let interestsExplanationCopy14221 = "More or less of each on Discover. Nothing is hidden."
 
     private var interestsSection: some View {
-        let isAX = dynamicTypeSize.isAccessibilitySize
-
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             sectionHeader(
                 emoji: "\u{2728}", // sparkles
                 title: "Your Interests",
@@ -608,28 +606,6 @@ struct PreferencesView: View {
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal)
-
-            // Legend
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    ForEach(AffinityLevel.allCases, id: \.rawValue) { level in
-                        legendChip(level, isAccessibility: isAX)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) {
-                        ForEach(Array(AffinityLevel.allCases.prefix(2)), id: \.rawValue) { level in
-                            legendChip(level, isAccessibility: isAX)
-                        }
-                    }
-                    HStack(spacing: 10) {
-                        ForEach(Array(AffinityLevel.allCases.dropFirst(2)), id: \.rawValue) { level in
-                            legendChip(level, isAccessibility: isAX)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal)
 
             // Sports
             VStack(spacing: 6) {
@@ -658,24 +634,6 @@ struct PreferencesView: View {
                 }
             }
             .padding(.horizontal)
-        }
-    }
-
-    private func legendChip(_ level: AffinityLevel, isAccessibility: Bool) -> some View {
-        let color = affinityColor[level] ?? .gray
-        return HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-            Text(level.label)
-                .font(
-                    isAccessibility
-                        ? .system(size: min(capsuleFontSizeAX, 15), weight: .medium)
-                        : .caption2.weight(.medium)
-                )
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize()
         }
     }
 
@@ -1324,7 +1282,7 @@ struct PreferencesView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("Show the 5 machinery-built groupings on Discover (private owner switch, default off)")
+                            Text("Show proposed machinery groupings on Discover (private owner switch, default off)")
                                 .font(.caption2)
                                 .foregroundStyle(Color.secondary.opacity(0.75))
                                 .fixedSize(horizontal: false, vertical: true)

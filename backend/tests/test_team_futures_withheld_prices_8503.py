@@ -27,6 +27,7 @@ import pytest
 
 from app.routes import futures as futures_route
 from app.routes.user import _query_team_futures
+from app.utils import futures_price_screen
 
 pytestmark = pytest.mark.asyncio
 
@@ -173,6 +174,56 @@ async def test_the_screen_judges_the_whole_market_not_the_team_leg():
     _d, db = await _run()
     assert len(db.market_loads) == 1
     assert "futures_markets.id IN" in db.market_loads[0]
+
+
+@pytest.mark.parametrize(
+    ("quoted_count", "shown"),
+    [
+        pytest.param(1, False, id="reported-31-option-shape"),
+        pytest.param(2, True, id="two-usable-quotes"),
+    ],
+)
+async def test_team_recommendations_require_current_field_support(quoted_count, shown):
+    outcomes = [
+        _outcome(1, "Philadelphia Eagles", 0.92, 0.91, 0.93, team_id=EAGLES),
+        _outcome(2, "Buffalo Bills", 0.08, 0.07, 0.09)
+        if quoted_count == 2
+        else _outcome(2, "Buffalo Bills", None, None, None),
+        *[_outcome(oid, f"Club {oid}", None, None, None) for oid in range(3, 32)],
+    ]
+    board = _market(67792478, "A Player's Next Team", outcomes, source="kalshi")
+
+    data, _db = await _run(_DB([board, WIN_TOTALS]))
+
+    expected = {(WIN_TOTALS.id, "Philadelphia Eagles"): 0.5}
+    if shown:
+        expected[(board.id, "Philadelphia Eagles")] = 0.92
+    assert _served(data) == expected
+
+
+@pytest.mark.parametrize("known_peer", [False, True])
+async def test_team_field_screen_checks_unmatched_trades_only_when_a_peer_is_needed(
+    monkeypatch, known_peer,
+):
+    legs = [
+        _outcome(1, "Philadelphia Eagles", 0.92, 0.91, 0.93, team_id=EAGLES),
+        _outcome(2, "Buffalo Bills", 0.18, 0.01, 0.35),
+        _outcome(3, "Detroit Lions", 0.18, 0.01, 0.35),
+    ]
+    if known_peer:
+        legs.append(_outcome(4, "Miami Dolphins", 0.06, 0.05, 0.07))
+    board = _market(67792478, "A Player's Next Team", legs, source="kalshi")
+    looked_up = []
+
+    async def read_trades(_db, _venue, outcome_ids):
+        if outcome_ids:
+            looked_up.extend(outcome_ids)
+        return [(outcome_id, 0.02) for outcome_id in outcome_ids]
+
+    monkeypatch.setattr(futures_price_screen, "_newest_venue_trade_rows", read_trades)
+    data, _db = await _run(_DB([board, WIN_TOTALS]))
+    assert ((board.id, "Philadelphia Eagles") in _served(data)) is known_peer
+    assert looked_up == ([] if known_peer else [2, 3])
 
 
 async def test_a_priced_leg_of_the_same_market_still_takes_the_slot():

@@ -532,6 +532,9 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
         XCTAssertEqual(SearchView.formatTrendingQueryLabel("fed rate cut"), "Fed Rate Cut")
         XCTAssertEqual(SearchView.formatTrendingQueryLabel("ai coding models"), "AI Coding Models")
         XCTAssertEqual(SearchView.formatTrendingQueryLabel("chi"), "Chi")
+        XCTAssertEqual(SearchView.formatTrendingQueryLabel("Los Angeles FC"), "Los Angeles FC")
+        XCTAssertEqual(SearchView.formatTrendingQueryLabel("LAFC"), "LAFC")
+        XCTAssertEqual(SearchView.formatTrendingQueryLabel("St. Louis City SC"), "St. Louis City SC")
     }
 
     func testEntertainmentPlaceholderInitialsStripLeadingQuotes() throws {

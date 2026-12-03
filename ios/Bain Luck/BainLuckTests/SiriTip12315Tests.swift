@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Bain_Luck
 
@@ -53,15 +54,31 @@ final class SiriTip12315Tests: XCTestCase {
                       "Ask About a Team no longer marks the Siri hint used")
     }
 
-    /// #12461 — the hint must advertise a non-parameterized phrase registered in
-    /// `BainLuckShortcuts10873` ("Ask Bain Luck about a game"), never the removed
-    /// "Get a probability from Bain Luck" and never a parameterized shortcut whose
-    /// `SiriTipView` renders raw `${team}` template syntax.
+    /// #12461 / #13662 Item 11 — the hint models a real conversational phrase
+    /// backed by `BainLuckShortcuts10873`, never the removed "Get a probability
+    /// from Bain Luck" phrase, and never raw `${team}` template syntax.
     func testTheHintUsesARegisteredNonParameterizedShortcutPhrase() throws {
         let tipSource = try String(contentsOf: Self.appDir.appendingPathComponent("Tips/SiriProbabilityTip12315.swift"),
                                    encoding: .utf8)
-        XCTAssertTrue(tipSource.contains("SiriTipView(intent: GetProbabilityIntent10873()"),
-                      "The Siri hint must point to GetProbabilityIntent10873 so SiriTipView renders a plain-English phrase")
+        XCTAssertTrue(SiriProbabilityTip12315.examplePhraseText.contains("Bain Luck"),
+                      "The Siri hint copy must name Bain Luck")
+        XCTAssertEqual(SiriProbabilityTip12315.examplePhraseText,
+                       "Say \"Ask Bain Luck if the Celtics will win\"")
+        #if os(iOS)
+        XCTAssertTrue(MyStuffSiriTipsSheet12315.siriPhrases.contains("Ask Bain Luck if the Celtics will win"))
+        #endif
+        XCTAssertFalse(tipSource.contains("Lakers"),
+                       "Example team must be Celtics everywhere, not Lakers (#13743)")
+        XCTAssertFalse(SiriProbabilityTip12315.examplePhraseText.contains("${"),
+                       "The Siri hint copy must never expose template syntax")
+        XCTAssertTrue(tipSource.contains("MyStuffSiriTipsSheet12315"),
+                      "Tapping the Siri hint must present the short Tips sheet")
+        XCTAssertTrue(tipSource.contains("Ask hands-free for win probability"),
+                      "Tips sheet copy must stay accurate to live-game win probability responses")
+        XCTAssertFalse(tipSource.contains("a live score or"),
+                       "Live games speak win probability only per ProbabilityAnswer10873.gameBothSides")
+        XCTAssertTrue(tipSource.contains("dynamicTypeSize.isAccessibilitySize"),
+                      "Siri tip card must switch to stacked layout for largest Dynamic Type sizes")
         XCTAssertFalse(tipSource.contains("Get a probability from Bain Luck"),
                        "The removed phrase must not appear in the Siri hint source")
 
@@ -69,11 +86,99 @@ final class SiriTip12315Tests: XCTestCase {
                                        encoding: .utf8)
         let shortcuts = try XCTUnwrap(intentsSource.range(of: "struct BainLuckShortcuts10873"))
         let shortcutsBody = intentsSource[shortcuts.lowerBound...]
+        XCTAssertTrue(shortcutsBody.contains("intent: TeamChanceIntent208B()"),
+                      "TeamChanceIntent208B must be registered in BainLuckShortcuts10873")
+        XCTAssertTrue(shortcutsBody.contains("Ask \\(.applicationName) if the \\(\\.$team) will win"),
+                      "Expected registered team phrase in BainLuckShortcuts10873")
         XCTAssertTrue(shortcutsBody.contains("intent: GetProbabilityIntent10873()"),
                       "GetProbabilityIntent10873 must be registered in BainLuckShortcuts10873")
-        XCTAssertTrue(shortcutsBody.contains("Ask \\(.applicationName) about a game"),
-                      "Expected registered non-parameterized phrase in BainLuckShortcuts10873")
     }
+
+    #if os(iOS)
+    private func renderInWindow<V: View>(
+        width: CGFloat,
+        height: CGFloat,
+        @ViewBuilder content: () -> V
+    ) -> UIImage {
+        let host = hostForMeasurement(
+            content()
+                .environment(\.colorScheme, .light)
+                .environment(\.horizontalSizeClass, .compact),
+            at: .large
+        )
+        host.overrideUserInterfaceStyle = .light
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        host.view.frame = rect
+
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: rect)
+        }
+        window.frame = rect
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let img = UIGraphicsImageRenderer(size: rect.size).image { _ in
+            window.drawHierarchy(in: rect, afterScreenUpdates: true)
+        }
+        window.isHidden = true
+        window.rootViewController = nil
+        return img
+    }
+
+    func testDefaultTextSizeRenderSiriTipAndTipsSheet390() throws {
+        UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey)
+        UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.usedKey)
+
+        let cardBanner = renderInWindow(width: 390, height: 140) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("MY STUFF SIRI TIP · DEFAULT TEXT (390pt)")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                SiriProbabilityTip12315()
+            }
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color(.systemGroupedBackground))
+        }
+
+        let sheetImg = renderInWindow(width: 390, height: 700) {
+            MyStuffSiriTipsSheet12315()
+        }
+
+        let pad: CGFloat = 12
+        let width: CGFloat = 390
+        let totalHeight = cardBanner.size.height + pad + 20 + sheetImg.size.height
+        let composite = UIGraphicsImageRenderer(size: CGSize(width: width, height: totalHeight)).image { ctx in
+            UIColor.systemGroupedBackground.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: totalHeight))
+            cardBanner.draw(in: CGRect(x: 0, y: 0, width: width, height: cardBanner.size.height))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.boldSystemFont(ofSize: 12),
+                .foregroundColor: UIColor.secondaryLabel,
+            ]
+            NSString(string: "TIPS SHEET · DEFAULT TEXT (390pt)").draw(
+                at: CGPoint(x: 16, y: cardBanner.size.height + pad),
+                withAttributes: attrs
+            )
+            sheetImg.draw(in: CGRect(x: 0, y: cardBanner.size.height + pad + 20, width: width, height: sheetImg.size.height))
+        }
+        let data = try XCTUnwrap(composite.pngData())
+        XCTAssertGreaterThan(data.count, 10000)
+
+        if let dir = ProcessInfo.processInfo.environment["SIRI_13743_RENDER_DIR"], !dir.isEmpty {
+            let url = URL(fileURLWithPath: dir, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try data.write(to: url.appendingPathComponent("sheet-13743-siri-celtics-390.png"), options: .atomic)
+        }
+    }
+    #endif
 
     private static var appDir: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

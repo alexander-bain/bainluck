@@ -499,7 +499,7 @@ async def analytics_overview(
     period: str = Query("7d", description="Period: 7d, 14d, or 30d"),
 ):
     """Key site metrics: DAU, sessions, avg session duration, bounce rate, top pages."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     period = _normalize_period(period, default="30d")
     cache_key = f"overview:{period}"
@@ -535,7 +535,7 @@ async def analytics_discover(
     period: str = Query("7d", description="Period: 7d, 14d, or 30d"),
 ):
     """Discover-specific metrics: feed loads, card events, scroll depth, predictions."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     period = _normalize_period(period, default="30d")
     cache_key = f"discover:{period}"
@@ -628,7 +628,7 @@ async def analytics_realtime(
     secret: str = Query(None, description="Admin secret"),
 ):
     """Current active users and top active pages."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     cache_key = "realtime"
     cached = await _cache_get(cache_key)
@@ -654,7 +654,7 @@ async def analytics_retention(
     period: str = Query("30d", description="Period: 7d, 14d, 30d, or 90d"),
 ):
     """Daily/weekly retention cohorts: new vs returning users + Day-2 / Day-7 cohorts (#13261 Row 3)."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     period = _normalize_period(period, default="30d")
     cache_key = f"retention:{period}"
@@ -781,7 +781,7 @@ async def analytics_acquisition(
 
     Reads consented GA4 data only (181-C); query parameters are stripped from landing paths.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     period = _normalize_period(period, default="14d")
     cache_key = f"acquisition:{period}"
@@ -963,7 +963,7 @@ async def analytics_funnel(
     period: str = Query("7d", description="Period: 7d, 14d, or 30d"),
 ):
     """Discover conversion funnel: visit -> swipe/interact -> guess -> sign-up."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     period = _normalize_period(period, default="30d")
     cache_key = f"funnel:{period}"
@@ -1135,7 +1135,7 @@ async def analytics_pages(
     period: str = Query("7d", description="Period: 7d, 14d, or 30d"),
 ):
     """Page-level engagement: views, users, duration, grouped by section."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     period = _normalize_period(period, default="30d")
     cache_key = f"pages:{period}"

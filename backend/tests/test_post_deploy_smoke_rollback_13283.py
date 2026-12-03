@@ -267,16 +267,15 @@ def test_ci_workflow_wires_live_post_deploy_smoke_without_heroku_cli():
     fast_gate_runs = "\n".join(str(step.get("run", "")) for step in wf["jobs"]["fast-gate"]["steps"])
     assert "post_deploy_smoke_rollback.py --self-test-500" in fast_gate_runs
 
-    for rel_job_name in ("deploy", "deploy-after-full"):
-        rel_job = wf["jobs"][rel_job_name]
-        assert rel_job["outputs"]["deployed"] == "${{ steps.heroku_deploy.outputs.deployed }}"
-        assert rel_job["steps"][-1].get("id") == "heroku_deploy"
+    assert "deploy" not in wf["jobs"]
+    rel_job = wf["jobs"]["deploy-after-full"]
+    assert rel_job["outputs"]["deployed"] == "${{ steps.heroku_deploy.outputs.deployed }}"
+    assert rel_job["steps"][-1].get("id") == "heroku_deploy"
 
     smoke_job = wf["jobs"]["post-deploy-smoke"]
-    assert smoke_job["needs"] == ["deploy", "deploy-after-full"]
+    assert smoke_job["needs"] == ["deploy-after-full"]
     assert smoke_job["timeout-minutes"] >= 15
     assert smoke_job["permissions"] == {"contents": "read", "issues": "write"}
-    assert "needs.deploy.outputs.deployed == 'true'" in smoke_job["if"]
     assert "needs.deploy-after-full.outputs.deployed == 'true'" in smoke_job["if"]
     smoke_step = smoke_job["steps"][-1]
     assert smoke_step["env"]["AUTO_ROLLBACK_ENABLED"] == "${{ vars.AUTO_ROLLBACK_ENABLED }}"

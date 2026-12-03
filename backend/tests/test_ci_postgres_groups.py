@@ -334,7 +334,7 @@ def test_common_setup_services_and_intentional_scope_skip():
     assert worker["needs"] == "change-scope"
     # #10708: skipped on a pure-ios/ PR too; native-backend-readers covers it.
     # #412: D: skipped on draft PRs too (runs on ready_for_review and after).
-    assert worker["if"] == "needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')"
+    assert worker["if"] == "needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.run_db_groups != 'true')) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')"
     assert worker["strategy"]["fail-fast"] is False
     assert worker["strategy"]["matrix"]["group"] == ["shared", "shared-middle", "shared-middle-2", "shared-tail", "isolated", "shared-suffix", "shared-tail-2"]
     assert worker["services"]["postgres"]["image"] == "postgres:15"
@@ -449,11 +449,11 @@ def test_required_aggregate_runs_after_failure_and_deploy_still_depends_on_it():
         "${{ !cancelled() && !contains(github.event.pull_request.labels.*.name, 'eval-candidate') "
         "&& needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' "
         "&& needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && "
-        "github.event.pull_request.draft) && !(github.event_name == 'push' && "
+        "(github.event.pull_request.draft || needs.change-scope.outputs.run_db_groups != 'true')) && "
+        "!(github.event_name == 'push' && "
         "github.ref == 'refs/heads/master' && (needs.backend-tests.result == 'cancelled' || "
-        "needs.database-integration.result == 'cancelled')) && !(github.event_name == 'push' && "
-        "github.ref == 'refs/heads/master' && (needs.change-scope.outputs.superseded == 'true' || "
-        "needs.backend-tests.result == 'skipped')) }}"
+        "needs.database-integration.result == 'cancelled' || needs.backend-tests.result == 'skipped' || "
+        "needs.change-scope.outputs.superseded == 'true')) }}"
     )
     # Fable, Wed Nov 18 (+ Ruling 394b): deploy-after-full depends on every integration group
     # directly (a matrix need is met only when all groups succeed).
