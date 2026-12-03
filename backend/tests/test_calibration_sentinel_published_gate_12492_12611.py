@@ -117,6 +117,8 @@ def _drive(
             raise RuntimeError("canonical query failed")
         return fold_canonical_published_rows(canonical_rows)
 
+    monkeypatch.setattr(cs, "_load_published_calibration_snapshot", lambda: None)
+
     async def _placeholder(session, dims):
         return None
 
@@ -852,6 +854,288 @@ class TestCanonicalSqlReuseAndCopy:
             [1, 2, 3],
             [5],
         ]
+
+
+class TestSnapshotFastPathForBigCategories12492:
+    def test_published_category_cohort_with_real_break_files_with_zero_canonical_chunks(
+        self, monkeypatch
+    ):
+        import json
+
+        # Big published `economics` category (`n=2000 >= publish_bar=1000`) with a
+        # real 20.0 pp break in `calibration:main["buckets"]` (expected 0.80, win 0.60).
+        snapshot_payload = {
+            "buckets": [
+                {
+                    "bucket_idx": 8,
+                    "source": "kalshi",
+                    "category": "economics",
+                    "price_moved": False,
+                    "n": 800,
+                    "winners": 480,
+                    "sum_prob": 640.0,
+                },
+                {
+                    "bucket_idx": 8,
+                    "source": "polymarket",
+                    "category": "economics",
+                    "price_moved": False,
+                    "n": 800,
+                    "winners": 480,
+                    "sum_prob": 640.0,
+                },
+                {
+                    "bucket_idx": 8,
+                    "source": "datagolf",
+                    "category": "economics",
+                    "price_moved": False,
+                    "n": 400,
+                    "winners": 240,
+                    "sum_prob": 320.0,
+                },
+            ]
+        }
+
+        class _StubRedis:
+            def get(self, key: str):
+                if key == "bainluck:calibration:main":
+                    return json.dumps(snapshot_payload)
+                return None
+
+        # Only `("provenance", "futures"), ("category", "economics")` clears n>=1000
+        # (`800` per source, `<=800` per structure, `400` per series), exercising the
+        # real `_cohort_needs_canonical_db` partition with zero monkeypatching.
+        raw_economics = [
+            _futures_row(
+                source="kalshi",
+                category="economics",
+                series_family="KXEC1",
+                structure_class="binary",
+                bucket=8,
+                n=400,
+                winners=240,
+                cp=0.80,
+                pub_n=400,
+                pub_winners=240,
+            ),
+            _futures_row(
+                source="kalshi",
+                category="economics",
+                series_family="KXEC2",
+                structure_class="mex_multi",
+                bucket=8,
+                n=400,
+                winners=240,
+                cp=0.80,
+                pub_n=400,
+                pub_winners=240,
+            ),
+            _futures_row(
+                source="polymarket",
+                category="economics",
+                series_family="econ-bin",
+                structure_class="binary",
+                bucket=8,
+                n=400,
+                winners=240,
+                cp=0.80,
+                pub_n=400,
+                pub_winners=240,
+            ),
+            _futures_row(
+                source="polymarket",
+                category="economics",
+                series_family="econ-multi",
+                structure_class="multi_nonmex",
+                bucket=8,
+                n=400,
+                winners=240,
+                cp=0.80,
+                pub_n=400,
+                pub_winners=240,
+            ),
+            _futures_row(
+                source="datagolf",
+                category="economics",
+                series_family="DGEC",
+                structure_class="mex_multi",
+                bucket=8,
+                n=400,
+                winners=240,
+                cp=0.80,
+                pub_n=400,
+                pub_winners=240,
+            ),
+        ]
+
+        canonical_calls: list[list[dict]] = []
+
+        async def _forbid_canonical(*_args, **_kwargs):
+            canonical_calls.append(list(_args))
+            raise AssertionError(
+                "category-level cohort must be answered from calibration:main without canonical DB chunks"
+            )
+
+        filed: list[dict] = []
+
+        class _Result:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def mappings(self):
+                return iter(self._rows)
+
+        class _Session:
+            async def execute(self, stmt, params=None):
+                sql = str(stmt)
+                if sql == cs._FUTURES_MINING_SQL:
+                    return _Result([dict(r) for r in raw_economics])
+                if sql == cs._EVENTS_MINING_SQL:
+                    return _Result([])
+                raise AssertionError(f"unexpected SQL executed: {sql[:80]}")
+
+            async def rollback(self):
+                return None
+
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield _Session()
+
+        async def _placeholder(_session, _dims):
+            return None
+
+        async def _samples(_session, _dims, limit=12):
+            return []
+
+        async def _capture(_session, _prev):
+            return {"findings": [], "_findings_objs": [], "snapshot": {}}
+
+        async def _publish_noop(**kwargs):
+            return {"durable": "ok", "volatile": "ok"}
+
+        def _capture_file(cohort, explained_by, coverage):
+            filed.append(cohort)
+            return {"status": "created", "number": len(filed)}
+
+        monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: _StubRedis())
+        monkeypatch.setattr(cs, "get_task_session", _session)
+        monkeypatch.setattr(cs, "_evaluate_canonical_published_futures", _forbid_canonical)
+        monkeypatch.setattr(cs, "_placeholder_fraction", _placeholder)
+        monkeypatch.setattr(cs, "_sample_rows", _samples)
+        monkeypatch.setattr(cs, "_mine_capture_cohorts", _capture)
+        monkeypatch.setattr(cs, "_read_capture_baseline", lambda: None)
+        monkeypatch.setattr(cs, "_write_capture_baseline", lambda snap: None)
+        monkeypatch.setattr(cs, "file_cohort_issue", _capture_file)
+        monkeypatch.setattr(cs, "_load_overrides", lambda: None)
+        monkeypatch.setattr(durable_snapshots, "publish_sentinel_evidence", _publish_noop)
+        monkeypatch.setattr(
+            durable_state,
+            "evaluate_publication",
+            lambda **_kw: SimpleNamespace(raise_if_failed=lambda _w: None),
+        )
+
+        stats = asyncio.run(cs._run_calibration_sentinel(publish_bar=1000))
+        assert canonical_calls == []
+        assert stats["terminal"] == "complete"
+        assert len(filed) >= 1
+        cat_findings = [
+            f
+            for f in stats["findings"]
+            if f["dims"] == {"provenance": "futures", "category": "economics"}
+        ]
+        assert len(cat_findings) == 1
+        assert cat_findings[0]["disposition"] == DISP_REAL_BREAK
+        assert cat_findings[0]["published_n"] == 2000
+        assert cat_findings[0]["published_cell_n"] == 2000
+
+    def test_series_cohort_in_economics_scans_only_its_own_vm_ids_not_whole_category(
+        self, monkeypatch
+    ):
+        import json
+        from app.tasks.precompute_calibration import VM_ROSTER_MARKET_IDS_PARAM
+
+        # `economics` already clears publish bar in `calibration:main`; `kalshi × KXWTIH`
+        # has 0 published rows in canonical DB while unrelated `economics` series sit beside it.
+        snapshot_payload = {
+            "buckets": [
+                {
+                    "bucket_idx": 5,
+                    "source": "polymarket",
+                    "category": "economics",
+                    "price_moved": False,
+                    "n": 37742,
+                    "winners": 18871,
+                    "sum_prob": 18871.0,
+                }
+            ]
+        }
+
+        class _StubRedis:
+            def get(self, key: str):
+                if key == "bainluck:calibration:main":
+                    return json.dumps(snapshot_payload)
+                return None
+
+        roster_rows = [
+            {
+                "market_id": 101,
+                "source": "kalshi",
+                "vm_id": "vm-kxwtih",
+                "is_grouped": False,
+                "category": "economics",
+                "ext_prefix": "KXWTIH",
+            },
+            {
+                "market_id": 999,
+                "source": "kalshi",
+                "vm_id": "vm-other-econ-1",
+                "is_grouped": False,
+                "category": "economics",
+                "ext_prefix": "KXCPI",
+            },
+            {
+                "market_id": 998,
+                "source": "polymarket",
+                "vm_id": "vm-poly-econ",
+                "is_grouped": False,
+                "category": "economics",
+                "ext_prefix": "economics",
+            },
+        ]
+        executed_chunk_market_ids: list[list[int]] = []
+
+        class _Result:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def mappings(self):
+                return iter(self._rows)
+
+        class _StubSession:
+            async def execute(self, stmt, params=None):
+                params = params or {}
+                if VM_ROSTER_MARKET_IDS_PARAM in params:
+                    executed_chunk_market_ids.append(list(params[VM_ROSTER_MARKET_IDS_PARAM]))
+                    return _Result([])  # KXWTIH has 0 published rows
+                return _Result(roster_rows)
+
+        monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: _StubRedis())
+        flagged_series = {
+            "dims": {"provenance": "futures", "source": "kalshi", "series": "KXWTIH"},
+            "provenance": "futures",
+        }
+        canon = asyncio.run(
+            cs._evaluate_canonical_published_futures(
+                _StubSession(),
+                [flagged_series],
+                use_snapshot_category_totals=True,
+            )
+        )
+        assert executed_chunk_market_ids == [[101]]
+        assert canon is not None
+        assert canon["evaluated_markets"] == 1
+        assert ("kalshi", "KXWTIH") in canon["complete_series"]
+        assert canon["partial"] is False
 
 
 def cs_source_without_comments() -> str:

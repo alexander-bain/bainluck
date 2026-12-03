@@ -1960,6 +1960,92 @@ class CanonicalDeadlineError(TimeoutError):
     """Raised when canonical published-curve evaluation hits its wall budget."""
 
 
+SNAPSHOT_FUTURES_SOURCES: frozenset[str] = frozenset({"kalshi", "polymarket", "datagolf"})
+_CANONICAL_SNAPSHOT_KEYS: tuple[str, ...] = (
+    "bainluck:calibration:main",
+    "bainluck:calibration:main:last_good",
+)
+
+
+def _cohort_needs_canonical_db(dims: dict[str, Any]) -> bool:
+    """Return True when a futures cohort carries sub-snapshot dimensions."""
+    return any(k in dims for k in ("series", "structure", "price_band"))
+
+
+def _load_published_calibration_snapshot() -> dict[str, Any] | None:
+    """Load the cached `/calibration` payload from Redis (`calibration:main`)."""
+    try:
+        import json as _json
+        from app.tasks.redis_state import get_redis_client
+
+        rc = get_redis_client()
+        if rc is None:
+            return None
+        for key in _CANONICAL_SNAPSHOT_KEYS:
+            raw = rc.get(key)
+            if not raw:
+                continue
+            if isinstance(raw, (bytes, bytearray)):
+                raw = raw.decode("utf-8")
+            data = _json.loads(raw)
+            if isinstance(data, dict) and isinstance(data.get("buckets"), list):
+                return data
+    except Exception as exc:
+        logger.debug("Snapshot calibration load skipped: %s", exc)
+    return None
+
+
+def fold_snapshot_published_futures(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Fold `calibration:main['buckets']` into futures cohort buckets + publish totals."""
+    by_cohort_key: dict[tuple, dict[str, Any]] = {}
+    category_n: dict[str, int] = {}
+    source_n: dict[str, int] = {}
+
+    for raw in snapshot.get("buckets") or ():
+        if not isinstance(raw, dict):
+            continue
+        src = raw.get("source")
+        if not src:
+            continue
+        raw_cat = raw.get("category")
+        cat = "unknown" if raw_cat in (None, "", "uncategorized") else str(raw_cat)
+        n = int(raw.get("n") or 0)
+        if n <= 0:
+            continue
+        category_n[cat] = category_n.get(cat, 0) + n
+        source_n[src] = source_n.get(src, 0) + n
+        if src not in SNAPSHOT_FUTURES_SOURCES:
+            continue
+        try:
+            bucket_idx = int(raw["bucket_idx"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not 0 <= bucket_idx <= 9:
+            continue
+        winners = int(raw.get("winners") or 0)
+        sum_prob = float(raw.get("sum_prob") or 0.0)
+        for ck in (
+            (("provenance", "futures"), ("category", cat)),
+            (("provenance", "futures"), ("source", src)),
+            (("provenance", "futures"), ("source", src), ("category", cat)),
+        ):
+            entry = by_cohort_key.get(ck)
+            if entry is None:
+                entry = {"buckets": _empty_buckets(), "pub_n": 0}
+                by_cohort_key[ck] = entry
+            b = entry["buckets"][bucket_idx]
+            b["n"] += n
+            b["winners"] += winners
+            b["sum_prob"] += sum_prob
+            entry["pub_n"] += n
+
+    return {
+        "by_cohort_key": by_cohort_key,
+        "category_n": category_n,
+        "source_n": source_n,
+    }
+
+
 def _resolve_publish_bar() -> int:
     """Resolve `/calibration`'s category minimum-outcome publish bar."""
     from app.tasks.precompute_calibration import (
@@ -2161,6 +2247,7 @@ async def _evaluate_canonical_published_futures(
     flagged_futures: list[dict],
     *,
     deadline_seconds: float | None = None,
+    use_snapshot_category_totals: bool = False,
 ) -> dict[str, Any] | None:
     """Evaluate canonical published `/calibration` counts for flagged futures cohorts."""
     from app.tasks.precompute_calibration import (
@@ -2174,7 +2261,7 @@ async def _evaluate_canonical_published_futures(
         for c in flagged_futures
         if "source" in c["dims"]
         and "category" not in c["dims"]
-        and "series" not in c["dims"]
+        and not _cohort_needs_canonical_db(c["dims"])
     }
     needed_cats = {
         c["dims"]["category"] for c in flagged_futures if "category" in c["dims"]
@@ -2184,8 +2271,21 @@ async def _evaluate_canonical_published_futures(
         for c in flagged_futures
         if "series" in c["dims"] and "source" in c["dims"]
     }
+    needed_source_subcohorts = {
+        c["dims"]["source"]
+        for c in flagged_futures
+        if "source" in c["dims"]
+        and "category" not in c["dims"]
+        and "series" not in c["dims"]
+        and _cohort_needs_canonical_db(c["dims"])
+    }
 
-    if not all_source_cohorts and not needed_cats and not needed_series:
+    if (
+        not all_source_cohorts
+        and not needed_cats
+        and not needed_series
+        and not needed_source_subcohorts
+    ):
         return fold_canonical_published_rows([])
 
     effective_budget = (
@@ -2193,10 +2293,11 @@ async def _evaluate_canonical_published_futures(
     )
     canonical_deadline = _time.monotonic() + effective_budget
 
-    filter_sources = bool(all_source_cohorts) and not needed_cats and not needed_series
+    source_only_pool = all_source_cohorts | needed_source_subcohorts
+    filter_sources = bool(source_only_pool) and not needed_cats and not needed_series
     if filter_sources:
         roster_sql = build_canonical_futures_roster_sql(filter_sources=True)
-        roster_params: dict[str, Any] = {"sources": sorted(all_source_cohorts)}
+        roster_params: dict[str, Any] = {"sources": sorted(source_only_pool)}
     else:
         roster_sql = build_canonical_futures_roster_sql(filter_sources=False)
         roster_params = {}
@@ -2213,41 +2314,63 @@ async def _evaluate_canonical_published_futures(
     if not all_roster:
         return fold_canonical_published_rows([])
 
-    # Group work into smallest-first scopes (series-touched categories first,
-    # then other categories, then source-only cohorts) so if the canonical wall
-    # expires on a huge sweep, smaller cohorts still finish and read `partial`.
+    # Group work into smallest-first scopes so a canonical wall stop still leaves
+    # smaller cohorts evaluated cleanly as `partial`. When `use_snapshot_category_totals`
+    # is set (`calibration:main` supplies category publish counts), `series` cohorts read
+    # ONLY their own `vm_id` groups rather than the entire parent category.
     series_cat_map: dict[tuple[str | None, str], set[str]] = {}
+    series_rows_map: dict[tuple[str | None, str], list[dict]] = {}
+    series_vms: dict[tuple[str | None, str], set[str]] = {}
     for src, fam in needed_series:
         cats = set()
+        vms = set()
         for r in all_roster:
             if r["source"] == src and series_family(r["ext_prefix"]) == fam:
                 cats.add(r["category"])
+                vms.add(str(r["vm_id"]))
         series_cat_map[(src, fam)] = cats
+        series_vms[(src, fam)] = vms
+        series_rows_map[(src, fam)] = [
+            r for r in all_roster if str(r["vm_id"]) in vms
+        ]
 
     cat_rows_map: dict[str, list[dict]] = {}
     src_rows_map: dict[str, list[dict]] = {}
     for r in all_roster:
         cat_rows_map.setdefault(r["category"], []).append(r)
-        if r["source"] in all_source_cohorts:
+        if r["source"] in source_only_pool:
             src_rows_map.setdefault(r["source"], []).append(r)
 
-    ordered_cats = sorted(
-        {cat for cats in series_cat_map.values() for cat in cats} | needed_cats,
-        key=lambda cat: len(cat_rows_map.get(cat, ())),
-    )
-    ordered_sources = sorted(
-        all_source_cohorts,
-        key=lambda src: len(src_rows_map.get(src, ())),
-    )
+    if use_snapshot_category_totals:
+        ordered_cats = sorted(
+            needed_cats,
+            key=lambda cat: len(cat_rows_map.get(cat, ())),
+        )
+        raw_scopes: list[tuple[str, Any, list[dict]]] = (
+            [("series", pair, series_rows_map.get(pair, [])) for pair in needed_series]
+            + [("category", cat, cat_rows_map.get(cat, [])) for cat in ordered_cats]
+            + [("source", src, src_rows_map.get(src, [])) for src in source_only_pool]
+        )
+        raw_scopes.sort(key=lambda item: len(item[2]))
+    else:
+        ordered_cats = sorted(
+            {cat for cats in series_cat_map.values() for cat in cats} | needed_cats,
+            key=lambda cat: len(cat_rows_map.get(cat, ())),
+        )
+        ordered_sources = sorted(
+            source_only_pool,
+            key=lambda src: len(src_rows_map.get(src, ())),
+        )
+        raw_scopes = (
+            [("category", cat, cat_rows_map.get(cat, [])) for cat in ordered_cats]
+            + [("source", src, src_rows_map.get(src, [])) for src in ordered_sources]
+        )
 
-    planned_scopes: list[tuple[str, str, list[list[dict]], int]] = []
+    planned_scopes: list[tuple[str, Any, list[list[dict]], int]] = []
     seen_vms: set[str] = set()
     total_markets = 0
     total_chunks = 0
-    for kind, key, raw_rows in (
-        [("category", cat, cat_rows_map.get(cat, [])) for cat in ordered_cats]
-        + [("source", src, src_rows_map.get(src, [])) for src in ordered_sources]
-    ):
+    for kind, key, raw_rows in raw_scopes:
         scope_rows = [r for r in raw_rows if str(r["vm_id"]) not in seen_vms]
         scope_vms = {str(r["vm_id"]) for r in scope_rows}
         if not scope_rows:
@@ -2260,12 +2383,23 @@ async def _evaluate_canonical_published_futures(
         planned_scopes.append((kind, key, scope_chunks, len(scope_rows)))
 
     if total_chunks == 0:
-        return fold_canonical_published_rows([])
+        folded = fold_canonical_published_rows([])
+        folded["partial"] = False
+        folded["complete_categories"] = set(ordered_cats)
+        folded["complete_sources"] = set(source_only_pool)
+        folded["complete_series"] = set(needed_series)
+        folded["evaluated_chunks"] = 0
+        folded["total_chunks"] = 0
+        folded["evaluated_markets"] = 0
+        folded["unread_markets"] = 0
+        folded["unread_chunks"] = 0
+        return folded
 
     chunk_sql = text(build_canonical_futures_chunk_sql())
     all_chunk_rows: list[dict] = []
     complete_categories: set[str] = set()
     complete_sources: set[str] = set()
+    complete_series_scopes: set[tuple[str | None, str]] = set()
     evaluated_chunks = 0
     evaluated_markets = 0
     hit_partial_wall = False
@@ -2307,14 +2441,19 @@ async def _evaluate_canonical_published_futures(
         if scope_done:
             if kind == "category":
                 complete_categories.add(key)
+            elif kind == "series":
+                complete_series_scopes.add(key)
             else:
                 complete_sources.add(key)
 
-    complete_series = {
-        pair
-        for pair, cats in series_cat_map.items()
-        if cats <= complete_categories
-    }
+    if use_snapshot_category_totals:
+        complete_series = complete_series_scopes
+    else:
+        complete_series = {
+            pair
+            for pair, cats in series_cat_map.items()
+            if cats <= complete_categories
+        }
     folded = fold_canonical_published_rows(all_chunk_rows)
     folded["partial"] = hit_partial_wall
     folded["complete_categories"] = complete_categories
@@ -2457,21 +2596,30 @@ async def _run_calibration_sentinel(
         stats["flagged"] = len(flagged)
 
         # --- Canonical `/calibration` evaluation BEFORE bounded evidence loop ---
+        snapshot = _load_published_calibration_snapshot()
+        snap_folded = (
+            fold_snapshot_published_futures(snapshot)
+            if snapshot is not None
+            else None
+        )
         canon: dict[str, Any] | None = None
         canonical_partial = False
         flagged_futures = [c for c in flagged if c.get("provenance") == "futures"]
-        if flagged_futures:
+        db_cohorts = [
+            c
+            for c in flagged_futures
+            if snap_folded is None or _cohort_needs_canonical_db(c["dims"])
+        ]
+        if db_cohorts:
             try:
-                if canonical_deadline_seconds is None:
-                    canon = await _evaluate_canonical_published_futures(
-                        session, flagged_futures
-                    )
-                else:
-                    canon = await _evaluate_canonical_published_futures(
-                        session,
-                        flagged_futures,
-                        deadline_seconds=canonical_deadline_seconds,
-                    )
+                canon_kwargs: dict[str, Any] = {}
+                if canonical_deadline_seconds is not None:
+                    canon_kwargs["deadline_seconds"] = canonical_deadline_seconds
+                if snap_folded is not None:
+                    canon_kwargs["use_snapshot_category_totals"] = True
+                canon = await _evaluate_canonical_published_futures(
+                    session, db_cohorts, **canon_kwargs
+                )
             except CanonicalDeadlineError as exc:
                 canonical_failed = True
                 logger.warning("Canonical futures evaluation timed out: %s", exc)
@@ -2575,29 +2723,13 @@ async def _run_calibration_sentinel(
 
             # #12492 / #12611: populate canonical `/calibration` metrics and cell
             # publish-bar count when available so futures verdicts reflect what
-            # `/calibration` actually publishes.
+            # `/calibration` actually publishes. Pure category/source cohorts read
+            # directly from `calibration:main` (`snap_folded`) without DB scans.
             dims = c["dims"]
             published_cell_n: int | None = None
             canon_covered = False
-            if c.get("provenance") == "futures" and canon is not None:
-                if not canon.get("partial"):
-                    canon_covered = True
-                elif "series" in dims:
-                    canon_covered = (
-                        dims.get("source"),
-                        dims["series"],
-                    ) in canon.get("complete_series", set())
-                elif "category" in dims:
-                    canon_covered = dims["category"] in canon.get(
-                        "complete_categories", set()
-                    )
-                elif "source" in dims:
-                    canon_covered = dims["source"] in canon.get(
-                        "complete_sources", set()
-                    )
-
-            if c.get("provenance") == "futures" and canon is not None and canon_covered:
-                cb = canon["by_cohort_key"].get(c["cohort_key"])
+            if c.get("provenance") == "futures" and snap_folded is not None and not _cohort_needs_canonical_db(dims):
+                cb = snap_folded["by_cohort_key"].get(c["cohort_key"])
                 pub_n = int(cb["pub_n"]) if cb is not None else 0
                 c["published_basis"] = PUBLISHED_BASIS_CANONICAL
                 c["published_n"] = pub_n
@@ -2607,45 +2739,90 @@ async def _run_calibration_sentinel(
                     else None
                 )
                 if "category" in dims:
-                    cat = dims["category"]
-                    published_cell_n = canon["category_n"].get(
-                        cat, 0
-                    ) + events_category_pub_n.get(cat, 0)
-                elif "series" in dims:
-                    if pub_n == 0:
-                        published_cell_n = 0
-                    else:
-                        cats = canon["series_categories"].get(
-                            (dims.get("source"), dims["series"]), ()
-                        )
-                        published_cell_n = max(
-                            (
-                                canon["category_n"].get(cat, 0)
-                                + events_category_pub_n.get(cat, 0)
-                                for cat in cats
-                            ),
-                            default=pub_n,
-                        )
+                    published_cell_n = snap_folded["category_n"].get(dims["category"], 0)
                 elif "source" in dims:
-                    src = dims["source"]
-                    published_cell_n = canon["source_n"].get(
-                        src, 0
-                    ) + events_source_pub_n.get(src, 0)
+                    published_cell_n = snap_folded["source_n"].get(dims["source"], 0)
                 else:
                     published_cell_n = pub_n
-            elif c.get("provenance") == "events":
-                if "category" in dims:
-                    cat = dims["category"]
-                    published_cell_n = events_category_pub_n.get(cat, 0) + (
-                        canon["category_n"].get(cat, 0) if canon is not None else 0
+            else:
+                if c.get("provenance") == "futures" and canon is not None:
+                    if not canon.get("partial"):
+                        canon_covered = True
+                    elif "series" in dims:
+                        canon_covered = (
+                            dims.get("source"),
+                            dims["series"],
+                        ) in canon.get("complete_series", set())
+                    elif "category" in dims:
+                        canon_covered = dims["category"] in canon.get(
+                            "complete_categories", set()
+                        )
+                    elif "source" in dims:
+                        canon_covered = dims["source"] in canon.get(
+                            "complete_sources", set()
+                        )
+
+                if c.get("provenance") == "futures" and canon is not None and canon_covered:
+                    cb = canon["by_cohort_key"].get(c["cohort_key"])
+                    pub_n = int(cb["pub_n"]) if cb is not None else 0
+                    c["published_basis"] = PUBLISHED_BASIS_CANONICAL
+                    c["published_n"] = pub_n
+                    c["published_mce"] = (
+                        _compute_horizon_mce(cb["buckets"], weighted=True)
+                        if cb is not None and pub_n >= PUBLISHED_MIN_N
+                        else None
                     )
-                else:
-                    src = dims.get("source")
-                    published_cell_n = (
-                        events_source_pub_n.get(src, 0)
-                        if src is not None
-                        else (c.get("published_n") or 0)
-                    )
+                    if "category" in dims:
+                        cat = dims["category"]
+                        if snap_folded is not None and cat in snap_folded["category_n"]:
+                            published_cell_n = snap_folded["category_n"][cat]
+                        else:
+                            published_cell_n = canon["category_n"].get(
+                                cat, 0
+                            ) + events_category_pub_n.get(cat, 0)
+                    elif "series" in dims:
+                        if pub_n == 0:
+                            published_cell_n = 0
+                        else:
+                            cats = canon["series_categories"].get(
+                                (dims.get("source"), dims["series"]), ()
+                            )
+                            published_cell_n = max(
+                                (
+                                    snap_folded["category_n"][cat]
+                                    if snap_folded is not None
+                                    and cat in snap_folded["category_n"]
+                                    else canon["category_n"].get(cat, 0)
+                                    + events_category_pub_n.get(cat, 0)
+                                    for cat in cats
+                                ),
+                                default=pub_n,
+                            )
+                    elif "source" in dims:
+                        src = dims["source"]
+                        if snap_folded is not None and src in snap_folded["source_n"]:
+                            published_cell_n = snap_folded["source_n"][src]
+                        else:
+                            published_cell_n = canon["source_n"].get(
+                                src, 0
+                            ) + events_source_pub_n.get(src, 0)
+                    else:
+                        published_cell_n = pub_n
+                elif c.get("provenance") == "events":
+                    if "category" in dims:
+                        cat = dims["category"]
+                        published_cell_n = events_category_pub_n.get(cat, 0) + (
+                            canon["category_n"].get(cat, 0)
+                            if canon is not None
+                            else 0
+                        )
+                    else:
+                        src = dims.get("source")
+                        published_cell_n = (
+                            events_source_pub_n.get(src, 0)
+                            if src is not None
+                            else (c.get("published_n") or 0)
+                        )
 
             c["published_cell_n"] = published_cell_n
             c["publish_bar"] = effective_publish_bar
