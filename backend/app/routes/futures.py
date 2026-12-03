@@ -1030,6 +1030,17 @@ def _clamp_movers_limit(limit: int) -> int:
 _MOVERS_CANDIDATE_FACTOR = 10
 _MOVERS_CANDIDATE_MIN = 100
 _MOVERS_CANDIDATE_MAX = 250
+_MOVERS_MAX_FETCH_BATCHES = 4
+
+#: #14183 Call 111: exclude game-linked and settled markets directly inside the
+#: pool/query so live game nights never fill the candidate pool with game legs.
+#: Unlinked single-game containers (known only by name + sport) are excluded by
+#: `_movers_should_exclude_decided`, and `build_and_cache_movers` fetches further
+#: distinct-market batches until `limit` accepted rows are filled or exhausted.
+_MOVERS_MARKET_SQL_EXCLUSIONS = (
+    FuturesMarket.event_id.is_(None),
+    FuturesMarket.settled_at.is_(None),
+)
 
 
 def _movers_market_pool_size(limit: int) -> int:
@@ -1044,7 +1055,13 @@ def _movers_candidate_limit(limit: int) -> int:
     )
 
 
-def _build_movers_query(limit: int, *, pooled: bool):
+def _build_movers_query(
+    limit: int,
+    *,
+    pooled: bool,
+    offset: int = 0,
+    one_per_market: bool = False,
+):
     """Build the `/futures/movers` query.
 
     `pooled=False` is the legacy full-scan arm, kept as rollback and as the
@@ -1066,29 +1083,70 @@ def _build_movers_query(limit: int, *, pooled: bool):
         market_pool = movement_pool.market_pool_subquery(
             pool_size=_movers_market_pool_size(limit),
             statuses=_MOVERS_OPEN_STATUSES,
+            conditions=_MOVERS_MARKET_SQL_EXCLUSIONS,
         )
-        # `market_id IN pool` carries the status filter — the pool is already
-        # restricted to open/active — so the join is not re-stated here.
-        query = (
-            select(FuturesOutcome)
-            .options(
-                joinedload(FuturesOutcome.market).selectinload(FuturesMarket.outcomes)
-            )
-            .where(*conditions, FuturesOutcome.market_id.in_(market_pool))
-        )
+        base_conditions = [*conditions, FuturesOutcome.market_id.in_(market_pool)]
+        joined_market = False
     else:
+        base_conditions = [
+            *conditions,
+            FuturesMarket.status.in_(_MOVERS_OPEN_STATUSES),
+            *_MOVERS_MARKET_SQL_EXCLUSIONS,
+        ]
+        joined_market = True
+
+    if one_per_market:
+        inner = select(
+            FuturesOutcome.id.label("outcome_id"),
+            func.row_number()
+            .over(
+                partition_by=FuturesOutcome.market_id,
+                order_by=(
+                    func.abs(FuturesOutcome.probability_change_24h).desc(),
+                    FuturesOutcome.probability_change_24h.desc(),
+                    FuturesOutcome.id.asc(),
+                ),
+            )
+            .label("rn"),
+        )
+        if joined_market:
+            inner = inner.join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+        inner = inner.where(
+            *base_conditions,
+            FuturesOutcome.is_winner.isnot(True),
+            FuturesOutcome.resolution_source.is_(None),
+        ).subquery()
+
         query = (
             select(FuturesOutcome)
-            .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+            .join(inner, FuturesOutcome.id == inner.c.outcome_id)
             .options(
                 joinedload(FuturesOutcome.market).selectinload(FuturesMarket.outcomes)
             )
-            .where(*conditions, FuturesMarket.status.in_(_MOVERS_OPEN_STATUSES))
+            .where(inner.c.rn == 1)
+            .order_by(
+                func.abs(FuturesOutcome.probability_change_24h).desc(),
+                FuturesOutcome.probability_change_24h.desc(),
+                FuturesOutcome.id.asc(),
+            )
         )
+        if offset > 0:
+            query = query.offset(offset)
+        return query.limit(limit)
 
-    return query.order_by(
-        func.abs(FuturesOutcome.probability_change_24h).desc()
-    ).limit(limit)
+    query = select(FuturesOutcome)
+    if joined_market:
+        query = query.join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+    query = (
+        query.options(
+            joinedload(FuturesOutcome.market).selectinload(FuturesMarket.outcomes)
+        )
+        .where(*base_conditions)
+        .order_by(func.abs(FuturesOutcome.probability_change_24h).desc())
+    )
+    if offset > 0:
+        query = query.offset(offset)
+    return query.limit(limit)
 
 
 #: The route's own write-through TTL, unchanged from LAT-P108. A reader that
@@ -1140,13 +1198,41 @@ async def build_and_cache_movers(
     """
     import json as _json
 
-    candidate_limit = _movers_candidate_limit(limit)
-    query = _build_movers_query(candidate_limit, pooled=_MOVERS_POOLED)
+    batch_size = _movers_candidate_limit(limit)
+    accumulated_outcomes: list = []
+    seen_batch_markets: set[int] = set()
+    offset = 0
+    response: dict | None = None
 
-    result = await db.execute(query)
-    outcomes = result.unique().scalars().all()
+    for _batch_idx in range(_MOVERS_MAX_FETCH_BATCHES):
+        query = _build_movers_query(
+            batch_size,
+            pooled=_MOVERS_POOLED,
+            offset=offset,
+            one_per_market=True,
+        )
+        result = await db.execute(query)
+        batch = result.unique().scalars().all()
+        if not batch:
+            break
+        for row in batch:
+            mid = getattr(row, "market_id", None)
+            if mid is not None:
+                if mid in seen_batch_markets:
+                    continue
+                seen_batch_markets.add(mid)
+            siblings = _movers_loaded_siblings(getattr(row, "market", None))
+            if siblings:
+                accumulated_outcomes.extend(siblings)
+            else:
+                accumulated_outcomes.append(row)
+        response = _movers_payload(accumulated_outcomes, hours, limit=limit)
+        if len(response["movers"]) >= limit or len(batch) < batch_size:
+            break
+        offset += len(batch)
 
-    response = _movers_payload(outcomes, hours, limit=limit)
+    if response is None:
+        response = _movers_payload(accumulated_outcomes, hours, limit=limit)
 
     if redis is not None:
         try:
