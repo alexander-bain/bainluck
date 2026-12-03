@@ -10215,7 +10215,7 @@ def _typeahead_outcome_arm_budget_ms() -> int:
     return _TYPEAHEAD_OUTCOME_ARM_TIMEOUT_MS
 
 
-async def _resolve_typeahead_outcome_arm_impl(
+async def _resolve_typeahead_outcome_arm(
     db: AsyncSession,
     arm,
     open_now: tuple,
@@ -10388,34 +10388,6 @@ async def _resolve_typeahead_outcome_arm_impl(
         return None
 
     return [row[0] for row in result.all()]
-
-
-async def _resolve_typeahead_outcome_arm(
-    db: AsyncSession,
-    arm,
-    open_now: tuple,
-    deadline: float | None,
-    pattern: str | None = None,
-    outcome_cond=None,
-) -> list[int] | None:
-    """Wrap ``_resolve_typeahead_outcome_arm_impl`` with shed telemetry (#14162)."""
-    t0 = time.perf_counter()
-    res = await _resolve_typeahead_outcome_arm_impl(
-        db,
-        arm,
-        open_now,
-        deadline,
-        pattern=pattern,
-        outcome_cond=outcome_cond,
-    )
-    if res is None:
-        _log_search_partial_part(
-            part="outcome_names",
-            reason="shed",
-            elapsed_ms=round((time.perf_counter() - t0) * 1000),
-            endpoint="typeahead",
-        )
-    return res
 
 
 # LAT-P002/#1494 (1d): strong references to in-flight search-log tasks. asyncio only
@@ -17243,6 +17215,12 @@ async def typeahead_search(
         # attribute the arm's whole cost to the label that says it SUCCEEDED.
         if _ta_outcome_ids is None:
             _ta_mark("futures_outcome_arm_SHED")
+            _log_search_partial_part(
+                part="outcome_names",
+                reason="shed",
+                elapsed_ms=_typeahead_outcome_arm_budget_ms(),
+                endpoint="typeahead",
+            )
             logger.error(
                 "typeahead outcome arm SHED for %r after %dms — the dropdown is "
                 "answering without its outcome-name matches, but WITH its market "
