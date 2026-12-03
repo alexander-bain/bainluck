@@ -320,3 +320,71 @@ def test_doc_and_claude_paths_consult_graph_on_real_repo():
     )
     assert unreferenced_doc_out["pr_mode"] == "none", unreferenced_doc_out
     assert unreferenced_doc_out["pr_tests"] == [], unreferenced_doc_out
+
+
+def test_indexed_closure_matches_reference_matcher_on_multihop_and_prefix_imports():
+    """O(E) reverse-index BFS must match `_matches_changed_module` identically, fast."""
+    import time
+
+    mod_deps = {
+        "app.tasks.backfill_winners": {"app.utils.task_verdict"},
+        "app.utils.task_verdict": set(),
+        "scripts.ci_helper": {"app.tasks.backfill_winners"},
+        "tests.helpers.chain_a": {"app.tasks.backfill_winners.run_phase"},
+        "tests.helpers.chain_b": {"helpers.chain_a", "ci_helper"},
+        "tests.test_direct": {"app.utils.task_verdict"},
+        "tests.test_via_helper": {"tests.helpers.chain_b"},
+        "tests.test_via_prefix": {"app.tasks.backfill_winners.sub"},
+        "tests.test_via_test_chain": {"test_direct.helper"},
+        "tests.test_unrelated": {"app.routes.feed"},
+    }
+    # Add 250 chained synthetic test helpers/modules to catch quadratic regression.
+    prev = "tests.helpers.chain_b"
+    for i in range(250):
+        nxt = f"tests.helpers.hop_{i}"
+        mod_deps[nxt] = {prev}
+        prev = nxt
+    mod_deps["tests.test_deep_hop"] = {prev}
+    for i in range(250):
+        mod_deps[f"tests.test_fanout_{i}"] = {"tests.helpers.hop_10"}
+
+    mod_to_repo_path = {
+        "app.tasks.backfill_winners": "backend/app/tasks/backfill_winners.py",
+        "app.utils.task_verdict": "backend/app/utils/task_verdict.py",
+        "scripts.ci_helper": "backend/scripts/ci_helper.py",
+    }
+    rev_test_deps, rev_caller_deps = pr_impact._build_reverse_indices(mod_deps, mod_to_repo_path)
+
+    target = "app.utils.task_verdict"
+    ref_direct = {
+        mod
+        for mod, refs in mod_deps.items()
+        if not mod.startswith("tests.") and pr_impact._matches_changed_module(refs, target)
+    }
+    idx_direct = set()
+    for key in pr_impact._module_lookup_keys(target):
+        idx_direct.update(rev_caller_deps.get(key, ()))
+    assert idx_direct == ref_direct == {"app.tasks.backfill_winners"}
+
+    seeds = {target, *idx_direct}
+    ref_affected = set(seeds)
+    while True:
+        nxt = set(ref_affected)
+        for mod, refs in mod_deps.items():
+            if mod.startswith("tests.") and any(
+                pr_impact._matches_changed_module(refs, t) for t in ref_affected
+            ):
+                nxt.add(mod)
+        if nxt == ref_affected:
+            break
+        ref_affected = nxt
+
+    t0 = time.perf_counter()
+    idx_affected = pr_impact._propagate_test_closure(seeds, mod_deps, rev_test_deps)
+    elapsed = time.perf_counter() - t0
+    assert idx_affected == ref_affected
+    assert "tests.test_deep_hop" in idx_affected
+    assert "tests.test_via_helper" in idx_affected
+    assert "tests.test_via_test_chain" in idx_affected
+    assert "tests.test_unrelated" not in idx_affected
+    assert elapsed < 0.5, f"closure regressed to {elapsed:.3f}s"
