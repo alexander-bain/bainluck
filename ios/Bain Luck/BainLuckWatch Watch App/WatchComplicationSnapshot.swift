@@ -608,6 +608,8 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
                 kept = [subject, numberToken]
             }
         }
+        // Trim trailing linker/article/verb fragments while preserving a first-word lead
+        // (e.g., two-word headers like "Will win" keep their leading word because `kept.count > 1`).
         let hangingWords: Set<String> = [
             "above", "below", "over", "under", "before", "after", "by", "be",
             "the", "a", "an", "of", "to", "win", "for", "in", "on", "at",
@@ -627,6 +629,79 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         return String(text.prefix(limit))
     }
 
+    private static let nonPersonBoundaryWords: Set<String> = [
+        "party", "before", "after", "no", "yes", "cut", "hold", "above", "below",
+        "over", "under", "rate", "rates", "change", "unchanged", "more", "less",
+        "none", "other", "tie", "draw", "between", "by", "in", "on", "at", "for",
+        "the", "a", "an", "of", "to", "will", "win", "winner", "nominee", "nomination",
+        "champion", "title", "recession", "election", "house", "senate", "control",
+        "shutdown", "inflation", "tariff", "tariffs", "ceasefire", "deal", "ban",
+        "default", "points", "goals", "total", "spread", "index", "price", "market",
+        "open", "close", "day", "week", "month", "year", "january", "february",
+        "march", "april", "june", "july", "august", "september", "october",
+        "november", "december", "q1", "q2", "q3", "q4",
+    ]
+
+    private static let middleSurnameParticles: Set<String> = [
+        "de", "da", "del", "la", "van", "von",
+    ]
+
+    private static func looksLikePersonOrTeamName(_ words: [String]) -> Bool {
+        guard (2...4).contains(words.count),
+              let first = words.first,
+              let last = words.last else {
+            return false
+        }
+        let cleanFirst = first.trimmingCharacters(in: .punctuationCharacters).lowercased()
+        let cleanLast = last.trimmingCharacters(in: .punctuationCharacters).lowercased()
+        if nonPersonBoundaryWords.contains(cleanFirst) || nonPersonBoundaryWords.contains(cleanLast) {
+            return false
+        }
+        for (index, word) in words.enumerated() {
+            if word.contains("$") || word.contains("%") {
+                return false
+            }
+            let isLast = index == words.count - 1
+            let isMiddle = index > 0 && index < words.count - 1
+            // Digit+letter club names at the end (e.g. "49ers", "76ers") are valid team names;
+            // bare numbers, thresholds, or years are not person or team names.
+            if word.contains(where: \.isNumber) {
+                let startsWithDigit = word.unicodeScalars.first.map { CharacterSet.decimalDigits.contains($0) } ?? false
+                let hasLetter = word.unicodeScalars.contains { CharacterSet.letters.contains($0) }
+                if isLast && startsWithDigit && hasLetter {
+                    continue
+                }
+                return false
+            }
+            if isMiddle && middleSurnameParticles.contains(word.lowercased()) {
+                continue
+            }
+            guard let firstScalar = word.unicodeScalars.first(where: { CharacterSet.letters.contains($0) }),
+                  CharacterSet.uppercaseLetters.contains(firstScalar) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func leftKeepWords(_ words: [String], fallback: String, maxLength: Int) -> String {
+        var kept: [String] = []
+        var total = 0
+        for word in words {
+            let added = kept.isEmpty ? word.count : word.count + 1
+            if total + added <= maxLength {
+                kept.append(word)
+                total += added
+            } else {
+                break
+            }
+        }
+        if !kept.isEmpty {
+            return kept.joined(separator: " ")
+        }
+        return String(fallback.prefix(maxLength))
+    }
+
     /// #14339 / #14365 — Shortens long futures outcome names using registered
     /// `TeamShortName` rules and keeps surnames rather than first names for people.
     static func compactFutureOutcome(
@@ -640,6 +715,12 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
             return trimmed
         }
         let maxName = max(1, limit - percentText.count - 1)
+        let rawWords = trimmed.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        // Non-person/team phrases (e.g. "Democratic Party", "Before November", "No change", "Rate cut")
+        // must keep their distinctive leading words rather than letting `TeamShortName.short` take the last word.
+        if rawWords.count > 1 && !Self.looksLikePersonOrTeamName(rawWords) {
+            return Self.leftKeepWords(rawWords, fallback: trimmed, maxLength: maxName)
+        }
         let short = TeamShortName.short(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = (!short.isEmpty && short.count <= trimmed.count) ? short : trimmed
         if candidate.count <= maxName {
@@ -648,6 +729,7 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         let words = candidate.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         if words.count > 1,
            let lastWord = words.last,
+           Self.looksLikePersonOrTeamName(words),
            !TeamShortName.isNonDistinctiveToken(lastWord),
            !TeamShortName.isTwoWordPlaceName(candidate) {
             var keptReversed: [String] = []
@@ -666,21 +748,7 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
             }
             return String(lastWord.prefix(maxName))
         }
-        var kept: [String] = []
-        var total = 0
-        for word in words {
-            let added = kept.isEmpty ? word.count : word.count + 1
-            if total + added <= maxName {
-                kept.append(word)
-                total += added
-            } else {
-                break
-            }
-        }
-        if !kept.isEmpty {
-            return kept.joined(separator: " ")
-        }
-        return String(candidate.prefix(maxName))
+        return Self.leftKeepWords(words, fallback: candidate, maxLength: maxName)
     }
 
     /// Matchup or market header line (Line 1), appending verified live score when present on a live probability reading.

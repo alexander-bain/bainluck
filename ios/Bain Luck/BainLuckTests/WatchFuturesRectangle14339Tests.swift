@@ -136,14 +136,34 @@ final class WatchFuturesRectangle14339Tests: XCTestCase {
         XCTAssertEqual(smith.primaryLine(preferCompact: true, at: now), "Smith 95%")
         XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("Jeremiah Smith", percentText: "95%", limit: 10), "Smith")
 
+        // Non-person multi-word outcomes preserve their distinctive leading words instead of keeping a shared trailing noun.
+        let dem = WatchRectangularReading.compactFutureOutcome("Democratic Party", percentText: "63%", limit: 17)
+        let rep = WatchRectangularReading.compactFutureOutcome("Republican Party", percentText: "63%", limit: 17)
+        XCTAssertNotEqual(dem, rep)
+        XCTAssertEqual(dem, "Democratic")
+        XCTAssertEqual(rep, "Republican")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("Before November", percentText: "45%", limit: 14), "Before")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("No change", percentText: "52%", limit: 12), "No")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("Rate cut", percentText: "52%", limit: 11), "Rate")
+
         // Never end a shortened header on a hanging preposition, article, or infinitive.
-        for suffix in [" above", " before", " by", " be", " the", " of", " to", " win"] {
-            let trimmed = WatchRectangularReading.compactFutureHeader("Will Bitcoin be above $1,000,000 before Dec 31?", limit: 15)
-            XCTAssertFalse(trimmed.lowercased().hasSuffix(suffix), "Ended on hanging word \(suffix): \(trimmed)")
+        let hangingCases: [(header: String, limit: Int, forbiddenSuffix: String)] = [
+            ("Will Bitcoin be above $1,000,000 before Dec 31?", 15, " above"),
+            ("Will inflation cool before November election?", 22, " before"),
+            ("Will rates drop by December FOMC meeting?", 16, " by"),
+            ("Will Ethereum be below $2,500 by June 30?", 16, " be"),
+            ("Who wins the Championship Finals MVP award?", 14, " the"),
+            ("President of the United States before 2030", 18, " of"),
+            ("Will Fed decide to cut rates in December?", 16, " to"),
+            ("Will Lakers win the Western Conference title?", 16, " win"),
+        ]
+        for testCase in hangingCases {
+            let trimmed = WatchRectangularReading.compactFutureHeader(testCase.header, limit: testCase.limit)
+            XCTAssertFalse(trimmed.lowercased().hasSuffix(testCase.forbiddenSuffix), "Ended on hanging word \(testCase.forbiddenSuffix): \(trimmed)")
         }
-        let noTrailingOf = WatchRectangularReading.compactFutureHeader("President of the United States before 2030", limit: 18)
-        XCTAssertFalse(noTrailingOf.lowercased().hasSuffix(" of"))
-        XCTAssertFalse(noTrailingOf.lowercased().hasSuffix(" the"))
+        let ethHeader = WatchRectangularReading.compactFutureHeader("Will Ethereum be below $2,500 by June 30?", limit: 22)
+        XCTAssertTrue(ethHeader.contains("$2,500"), "Expected non-Bitcoin threshold preserved in \(ethHeader)")
+        XCTAssertEqual(WatchRectangularReading.compactFutureHeader("Yankees win it all before October?", limit: 11), "Yankees")
     }
 
     func testFuturesRectangleSourceNeverEntersWrappingFallbackCard() throws {
