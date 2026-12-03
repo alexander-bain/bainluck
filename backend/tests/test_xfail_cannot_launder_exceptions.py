@@ -85,29 +85,7 @@ def _names_in(node: ast.AST) -> set[str]:
     return out
 
 
-@lru_cache(maxsize=1)
-def _repo_test_trees() -> tuple[tuple[Path, ast.AST | None, SyntaxError | None], ...]:
-    """Parse every real test module once per process so the three census checks share it."""
-    entries: list[tuple[Path, ast.AST | None, SyntaxError | None]] = []
-    for path in _test_modules():
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            entries.append((path, tree, None))
-        except SyntaxError as exc:  # pragma: no cover
-            entries.append((path, None, exc))
-    return tuple(entries)
-
-
-def _xfail_violations(path: Path, *, tree: ast.AST | None = None, error: SyntaxError | None = None) -> list[str]:
-    """Every ``xfail`` in this module that admits something other than KnownFailure."""
-    if error is not None:  # pragma: no cover
-        return [f"{_label(path)}: unparseable ({error})"]
-    if tree is None:
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        except SyntaxError as exc:  # pragma: no cover - a broken test file is its own alarm
-            return [f"{_label(path)}: unparseable ({exc})"]
-
+def _xfail_violations_in_tree(path: Path, tree: ast.AST) -> list[str]:
     # This module names the banned constructs in prose and in its own fixtures, so
     # it is the one file that cannot be its own subject. Every OTHER file is.
     if path.resolve() == Path(__file__).resolve():
@@ -137,15 +115,18 @@ def _xfail_violations(path: Path, *, tree: ast.AST | None = None, error: SyntaxE
     return out
 
 
-def _bare_xfail_calls(path: Path, *, tree: ast.AST | None = None) -> list[str]:
-    """Imperative ``pytest.xfail()`` — xfails at runtime, admitting everything after it."""
+def _xfail_violations(path: Path) -> list[str]:
+    """Every ``xfail`` in this module that admits something other than KnownFailure."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError as exc:  # pragma: no cover - a broken test file is its own alarm
+        return [f"{_label(path)}: unparseable ({exc})"]
+    return _xfail_violations_in_tree(path, tree)
+
+
+def _bare_xfail_calls_in_tree(path: Path, tree: ast.AST) -> list[str]:
     if path.resolve() == Path(__file__).resolve():
         return []
-    if tree is None:
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        except SyntaxError:  # pragma: no cover
-            return []
     out = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -166,11 +147,38 @@ def _bare_xfail_calls(path: Path, *, tree: ast.AST | None = None) -> list[str]:
     return out
 
 
+def _bare_xfail_calls(path: Path) -> list[str]:
+    """Imperative ``pytest.xfail()`` — xfails at runtime, admitting everything after it."""
+    if path.resolve() == Path(__file__).resolve():
+        return []
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError:  # pragma: no cover
+        return []
+    return _bare_xfail_calls_in_tree(path, tree)
+
+
+@lru_cache(maxsize=1)
+def _cached_real_test_census() -> tuple[tuple[str, ...], tuple[str, ...], int]:
+    """Parse each real test module once and return ``(violations, bare_calls, xfail_seen)``."""
+    violations: list[str] = []
+    bare_calls: list[str] = []
+    seen = 0
+    for path in _test_modules():
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError as exc:  # pragma: no cover - a broken test file is its own alarm
+            violations.append(f"{_label(path)}: unparseable ({exc})")
+            continue
+        violations.extend(_xfail_violations_in_tree(path, tree))
+        bare_calls.extend(_bare_xfail_calls_in_tree(path, tree))
+        seen += sum(1 for n in ast.walk(tree) if _is_xfail_call(n))
+    return tuple(violations), tuple(bare_calls), seen
+
+
 class TestTheCensus:
     def test_every_xfail_in_the_test_tree_admits_only_known_failure(self):
-        violations: list[str] = []
-        for path, tree, error in _repo_test_trees():
-            violations.extend(_xfail_violations(path, tree=tree, error=error))
+        violations, _, _ = _cached_real_test_census()
         assert not violations, (
             "xfail may admit ONLY `KnownFailure` (backend/tests/known_failure.py).\n"
             "Use `call_under_test(...)` for the code under test and "
@@ -179,19 +187,12 @@ class TestTheCensus:
         )
 
     def test_no_imperative_pytest_xfail_calls(self):
-        violations: list[str] = []
-        for path, tree, _ in _repo_test_trees():
-            if tree is not None:
-                violations.extend(_bare_xfail_calls(path, tree=tree))
+        _, violations, _ = _cached_real_test_census()
         assert not violations, "\n  ".join(violations)
 
     def test_the_census_is_not_vacuous(self):
         """It must actually find things — over a real parse, not a claim."""
-        seen = 0
-        for _, tree, error in _repo_test_trees():
-            if error is not None:
-                raise error
-            seen += sum(1 for n in ast.walk(tree) if _is_xfail_call(n))
+        _, _, seen = _cached_real_test_census()
         assert seen >= 4, (
             f"only {seen} xfail call sites found across the test tree — the "
             "detector has probably stopped detecting"
