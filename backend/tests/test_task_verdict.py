@@ -593,6 +593,8 @@ class TestEnforcementScope:
             # #14002 Order #3 (517: A): stored-chart maintenance & scope fill.
             "maintain_futures_chart_cache",
             "fill_futures_chart_cache_scope",
+            # #12031: 90-day search_query_logs retention pass.
+            "enforce_search_log_retention",
             # #14183 row 7: daily recategorize_other sweep.
             "recategorize_other",
             # #14183 row 6: hourly theme collection assembly pass.

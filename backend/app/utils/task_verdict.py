@@ -716,6 +716,8 @@ ENFORCED_TASKS = frozenset({
     # (`complete`/`partial`/`failed`) and slice/byte counters.
     "maintain_futures_chart_cache",
     "fill_futures_chart_cache_scope",
+    # #12031: 90-day search_query_logs aggregation & purge (gated until owner line).
+    "enforce_search_log_retention",
     # #14183: half-hourly Kalshi settlement fast lane (`grade_fresh_kalshi_settlements`).
     # Enrolled so partial/failed venue reads and batch commit failures report
     # honestly instead of reading non-authoritative unknown.
