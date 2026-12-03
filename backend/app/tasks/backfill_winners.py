@@ -13,7 +13,6 @@ Risk mitigations:
 """
 
 import asyncio
-import bisect
 import logging
 import math
 import re
@@ -1731,26 +1730,30 @@ async def _backfill_kalshi_winners(
         selection_s,
     )
 
-    # Band 7's row k is safe to step past once every row 0..k has been fetched.
-    # A row shared with band 1 sits EARLIER in `tickers` than band 7's own slots,
-    # so the reach is a running max of positions, not the row's own position.
+    # A shared ticker can be fetched in an earlier band. Each cursor walks its
+    # own selection order and stops at the first unread or failed ticker.
     _ticker_pos = {t: i for i, t in enumerate(tickers)}
-    _expiring_reach: list[int] = []
-    for _t, _age in expiring_rows:
-        _p = _ticker_pos[_t]
-        _expiring_reach.append(max(_p, _expiring_reach[-1]) if _expiring_reach else _p)
+    failed_tickers: set[str] = set()
+
+    def _committed_band_prefix(
+        band: list[str], position: int, fetched_upto: int
+    ) -> int:
+        while position < len(band):
+            ticker = band[position]
+            if _ticker_pos[ticker] >= fetched_upto or ticker in failed_tickers:
+                break
+            position += 1
+        return position
 
     def _advance_expiring_cursor(fetched_upto: int) -> None:
-        """Move band 7's cursor past the rows whose fetch has FINISHED.
-
-        Called after each batch with the count of `tickers` attempted so far. A
-        full selection steps the key to the last fully-attempted row; a short
-        one wraps (deletes) only once every one of its rows has been attempted.
-        """
+        """Move band 7 only through successful reads in committed batches."""
         nonlocal _expiring_written
         if not _run_expiring_band or not expiring_rows:
             return
-        k = bisect.bisect_left(_expiring_reach, fetched_upto) - 1
+        k = (
+            _committed_band_prefix(expiring_tickers, _expiring_written + 1, fetched_upto)
+            - 1
+        )
         if k <= _expiring_written:
             return
         if _expiring_full:
@@ -1802,6 +1805,7 @@ async def _backfill_kalshi_winners(
                 if isinstance(response, Exception):
                     # A failed read proves neither absence nor an empty archive.
                     # Keep healthy siblings grading and retain the refusal reason.
+                    failed_tickers.add(ticker)
                     stats["tickers_queried"] += 1
                     stats["api_errors"] += 1
                     reason = getattr(response, "reason", type(response).__name__)
@@ -2253,6 +2257,7 @@ async def _backfill_kalshi_winners(
                         await session.commit()
                         committed_batches += 1
                     except Exception as commit_err:
+                        failed_tickers.update(batch)
                         await session.rollback()
                         stats.update(pre_commit_counts)
                         stats["commit_errors"] += 1
@@ -2261,19 +2266,14 @@ async def _backfill_kalshi_winners(
                         logger.warning("Kalshi winner backfill %s", err_msg)
                 pre_commit_counts = {}
 
-            # Keep every affected batch reachable after a read or commit failure.
-            # Healthy siblings can still be graded without moving over a gap.
-            if not stats["api_errors"] and not stats["commit_errors"]:
-                fetched_upto = batch_start + len(batch)
-                _advance_expiring_cursor(fetched_upto)
-                for key, _, band in cursor_bands:
-                    previous = position = cursor_positions[key]
-                    # Earlier bands may already have fetched a shared ticker.
-                    while position < len(band) and _ticker_pos[band[position]] < fetched_upto:
-                        position += 1
-                    if position > previous:
-                        _rc.setex(key, 86400 * 14, band[position - 1])
-                        cursor_positions[key] = position
+            fetched_upto = batch_start + len(batch)
+            _advance_expiring_cursor(fetched_upto)
+            for key, _, band in cursor_bands:
+                previous = cursor_positions[key]
+                position = _committed_band_prefix(band, previous, fetched_upto)
+                if position > previous:
+                    _rc.setex(key, 86400 * 14, band[position - 1])
+                    cursor_positions[key] = position
 
             logger.info(
                 "Kalshi backfill: %d/%d tickers, %d found, %d winners, %d losers",
