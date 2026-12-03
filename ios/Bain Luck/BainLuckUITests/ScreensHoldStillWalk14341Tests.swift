@@ -23,7 +23,10 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
     private enum ScreenKind: String, CaseIterable {
         case discover = "Discover"
         case sports = "Sports"
+        case browse = "Browse"
+        case explore = "Explore"
         case myStuff = "My Stuff"
+        case preferences = "Preferences"
         case search = "Search"
         case gamePage = "Game page"
     }
@@ -95,7 +98,11 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(rows.count, 10, "Walk must measure all 5 screens across both states")
+        XCTAssertEqual(
+            rows.count,
+            ScreenKind.allCases.count * ReaderState.allCases.count,
+            "Walk must measure all screens across both states"
+        )
 
         let passing = rows.filter(\.pass).count
         let table = formatMarkdownTable(rows: rows, passing: passing)
@@ -127,6 +134,8 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         var extra = stateArgs
         if screen == .gamePage {
             extra += ["-launch_route", "bainluck://events/\(eventID)"]
+        } else if screen == .preferences {
+            extra += ["-launch_route", "bainluck://preferences"]
         }
 
         let app = UITestLaunch.launchApp(extra: extra)
@@ -157,8 +166,22 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             _ = tapTab("My Stuff", tabBar: tabBar)
         case (.sports, _):
             _ = tapTab("Sports", tabBar: tabBar)
+        case (.browse, _):
+            _ = tapTab("Browse", tabBar: tabBar)
+        case (.explore, _):
+            if tapTab("Browse", tabBar: tabBar) {
+                let card = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Futures Markets'")).firstMatch
+                for _ in 0..<4 where !card.exists {
+                    app.swipeUp()
+                }
+                if card.waitForExistence(timeout: 5) {
+                    card.tap()
+                }
+            }
         case (.search, _):
             _ = tapTab("Search", tabBar: tabBar)
+        case (.preferences, _):
+            _ = app.navigationBars["Preferences"].waitForExistence(timeout: UITestLaunch.contentTimeout)
         case (.gamePage, _):
             let navBtn = app.navigationBars.buttons.matching(NSPredicate(format: "label == 'Pin' OR label == 'Unpin' OR label == 'Back'")).firstMatch
             _ = navBtn.waitForExistence(timeout: UITestLaunch.contentTimeout)

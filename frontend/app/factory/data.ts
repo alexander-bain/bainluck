@@ -1,4 +1,4 @@
-import { builderLanes, factoryEventKinds, factoryMoods, isBuilder, type Change, type ChecksQueue, type CrewHabits, type FactoryData, type FactoryPicture, type FloorEvent, type ServerDockSignal } from "./types";
+import { builderLanes, factoryEventKinds, factoryMoods, isBuilder, type Change, type ChecksQueue, type CrewHabits, type FactoryData, type FactoryPicture, type FloorEvent, type ServerDockSignal, type TestWaitDay } from "./types";
 import { pacificDay, recentLaneUpdate, stationNames, stations, transferId } from "./activity";
 
 export const FACTORY_DATA_URL =
@@ -20,6 +20,16 @@ interface VerifiedRead {
 
 type LoadVerifiedRead = () => Promise<VerifiedRead>;
 
+export function compareFactoryPublications(incoming: FactoryData | null, displayed: FactoryData | null) {
+  const publicationTime = (data: FactoryData | null) => {
+    const timestamp = Date.parse(data?.generated_at ?? "");
+    return Number.isFinite(timestamp) ? timestamp : -Infinity;
+  };
+  const next = publicationTime(incoming);
+  const previous = publicationTime(displayed);
+  return next === previous ? 0 : next > previous ? 1 : -1;
+}
+
 function isProgress(done?: number, total?: number) {
   return typeof done === "number" && typeof total === "number" &&
     Number.isSafeInteger(done) && Number.isSafeInteger(total) &&
@@ -40,6 +50,20 @@ function verifiedChecksQueue(queue?: ChecksQueue): ChecksQueue | undefined {
   }
   const { machines_busy: busy, ...reading } = queue;
   return isCount(busy) ? queue : reading;
+}
+
+function verifiedTestWait(history: TestWaitDay[] | undefined, publishedAt: string) {
+  if (!Array.isArray(history) || history.length !== 8) return;
+  const noon = Date.parse(pacificDay(publishedAt) + "T12:00:00Z");
+  const isCount = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  if (!history.every((row, index) => row &&
+    row.day === new Date(noon - index * 86_400_000).toISOString().slice(0, 10) &&
+    (row.runs === null || isCount(row.runs)) &&
+    (row.runs ? isCount(row.median_minutes) : row.median_minutes === null) &&
+    (row.last_known === undefined || (row.last_known === true && row.runs !== null))
+  )) return;
+  return history;
 }
 
 function verifiedServerDock(dock: ServerDockSignal | undefined, publishedAt: string) {
@@ -220,6 +244,8 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
       (!payload.injury_clock ||
         !Number.isFinite(Date.parse(payload.injury_clock.from)) ||
         typeof payload.injury_clock.available !== "boolean" ||
+        (payload.injury_clock.open_reports !== undefined &&
+          (!Number.isSafeInteger(payload.injury_clock.open_reports) || payload.injury_clock.open_reports < 0)) ||
         !Array.isArray(payload.injury_clock.events) ||
         !payload.injury_clock.events.every((event) =>
           event &&
@@ -322,6 +348,7 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
     (typeof oldestCI === "string" && Date.parse(oldestCI) <= Date.parse(payload.generated_at))
     ? oldestCI : undefined;
   const checksQueue = verifiedChecksQueue(rawQueue);
+  const testWait = verifiedTestWait(payload.test_wait, payload.generated_at);
   const serverDock = verifiedServerDock(rawDock, payload.generated_at);
   const testFlight = postedBuild && Number.isSafeInteger(postedBuild.build) && postedBuild.build > 0 &&
     /^[a-f0-9]{40}$/.test(postedBuild.commit) && Date.parse(postedBuild.at) <= Date.parse(payload.generated_at)
@@ -345,6 +372,7 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
     ...(laneUpdates ? { lane_updates: laneUpdates } : {}),
     ...(pictures?.length ? { pictures } : {}),
     ...(payload.injury_clock ? { injury_clock: payload.injury_clock } : {}),
+    ...(testWait ? { test_wait: testWait } : {}),
     ...(payload.stops ? { stops: payload.stops } : {}),
     ...(notes ? { notes } : {}),
     ...(speech ? { speech } : {}),
@@ -362,7 +390,11 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
   };
 }
 
-async function readSnapshot(fetcher: typeof fetch, attempt: 1 | 2) {
+async function readSnapshot(
+  fetcher: typeof fetch,
+  attempt: 1 | 2,
+  accept: (data: FactoryData) => VerifiedRead,
+) {
   const startedAt = performance.now();
   // Cloud reads took up to 620 ms, and five production reads exceeded 800 ms.
   const signal = AbortSignal.timeout(4000);
@@ -375,7 +407,7 @@ async function readSnapshot(fetcher: typeof fetch, attempt: 1 | 2) {
     });
     status = response.status;
     if (!response.ok) throw new Error("Snapshot unavailable");
-    return validateSnapshot(await response.json());
+    return accept(validateSnapshot(await response.json()));
   } catch (error) {
     outcome =
       signal.aborted ||
@@ -404,27 +436,29 @@ export function createFactoryReader(
   let lastFailureAt: number | null = null;
   let pending: Promise<VerifiedRead> | null = null;
 
+  function accept(data: FactoryData): VerifiedRead {
+    if (lastGood && compareFactoryPublications(data, lastGood.data) < 0) {
+      throw new Error("An older factory snapshot was returned");
+    }
+    lastGood = { data, checkedAt: Date.now() };
+    lastFailureAt = null;
+    return lastGood;
+  }
+
   async function fetchWithRetry() {
     try {
-      return await readSnapshot(fetcher, 1);
+      return await readSnapshot(fetcher, 1, accept);
     } catch {
-      return readSnapshot(fetcher, 2);
+      return readSnapshot(fetcher, 2, accept);
     }
   }
 
   function refresh(): Promise<VerifiedRead> {
     pending ??= fetchWithRetry()
-      .then(
-        (data) => {
-          lastGood = { data, checkedAt: Date.now() };
-          lastFailureAt = null;
-          return lastGood;
-        },
-        (error) => {
-          lastFailureAt = Date.now();
-          throw error;
-        },
-      )
+      .catch((error) => {
+        lastFailureAt = Date.now();
+        throw error;
+      })
       .finally(() => {
         pending = null;
       });
@@ -438,7 +472,10 @@ export function createFactoryReader(
     let readFailed: boolean;
     try {
       const read = await load();
-      if (!lastGood || read.checkedAt >= lastGood.checkedAt) lastGood = read;
+      const order = compareFactoryPublications(read.data, lastGood?.data ?? null);
+      if (!lastGood || order > 0 || (order === 0 && read.checkedAt >= lastGood.checkedAt)) {
+        lastGood = read;
+      }
       // Next can return its old entry while refreshing. Wait for that same
       // refresh before rendering after a quiet spell.
       const verified =

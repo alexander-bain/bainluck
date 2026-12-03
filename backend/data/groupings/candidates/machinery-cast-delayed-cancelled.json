@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ENTERTAINMENT · HOLLYWOOD",
-  "name": "Who gets cast, delayed, or cancelled",
+  "name": "Movie Castings, Delays & Cancellations",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
   "section_title": "Casting, Delays & Cancellations",
@@ -49,6 +49,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Greenlit today, pushed to next fall tomorrow — classic Hollywood calendar math."
   }
 }

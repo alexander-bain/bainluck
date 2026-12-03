@@ -141,7 +141,7 @@ nonisolated enum MyStuffPinnedSlotLayout14337 {
 
         switch dynamicTypeSize {
         case .xSmall, .small, .medium, .large:
-            return 126
+            return 132
         case .xLarge:
             return 138
         case .xxLarge:
@@ -159,7 +159,7 @@ nonisolated enum MyStuffPinnedSlotLayout14337 {
         case .accessibility5:
             return 340
         @unknown default:
-            return 126
+            return 132
         }
     }
 }

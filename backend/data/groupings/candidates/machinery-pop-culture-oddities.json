@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ODD · CULTURE",
-  "name": "Pop Culture Oddities",
+  "name": "Music, Food & Culture Milestones",
   "category": "entertainment",
   "tag": "ODD",
   "section_title": "Culture Favorites",
@@ -52,6 +52,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Christmas songs refusing to leave the charts, Michelin stars, and arts prizes."
   }
 }

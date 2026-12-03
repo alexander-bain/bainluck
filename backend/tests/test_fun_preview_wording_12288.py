@@ -200,8 +200,8 @@ async def test_game_awards_never_names_same_game_twice_even_when_all_rows_share_
         defn,
         now=NOW,
     )
-    assert res_all.title == "Grand Theft Auto VI for Best Game Direction is at 84%, leading 4 of 4 awards"
-    assert res_all.title.count("Grand Theft Auto VI") == 1
+    assert res_all.title == "Game Awards 2026"
+    assert "%" not in res_all.title
 
 
 @pytest.mark.asyncio
@@ -218,7 +218,5 @@ async def test_space_race_china_omits_the_article() -> None:
         defn,
         now=NOW,
     )
-    assert res.title == (
-        "Blue Origin beating SpaceX to the Moon leads the race to the Moon and Mars at 63%, "
-        "with China as the next country on the Moon at 58%"
-    )
+    assert res.title == "Spaceflight & Mars Missions"
+    assert "%" not in res.title

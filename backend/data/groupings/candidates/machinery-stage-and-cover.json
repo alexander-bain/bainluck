@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ENTERTAINMENT · STAGE & COVER",
-  "name": "Who gets the stage and the cover",
+  "name": "Festival Headliners, Hosts & Covers",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
   "section_title": "Hosts, Guests, Headliners & Covers",
@@ -49,6 +49,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Big tents, late-night couches, and magazine shoots fighting for the spotlight."
   }
 }

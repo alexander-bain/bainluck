@@ -29,6 +29,11 @@ struct MyStuffView: View {
     @State private var lastEmittedRenderGenerationId: Int?
     @State private var hasLeftMyStuffTab14337 = false
     @State private var lastAppliedFollowRevision14337: Int = -1
+    @State private var leftToBackground14363 = false
+    @State private var lastConsumedFeedPublishRevision14363: Int = 0
+    @State private var isExplicitFeedReloadInFlight14363 = false
+    @State private var liveFeedRefreshTask14363: Task<Void, Never>? = nil
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
@@ -84,11 +89,12 @@ struct MyStuffView: View {
 
     init(
         landingVMForTest: MyStuffLandingViewModel295A,
-        pinContentForTest: SavedPinContentViewModel
+        pinContentForTest: SavedPinContentViewModel,
+        feedVMForTest: MyStuffViewModel? = nil
     ) {
         self.macPlace = nil
         self.forceTeamFeedForTest = false
-        _vm = StateObject(wrappedValue: MyStuffViewModel(autoRefreshEnabled: false))
+        _vm = StateObject(wrappedValue: feedVMForTest ?? MyStuffViewModel(autoRefreshEnabled: false))
         _pinContent = StateObject(wrappedValue: pinContentForTest)
         _landingVM = StateObject(wrappedValue: landingVMForTest)
         _path = State(initialValue: NavigationPath())
@@ -137,6 +143,7 @@ struct MyStuffView: View {
 
     private var isWaitingForInitialSessionOrFeed295A: Bool {
         if authManager.isLoading { return true }
+        if !pinsConfirmed14460 && !landingVM.hasSettledInitialLoad { return true }
         if authManager.isAuthenticated && vm.loading && vm.items.isEmpty && vm.error == nil {
             return true
         }
@@ -145,6 +152,14 @@ struct MyStuffView: View {
 
     private var supportedFollowSubjects14337: [FollowedSubject295A] {
         followManager.subjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+    }
+
+    private var pinsConfirmed14460: Bool {
+        pinManager.boundUserID == nil || pinManager.loadState != .loading
+    }
+
+    private var hasTopStripForInitialLock14460: Bool {
+        !supportedFollowSubjects14337.isEmpty || (pinsConfirmed14460 && !pinManager.savedPins.isEmpty)
     }
 
     private var landingRefreshKey295A: String {
@@ -156,13 +171,16 @@ struct MyStuffView: View {
             if landingVM.hasSettledInitialLoad { return "settled" }
             return "\(vm.loading)|\(vm.items.count)|\(vm.error != nil)"
         }()
+        let pinConfirmKey = landingVM.hasSettledInitialLoad ? "confirmed" : (pinsConfirmed14460 ? "ready" : "loading")
         let followKey = "\(followManager.userActionRevision)|\(followManager.subjects.isEmpty)"
-        return "\(followKey)|\(authKey)|\(feedReadyKey)"
+        return "\(followKey)|\(authKey)|\(feedReadyKey)|\(pinConfirmKey)"
     }
 
     private func handleExplicitReturnToMyStuffTab14337() {
-        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
-        let pinsToReload = pinManager.savedPins
+        liveFeedRefreshTask14363?.cancel()
+        liveFeedRefreshTask14363 = nil
+        let hasStrip = hasTopStripForInitialLock14460
+        let pinsToReload = pinsConfirmed14460 ? pinManager.savedPins : []
         landingVM.prepareForExplicitReturn14337(
             savedPins: pinsToReload,
             hasTopStrip: hasStrip,
@@ -170,6 +188,13 @@ struct MyStuffView: View {
         )
         if !isWaitingForInitialSessionOrFeed295A && !landingVM.isPreloadedSnapshot {
             Task {
+                isExplicitFeedReloadInFlight14363 = true
+                defer { isExplicitFeedReloadInFlight14363 = false }
+                if authManager.isAuthenticated {
+                    vm.viewDidStart()
+                    await vm.startLoad(bypassCache: true)
+                    lastConsumedFeedPublishRevision14363 = vm.feedPublishRevision
+                }
                 if !pinsToReload.isEmpty {
                     await pinContent.load(pinsToReload, retryFailed: true)
                 }
@@ -239,6 +264,10 @@ struct MyStuffView: View {
                         onOpenDiscover: { navCoordinator.selectedTab = .discover },
                         onManagePins: { showPinManagement = true },
                         onRefresh: {
+                            liveFeedRefreshTask14363?.cancel()
+                            liveFeedRefreshTask14363 = nil
+                            isExplicitFeedReloadInFlight14363 = true
+                            defer { isExplicitFeedReloadInFlight14363 = false }
                             let pinsToRefresh = pinManager.savedPins
                             let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinsToRefresh.isEmpty
                             landingVM.prepareForExplicitReturn14337(
@@ -248,7 +277,9 @@ struct MyStuffView: View {
                             )
                             async let pins: Void = pinContent.load(pinsToRefresh, refresh: true)
                             if authManager.isAuthenticated {
-                                await vm.startLoad()
+                                vm.viewDidStart()
+                                await vm.startLoad(bypassCache: true)
+                                lastConsumedFeedPublishRevision14363 = vm.feedPublishRevision
                             }
                             await landingVM.refresh(
                                 followedSubjects: followManager.subjects,
@@ -306,7 +337,7 @@ struct MyStuffView: View {
                         }
                     )
                     .onAppear {
-                        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
+                        let hasStrip = hasTopStripForInitialLock14460
                         if hasLeftMyStuffTab14337 {
                             hasLeftMyStuffTab14337 = false
                             handleExplicitReturnToMyStuffTab14337()
@@ -314,12 +345,32 @@ struct MyStuffView: View {
                             landingVM.lockInitialPresentationIfNeeded(
                                 savedPins: pinManager.savedPins,
                                 hasTopStrip: hasStrip,
-                                hasChecklistBanner: checklistStore.state.showsInMyStuff
+                                hasChecklistBanner: checklistStore.state.showsInMyStuff,
+                                pinsConfirmed: pinsConfirmed14460
                             )
                         }
                     }
+                    .onChange(of: pinManager.savedPins) { _, newPins in
+                        landingVM.reconcilePinnedPins14460(
+                            savedPins: newPins,
+                            pinsConfirmed: pinsConfirmed14460,
+                            hasTopStrip: hasTopStripForInitialLock14460,
+                            hasChecklistBanner: checklistStore.state.showsInMyStuff
+                        )
+                    }
+                    .onChange(of: pinManager.loadState) { _, _ in
+                        landingVM.reconcilePinnedPins14460(
+                            savedPins: pinManager.savedPins,
+                            pinsConfirmed: pinsConfirmed14460,
+                            hasTopStrip: hasTopStripForInitialLock14460,
+                            hasChecklistBanner: checklistStore.state.showsInMyStuff
+                        )
+                    }
                     .onDisappear {
                         hasLeftMyStuffTab14337 = true
+                        liveFeedRefreshTask14363?.cancel()
+                        liveFeedRefreshTask14363 = nil
+                        vm.stopRefresh()
                     }
                     .onChange(of: navCoordinator.selectedTab) { oldTab, newTab in
                         if oldTab == .myStuff && newTab != .myStuff {
@@ -338,13 +389,15 @@ struct MyStuffView: View {
                         await vm.startLoad()
                     }
                     .task(id: landingRefreshKey295A) {
-                        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
+                        let hasStrip = hasTopStripForInitialLock14460
                         landingVM.lockInitialPresentationIfNeeded(
                             savedPins: pinManager.savedPins,
                             hasTopStrip: hasStrip,
-                            hasChecklistBanner: checklistStore.state.showsInMyStuff
+                            hasChecklistBanner: checklistStore.state.showsInMyStuff,
+                            pinsConfirmed: pinsConfirmed14460
                         )
                         guard !isWaitingForInitialSessionOrFeed295A else { return }
+                        lastConsumedFeedPublishRevision14363 = vm.feedPublishRevision
                         let isExplicitFollowChange = landingVM.hasSettledInitialLoad
                             && followManager.userActionRevision != lastAppliedFollowRevision14337
                         lastAppliedFollowRevision14337 = followManager.userActionRevision
@@ -389,6 +442,51 @@ struct MyStuffView: View {
                             failed: vm.teamFuturesFailed,
                             loading: vm.teamFuturesLoading
                         )
+                    }
+                    .onChange(of: vm.feedPublishRevision) { _, newRevision in
+                        guard authManager.isAuthenticated,
+                              !isWaitingForInitialSessionOrFeed295A,
+                              landingVM.hasSettledInitialLoad,
+                              !landingVM.isPreloadedSnapshot,
+                              !isExplicitFeedReloadInFlight14363,
+                              newRevision > lastConsumedFeedPublishRevision14363 else {
+                            return
+                        }
+                        lastConsumedFeedPublishRevision14363 = newRevision
+                        let pinsForRefresh = landingVM.committedPinnedPins ?? pinManager.savedPins
+                        liveFeedRefreshTask14363?.cancel()
+                        liveFeedRefreshTask14363 = Task {
+                            await landingVM.refresh(
+                                followedSubjects: followManager.subjects,
+                                savedPins: pinsForRefresh,
+                                pinContent: pinContent.content,
+                                signedInItems: vm.items,
+                                signedInTeamFutures: vm.teamFutures,
+                                signedInTeamFeedFailed: vm.error != nil,
+                                signedInTeamFuturesFailed: vm.teamFuturesFailed,
+                                signedInTeamFuturesLoading: vm.teamFuturesLoading,
+                                authLoading: authManager.isLoading,
+                                signedInTeamFeedLoading: vm.loading,
+                                signedInFeedLoaded: !vm.loading && vm.error == nil,
+                                userInitiated: false
+                            )
+                        }
+                    }
+                    .onChange(of: scenePhase) { _, newPhase in
+                        switch newPhase {
+                        case .background:
+                            leftToBackground14363 = true
+                            liveFeedRefreshTask14363?.cancel()
+                            liveFeedRefreshTask14363 = nil
+                            vm.stopRefresh()
+                        case .active:
+                            if leftToBackground14363 && !hasLeftMyStuffTab14337 {
+                                leftToBackground14363 = false
+                                handleExplicitReturnToMyStuffTab14337()
+                            }
+                        default:
+                            break
+                        }
                     }
                 } else if authManager.isLoading {
                     ScrollView {
@@ -498,6 +596,10 @@ struct MyStuffView: View {
         // new session even for a frame, then load under the new principal.
         .onChange(of: authManager.activeFeedUserId) { _, _ in
             lastEmittedRenderGenerationId = nil
+            liveFeedRefreshTask14363?.cancel()
+            liveFeedRefreshTask14363 = nil
+            lastConsumedFeedPublishRevision14363 = 0
+            leftToBackground14363 = false
             landingVM.resetPresentationStabilityForAccountChange()
             vm.resetForIdentityChange()
             Task { await vm.startLoad() }
@@ -854,7 +956,7 @@ struct MyStuffView: View {
     /// frame 1 so loading, slow, and failed transitions never move rows below (#14337).
     @ViewBuilder
     private func pinnedListSections(twoColumns: Bool) -> some View {
-        let pins = pinManager.savedPins
+        let pins = pinsConfirmed14460 ? pinManager.savedPins : []
         if !pins.isEmpty {
             Section {
                 if twoColumns {
@@ -906,12 +1008,13 @@ struct MyStuffView: View {
     /// which are scroll views rather than lists.
     @ViewBuilder
     private var pinnedStack: some View {
-        if hasPins {
+        let pins = pinsConfirmed14460 ? pinManager.savedPins : []
+        if !pins.isEmpty {
             VStack(alignment: .leading, spacing: MyStuffPinnedSlotLayout14337.slotSpacing) {
                 Label("Pinned", systemImage: "bookmark.fill")
                     .foregroundStyle(.orange)
                     .font(.subheadline.weight(.semibold))
-                ForEach(pinManager.savedPins) { pin in
+                ForEach(pins) { pin in
                     pinnedSlotCard14337(for: pin)
                 }
             }

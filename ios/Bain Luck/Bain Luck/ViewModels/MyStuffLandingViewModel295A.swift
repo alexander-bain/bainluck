@@ -259,12 +259,13 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     func lockInitialPresentationIfNeeded(
         savedPins: [SavedPin],
         hasTopStrip: Bool,
-        hasChecklistBanner: Bool = false
+        hasChecklistBanner: Bool = false,
+        pinsConfirmed: Bool = true
     ) {
         guard !isPreloaded else { return }
         hasTopStripForNextRebuild = hasTopStrip
         hasChecklistBannerForNextRebuild = hasChecklistBanner
-        if committedPinnedPins == nil {
+        if committedPinnedPins == nil, pinsConfirmed {
             if sectionStabilityGuard.canDisplayAtNaturalPosition(.pinned) {
                 committedPinnedPins = savedPins
             } else {
@@ -283,6 +284,32 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             initialSlots.insert(.pinned)
         }
         sectionStabilityGuard.reserveInitialSlots(initialSlots)
+    }
+
+    /// Reconciles committed pins after server confirmation or unpins without inserting
+    /// newly arrived pins above already-rendered sections (#14460, #14337).
+    func reconcilePinnedPins14460(
+        savedPins: [SavedPin],
+        pinsConfirmed: Bool,
+        hasTopStrip: Bool,
+        hasChecklistBanner: Bool = false
+    ) {
+        guard !isPreloaded else { return }
+        hasTopStripForNextRebuild = hasTopStrip
+        hasChecklistBannerForNextRebuild = hasChecklistBanner
+        guard committedPinnedPins != nil else {
+            if pinsConfirmed {
+                lockInitialPresentationIfNeeded(
+                    savedPins: savedPins,
+                    hasTopStrip: hasTopStrip,
+                    hasChecklistBanner: hasChecklistBanner,
+                    pinsConfirmed: true
+                )
+            }
+            return
+        }
+        let allowed = Set(savedPins)
+        committedPinnedPins?.removeAll { !allowed.contains($0) }
     }
 
     /// Prepares the returning/refreshing screen's frame-1 `Pinned` slot reservation before
@@ -675,6 +702,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         let nextMarkets: [MyStuffMarketItem295A]
         let moved: [MyStuffMovedEntry295A]
         let discover: [FeedItem]
+        let allEventsByID: [Int: (event: FeedEventData, awayVerified: Bool)]
+        let allMarketsByID: [String: MyStuffMarketItem295A]
 
         var hasFollowedContent: Bool {
             !live.isEmpty || !nextEvents.isEmpty || !nextMarkets.isEmpty || !moved.isEmpty
@@ -886,13 +915,29 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             return false
         }
 
+        var allEventsByID: [Int: (event: FeedEventData, awayVerified: Bool)] = [:]
+        for pair in workingEvents where allEventsByID[pair.event.id] == nil {
+            allEventsByID[pair.event.id] = pair
+        }
+        for item in discoverFeed?.items ?? [] {
+            if let ev = item.event, allEventsByID[ev.id] == nil {
+                allEventsByID[ev.id] = (Self.stripEventNarrative(ev), false)
+            }
+        }
+        var allMarketsByID: [String: MyStuffMarketItem295A] = [:]
+        for market in acc.collectedMarkets where allMarketsByID[market.id] == nil {
+            allMarketsByID[market.id] = market
+        }
+
         let cleanedDiscover = Self.stripModelWrittenText(rawDiscover, limit: 3)
         return PartitionedSections295A(
             live: live,
             nextEvents: boundedNextEvents,
             nextMarkets: boundedNextMarkets,
             moved: boundedMoved,
-            discover: cleanedDiscover
+            discover: cleanedDiscover,
+            allEventsByID: allEventsByID,
+            allMarketsByID: allMarketsByID
         )
     }
 
@@ -1181,6 +1226,93 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             return
         }
 
+        if !userInitiated && hadExistingSections {
+            // #14363: background / periodic 15-second feed refreshes update already-drawn
+            // rows in place without adding, removing, or shifting any section header, and
+            // append newly discovered followed games only to the very end of the lowest drawn section.
+            liveEvents = liveEvents.map { finalPartition.allEventsByID[$0.event.id] ?? $0 }
+            nextEvents = nextEvents.map { finalPartition.allEventsByID[$0.event.id] ?? $0 }
+            nextMarkets = nextMarkets.map { finalPartition.allMarketsByID[$0.id] ?? $0 }
+            movedEntries = movedEntries.map { entry in
+                switch entry.payload {
+                case .event(let ev, let awayVerified):
+                    if let updated = finalPartition.allEventsByID[ev.id] {
+                        return MyStuffMovedEntry295A(
+                            id: entry.id,
+                            movementSummary: EventState.section(of: updated.event, now: now()) == .live ? "Live" : (EventState.section(of: updated.event, now: now()) == .finished ? "Finished" : entry.movementSummary),
+                            magnitudePoints: entry.magnitudePoints,
+                            isFinishedResult: EventState.section(of: updated.event, now: now()) == .finished ? true : entry.isFinishedResult,
+                            payload: .event(updated.event, awayVerified: updated.awayVerified)
+                        )
+                    }
+                    return MyStuffMovedEntry295A(
+                        id: entry.id,
+                        movementSummary: entry.movementSummary,
+                        magnitudePoints: entry.magnitudePoints,
+                        isFinishedResult: entry.isFinishedResult,
+                        payload: .event(ev, awayVerified: awayVerified)
+                    )
+                case .market(let market):
+                    let updated = finalPartition.allMarketsByID[market.id] ?? market
+                    return MyStuffMovedEntry295A(
+                        id: entry.id,
+                        movementSummary: updated.movementNote ?? entry.movementSummary,
+                        magnitudePoints: updated.changePoints ?? entry.magnitudePoints,
+                        isFinishedResult: entry.isFinishedResult,
+                        payload: .market(updated)
+                    )
+                }
+            }
+            discoverItems = discoverItems.map { item in
+                guard item.type == "event",
+                      let ev = item.event,
+                      let updated = finalPartition.allEventsByID[ev.id] else {
+                    return item
+                }
+                return Self.replacingEvent(updated.event, in: item)
+            }
+
+            var drawnEventIDs = Set(
+                liveEvents.map(\.event.id)
+                    + nextEvents.map(\.event.id)
+                    + movedEntries.compactMap { entry -> Int? in
+                        if case .event(let ev, _) = entry.payload { return ev.id }
+                        return nil
+                    }
+                    + discoverItems.compactMap { $0.event?.id }
+            )
+            let newGames = (finalPartition.live + finalPartition.nextEvents).filter {
+                drawnEventIDs.insert($0.event.id).inserted
+            }
+            if !newGames.isEmpty {
+                if !discoverItems.isEmpty {
+                    for pair in newGames {
+                        discoverItems.append(Self.makeDiscoverEventItem(pair.event))
+                    }
+                } else if !movedEntries.isEmpty {
+                    for pair in newGames {
+                        movedEntries.append(
+                            MyStuffMovedEntry295A(
+                                id: "preserved-\(pair.event.id)",
+                                movementSummary: EventState.section(of: pair.event, now: now()) == .live ? "Live" : "Upcoming",
+                                magnitudePoints: 0,
+                                payload: .event(pair.event, awayVerified: pair.awayVerified)
+                            )
+                        )
+                    }
+                } else if !nextEvents.isEmpty && nextMarkets.isEmpty {
+                    nextEvents.append(contentsOf: newGames)
+                } else if !liveEvents.isEmpty && nextEvents.isEmpty && nextMarkets.isEmpty {
+                    liveEvents.append(contentsOf: newGames)
+                }
+            }
+
+            loadFailed = false
+            loading = false
+            hasSettledInitialLoad = true
+            return
+        }
+
         let admitted = sectionStabilityGuard.admit(candidateSlots)
         let allowLive = admitted.contains(.liveNow) || sectionStabilityGuard.committedSections.contains(.liveNow)
         let allowNext = admitted.contains(.nextForYou) || sectionStabilityGuard.committedSections.contains(.nextForYou)
@@ -1257,39 +1389,68 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                 }
             } else {
                 movedEntries = []
-                if !discoverFailed || discoverItems.isEmpty {
-                    if allowDiscover {
-                        var mergedDiscover = finalPartition.discover
-                        var existingDiscoverIDs = Set(mergedDiscover.compactMap { $0.event?.id })
-                        for pair in unplacedGames where existingDiscoverIDs.insert(pair.event.id).inserted {
-                            mergedDiscover.append(
-                                FeedItem(
-                                    type: "event",
-                                    score: 0,
-                                    reason: nil,
-                                    headline: nil,
-                                    contextSummary: nil,
-                                    event: pair.event,
-                                    futures: nil,
-                                    tournament: nil,
-                                    concept: nil,
-                                    bundle: nil,
-                                    personalized: nil,
-                                    baseScore: nil,
-                                    multiplier: nil,
-                                    personalizationReasons: nil
-                                )
-                            )
-                        }
-                        discoverItems = mergedDiscover
-                    } else {
-                        discoverItems = discoverItems
+                let baseDiscover: [FeedItem]
+                if !discoverFailed && allowDiscover {
+                    baseDiscover = finalPartition.discover
+                } else {
+                    baseDiscover = discoverItems
+                }
+                if !unplacedGames.isEmpty {
+                    var mergedDiscover = baseDiscover
+                    var existingDiscoverIDs = Set(mergedDiscover.compactMap { $0.event?.id })
+                    for pair in unplacedGames where existingDiscoverIDs.insert(pair.event.id).inserted {
+                        mergedDiscover.append(Self.makeDiscoverEventItem(pair.event))
                     }
+                    _ = sectionStabilityGuard.admit([.fromDiscover])
+                    discoverItems = mergedDiscover
+                } else if !discoverFailed || discoverItems.isEmpty {
+                    discoverItems = allowDiscover ? finalPartition.discover : discoverItems
                 }
             }
         }
         loading = false
         hasSettledInitialLoad = true
+    }
+
+    private static func makeDiscoverEventItem(_ ev: FeedEventData) -> FeedItem {
+        FeedItem(
+            type: "event",
+            score: 0,
+            reason: nil,
+            headline: nil,
+            contextSummary: nil,
+            event: ev,
+            futures: nil,
+            tournament: nil,
+            concept: nil,
+            bundle: nil,
+            personalized: nil,
+            baseScore: nil,
+            multiplier: nil,
+            personalizationReasons: nil
+        )
+    }
+
+    private static func replacingEvent(_ updated: FeedEventData, in item: FeedItem) -> FeedItem {
+        FeedItem(
+            type: item.type,
+            score: item.score,
+            reason: item.reason,
+            headline: item.headline,
+            contextSummary: item.contextSummary,
+            event: updated,
+            futures: item.futures,
+            tournament: item.tournament,
+            concept: item.concept,
+            bundle: item.bundle,
+            personalized: item.personalized,
+            baseScore: item.baseScore,
+            multiplier: item.multiplier,
+            personalizationReasons: item.personalizationReasons,
+            collection: item.collection,
+            pairedMetricSet: item.pairedMetricSet,
+            visualForm: item.visualForm
+        )
     }
 
     private static func stripEventNarrative(_ ev: FeedEventData) -> FeedEventData {

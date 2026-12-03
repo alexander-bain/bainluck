@@ -44,11 +44,39 @@ final class SearchEmptyStatePills13672Tests: XCTestCase {
         )
     }
 
+    private struct OfflineDiscovery13672: ContainerDiscoveryLoading {
+        func load(_ request: ContainerDiscoveryRequest) async throws -> ContainerDiscoveryResponse {
+            let dec = JSONDecoder()
+            dec.keyDecodingStrategy = .convertFromSnakeCase
+            return try dec.decode(ContainerDiscoveryResponse.self, from: Data(#"{"collections":[]}"#.utf8))
+        }
+    }
+
+    private struct OfflinePublicSets13672: BrowsePublicSetsLoading {
+        func loadPublicSets() async throws -> [BrowsePublicSet402A] { [] }
+    }
+
     func testHostedSearchEmptyStateAt390LightDarkAndAX5IsReadableWithoutUSOpenOrTruncation() throws {
+        let savedRecents = RecentSearches.load()
+        RecentSearches.clear()
+        defer {
+            RecentSearches.clear()
+            for query in savedRecents.reversed() {
+                RecentSearches.save(query)
+            }
+        }
+
         let outDir = ProcessInfo.processInfo.environment["BUILDER_C_RENDER_13672_DIR"]
         if let outDir, !outDir.isEmpty {
             try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
         }
+
+        let offlineDiscovery = OfflineDiscovery13672()
+        let offlineSets = OfflinePublicSets13672()
+        let deterministicTrending = [
+            TrendingQuery(query: "Boston Celtics", count: 20),
+            TrendingQuery(query: "LAFC", count: 6),
+        ]
 
         for (scheme, size, tag, height) in [
             (ColorScheme.light, DynamicTypeSize.large, "light-large", CGFloat(852)),
@@ -56,7 +84,12 @@ final class SearchEmptyStatePills13672Tests: XCTestCase {
             (ColorScheme.light, DynamicTypeSize.accessibility5, "light-ax5", CGFloat(1700)),
         ] {
             let navCoordinator = NavigationCoordinator()
-            let view = SearchView()
+            let view = SearchView(
+                discoveryService: offlineDiscovery,
+                previewSets: [],
+                publicSetsService: offlineSets,
+                preloadedTrendingSearches: deterministicTrending
+            )
                 .environmentObject(navCoordinator)
                 .environment(\.colorScheme, scheme)
 

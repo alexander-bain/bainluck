@@ -356,6 +356,20 @@ jobs:
           set -euo pipefail
           python3 -m compileall -q backend/app backend/tests
           python3 backend/scripts/ci_shard_parallel.py --files-json "$PR_TESTS" --workers 4
+      - name: Setup Node for mixed ios/ guard suites (#14167)
+        if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.has_ios == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: "Run the iOS guard suites for mixed ios/ PRs (#14167)"
+        if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.has_ios == 'true'
+        working-directory: frontend
+        run: |
+          set -o pipefail
+          npm ci
+          npx jest --ci __tests__/ios/
       - name: Python 3.11 syntax, smoke test and change-scope selected tests
         if: needs.change-scope.outputs.live == 'true'
         env:

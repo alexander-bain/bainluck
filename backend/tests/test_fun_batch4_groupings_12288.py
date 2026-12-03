@@ -130,22 +130,10 @@ async def test_batch4_four_preview_sets_build_with_plain_speech_headlines_and_pa
     paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
 
     expected_titles = {
-        "machinery-game-awards-2026": (
-            "Grand Theft Auto VI for Best Game Direction is at 84%, "
-            "with Big Walk for Best Multiplayer at 68%"
-        ),
-        "machinery-big-championships-2027": (
-            "Jeremiah Smith for the Heisman Trophy is at 63%, "
-            "with Victor Wembanyama for NBA MVP at 39%"
-        ),
-        "machinery-unsolved-big-problems": (
-            "The Riemann hypothesis winning a Millennium Prize before 2035 is at 91%, "
-            "with nuclear fusion achieved before 2040 at 75%"
-        ),
-        "machinery-ai-and-big-tech-race": (
-            "Apple as the largest company at the end of 2026 is at 94%, "
-            "with Microsoft in second place at 80%"
-        ),
+        "machinery-game-awards-2026": "Game Awards 2026",
+        "machinery-big-championships-2027": "2026–27 Championship Races",
+        "machinery-unsolved-big-problems": "Science, Math & AGI Breakthroughs",
+        "machinery-ai-and-big-tech-race": "AI & Big Tech Race",
     }
 
     for slug, expected_title in expected_titles.items():

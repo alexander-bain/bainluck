@@ -58,6 +58,7 @@ export interface Change {
   number: number;
   title: string;
   live_today?: { text: string; result?: { issue: number; comment: number } };
+  reader_summary?: string;
   builder: Builder;
   line: Line;
   station: Station;
@@ -135,6 +136,7 @@ export interface Injury {
 export interface InjuryClock {
   from: string;
   available: boolean;
+  open_reports?: number;
   events: Injury[];
 }
 
@@ -192,6 +194,13 @@ export type ChecksQueue = { machines: number } & (
     }
 );
 
+export interface TestWaitDay {
+  day: string;
+  runs: number | null;
+  median_minutes: number | null;
+  last_known?: true;
+}
+
 export interface FactoryData {
   schema_version: number;
   generated_at: string;
@@ -210,6 +219,7 @@ export interface FactoryData {
   };
   pictures?: FactoryPicture[];
   injury_clock?: InjuryClock;
+  test_wait?: TestWaitDay[];
   stops?: Stop[];
   notes?: {
     snapshot_at: string;

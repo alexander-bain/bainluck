@@ -269,10 +269,13 @@ final class TheFuturesPercentColumnIsMeasured8213Tests: XCTestCase {
     func testThePercentageIsDrawnOnOneLine() throws {
         let stripped = try Self.strippedSource("Components/DiscoverFuturesCard.swift")
         let percentBlock = stripped
-            .components(separatedBy: "Text(discoverFuturesCardPercentLabel(percent, probability: outcome.probability))")
-        XCTAssertEqual(percentBlock.count, 2, "the percentage is printed in exactly one place")
+            .components(separatedBy: "let printedPct = discoverFuturesCardPercentLabel(percent, probability: outcome.probability)")
+        XCTAssertEqual(percentBlock.count, 2, "the row percentage is printed in exactly one place")
         XCTAssertTrue(
-            percentBlock[1].prefix(220).contains(".lineLimit(1)"),
+            percentBlock[1].prefix(260).contains("Text(printedPct)"),
+            "expected the printed percent Text immediately after formatting")
+        XCTAssertTrue(
+            percentBlock[1].prefix(260).contains(".lineLimit(1)"),
             "the percentage may wrap, which is the defect measured ink cannot prevent")
     }
 

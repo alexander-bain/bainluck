@@ -109,6 +109,7 @@ tests/test_container_mlb_playoffs_v3.py  clock-invariant at +1/+32/+190/+400 d (
 tests/test_container_mlb_proven_duplicates_9886.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_container_nfl_relocation_5344.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_cross_board_twin_fold_5774.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
+tests/test_cricket_test_match_multiday_14178.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-03, --whole-clock); the dates are fixture data (TestEndToEnd uses relative base_day)
 tests/test_cu_fact_labeling_13900.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); clock-invariant at +1/+31/+60/+90 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); the dates are fixture data
 tests/test_date_bucket_ladder_1052.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_dated_fixture_carries_its_real_start_time.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
@@ -246,6 +247,7 @@ tests/test_live_weighted_average_10764.py  clock-invariant at +1/+32/+190/+400 d
 tests/test_llm_model_registry_11042.py  clock-invariant at +1/+32/+190/+400 d and across 12 UTC clocks (timebomb_confirm 2026-12-01, --whole-clock; _install pins llm_models._today_utc and llm_request._utc_now)
 tests/test_market_staleness.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_midterms_collection.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
+tests/test_midterms_collection_source_mark_11920.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-03, --whole-clock); 2026-11 settled_at fixture dates only
 tests/test_midterms_publication.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_misfiled_subject.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_mlb_reschedule_ghosts_8547.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data

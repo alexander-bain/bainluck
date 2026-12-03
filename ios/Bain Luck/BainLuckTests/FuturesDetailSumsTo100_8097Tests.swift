@@ -271,8 +271,8 @@ final class FuturesDetailSumsTo100_8097Tests: XCTestCase {
             "#698: a settled row's last recorded price must print the market's decision"
         )
         XCTAssertEqual(
-            source.components(separatedBy: "renderedPercent: percent").count - 1, 3,
-            "every row renderer must carry the decision — the leader's ProbabilityNumber, every other row's formatProbability, and #698's Last recorded line"
+            source.components(separatedBy: "renderedPercent: percent").count - 1, 5,
+            "every row renderer and spoken label must carry the decision — ProbabilityNumber, formatProbability (+ VoiceOver), and #698's Last recorded line (+ VoiceOver)"
         )
 
         // The list must hand each row ITS OWN decision. `list-passes-nil-to-every-row`

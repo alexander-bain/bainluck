@@ -454,7 +454,7 @@ final class AProvisionalBlendShowsInTheHeldHeadline10090Tests: XCTestCase {
         // #10090 C2: unknown while a preview is DISPLAYED, not merely held.
         XCTAssertTrue(rising.contains("guard let event = vm.event, !vm.displaysPreview(event) else { return nil }"))
         let chart = try Self.slice(page, from: "OddsChartView(eventId:",
-                                  to: "vm.publicationJourney, key: publicationTaskKey))")
+                                  to: "vm.publicationJourney, key: publicationTaskKey),")
         // No raw preview state: only the admitted projections reach the chart.
         XCTAssertFalse(chart.contains("blendPreview"))
         XCTAssertFalse(chart.contains("liveFrames: vm.liveBlend"))

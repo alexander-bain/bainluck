@@ -219,6 +219,7 @@ class TestEnforcementScope:
             "compute_time_horizon_calibration",
             "precompute_calibration_main",
             "coverage_metrics",
+            "backfill_winners",
             # CAL-P008 (#683): enrolled after a measured false GREEN — 500 markets
             # fetched, 500 empty, 0 snapshots created, recorded as a success every
             # 6h for ten weeks. Terminal comes from `_trade_backfill_terminal`.
@@ -331,6 +332,8 @@ class TestEnforcementScope:
             # False, so enrolment alone would have left both green. Terminals
             # come from `gamma_terminal` / `clob_terminal` in
             # `app/utils/pm_market_ownership.py` and ship in the same change.
+            # #14183: half-hourly Kalshi fresh settlement fast lane.
+            "kalshi_fresh_grades",
             "polymarket_winners",
             "clob_resolve_drain",
             # #1866 (LAT-P067): Option D's typeahead index builder and its D4
@@ -590,6 +593,10 @@ class TestEnforcementScope:
             # #14002 Order #3 (517: A): stored-chart maintenance & scope fill.
             "maintain_futures_chart_cache",
             "fill_futures_chart_cache_scope",
+            # #14183 row 7: daily recategorize_other sweep.
+            "recategorize_other",
+            # #14183 row 6: hourly theme collection assembly pass.
+            "assemble_theme_collections",
             # #12492/#12611: Calibration Sentinel.
             "calibration_sentinel",
         }

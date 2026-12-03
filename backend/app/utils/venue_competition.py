@@ -192,9 +192,10 @@ KALSHI_SERIES_LEAGUES: dict[str, str] = {
 
 
 #: Non-soccer Polymarket game-slug codes that map unambiguously to one league
-#: (#13036: women's college basketball `cwbb-*` slugs). Kept separate from
+#: (#13036 and #14046: the women's and men's college basketball slugs). Separate from
 #: :data:`POLYMARKET_LEAGUE_CODES` so the soccer-only refusal map stays scoped.
 POLYMARKET_NON_SOCCER_LEAGUE_CODES: dict[str, str] = {
+    "cbb": "basketball_ncaab",
     "cwbb": "basketball_wncaab",
 }
 
@@ -216,7 +217,7 @@ def _league_for_polymarket_code(code: str) -> Optional[str]:
 def venue_named_league(
     source: object, external_id: object, market_metadata: object
 ) -> Optional[str]:
-    """The soccer league the venue lists THIS market's fixture under, or None.
+    """The league the venue lists this market's fixture under, or None.
 
     Polymarket: the league code of the Gamma game slug. Kalshi: the game
     series of the ticker, when :data:`KALSHI_SERIES_LEAGUES` names it. None for
@@ -255,6 +256,7 @@ POLYMARKET_SPORT_FAMILY_CODES: dict[str, str] = {
     "mlb": "baseball",
     "nba": "basketball",
     "wnba": "basketball",
+    "cbb": "basketball",
     "cwbb": "basketball",
     "nhl": "icehockey",
     "mls": "soccer",

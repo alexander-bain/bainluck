@@ -893,7 +893,7 @@ describe("item 9 — decided matches carry their score", () => {
     // third track is capped on a phone and `max-content` from `sm:` up
     // (live/071); both halves are asserted below, in their own guard.
     expect(html).toContain(
-      'class="grid grid-cols-[minmax(0,1fr)_max-content_fit-content(76px)] sm:grid-cols-[minmax(0,1fr)_max-content_max-content] items-center gap-x-3 lg:gap-x-4"'
+      'class="grid grid-cols-[minmax(0,1fr)_max-content_fit-content(76px)] sm:grid-cols-[minmax(0,1fr)_max-content_max-content] items-stretch"'
     );
     // Rows are transparent to it, so their cells land in the parent's tracks.
     expect((html.match(/class="contents" data-testid="result-row"/g) ?? []).length).toBe(2);
@@ -1443,5 +1443,85 @@ describe("UX-P206 — ruling 8's coverage gate is computed, not remembered", () 
     expect(resultsImageCoverage(results({ player_slots: 0 }))).toBeNull();
     const measuredZero = results({ player_slots: 4, with_face: 0, with_flag: 0 });
     expect(resultsImageCoverage(measuredZero)).toMatchObject({ fraction: 0 });
+  });
+});
+
+describe("#11487 — row dividers run full width and the whole row is one tap target", () => {
+  it("paints seamless full-width dividers, stretch-aligned score borders, and unbroken row hover/tap cells with zero grid column gaps", () => {
+    const html = renderToStaticMarkup(
+      <TournamentResults
+        results={results({
+          matches: [
+            withPrior(0.72, 0.28, {
+              matchup_key: "final-with-prior",
+              score: "7-5, 6-2",
+            }),
+            result({
+              matchup_key: "semi-no-prior",
+              score: "7-6, 6-7, 6-3, 6-4",
+              completed_at: "2026-08-29T18:00Z",
+            }),
+          ],
+          count: 2,
+          with_prematch: 1,
+        })}
+        draw="mens-singles"
+        eventIds={{
+          "final-with-prior": 1001,
+          "semi-no-prior": 1002,
+        }}
+      />
+    );
+
+    const ulMatch = html.match(/<ul class="([^"]+)">/);
+    expect(ulMatch).not.toBeNull();
+    const ulClasses = ulMatch![1].split(/\s+/);
+    expect(ulClasses).toContain("items-stretch");
+    expect(ulClasses).not.toContain("items-center");
+    expect(ulClasses.some((c) => /^gap(-x|-y)?-/.test(c))).toBe(false);
+
+    for (let rowIndex = 0; rowIndex < 2; rowIndex += 1) {
+      const linkOpen = openTagOf(html, "result-link", rowIndex);
+      expect(linkOpen).toContain('class="group contents"');
+
+      const linkHtml = innerHtmlOf(html, "result-link", rowIndex);
+      // Row 1 player, row 1 percent (present OR empty), row 1->2 score, row 2 player, row 2 percent (present OR empty)
+      const gridCellOpenTags = [
+        ...linkHtml.matchAll(/<span class="([^"]+)"(?:[^>]*)>/g),
+      ]
+        .map((m) => m[1])
+        .filter((cls) => cls.includes("self-stretch"));
+
+      // Exactly 5 direct grid cells per 2-row match (2 player + 2 percent + 1 row-span-2 score)
+      expect(gridCellOpenTags).toHaveLength(5);
+      for (const cls of gridCellOpenTags) {
+        expect(cls).toContain("self-stretch");
+        expect(cls).toContain("group-hover:bg-surface-elevated");
+      }
+
+      // Col 1 player cells (winner + loser): internal right gutter, row 1 has border-t, row 2 does not
+      const p0 = openTagOf(linkHtml, "result-player", 0);
+      const p1 = openTagOf(linkHtml, "result-player", 1);
+      expect(p0).toContain("pl-3.5 pr-3 lg:pr-4");
+      expect(p0).toContain("border-t border-surface-border");
+      expect(p1).toContain("pl-3.5 pr-3 lg:pr-4");
+      expect(p1).not.toContain("border-t");
+
+      // Col 2 percent cells (index 1 & index 4 in grid order): internal right gutter even when empty (`prior == null`)
+      const pctTop = gridCellOpenTags[1];
+      const pctBottom = gridCellOpenTags[4];
+      expect(pctTop).toContain("pr-3 lg:pr-4");
+      expect(pctTop).toContain("border-t border-surface-border");
+      expect(pctBottom).toContain("pr-3 lg:pr-4");
+      expect(pctBottom).not.toContain("border-t");
+
+      // Col 3 score cell (row-span-2): stretches to top border of row 1, wraps cleanly (`no whitespace-nowrap`)
+      const scoreOpen = openTagOf(linkHtml, "result-score", 0);
+      expect(scoreOpen).toContain("row-span-2");
+      expect(scoreOpen).toContain("flex items-center justify-end self-stretch");
+      expect(scoreOpen).toContain("pr-3.5");
+      expect(scoreOpen).toContain("border-t border-surface-border");
+      expect(scoreOpen).not.toMatch(/\b(whitespace|text)-nowrap\b/);
+    }
   });
 });

@@ -75,7 +75,7 @@ async def test_batch1_three_fun_groupings_build_cleanly_with_full_parity_and_twi
     assert wc_res.machinery_card["look"] == "map"
     assert [r["name"] for r in wc_res.machinery_card["rows"]] == ["Pittsburgh", "Milwaukee", "Detroit"]
     assert [r["rendered_percent"] for r in wc_res.machinery_card["rows"]] == [44, 41, 38]
-    assert wc_res.title == "Pittsburgh is the likeliest white Christmas at 44%, with Milwaukee at 41%"
+    assert wc_res.title == "White Christmas in U.S. Cities"
     wc_fi = compose_roundup_feed_item(wc_prod, wc_res)
     wc_cp = compose_roundup_container(wc_prod, wc_res)
     c_p, p_p = _compute_member_number_parity(wc_fi, wc_cp)
@@ -97,7 +97,7 @@ async def test_batch1_three_fun_groupings_build_cleanly_with_full_parity_and_twi
     assert jb_res.machinery_card["look"] == "faces"
     assert len(jb_res.members) == 4
     assert jb_res.machinery_card["rows"][0]["name"].startswith("James Bond Theme · Raye")
-    assert "with Ralph Fiennes to play M at 34%" in jb_res.title
+    assert jb_res.title == "Next James Bond Film"
     jb_fi = compose_roundup_feed_item(jb_prod, jb_res)
     jb_cp = compose_roundup_container(jb_prod, jb_res)
     c_p, p_p = _compute_member_number_parity(jb_fi, jb_cp)
@@ -125,10 +125,8 @@ async def test_batch1_three_fun_groupings_build_cleanly_with_full_parity_and_twi
     assert 61085868 in shown_ids and 109618 not in shown_ids
     assert 109618 in eg_res.covered_market_ids
     assert eg_res.sections[0]["visual_block"]["item_noun"] == "couples"
-    assert eg_res.title == (
-        "Scooter Braun & Sydney Sweeney are the likeliest to get engaged before the year ends at 36%, "
-        "with Timothée Chalamet & Kylie Jenner at 13%"
-    )
+    assert eg_res.title == "Celebrity Couple Engagements"
+    assert "%" not in eg_res.title
     eg_fi = compose_roundup_feed_item(eg_prod, eg_res)
     assert 109618 in eg_fi["data"]["member_ids"]
     eg_cp = compose_roundup_container(eg_prod, eg_res)
@@ -356,8 +354,9 @@ async def test_white_christmas_and_who_gets_engaged_suppress_unverified_card_pho
     eg_prod = build_container_machinery_producer(eg_def)
     eg_res = await produce_container_machinery(db, eg_def, now=NOW)
     assert eg_res.machinery_card.get("suppress_card_photo") is True
-    assert eg_res.machinery_card["subtitle"] == "Chance each couple is engaged by Dec 31, 2026."
-    assert "before the year ends" in eg_res.machinery_card["title"]
+    assert eg_res.machinery_card["subtitle"] == eg_def["rule"]["card_subtitle"]
+    assert eg_res.machinery_card["title"] == "Celebrity Couple Engagements"
+    assert "%" not in eg_res.machinery_card["title"]
     eg_fi = sanitize_discover_feed_item(compose_roundup_feed_item(eg_prod, eg_res))
     assert eg_fi["data"].get("image_url") == (
         "https://api.bainluck.com/api/containers/machinery-who-gets-engaged/card-art.jpg"

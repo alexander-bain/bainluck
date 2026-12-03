@@ -1,12 +1,6 @@
 import { hours, injuryHours } from "./signs";
-import type { InjuryClock } from "./types";
+import type { Injury, InjuryClock } from "./types";
 import styles from "./factory.module.css";
-
-const recordDate = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Los_Angeles",
-  month: "short",
-  day: "numeric",
-});
 
 export default function InjurySign({
   reading,
@@ -16,21 +10,24 @@ export default function InjurySign({
   through: string;
 }) {
   const clock = injuryHours(reading, through);
-  const last = clock?.last;
-  const source = last &&
-    (last.kind === "switched-off"
-      ? `https://github.com/alexander-bain/bainluck/issues/12779#issuecomment-${last.number}`
-      : `https://github.com/alexander-bain/bainluck/issues/${last.number}`);
+  const end = Date.parse(through);
+  const latestReport = reading?.events.reduce<Injury | undefined>((latest, event) => {
+    const at = Date.parse(event.at);
+    return event.kind === "wrong-number" && at <= end && (!latest || at > Date.parse(latest.at))
+      ? event : latest;
+  }, undefined);
+  const open = reading?.available ? reading.open_reports : undefined;
+  const labelHours = latestReport ? Math.floor((end - Date.parse(latestReport.at)) / 3_600_000) : undefined;
   return (
     <aside className={styles.injurySign} aria-label="Hours without an injury">
-      <span>HOURS WITHOUT AN INJURY</span>
-      {clock && reading ? (
+      <span>Hours without an injury</span>
+      {open !== undefined ? (
         <>
-          <strong>{hours(clock.current)}</strong>
-          <small>
-            Record since {recordDate.format(new Date(reading.from))} · {hours(clock.record)}
-          </small>
-          {source ? <a href={source}>Last injury</a> : <small>No injury recorded yet.</small>}
+          {labelHours !== undefined ? <strong>{labelHours} {labelHours === 1 ? "hour" : "hours"}</strong> : null}
+          <small>{open === 0 ? "No wrong numbers open" : `${open} wrong ${open === 1 ? "number" : "numbers"} being fixed`}</small>
+          {clock?.last?.kind === "switched-off" && (
+            <small>{hours(clock.current)} since a feature was switched off</small>
+          )}
         </>
       ) : <small>Injury records are missing from this read.</small>}
     </aside>

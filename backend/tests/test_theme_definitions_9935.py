@@ -573,13 +573,19 @@ class TestCandidatePopulation:
         assert set(arms) == {"kalshi_ticker_family", "polymarket_structural_title", "prior_decision"}
         for name in ("kalshi_ticker_family", "polymarket_structural_title"):
             sql = _sql(arms[name]).lower()
-            for banned in ("settled_at", "status", "created_at", "resolution_date"):
+            for banned in ("settled_at", "created_at", "resolution_date"):
                 assert banned not in sql, (name, banned)
-        # Left-anchored ticker family (literal binds render `%` as the
-        # paramstyle-escaped `%%`).
-        assert "external_id like 'kxoscar%" in _sql(arms["kalshi_ticker_family"]).lower()
+        assert "status" not in _sql(arms["kalshi_ticker_family"]).lower()
+        # Left-anchored ticker family keeps index range bounds alongside LIKE.
+        kalshi_sql = _sql(arms["kalshi_ticker_family"]).lower()
+        assert "external_id like 'kxoscar%" in kalshi_sql
+        assert "external_id >= 'kxoscar'" in kalshi_sql
+        # Polymarket name arm stays status-free while the unindexed event_title
+        # fallback scopes to open entertainment rows (#14183).
         pm = _sql(arms["polymarket_structural_title"])
         assert "~*" in pm and "event_title" in pm and r"\y" in pm
+        assert "llm_sport_category = 'entertainment'" in pm
+        assert " UNION " in pm
 
     def test_finite_population_ignores_the_clock(self):
         a = candidate_population(OSCARS_2027, container_id=11, now=NOW)

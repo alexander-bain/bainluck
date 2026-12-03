@@ -245,11 +245,24 @@ enum FuturesAtlasPresentation11666 {
         return formatAsOf(date, relativeTo: now, timeZone: timeZone)
     }
 
+    nonisolated static func initialOrderedOutcomeIds(for market: FuturesMarketDetail, now: Date = Date()) -> [Int] {
+        let shape = classifyShape(market: market)
+        let percents = renderedPercentsById(for: market, shape: shape)
+        return buildContenderRows(
+            market: market,
+            shape: shape,
+            percents: percents,
+            now: now,
+            lockedOutcomeOrder: nil
+        ).map(\.id)
+    }
+
     nonisolated static func build(
         market: FuturesMarketDetail,
         selectedOutcomeId: Int? = nil,
         now: Date = Date(),
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        lockedOutcomeOrder: [Int]? = nil
     ) -> PagePresentation {
         let shape = classifyShape(market: market)
         let percents = renderedPercentsById(for: market, shape: shape)
@@ -258,7 +271,8 @@ enum FuturesAtlasPresentation11666 {
             shape: shape,
             percents: percents,
             now: now,
-            timeZone: timeZone
+            timeZone: timeZone,
+            lockedOutcomeOrder: lockedOutcomeOrder
         )
 
         let selectedOutcome = resolveSelectedOutcome(
@@ -396,7 +410,8 @@ enum FuturesAtlasPresentation11666 {
         shape: MarketShape,
         percents: [Int: Int],
         now: Date,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        lockedOutcomeOrder: [Int]? = nil
     ) -> [ContenderRow] {
         let orderedOutcomes: [FuturesOutcome]
         let leaderOutcomeId: Int?
@@ -433,8 +448,9 @@ enum FuturesAtlasPresentation11666 {
             orderedOutcomes = market.outcomes
             leaderOutcomeId = orderedOutcomes.first?.id
         case .twoWayDuel, .mutuallyExclusiveField, .participationField:
-            orderedOutcomes = market.outcomes.sorted { a, b in
+            let naturalSort: (FuturesOutcome, FuturesOutcome) -> Bool = { a, b in
                 if (a.isOut == true) != (b.isOut == true) { return a.isOut != true }
+                if (a.isWinner == true) != (b.isWinner == true) { return a.isWinner == true }
                 let lhs = a.probability ?? -1
                 let rhs = b.probability ?? -1
                 if lhs != rhs { return lhs > rhs }
@@ -442,7 +458,25 @@ enum FuturesAtlasPresentation11666 {
                 if nameCmp != .orderedSame { return nameCmp == .orderedAscending }
                 return a.id < b.id
             }
-            leaderOutcomeId = orderedOutcomes.first?.id
+            let naturallyOrdered = market.outcomes.sorted(by: naturalSort)
+            leaderOutcomeId = naturallyOrdered.first?.id
+
+            let isSettled = FuturesPriceReconciliation.isSettled(market)
+            let rankById: [Int: Int] = {
+                guard !isSettled, let lockedOutcomeOrder, !lockedOutcomeOrder.isEmpty else { return [:] }
+                return Dictionary(uniqueKeysWithValues: lockedOutcomeOrder.enumerated().map { ($0.element, $0.offset) })
+            }()
+            if rankById.isEmpty {
+                orderedOutcomes = naturallyOrdered
+            } else {
+                orderedOutcomes = market.outcomes.sorted { a, b in
+                    if (a.isOut == true) != (b.isOut == true) { return a.isOut != true }
+                    let ra = rankById[a.id] ?? Int.max
+                    let rb = rankById[b.id] ?? Int.max
+                    if ra != rb { return ra < rb }
+                    return naturalSort(a, b)
+                }
+            }
         }
 
         let isResolved = market.status == "resolved"
@@ -967,11 +1001,11 @@ enum FuturesAtlasPresentation11666 {
         }
         switch shape {
         case .participationField:
-            return "Independent chances · time range in full chart"
+            return "Independent chances · Tap Full chart for more"
         case .quantityLadder:
             return "Each threshold has its own probability"
         case .twoWayDuel, .mutuallyExclusiveField, .numericalScale, .singleLegPredicate:
-            return "Past 7 days · time range in full chart"
+            return "Past 7 days · Tap Full chart for more"
         }
     }
 
@@ -1001,6 +1035,7 @@ struct FuturesAtlasPageView11666: View {
     var preloadedPairedImages: [String: PairedPlatformImage] = [:]
     var preloadedTimeline: ProbabilityTimelineResponse? = nil
     var referenceNow: Date? = nil
+    var lockedOutcomeOrder: [Int] = []
 
     @State private var selectedOutcomeId: Int? = nil
     @State private var loadedTimelineOutcomes: [TimelineOutcomeMeta]? = nil
@@ -1012,7 +1047,8 @@ struct FuturesAtlasPageView11666: View {
         let presentation = FuturesAtlasPresentation11666.build(
             market: market,
             selectedOutcomeId: selectedOutcomeId,
-            now: referenceNow ?? Date()
+            now: referenceNow ?? Date(),
+            lockedOutcomeOrder: lockedOutcomeOrder
         )
         let headlineRows = FuturesAtlasPresentation11666.firstScreenHeadlineRows192A(for: presentation.body)
         let allFieldLabel = FuturesAtlasPresentation11666.allFieldLinkLabel192A(

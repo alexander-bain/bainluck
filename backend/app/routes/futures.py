@@ -1039,11 +1039,12 @@ _MOVERS_CANDIDATE_MIN = 100
 _MOVERS_CANDIDATE_MAX = 250
 _MOVERS_MAX_FETCH_BATCHES = 4
 
-#: #14183 Call 111: exclude game-linked and settled markets directly inside the
-#: pool/query so live game nights never fill the candidate pool with game legs.
-#: Unlinked single-game containers (known only by name + sport) are excluded by
-#: `_movers_should_exclude_decided`, and `build_and_cache_movers` fetches further
-#: distinct-market batches until `limit` accepted rows are filled or exhausted.
+#: #14183 Call 111 + Decision 560: A: exclude game-linked and settled markets
+#: directly inside the pool/query so live game nights never fill the candidate pool
+#: with game legs. Unlinked single-game markets (known by name/sport/ticker) are
+#: excluded at all times by `_movers_should_exclude_decided`, and
+#: `build_and_cache_movers` fetches further distinct-market batches until `limit`
+#: accepted rows are filled or exhausted.
 _MOVERS_MARKET_SQL_EXCLUSIONS = (
     FuturesMarket.event_id.is_(None),
     FuturesMarket.settled_at.is_(None),
@@ -1264,21 +1265,58 @@ def _to_utc_datetime(dt: datetime | None) -> datetime | None:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
-def _movers_has_sport(market) -> bool:
-    """True when ``market`` carries sport identity without lazy-loading relationships."""
-    if getattr(market, "sport_id", None) is not None:
-        return True
-    if getattr(market, "llm_sport_category", None):
-        return True
+from app.utils.sport_keys import (
+    LLM_CATEGORY_TO_SPORT_PREFIX as _MOVERS_LLM_CATEGORY_TO_SPORT_PREFIX,
+    SPORT_PREFIX_TO_LLM_CATEGORY as _MOVERS_SPORT_PREFIX_TO_LLM_CATEGORY,
+)
+
+# #14183 (560: A): explicit sport-category allowlist for `llm_sport_category` so
+# non-sport categories (economics, politics, tech, entertainment, weather, etc.)
+# never satisfy `_movers_has_sport` regardless of the market question phrasing.
+_MOVERS_SPORT_CATEGORIES: frozenset[str] = (
+    frozenset(_MOVERS_SPORT_PREFIX_TO_LLM_CATEGORY.values())
+    | frozenset(_MOVERS_LLM_CATEGORY_TO_SPORT_PREFIX)
+    | frozenset(_MOVERS_SPORT_PREFIX_TO_LLM_CATEGORY)
+    | {"horse_racing", "poker", "cycling", "sports", "sport"}
+)
+
+
+def _movers_sport_category(market) -> str:
+    """Return normalized sport category when ``market`` identifies an actual sport."""
+    llm_cat = getattr(market, "llm_sport_category", None)
+    if isinstance(llm_cat, str):
+        normalized = llm_cat.strip().lower()
+        if normalized in _MOVERS_SPORT_CATEGORIES:
+            return normalized
+
     from sqlalchemy import inspect as sa_inspect
     from sqlalchemy.exc import NoInspectionAvailable
 
     try:
-        if "sport" in sa_inspect(market).unloaded:
-            return False
+        unloaded = sa_inspect(market).unloaded
     except NoInspectionAvailable:
-        pass
-    return bool(getattr(market, "sport", None))
+        unloaded = ()
+    if "sport" not in unloaded:
+        sport_obj = getattr(market, "sport", None)
+        sport_key = getattr(sport_obj, "key", None)
+        if isinstance(sport_key, str) and sport_key.strip():
+            return sport_key.strip().lower().split("_", 1)[0]
+        if sport_obj:
+            return "sport"
+    if getattr(market, "sport_id", None) is not None:
+        return "sport"
+    return ""
+
+
+def _movers_has_sport(market) -> bool:
+    """True when ``market`` carries a sport (never non-sport categories)."""
+    return bool(_movers_sport_category(market))
+
+
+def _movers_is_tennis_or_esports(market) -> bool:
+    """True when ``market`` is classified under tennis or esports."""
+    cat = _movers_sport_category(market)
+    return cat in {"tennis", "esports"} or cat.startswith(("tennis", "esports"))
 
 
 _MOVERS_PREFIXED_VS_RE = re.compile(
@@ -1305,7 +1343,7 @@ _MOVERS_PERIOD_SUFFIX_RE = re.compile(
 _MOVERS_GAME_PREFIX_RE = re.compile(
     r"(?:^[WM](?:15|25|35|40|50|60|75|80|100|125)\b"
     r"|\((?:Singles|Doubles|Mixed(?:\s+Doubles)?|Qualifying|Qualification)\)$"
-    r"|\b(?:ITF|ATP|WTA|Challenger|Grand\s+Slam|Davis\s+Cup|"
+    r"|\b(?:ITF|UTR|ATP|WTA|Challenger|Grand\s+Slam|Davis\s+Cup|"
     r"Billie\s+Jean\s+King\s+Cup|Laver\s+Cup|United\s+Cup|Roland\s+Garros|"
     r"Wimbledon|Australian\s+Open|French\s+Open|US\s+Open|"
     r"Overwatch|Counter-Strike|CS2|CS:GO|CSGO|Dota(?:\s*2)?|"
@@ -1317,12 +1355,19 @@ _MOVERS_GAME_PREFIX_RE = re.compile(
 )
 
 
-def _movers_is_prefixed_single_game_name(name: str) -> bool:
-    """True when a market without recorded sport uses ``<place/game>: <A> vs <B>`` (#14183).
+def _movers_is_prefixed_single_game_name(
+    name: str,
+    *,
+    allow_unlisted_prefix_or_bare: bool = False,
+) -> bool:
+    """True when a market name describes a single ``A vs B`` match (#14183).
 
-    Requires a positive single-game signal (best-of marker, ITF/tour/esports game prefix,
-    known category prefix, or numbered period suffix) so non-game colon-prefixed futures
-    such as ``Annual Return: DXY vs. Gold`` stay allowed on the movers strip.
+    Without tennis/esports sport context, requires a colon-separated tour/game
+    signal (best-of marker, ``UTR``/``ITF``/``W15``/esports game prefix, known
+    category prefix, or numbered period suffix) so non-game colon-prefixed
+    futures such as ``Annual Return: DXY vs. Gold`` stay allowed. When
+    ``allow_unlisted_prefix_or_bare`` is True (tennis/esports), both bare and
+    tour/league-prefixed ``A vs B`` shapes match.
     """
     from app.utils.prediction_market_matching import (
         _CATEGORY_PREFIX_RE,
@@ -1336,16 +1381,21 @@ def _movers_is_prefixed_single_game_name(name: str) -> bool:
     )
 
     cleaned = name.strip()
-    if not cleaned or "?" in cleaned or ":" not in cleaned:
+    if not cleaned or "?" in cleaned:
         return False
 
-    prefix, _, rest = cleaned.partition(":")
-    prefix = prefix.strip()
-    rest = rest.strip()
-    if not prefix or len(prefix) > 40 or not rest:
-        return False
-    if _MOVERS_EMBEDDED_VS_RE.search(prefix) or _MOVERS_NON_SPORT_PREFIX_RE.search(prefix):
-        return False
+    has_colon = ":" in cleaned
+    if has_colon:
+        prefix, _, rest = cleaned.partition(":")
+        prefix = prefix.strip()
+        rest = rest.strip()
+        if not prefix or len(prefix) > 40 or not rest:
+            return False
+        if _MOVERS_EMBEDDED_VS_RE.search(prefix) or _MOVERS_NON_SPORT_PREFIX_RE.search(prefix):
+            return False
+    else:
+        prefix = ""
+        rest = cleaned
 
     bo_match = _ESPORTS_BEST_OF_RE.search(rest)
     period_stripped = False
@@ -1358,13 +1408,17 @@ def _movers_is_prefixed_single_game_name(name: str) -> bool:
         period_stripped = without_period != rest
         rest = without_period
 
-    has_game_sign = (
-        bo_match is not None
-        or period_stripped
-        or _MOVERS_GAME_PREFIX_RE.search(prefix) is not None
-        or _CATEGORY_PREFIX_RE.match(f"{prefix}:") is not None
-    )
-    if not has_game_sign:
+    if has_colon:
+        has_game_sign = (
+            allow_unlisted_prefix_or_bare
+            or bo_match is not None
+            or period_stripped
+            or _MOVERS_GAME_PREFIX_RE.search(prefix) is not None
+            or _CATEGORY_PREFIX_RE.match(f"{prefix}:") is not None
+        )
+        if not has_game_sign:
+            return False
+    elif not (allow_unlisted_prefix_or_bare or bo_match is not None):
         return False
 
     if ":" in rest or not rest:
@@ -1381,7 +1435,7 @@ def _movers_is_prefixed_single_game_name(name: str) -> bool:
     if len(side_a.split()) > 6 or len(side_b.split()) > 6:
         return False
 
-    if _is_season_aggregate_name(cleaned) or _has_futures_matchup_keyword(prefix):
+    if _is_season_aggregate_name(cleaned) or (prefix and _has_futures_matchup_keyword(prefix)):
         return False
     if bo_match is not None:
         # Real esports rosters (e.g. "ZETA DIVISION") can include "division" inside a "(BOn)" match.
@@ -1418,7 +1472,10 @@ def _movers_is_single_game(market) -> bool:
         return False
     if _movers_has_sport(market) and extract_matchup(name, external_id) is not None:
         return True
-    return _movers_is_prefixed_single_game_name(name)
+    return _movers_is_prefixed_single_game_name(
+        name,
+        allow_unlisted_prefix_or_bare=_movers_is_tennis_or_esports(market),
+    )
 
 
 def _movers_game_time_passed(market, *, now_utc: datetime) -> bool:
@@ -1498,21 +1555,20 @@ def _movers_market_is_graded(market) -> bool:
 
 
 def _movers_should_exclude_decided(market, *, now: datetime | None = None) -> bool:
-    """Apply Decision 535: A + Amended Call 102 rules to open movers (#14183).
+    """Apply Decision 535: A + Decision 560: A rules to open movers (#14183).
 
     - Graded/settled markets never appear on the open movers strip.
-    - Single-game markets (`event_id`, `container_of_event_id`, or sport + matchup name)
-      stay off once decided or once that game's time has passed.
-    - Non-game markets ignore `resolution_date` completely: undecided stays on;
-      decided stays on iff stored `created_at` >= 7 days before `now`.
+    - Single-game markets (``event_id``, ``container_of_event_id``, Kalshi game
+      ticker, sport + matchup, or prefixed match/esports name) are NEVER on the
+      futures movers list at any time (Decision 560: A).
+    - Non-game markets ignore ``resolution_date`` completely: undecided stays on;
+      decided stays on iff stored ``created_at`` >= 7 days before ``now``.
     """
     now_utc = _to_utc_datetime(now) or datetime.now(timezone.utc)
     if _movers_market_is_graded(market):
         return True
     if _movers_is_single_game(market):
-        return _movers_market_is_decided(market) or _movers_game_time_passed(
-            market, now_utc=now_utc
-        )
+        return True
     if not _movers_market_is_decided(market):
         return False
     created_utc = _to_utc_datetime(getattr(market, "created_at", None))

@@ -53,7 +53,11 @@ from app.utils.scheduled_start import (
 # and safe — `market_label_normalization` imports only `utils.futures_categorization`,
 # so there is no cycle to defer around; `tests/test_startup.py` is the guard.
 from app.utils.market_label_normalization import non_sport_topic_label, rewrite_venue_league_vocabulary
-from app.utils.market_display_name import futures_reader_name, rewrite_question_colon_display
+from app.utils.market_display_name import (
+    futures_reader_name,
+    matching_reader_name_overrides,
+    rewrite_question_colon_display,
+)
 # #6993: the four-arm price refusal, asked here so the search surfaces cannot
 # serve a number the detail page refuses. Imported from the route that owns it
 # rather than copied, which is the whole point of the hook — its own docstring
@@ -2578,14 +2582,15 @@ _MATCHUP_CONNECTORS: frozenset[str] = frozenset({
 
 
 def _strip_search_scaffolding(terms: list[str]) -> list[str]:
-    """Drop generic scaffolding words from a >=3-term query; never strip to empty.
+    """Drop generic scaffolding and pure-punctuation tokens from >=3-term queries.
     Pure — safe to unit test. Leaves 1-2 word queries untouched (name collisions
-    like 'Will Smith')."""
+    like 'Will Smith') and never strips to empty."""
     if len(terms) < 3:
         return terms
     kept = [
         t for i, t in enumerate(terms)
-        if t.lower() not in _SEARCH_SCAFFOLDING
+        if any(ch.isalnum() for ch in t)
+        and t.lower() not in _SEARCH_SCAFFOLDING
         and not (0 < i < len(terms) - 1 and t.lower() in _MATCHUP_CONNECTORS)
     ]
     return kept if kept else terms
@@ -4186,7 +4191,11 @@ def _scattered_terms_last(markets: list, low: list[tuple[str, str]]) -> list:
             choices.append(alts)
     if len(choices) < 2 or len(markets) < 2:
         return markets
-    tight = [_name_holds_terms_tightly(m.name, choices) for m in markets]
+    tight = [
+        _name_holds_terms_tightly(m.name, choices)
+        or _name_holds_terms_tightly(futures_reader_name(m), choices)
+        for m in markets
+    ]
     if all(tight) or not any(tight):
         return markets
     return [m for m, ok in zip(markets, tight) if ok] + [
@@ -4408,8 +4417,7 @@ def _rerank_search_futures(
     low = [(t.lower(), (e or "").lower()) for t, e in expanded]
 
     def _name_match(m) -> bool:
-        n = (m.name or "").lower()
-        return bool(low) and all((t in n) or (e and e in n) for t, e in low)
+        return _query_name_match(m, expanded)
 
     name_matches = [m for m in markets if _name_match(m)]
     outcome_only = [m for m in markets if not _name_match(m)]
@@ -4471,9 +4479,11 @@ def _rerank_search_futures(
 
 
 def _query_name_match(market, expanded: list[tuple[str, str | None]]) -> bool:
-    """True if the market NAME contains every query term (or its expansion) —
-    i.e. the market is ABOUT the query, not merely an outcome match."""
-    return _text_names_every_term(market.name, expanded)
+    """True if the market NAME or its reader display title contains every query
+    term (or its expansion) — i.e. the market is ABOUT the query."""
+    return _text_names_every_term(market.name, expanded) or _text_names_every_term(
+        futures_reader_name(market), expanded
+    )
 
 
 def _text_names_every_term(text: str | None, expanded: list[tuple[str, str | None]]) -> bool:
@@ -7909,6 +7919,21 @@ def _multi_term_outcome_match(expanded: list[tuple[str, str | None]]):
         *[_some_outcome(t, e) for t, e in long_terms],
         anchored,
     )
+
+
+def _reader_name_override_futures_arms(
+    expanded: list[tuple[str, str | None]],
+    *,
+    allow_prefix: bool = False,
+) -> list:
+    """#14459: primary-key recall arms for markets whose ``futures_reader_name``
+    display title differs from stored ``FuturesMarket.name``. Empty (zero SQL)
+    unless every term in ``expanded`` matches the overridden display title."""
+    matches = matching_reader_name_overrides(expanded, allow_prefix=allow_prefix)
+    return [
+        and_(FuturesMarket.id == mid, FuturesMarket.source == src)
+        for mid, src in matches
+    ]
 
 
 def _futures_name_match_term(
@@ -12178,6 +12203,12 @@ async def search_events(
     _futures_nickname_arms = _team_nickname_futures_arms(terms)
     _futures_where_or.extend(_futures_nickname_arms)
 
+    # #14459: markets whose reader display title (`futures_reader_name`) differs
+    # from stored `FuturesMarket.name` (e.g. Kalshi `108326` displayed as
+    # "Who will be inaugurated U.S. president in 2029?").
+    _futures_reader_override_arms = _reader_name_override_futures_arms(expanded)
+    _futures_where_or.extend(_futures_reader_override_arms)
+
     # #10024: a team-plus-competition query (`dodgers world series`) splits across
     # the market name and one outcome. NOT a `_futures_where_or` arm: it is read
     # only when the tier<=1 window comes back short (`_fetch_futures_window`), and
@@ -12256,9 +12287,12 @@ async def search_events(
     # LAT-P111/#2261: the arms, split by the TIER they can reach. Used only to
     # order the work below — `_futures_where_or` above is untouched, so the
     # candidate set this route can see is exactly what it was.
-    _futures_tier1_arms = [
-        arm for arm in (futures_name_match, league_ticker_match) if arm is not None
-    ] + list(_futures_alias_arms) + list(_futures_nickname_arms)
+    _futures_tier1_arms = (
+        [arm for arm in (futures_name_match, league_ticker_match) if arm is not None]
+        + list(_futures_alias_arms)
+        + list(_futures_nickname_arms)
+        + list(_futures_reader_override_arms)
+    )
 
     # #993 Slice-Speed: rank by the NAME vector only. The old vector appended a
     # correlated string_agg(outcome names) computed for every candidate row
@@ -12400,6 +12434,8 @@ async def search_events(
     # so this appends nothing and the compiled SQL is byte-identical on the
     # no-alias path — the same no-cost property the recall arms already have.
     _futures_tier_whens = [(futures_name_match, 0)]
+    if _futures_reader_override_arms:
+        _futures_tier_whens.append((or_(*_futures_reader_override_arms), 0))
     # #9340: a bare round query's own markets sit ABOVE the name matches (tier
     # -1) — "Season Series Winner" matches `championship series` by name through
     # the `winner` synonym and would fill the window. Every such row is recalled
@@ -17231,6 +17267,11 @@ async def typeahead_search(
     # for three cycles after /typeahead's twin was fixed.
     ta_futures_where.extend(_team_nickname_futures_arms(terms))
 
+    _ta_reader_override_arms = _reader_name_override_futures_arms(
+        ta_expanded, allow_prefix=True
+    )
+    ta_futures_where.extend(_ta_reader_override_arms)
+
     # LAT-P007: UNION, not OR — the LAT-P006 treatment, same reasoning, same
     # measurement rail. A top-level OR blocks the hash-semi-join transformation,
     # so the arms degrade to subplans probed against a seq scan of
@@ -17418,9 +17459,15 @@ async def typeahead_search(
     if _ta_futures_round_key is not None:
         _ta_futures_postseason_order.append(_ta_futures_round_key.asc())
 
+    _ta_reader_override_order = (
+        [case((or_(*_ta_reader_override_arms), 0), else_=1).asc()]
+        if _ta_reader_override_arms
+        else []
+    )
     _ta_futures_order = (
         # #9340: the same postseason-in-progress key /search orders by.
         *_ta_futures_postseason_order,
+        *_ta_reader_override_order,
         *_ta_futures_relevance_order_keys,
         FuturesMarket.market_tier.asc().nulls_last(),
         FuturesMarket.volume.desc().nulls_last(),
@@ -21881,6 +21928,56 @@ async def resolve_served_event(
             if canonical is not None:
                 event = canonical
                 event_id = canonical_id
+
+    # ── Arm 3 (#14178): Days 2..5 of a multi-day cricket Test resolve to Day 1 ─
+    from app.utils.cricket_test_days import (
+        MULTIDAY_TEST_MAX_SPAN,
+        MULTIDAY_TEST_MIN_GAP,
+        MULTIDAY_TEST_SPORT_KEYS,
+    )
+    from app.utils.kalshi_occurrence_start import loaded_sport_key
+
+    if (
+        event_id == requested_id
+        and loaded_sport_key(event) in MULTIDAY_TEST_SPORT_KEYS
+        and getattr(event, "commence_time", None) is not None
+        and getattr(event, "sport_id", None) is not None
+    ):
+        try:
+            candidates = list(
+                (
+                    await db.execute(
+                        select(Event)
+                        .options(selectinload(Event.sport))
+                        .where(
+                            and_(
+                                Event.id != event_id,
+                                Event.sport_id == event.sport_id,
+                                Event.commence_time.between(
+                                    event.commence_time - MULTIDAY_TEST_MAX_SPAN,
+                                    event.commence_time - MULTIDAY_TEST_MIN_GAP,
+                                ),
+                            )
+                        )
+                        .order_by(Event.commence_time.asc(), Event.id.asc())
+                        .limit(20)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if candidates:
+                fold = fold_twin_events([*candidates, event])
+                survivor_id = fold.survivor_of.get(event_id)
+                if survivor_id is not None and survivor_id != event_id:
+                    day1_canonical = next(
+                        (c for c in candidates if c.id == survivor_id), None
+                    )
+                    if day1_canonical is not None:
+                        event = day1_canonical
+                        event_id = survivor_id
+        except Exception:  # noqa: BLE001 — serve requested row on fold failure
+            logger.exception("event detail: multiday cricket resolve failed for %s", event_id)
 
     return ServedEvent(requested_id=requested_id, event_id=event_id, event=event)
 
@@ -37676,7 +37773,13 @@ async def get_event_odds_history(
     #
     # Skipped entirely for an untagged event, where the picker is a no-op over
     # one id: the common page pays one `len()`, not a `Counter` over 3,000 rows.
-    if len(oriented_series_ids) > 1:
+    from app.utils.cricket_test_days import MULTIDAY_TEST_SPORT_KEYS as _MULTIDAY_SPORTS
+    from app.utils.kalshi_occurrence_start import loaded_sport_key as _loaded_sport_key
+
+    if (
+        len(oriented_series_ids) > 1
+        and _loaded_sport_key(event) not in _MULTIDAY_SPORTS
+    ):
         series_row_by_bookmaker = series_row_for_each_source(
             Counter((s.bookmaker, s.event_id) for s in snapshots), event_id
         )

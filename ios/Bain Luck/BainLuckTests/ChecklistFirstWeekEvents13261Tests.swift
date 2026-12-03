@@ -43,7 +43,7 @@ final class ChecklistFirstWeekEvents13261Tests: XCTestCase {
 
         HeldAnalyticsQueue417C.shared.resetForTests()
         AnonymousLifecycleCounts424A.shared.resetForTests()
-        TelemetryConsent.shared.resetForTests(sink: sink)
+        TelemetryConsent.shared.resetForTests(sink: sink, defaults: isolatedDefaults)
         TelemetryConsent.shared.initialize()
         AnalyticsService.eventEmitterForTests = { [weak self] name, params in
             self?.captured.append((name, params ?? [:]))
@@ -52,7 +52,7 @@ final class ChecklistFirstWeekEvents13261Tests: XCTestCase {
 
     override func tearDown() {
         AnalyticsService.eventEmitterForTests = nil
-        TelemetryConsent.shared.resetForTests(sink: FirebaseTelemetrySink())
+        TelemetryConsent.shared.resetForTests(sink: FirebaseTelemetrySink(), defaults: .standard)
         HeldAnalyticsQueue417C.shared.resetForTests()
         AnonymousLifecycleCounts424A.shared.resetForTests()
         isolatedDefaults.removePersistentDomain(forName: suiteName)

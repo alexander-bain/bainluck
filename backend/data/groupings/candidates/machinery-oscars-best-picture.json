@@ -53,7 +53,9 @@
         "note": "7-day odds movement across companion Academy Award categories.",
         "atom_query": {
           "kind": "market_history",
-          "title_all_tokens": ["oscar"],
+          "title_all_tokens": [
+            "oscar"
+          ],
           "any_tokens": [
             "best actress",
             "supporting actor",
@@ -65,7 +67,10 @@
             "original score",
             "documentary feature"
           ],
-          "exclude_tokens": ["nomin", "odds hit"],
+          "exclude_tokens": [
+            "nomin",
+            "odds hit"
+          ],
           "shape": "field",
           "order_by": "movement_desc",
           "min_items": 1,
@@ -80,8 +85,13 @@
         "note": "Filmmakers leading the Academy's directing field.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["oscar", "best director"],
-          "exclude_tokens": ["nomin"],
+          "title_all_tokens": [
+            "oscar",
+            "best director"
+          ],
+          "exclude_tokens": [
+            "nomin"
+          ],
           "shape": "field",
           "order_by": "lead_prob_desc",
           "min_items": 1,
@@ -96,9 +106,17 @@
         "dynamic_item_note": true,
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["oscar"],
-          "any_tokens": ["best actor", "best actress"],
-          "exclude_tokens": ["nomin", "supporting"],
+          "title_all_tokens": [
+            "oscar"
+          ],
+          "any_tokens": [
+            "best actor",
+            "best actress"
+          ],
+          "exclude_tokens": [
+            "nomin",
+            "supporting"
+          ],
           "shape": "field",
           "order_by": "closeness_to_50",
           "min_items": 2,
@@ -106,6 +124,7 @@
           "max_outcomes": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "First comes the nomination envelope, then the big walk up the Dolby stairs."
   }
 }

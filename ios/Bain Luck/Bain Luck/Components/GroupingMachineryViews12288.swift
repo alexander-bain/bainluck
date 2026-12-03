@@ -2015,6 +2015,7 @@ private struct MachineryBenchmarkStripSectionView: View {
 struct MachineryDiscoverEntryCardView: View {
     let card: MachineryCardContract
     let pairedMetricSet: PairedMetricSet?
+    var proposalControls: MachineryProposalCardControls14353? = nil
     var onOpenContainer: ((String, String) -> Void)? = nil
     var onOpenMarket: ((Int) -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
@@ -2022,27 +2023,33 @@ struct MachineryDiscoverEntryCardView: View {
     @Environment(\.discoverSwipeTapGuard13668) private var tapGuard
 
     var body: some View {
-        if card.formId == .pairedStageBars, let pset = pairedMetricSet, !pset.entries.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                DiscoverPairedMetricCardView(
-                    set: pset,
-                    form: .pairedBarsTop5Expandable,
-                    collapsedCount: 3,
-                    showsPlaceholderMonogram: false,
-                    allowsRouteLinks: onOpenMarket == nil,
-                    isOscarsCollectionSurface: true,
-                    preloadedImages: preloadedImages,
-                    containerDestination: (card.slug, card.title),
-                    onOpenMarket: onOpenMarket,
-                    onOpenCollection: onOpenContainer
+        VStack(alignment: .leading, spacing: 8) {
+            if card.formId == .pairedStageBars, let pset = pairedMetricSet, !pset.entries.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    DiscoverPairedMetricCardView(
+                        set: pset,
+                        form: .pairedBarsTop5Expandable,
+                        collapsedCount: 3,
+                        showsPlaceholderMonogram: false,
+                        allowsRouteLinks: onOpenMarket == nil,
+                        isOscarsCollectionSurface: true,
+                        preloadedImages: preloadedImages,
+                        containerDestination: (card.slug, card.title),
+                        onOpenMarket: onOpenMarket,
+                        onOpenCollection: onOpenContainer
+                    )
+                    openSectionsPill
+                }
+            } else {
+                MachineryDiscoverCardView(
+                    card: card,
+                    onOpenContainer: onOpenContainer
                 )
-                openSectionsPill
             }
-        } else {
-            MachineryDiscoverCardView(
-                card: card,
-                onOpenContainer: onOpenContainer
-            )
+            if let proposalControls,
+               MachineryProposalHelper14353.isProposedSlug(card.slug) {
+                MachineryProposalFeedbackBar14353(controls: proposalControls)
+            }
         }
     }
 

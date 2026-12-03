@@ -11,7 +11,7 @@
   ],
   "level": "member",
   "kicker": "ENTERTAINMENT · JAMES BOND",
-  "name": "The Next James Bond Film",
+  "name": "Next James Bond Film",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
   "section_title": "Cast & Theme",
@@ -36,7 +36,12 @@
         "note": "Leading contenders across every casting and theme-song market for the next Bond film.",
         "atom_query": {
           "kind": "markets",
-          "title_all_tokens": ["next", "james", "bond", "film"],
+          "title_all_tokens": [
+            "next",
+            "james",
+            "bond",
+            "film"
+          ],
           "shape": "field",
           "order_by": "lead_prob_desc",
           "min_items": 3,
@@ -45,6 +50,7 @@
           "initial_visible_limit": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "Tuxedo fittings, theme-song rumors, and half of Britain reading for 007."
   }
 }

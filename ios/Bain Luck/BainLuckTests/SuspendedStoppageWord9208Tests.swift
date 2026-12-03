@@ -37,10 +37,17 @@ final class SuspendedStoppageWord9208Tests: XCTestCase {
         // An exact allowlist, not a substring test: these are what a suspended
         // row's period holds when its source went dark mid-game.
         for period in ["End 9th", "Bottom 7th", "5:11 - 1st Quarter", "Halftime",
-                       "Delayed", "Rain Delay", "Postponed game 2", "", nil] as [String?] {
+                       "Postponed game 2", "", nil] as [String?] {
             XCTAssertNil(EventState.authorityStoppageLabel(period), "\(period ?? "nil")")
             XCTAssertEqual(EventState.suspendedLabel(authorityPeriod: period),
                            EventState.suspendedLabel)
+        }
+        // #14177: source-reported resumable delays stay off the called-off allowlist
+        // (`authorityStoppageLabel == nil`) while printing the source's own delay label.
+        for period in ["Delayed", "Rain Delay"] {
+            XCTAssertNil(EventState.authorityStoppageLabel(period), period)
+            XCTAssertEqual(EventState.authorityDelayLabel(period), period)
+            XCTAssertEqual(EventState.suspendedLabel(authorityPeriod: period), period)
         }
     }
 

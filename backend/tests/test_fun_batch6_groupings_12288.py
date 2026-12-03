@@ -178,7 +178,8 @@ async def test_batch6_builds_clean_headlines_google_card_split_and_no_elon_lead(
                 )
                 assert container["sections"][0]["visual_block"]["form_id"] == "paired_stage_bars"
                 assert container["sections"][1]["visual_block"]["form_id"] == "benchmark_strip"
-                assert title == "Julianne Moore leads Best Actress (Comedy or Musical) at 77%, with 4 contenders at 75% or better to be nominated"
+                assert title == "Golden Globes 2027"
+                assert mc["subtitle"] == res.machinery_card["subtitle"]
 
             if slug == "machinery-google-year-in-search-2026":
                 card_mids = {r["market_id"] for r in mc["rows"]}
@@ -196,8 +197,7 @@ async def test_batch6_builds_clean_headlines_google_card_split_and_no_elon_lead(
                 assert "Rank 1 to 2" not in title, title
                 assert "hottest year" not in title.lower(), title
                 assert "climate records" not in str(mc.get("subtitle") or "").lower(), mc.get("subtitle")
-                assert "landing in the top 2 of the Dec 19 Hot 100" in title, title
-                assert "Beyoncé's next album being rock" in title, title
+                assert title == "Music, Food & Culture Milestones", title
                 assert mc["rows"][0]["name"] == "\"All I Want for Christmas Is You\" in the Hot 100's top 2 on Dec 19"
                 assert res.rows[0]["label"] == "\"All I Want for Christmas Is You\" in the Hot 100's top 2 on Dec 19"
                 card_mids = {r["market_id"] for r in mc["rows"]}
@@ -246,7 +246,7 @@ async def test_pop_culture_oddities_rank_slot_formats_top_and_spots() -> None:
     row0_label = res.machinery_card["rows"][0]["name"]
     assert row0_label == "\"All I Want for Christmas Is You\" in the Hot 100's spots 3 to 4 on Dec 19"
     assert "top 2" not in row0_label
-    assert "landing in spots 3 to 4 of the Dec 19 Hot 100" in res.machinery_card["title"]
+    assert res.machinery_card["title"] == "Music, Food & Culture Milestones"
 
 
 @pytest.mark.asyncio
@@ -280,9 +280,8 @@ async def test_pop_culture_oddities_rank_slot_falls_back_to_plain_row_and_headli
     assert res.machinery_card["rows"][0]["name"] == expected_row
     assert res.rows[0]["label"] == expected_row
     title = res.machinery_card["title"]
-    assert title.startswith(f"{expected_row} leads Pop Culture Oddities at 85%")
-    assert "landing in" not in title
-    assert "Hot 100's" not in title
+    assert title == "Music, Food & Culture Milestones"
+    assert "%" not in title
     assert "{rank_slot}" not in title and "{the_rank_slot}" not in title
 
     # Also when 67804457 sits in slot #2 rather than slot #1, the 'with ...' fallback uses the plain row.
@@ -302,6 +301,5 @@ async def test_pop_culture_oddities_rank_slot_falls_back_to_plain_row_and_headli
     res_second = await produce_container_machinery({"markets": markets_second, "teams": []}, defn, now=NOW)
     assert hasattr(res_second, "machinery_card")
     title_second = res_second.machinery_card["title"]
-    assert f"with {expected_row} at 62%" in title_second
-    assert "landing in" not in title_second
-    assert "Hot 100's" not in title_second
+    assert title_second == "Music, Food & Culture Milestones"
+    assert "%" not in title_second

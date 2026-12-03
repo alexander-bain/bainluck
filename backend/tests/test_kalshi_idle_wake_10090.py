@@ -115,26 +115,64 @@ async def test_a_burst_behind_a_woken_write_waits_the_full_period_and_lands_once
 ):
     (scope, running, socket_for, opened_sockets,
      flushes, writes, owners) = _recording(monkeypatch)
+    real_mono = blend._mono
+    real_sleep = asyncio.sleep
+    frozen_at = [None]
+    budget_waits = []
+    budget_sleep_entered = asyncio.Event()
+    release_budget = asyncio.Event()
+
+    def controlled_mono():
+        return real_mono() if frozen_at[0] is None else frozen_at[0]
+
+    async def guarded_sleep(delay, *args, **kwargs):
+        if (
+            not release_budget.is_set()
+            and len(_written(writes, WINNER)) == 1
+            and delay >= PERIOD * 0.5
+        ):
+            budget_waits.append(delay)
+            budget_sleep_entered.set()
+            await release_budget.wait()
+        return await real_sleep(delay, *args, **kwargs)
+
+    monkeypatch.setattr(blend, "_mono", controlled_mono)
+    monkeypatch.setattr(asyncio, "sleep", guarded_sleep)
     try:
         await _until(lambda: opened_sockets() == 3, "startup sockets")
         game = socket_for({GAME_A})
         await _right_after_a_probe(flushes)
+        # Hold the cadence clock steady while delivering the burst so slow
+        # runner scheduling between frames cannot expire the budget sleep early.
+        frozen_at[0] = real_mono()
         await game.deliver("ticker", {"market_ticker": GAME_A, "price_dollars": "0.61"})
-        await _until(lambda: _written(writes, WINNER), "the woken write")
+        await _until(
+            lambda: budget_sleep_entered.is_set() or len(_written(writes, WINNER)) > 1,
+            "the post-woken budget wait",
+        )
+        assert budget_sleep_entered.is_set()
+        assert len(_written(writes, WINNER)) == 1
         first = _written(writes, WINNER)[0][0]
 
         prices = ("0.62", "0.63", "0.64", "0.65", "0.66")
         for price in prices:
             await game.deliver("ticker", {"market_ticker": GAME_A, "price_dollars": price})
+        assert len(_written(writes, WINNER)) == 1
+
+        frozen_at[0] = None
+        release_budget.set()
         await _until(lambda: len(_written(writes, WINNER)) == 2, "the next actual flush")
-        await asyncio.sleep(0.1)
+        await real_sleep(0.1)
         legs = _written(writes, WINNER)
         assert len(legs) == 2
+        assert budget_waits and budget_waits[0] >= PERIOD - 0.05
         # The actual-work ceiling: never two price flushes inside one period.
         assert legs[1][0] - first >= PERIOD - 0.05
         assert legs[1][1][0] == pytest.approx(0.66)  # coalesced to the newest
         assert owners[0].flush_work == 2
     finally:
+        frozen_at[0] = None
+        release_budget.set()
         await _stop(running)
 
 
