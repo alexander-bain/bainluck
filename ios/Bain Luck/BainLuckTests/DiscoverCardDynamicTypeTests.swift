@@ -42,7 +42,22 @@ final class DiscoverCardDynamicTypeTests: XCTestCase {
     /// - `size: heroNumeralSize` IS the ramp — an `@ScaledMetric` value, not a
     ///   literal. `Font.system(size:weight:)` has no `relativeTo:` variant, so
     ///   this is the mechanism, not an exception to it.
-    private static let allowedFixedSizeTokens = ["size: 96", "size: heroNumeralSize"]
+    /// - `size: min(shareIconSizeAX, ...)`, `size: min(chipFontSizeAX, ...)`, and
+    ///   `size: min(cardTitleSizeAX, ...)` are `@ScaledMetric`-backed accessibility
+    ///   caps used only under `isAccessibilitySize` so cards honor Dynamic Type up
+    ///   to an explicit AX cap while standard sizes use built-in text styles.
+    private static let allowedFixedSizeTokens = [
+        "size: 96",
+        "size: heroNumeralSize",
+        "size: min(shareIconSizeAX,",
+        "size: min(chipFontSizeAX,",
+        "size: min(cardTitleSizeAX,",
+    ]
+    private static let scaledMetricCaps: [(token: String, metricVar: String)] = [
+        ("size: min(shareIconSizeAX,", "shareIconSizeAX"),
+        ("size: min(chipFontSizeAX,", "chipFontSizeAX"),
+        ("size: min(cardTitleSizeAX,", "cardTitleSizeAX"),
+    ]
 
     private func source(_ relativePath: String) throws -> String {
         // Walk up from this test file to the app sources, so the census reads
@@ -65,7 +80,15 @@ final class DiscoverCardDynamicTypeTests: XCTestCase {
                 guard line.contains(".system(size:") else { continue }
                 // Doc comments explaining the rule are not declarations.
                 if line.trimmingCharacters(in: .whitespaces).hasPrefix("///") { continue }
-                if Self.allowedFixedSizeTokens.contains(where: { line.contains($0) }) { continue }
+                if Self.allowedFixedSizeTokens.contains(where: { line.contains($0) }) {
+                    for cap in Self.scaledMetricCaps where line.contains(cap.token) {
+                        XCTAssertTrue(
+                            text.contains("@ScaledMetric") && text.contains("var \(cap.metricVar):"),
+                            "\(renderer) uses \(cap.metricVar) without an @ScaledMetric backing"
+                        )
+                    }
+                    continue
+                }
                 offenders.append("\(renderer):\(index + 1) — \(line.trimmingCharacters(in: .whitespaces))")
             }
         }
