@@ -197,7 +197,7 @@ describe("/evals S1 renders the shell", () => {
     const allProgramPlanned = [...PROGRAM_TOP_PLANNED_KEYS, ...PROGRAM_PLANNED_KEYS] as const;
     expect(allProgramPlanned).toHaveLength(7);
     const expectedIds = Array.from(
-      new Set([...GAPS.map((g) => g.id), ...allProgramPlanned])
+      new Set([...GAPS.map((g) => g.id), ...allProgramPlanned, "at-least-once"])
     ).sort();
     expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(expectedIds);
     expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain("#13897");
