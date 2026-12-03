@@ -1225,25 +1225,27 @@ actor APIClient {
     /// other request is byte-for-byte what it was.
     func fetchProbabilityTimeline(marketId: Int, top: Int = 50, hours: Int = 168,
                                   representation: FuturesRepresentation = .source,
-                                  fullRange: Bool = false) async throws -> ProbabilityTimelineResponse {
+                                  fullRange: Bool = false,
+                                  fresh: Bool = true) async throws -> ProbabilityTimelineResponse {
         return try await fetch("/api/futures/\(marketId)/probability-timeline", query: [
             "top": "\(top)",
             "hours": "\(hours)",
         ].merging(Self.representationQuery(representation)) { current, _ in current }
             .merging(EvolutionFullRange.query(fullRange: fullRange)) { current, _ in current },
-            requiresNetwork: true, revalidationQuery: ["fresh": "true"])
+            requiresNetwork: true, revalidationQuery: fresh ? ["fresh": "true"] : [:])
     }
 
     /// #10244 — a futures market's own `/history`: per outcome, the de-vigged
     /// consensus the source page draws. The verified title chart draws these lines
     /// instead of the timeline's, whose sportsbook line medians raw prices.
     func fetchFuturesHistory(marketId: Int, hours: Int, topN: Int = 50,
-                             fullRange: Bool = false) async throws -> FuturesHistoryResponse {
+                             fullRange: Bool = false,
+                             fresh: Bool = true) async throws -> FuturesHistoryResponse {
         return try await fetch("/api/futures/\(marketId)/history", query: [
             "hours": "\(hours)",
             "top_n": "\(topN)",
         ].merging(EvolutionFullRange.query(fullRange: fullRange)) { current, _ in current },
-            requiresNetwork: true, revalidationQuery: ["fresh": "true"])
+            requiresNetwork: true, revalidationQuery: fresh ? ["fresh": "true"] : [:])
     }
 
     /// The opt-in is a query parameter only when it is not the default.
