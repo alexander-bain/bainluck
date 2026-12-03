@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from unittest.mock import AsyncMock
 
@@ -416,8 +417,13 @@ async def test_restart_and_ask_once_serves_complete_last_good_on_partial_cold_bu
 
     assert [f["name"] for f in result["futures"]] == ["NBA: 2027 Champion"]
     assert resp.headers[sc_mod.SEARCH_CACHE_HEADER] == "stale-fallback"
-    # Live cache key was NOT overwritten with the empty partial result!
-    assert cache_key not in fake_rc.store
+    # Served fallback body is cached for the thin TTL (30s) so repeat asks
+    # inside the cold-restart window do not stampede the slow build, and never
+    # caches the empty partial body.
+    assert cache_key in fake_rc.store
+    assert fake_rc.ttls[cache_key] == sc_mod.SEARCH_THIN_RESPONSE_TTL_SECONDS
+    cached_body = json.loads(fake_rc.store[cache_key])
+    assert [f["name"] for f in cached_body["futures"]] == ["NBA: 2027 Champion"]
     # Partial response + part logged cleanly without leaking query text ("celtics")
     assert "celtics" not in caplog.text.lower()
     assert any(
@@ -504,4 +510,47 @@ async def test_restart_and_ask_once_serves_complete_last_good_on_partial_cold_bu
         and "parts=super_bowl_title" in m
         and "served_last_good=1" in m
         for m in partial_recs
+    )
+
+    # Blocking guard (worker age > restart window): outside the post-restart
+    # window, a partial build must NOT serve stale last-good numbers.
+    caplog.clear()
+    fake_rc.store.clear()
+    events_route._write_search_last_good_answer(cache_key, complete_payload)
+    monkeypatch.setattr(
+        events_route,
+        "_search_worker_age_seconds",
+        lambda: events_route._SEARCH_RESTART_WINDOW_SECONDS + 60.0,
+    )
+    monkeypatch.setattr(events_route, "_fetch_futures_window", _partial_window)
+    monkeypatch.setattr(
+        events_route,
+        "_load_current_2027_super_bowl",
+        AsyncMock(return_value=[]),
+    )
+    resp_old = Response()
+    with caplog.at_level(logging.WARNING):
+        res_old = await events_route.search_events(
+            request=_make_request(),
+            response=resp_old,
+            q="celtics",
+            sport=None,
+            tags=None,
+            page=1,
+            per_page=25,
+            days_back=30,
+            include_upcoming=True,
+            debug_timing=False,
+            db=db,
+            current_user=None,
+        )
+    assert res_old["futures"] == []
+    assert resp_old.headers.get(sc_mod.SEARCH_CACHE_HEADER) != "stale-fallback"
+    assert cache_key in fake_rc.store
+    assert fake_rc.ttls[cache_key] == sc_mod.SEARCH_THIN_RESPONSE_TTL_SECONDS
+    assert any(
+        "search_partial_response" in rec.message
+        and "within_5m_of_restart=0" in rec.message
+        and "served_last_good=0" in rec.message
+        for rec in caplog.records
     )

@@ -15402,6 +15402,7 @@ async def search_events(
         not _is_complete_answer
         and not debug_timing
         and not _force_search_cache_rebuild.get()
+        and _search_worker_age_seconds() <= _SEARCH_RESTART_WINDOW_SECONDS
     ):
         _last_good = _read_search_last_good_answer(_search_cache_key)
         if _last_good is not None:
@@ -15420,33 +15421,39 @@ async def search_events(
         )
 
     if not degraded and not debug_timing:
-        if not _served_last_good:
-            try:
-                from app.tasks.redis_state import get_redis_client as _get_rc
+        try:
+            from app.tasks.redis_state import get_redis_client as _get_rc
 
-                if search_response_cache_enabled():
-                    # #9947: a reader's answer whose futures outcome arm did not merge
-                    # carries the title matches ALONE — for a player, none of the
-                    # boards they are priced on. It lives SEARCH_THIN_RESPONSE_TTL_
-                    # SECONDS, not the SEARCH_RESPONSE_TTL_SECONDS ceiling, so a slow
-                    # moment cannot pin it for three minutes.
-                    _get_rc().setex(
-                        _search_cache_key,
-                        search_response_ttl_seconds(
-                            _futures_outcome_arm,
-                            warmer_rebuild=_force_search_cache_rebuild.get(),
-                            # #10024: a team + competition answer is the split arm's.
-                            futures_split_arm=_futures_split_report["state"],
-                            futures_sunk_slot_arm=_futures_sunk_slot_arm,
-                            super_bowl_arm=_sb_report_dict["state"],
-                        ),
-                        json.dumps(_payload, default=str),
-                    )
-            except Exception:  # noqa: BLE001 — a cache write never breaks a response
-                pass
-            if _is_complete_answer:
-                _write_search_last_good_answer(_search_cache_key, _payload)
-    elif not _served_last_good and (
+            if search_response_cache_enabled():
+                # #9947: a reader's answer whose futures outcome arm did not merge
+                # carries the title matches ALONE — for a player, none of the
+                # boards they are priced on. It lives SEARCH_THIN_RESPONSE_TTL_
+                # SECONDS, not the SEARCH_RESPONSE_TTL_SECONDS ceiling, so a slow
+                # moment cannot pin it for three minutes. When _served_last_good
+                # is True inside the cold-restart window, cache the served
+                # last-good body for that same thin TTL so repeat asks do not
+                # re-run the slow build.
+                _get_rc().setex(
+                    _search_cache_key,
+                    search_response_ttl_seconds(
+                        _futures_outcome_arm,
+                        warmer_rebuild=_force_search_cache_rebuild.get(),
+                        # #10024: a team + competition answer is the split arm's.
+                        futures_split_arm=_futures_split_report["state"],
+                        futures_sunk_slot_arm=_futures_sunk_slot_arm,
+                        super_bowl_arm=_sb_report_dict["state"],
+                    ),
+                    json.dumps(_served_payload, default=str),
+                )
+        except Exception:  # noqa: BLE001 — a cache write never breaks a response
+            pass
+        if _is_complete_answer and not _served_last_good:
+            _write_search_last_good_answer(_search_cache_key, _payload)
+    elif _served_last_good and not debug_timing:
+        _publish_shed_search_answer(
+            _search_cache_key, _served_payload, SEARCH_THIN_RESPONSE_TTL_SECONDS
+        )
+    elif (
         _shed_ttl := shed_answer_ttl_seconds(degraded, _payload, debug_timing=debug_timing)
     ) is not None:
         # #4437 (b): the one exception to the rule above, and a short one — a

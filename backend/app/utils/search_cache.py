@@ -151,7 +151,7 @@ SEARCH_THIN_RESPONSE_TTL_SECONDS = 30
 #: its 1,000 ms bound serves the last complete answer on the first ask instead
 #: of a partial answer missing the leading market. Bounded, read-only against the
 #: live key on normal hits, and written ONLY for complete answers.
-SEARCH_LAST_GOOD_TTL_SECONDS = 3600
+SEARCH_LAST_GOOD_TTL_SECONDS = 600
 
 #: The futures outcome-arm states that mean the page carries the name matches
 #: ALONE. ``not_reached`` is absent on purpose: it only occurs when the futures
