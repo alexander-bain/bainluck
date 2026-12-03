@@ -710,6 +710,11 @@ ENFORCED_TASKS = frozenset({
     # (`complete`/`partial`/`failed`) and slice/byte counters.
     "maintain_futures_chart_cache",
     "fill_futures_chart_cache_scope",
+    # #12492/#12611: Calibration Sentinel (`calibration_sentinel`). Enrolled so a
+    # failed or timed-out canonical published-curve evaluation (`terminal: "failed"`)
+    # records an authoritative FAILED verdict instead of silently reading GREEN
+    # while skipping cohort filing.
+    "calibration_sentinel",            # terminal + errors
 })
 
 
