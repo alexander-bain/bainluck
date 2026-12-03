@@ -95,10 +95,27 @@ final class FuturesDetailViewModel: ObservableObject {
             let fetched = try await detailTask
             let fetchedPaired = await pairedTask
             guard !Task.isCancelled, generation == loadGeneration, fetched.id == marketId else { return }
+            let previousMarket = market
             let isFirstCommitOrManualRefresh = !hasCompletedInitialLoad || allowLayoutRebuild
             adopt(fetched)
-            if isFirstCommitOrManualRefresh, let currentMarket = market {
-                lockedOutcomeOrder = FuturesAtlasPresentation11666.initialOrderedOutcomeIds(for: currentMarket)
+            if let currentMarket = market {
+                let previousOutById = Dictionary(
+                    uniqueKeysWithValues: (previousMarket?.outcomes ?? []).map { ($0.id, $0.isOut == true) }
+                )
+                let outStateChanged = previousMarket != nil && currentMarket.outcomes.contains { outcome in
+                    previousOutById[outcome.id] != (outcome.isOut == true)
+                }
+                let mustRebuildOrder = isFirstCommitOrManualRefresh
+                    || FuturesPriceReconciliation.isSettled(currentMarket)
+                    || outStateChanged
+                if mustRebuildOrder {
+                    lockedOutcomeOrder = FuturesAtlasPresentation11666.initialOrderedOutcomeIds(
+                        for: currentMarket,
+                        now: Date(timeIntervalSince1970: now())
+                    )
+                }
+            }
+            if isFirstCommitOrManualRefresh {
                 if let fetchedPaired, !fetchedPaired.entries.isEmpty {
                     pairedMetricSet = fetchedPaired
                 } else if allowLayoutRebuild {

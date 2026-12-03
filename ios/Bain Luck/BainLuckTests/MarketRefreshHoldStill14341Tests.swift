@@ -145,6 +145,16 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
             lockedOutcomeOrder: vm.lockedOutcomeOrder
         )
         XCTAssertEqual(pAfterStream.body.listedRows.map(\.id), [1, 2], "Row order must hold still during passive stream update (#14341 Rule 4)")
+        XCTAssertEqual(
+            pAfterStream.body.listedRows.first(where: { $0.id == 1 })?.isLeading,
+            false,
+            "Former leader must lose leading marker after 42/58 swap"
+        )
+        XCTAssertEqual(
+            pAfterStream.body.listedRows.first(where: { $0.id == 2 })?.isLeading,
+            true,
+            "Current 58% contender must earn leading marker even while row position stays locked"
+        )
         XCTAssertEqual(vm.market?.outcomes.first(where: { $0.id == 1 })?.probability, 0.42)
         XCTAssertEqual(vm.market?.outcomes.first(where: { $0.id == 2 })?.probability, 0.58)
         XCTAssertNil(vm.pairedMetricSet, "Late stream refresh must not insert PairedMetricSet above chart while reading")
@@ -202,6 +212,96 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
             0.42,
             "Existing paired card probabilities must stay in sync with live stream market updates"
         )
+
+        vm.setVisible(false)
+    }
+
+    private func makeFieldMarket(
+        status: String = "active",
+        probabilities: [Int: Double],
+        outIds: Set<Int> = [],
+        winnerId: Int? = nil
+    ) throws -> FuturesMarketDetail {
+        let outcomes: [[String: Any]] = [1, 2, 3].map { id in
+            var row: [String: Any] = [
+                "id": id,
+                "name": "Contender \(id)",
+                "probability": probabilities[id] ?? 0.0,
+                "observed_at": "2026-12-03T12:00:00Z",
+                "is_out": outIds.contains(id),
+            ]
+            if winnerId != nil {
+                row["is_winner"] = (winnerId == id)
+            }
+            return row
+        }
+        let dict: [String: Any] = [
+            "id": 108326,
+            "name": "Who will win the 2028 Championship?",
+            "category": "sports",
+            "llm_sport_category": "basketball_nba",
+            "status": status,
+            "source": "kalshi",
+            "mutually_exclusive": true,
+            "resolution_date": "2028-11-07T23:59:00Z",
+            "outcomes": outcomes,
+        ]
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        return try dec.decode(FuturesMarketDetail.self, from: JSONSerialization.data(withJSONObject: dict))
+    }
+
+    func testPassiveRefreshUnlocksOrderOnOutTransitionAndSettlement() async throws {
+        let initial = try makeFieldMarket(probabilities: [1: 0.60, 2: 0.30, 3: 0.10])
+        let eliminated = try makeFieldMarket(probabilities: [1: 0.01, 2: 0.55, 3: 0.44], outIds: [1])
+        let settled = try makeFieldMarket(
+            status: "resolved",
+            probabilities: [1: 0.0, 2: 0.0, 3: 1.0],
+            outIds: [1],
+            winnerId: 3
+        )
+
+        let handle = StubStreamHandle14341()
+        let client = ScriptedDetailClient14341(
+            responses: [initial, eliminated, settled],
+            pairedResponses: [nil, nil, nil]
+        )
+
+        var clock: TimeInterval = 3_000
+        let vm = FuturesDetailViewModel(
+            marketId: 108326,
+            client: client,
+            makeStreamHandle: { _ in handle },
+            now: { clock },
+            minimumRefreshInterval: 0,
+            refreshSleep: { _ in },
+            sleep: { _ in try? await Task.sleep(for: .seconds(3600)) }
+        )
+
+        vm.setVisible(true)
+        await vm.load()
+        XCTAssertEqual(vm.lockedOutcomeOrder, [1, 2, 3])
+
+        // Eliminated contender transitions to `.out`: order must rebuild to demote `.out`.
+        clock += 5
+        handle.emit("open")
+        try? await Task.sleep(for: .milliseconds(150))
+        let pOut = FuturesAtlasPresentation11666.build(
+            market: try XCTUnwrap(vm.market),
+            lockedOutcomeOrder: vm.lockedOutcomeOrder
+        )
+        XCTAssertEqual(pOut.body.listedRows.map(\.id), [2, 3, 1], "Eliminated .out row must demote immediately even on passive stream refresh")
+
+        // Settled market delivers winner #3: order must unlock so winner leads (`[3, 2, 1]`).
+        clock += 5
+        handle.emit("open")
+        try? await Task.sleep(for: .milliseconds(150))
+        let pSettled = FuturesAtlasPresentation11666.build(
+            market: try XCTUnwrap(vm.market),
+            lockedOutcomeOrder: vm.lockedOutcomeOrder
+        )
+        XCTAssertEqual(pSettled.body.listedRows.map(\.id), [3, 2, 1], "Settled winner must lead on passive stream refresh")
+        XCTAssertEqual(pSettled.body.listedRows.first?.isLeading, true)
 
         vm.setVisible(false)
     }

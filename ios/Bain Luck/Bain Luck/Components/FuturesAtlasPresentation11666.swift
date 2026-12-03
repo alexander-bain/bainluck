@@ -245,14 +245,14 @@ enum FuturesAtlasPresentation11666 {
         return formatAsOf(date, relativeTo: now, timeZone: timeZone)
     }
 
-    nonisolated static func initialOrderedOutcomeIds(for market: FuturesMarketDetail) -> [Int] {
+    nonisolated static func initialOrderedOutcomeIds(for market: FuturesMarketDetail, now: Date = Date()) -> [Int] {
         let shape = classifyShape(market: market)
         let percents = renderedPercentsById(for: market, shape: shape)
         return buildContenderRows(
             market: market,
             shape: shape,
             percents: percents,
-            now: Date(),
+            now: now,
             lockedOutcomeOrder: nil
         ).map(\.id)
     }
@@ -448,17 +448,9 @@ enum FuturesAtlasPresentation11666 {
             orderedOutcomes = market.outcomes
             leaderOutcomeId = orderedOutcomes.first?.id
         case .twoWayDuel, .mutuallyExclusiveField, .participationField:
-            let rankById: [Int: Int] = {
-                guard let lockedOutcomeOrder, !lockedOutcomeOrder.isEmpty else { return [:] }
-                return Dictionary(uniqueKeysWithValues: lockedOutcomeOrder.enumerated().map { ($0.element, $0.offset) })
-            }()
-            orderedOutcomes = market.outcomes.sorted { a, b in
-                if !rankById.isEmpty {
-                    let ra = rankById[a.id] ?? Int.max
-                    let rb = rankById[b.id] ?? Int.max
-                    if ra != rb { return ra < rb }
-                }
+            let naturalSort: (FuturesOutcome, FuturesOutcome) -> Bool = { a, b in
                 if (a.isOut == true) != (b.isOut == true) { return a.isOut != true }
+                if (a.isWinner == true) != (b.isWinner == true) { return a.isWinner == true }
                 let lhs = a.probability ?? -1
                 let rhs = b.probability ?? -1
                 if lhs != rhs { return lhs > rhs }
@@ -466,7 +458,25 @@ enum FuturesAtlasPresentation11666 {
                 if nameCmp != .orderedSame { return nameCmp == .orderedAscending }
                 return a.id < b.id
             }
-            leaderOutcomeId = orderedOutcomes.first?.id
+            let naturallyOrdered = market.outcomes.sorted(by: naturalSort)
+            leaderOutcomeId = naturallyOrdered.first?.id
+
+            let isSettled = FuturesPriceReconciliation.isSettled(market)
+            let rankById: [Int: Int] = {
+                guard !isSettled, let lockedOutcomeOrder, !lockedOutcomeOrder.isEmpty else { return [:] }
+                return Dictionary(uniqueKeysWithValues: lockedOutcomeOrder.enumerated().map { ($0.element, $0.offset) })
+            }()
+            if rankById.isEmpty {
+                orderedOutcomes = naturallyOrdered
+            } else {
+                orderedOutcomes = market.outcomes.sorted { a, b in
+                    if (a.isOut == true) != (b.isOut == true) { return a.isOut != true }
+                    let ra = rankById[a.id] ?? Int.max
+                    let rb = rankById[b.id] ?? Int.max
+                    if ra != rb { return ra < rb }
+                    return naturalSort(a, b)
+                }
+            }
         }
 
         let isResolved = market.status == "resolved"
