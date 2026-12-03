@@ -957,7 +957,7 @@ async def taxonomy_dashboard(
     Returns coverage stats, tag value distributions, and data quality signals
     for monitoring the event taxonomy system.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from sqlalchemy import text, func as sqlfunc
     from datetime import timezone

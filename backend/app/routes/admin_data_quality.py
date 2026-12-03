@@ -1273,7 +1273,7 @@ async def get_data_quality_report(
     Report is generated daily by the check_data_quality task and cached in Redis.
     Trigger a fresh check with POST /api/admin/data-quality/check.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     import json as _json
     from app.tasks.redis_state import get_redis_client
