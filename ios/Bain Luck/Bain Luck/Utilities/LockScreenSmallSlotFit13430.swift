@@ -66,16 +66,56 @@ nonisolated enum LockScreenSmallSlotFit13430 {
 
     /// Shared circular short-label rule for iPhone Lock Screen & Apple Watch round slots (#14342):
     /// both games and futures outcomes show a label alongside the percent (never a bare percent).
+    /// When a market outcome is simply "Yes" or "No", prefer a short form of `subject` if it fits
+    /// within `circularLabelLimit` so two binary markets don't look identical; otherwise keep "Yes"/"No".
     /// Labels that already fit stay verbatim; longer outcomes fall back to registered short names
     /// (`TeamShortName.short`), never synthesized initials.
-    static func circularSubjectLabel(_ label: String, isGame: Bool, sportKey: String? = nil) -> String {
+    static func circularSubjectLabel(
+        _ label: String,
+        subject: String? = nil,
+        isGame: Bool,
+        sportKey: String? = nil
+    ) -> String {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        if isGame || trimmed.count <= circularLabelLimit {
+        if isGame {
+            return trimmed
+        }
+        let lower = trimmed.lowercased()
+        if lower == "yes" || lower == "no", let rawSubject = subject {
+            if let shortSub = shortBinarySubject(rawSubject, sportKey: sportKey) {
+                return shortSub
+            }
+            return trimmed
+        }
+        if trimmed.count <= circularLabelLimit {
             return trimmed
         }
         let short = TeamShortName.short(trimmed, sportKey: sportKey).trimmingCharacters(in: .whitespacesAndNewlines)
         return short.isEmpty ? trimmed : short
+    }
+
+    private static func shortBinarySubject(_ rawSubject: String, sportKey: String?) -> String? {
+        var candidate = rawSubject.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return nil }
+        if candidate.hasSuffix("?") {
+            candidate = String(candidate.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for prefix in ["Will the ", "Will ", "Is the ", "Is ", "Does the ", "Does "] {
+            if candidate.range(of: prefix, options: [.anchored, .caseInsensitive]) != nil {
+                candidate = String(candidate.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        if !candidate.isEmpty, candidate.count <= circularLabelLimit {
+            return candidate
+        }
+        if let picked = TeamShortName.handPickedLabels[TeamShortName.handPickedKey(candidate)]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !picked.isEmpty, picked.count <= circularLabelLimit {
+            return picked
+        }
+        return nil
     }
 
     /// Opening lines and non-price states cannot fill a percentage ring without a caption.

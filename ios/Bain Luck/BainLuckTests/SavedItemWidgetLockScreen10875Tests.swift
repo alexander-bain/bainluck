@@ -289,7 +289,15 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
 
     func testFuturesCircularNeverDrawsBarePercentAndUsesRegisteredShortName14342() throws {
         // 1. Short outcomes stay verbatim; longer registered outcomes use registered short names, never initials.
+        // For Yes/No markets, print the subject's short form if it fits, keeping Yes/No only when nothing fits.
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", isGame: false), "Yes")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Rate Cut", isGame: false), "Rate Cut")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Fed Cut", isGame: false), "Fed Cut")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Will Fed cut?", isGame: false), "Fed cut")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Will Paris Saint-Germain?", isGame: false), "PSG")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics?", isGame: false), "Celtics")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Rate Cut by Dec", isGame: false), "Yes")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics win a championship?", isGame: false), "No")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Under", isGame: false), "Under")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Celtics", isGame: false), "Celtics")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Boston Celtics", isGame: false), "Celtics")
@@ -311,13 +319,15 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
             "SavedLockCircle12466 must never drop a futures outcome's label behind a bare Gauge percent"
         )
         XCTAssertTrue(
-            looksSource.contains("LockScreenSmallSlotFit13430.circularSubjectLabel(headline.shortLabel, isGame: model.isGame)"),
-            "SavedLockCircle12466 must render its notch label through circularSubjectLabel"
+            looksSource.contains("LockScreenSmallSlotFit13430.circularSubjectLabel(")
+                && looksSource.contains("subject: model.reading.shortSubject"),
+            "SavedLockCircle12466 must render its notch label through circularSubjectLabel with subject"
         )
         let savedSource = try String(contentsOf: widgetDir.appendingPathComponent("SavedItemWidget10875.swift"), encoding: .utf8)
         XCTAssertTrue(
-            savedSource.contains("LockScreenSmallSlotFit13430.circularSubjectLabel("),
-            "SavedCircular10875 must route its non-gauge circular label through circularSubjectLabel"
+            savedSource.contains("LockScreenSmallSlotFit13430.circularSubjectLabel(")
+                && savedSource.contains("subject: reading.shortSubject"),
+            "SavedCircular10875 must route its non-gauge circular label through circularSubjectLabel with subject"
         )
     }
 
@@ -340,7 +350,7 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
         }
 
         let celticsEntry = try marketEntry(id: 9401, marketName: "NBA Champion", outcomeID: 1, outcomeName: "Boston Celtics", prob: 0.32)
-        let yesEntry = try marketEntry(id: 9402, marketName: "Rate Cut by Dec", outcomeID: 2, outcomeName: "Yes", prob: 0.68)
+        let yesEntry = try marketEntry(id: 9402, marketName: "Rate Cut", outcomeID: 2, outcomeName: "Yes", prob: 0.68)
         let ninersEntry = try marketEntry(id: 9403, marketName: "Super Bowl Winner", outcomeID: 3, outcomeName: "San Francisco 49ers", prob: 0.18)
 
         let outDir = URL(fileURLWithPath: "/tmp/render_14342", isDirectory: true)

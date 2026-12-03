@@ -160,7 +160,11 @@ nonisolated struct WatchComplicationSnapshot: Codable, Sendable {
                 ? 0.005
                 : (reading.aboveNinetyNinePercent == true ? 0.995 : Double(homePct) / 100.0)
             return LockScreenSmallSlotModel13430(
-                subjectLabel: outcome,
+                subjectLabel: LockScreenSmallSlotFit13430.circularSubjectLabel(
+                    outcome,
+                    subject: reading.homeName,
+                    isGame: false
+                ),
                 cornerLabel: outcome,
                 value: fitted,
                 gaugeShare: share,

@@ -563,6 +563,7 @@ struct SavedCircular10875: View {
                 // percentage is never shown without its subject.
                 Text(LockScreenSmallSlotFit13430.circularSubjectLabel(
                     SavedLockScreenFit10875.ringHeadline(reading)?.shortLabel ?? reading.shortSubject,
+                    subject: reading.shortSubject,
                     isGame: reading.rows.count == 2
                 ))
                     .font(.system(size: 9, weight: .semibold))
