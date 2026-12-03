@@ -16,10 +16,19 @@ struct WatchSavedComplicationContent: View {
 
     var body: some View {
         if let snapshot, let reading = snapshot.validatedRectangularReading(now: now) {
-            ViewThatFits(in: [.horizontal, .vertical]) {
-                readingCard(reading, preferCompact: false)
-                readingCard(reading, preferCompact: true)
-                wrappingFallbackCard(reading)
+            Group {
+                if reading.kind == .futureForecast {
+                    ViewThatFits(in: [.horizontal, .vertical]) {
+                        readingCard(reading, preferCompact: false)
+                        readingCard(reading, preferCompact: true)
+                    }
+                } else {
+                    ViewThatFits(in: [.horizontal, .vertical]) {
+                        readingCard(reading, preferCompact: false)
+                        readingCard(reading, preferCompact: true)
+                        wrappingFallbackCard(reading)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
@@ -54,15 +63,15 @@ struct WatchSavedComplicationContent: View {
                         ? accentColor : .primary
                 )
                 .monospacedDigit()
-                .lineLimit(preferCompact ? 1 : 2)
-                .minimumScaleFactor(0.85)
+                .lineLimit(preferCompact || reading.kind == .futureForecast ? 1 : 2)
+                .minimumScaleFactor(reading.kind == .futureForecast ? 1.0 : 0.85)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("watch.complication.rectangular.primary")
             Text(reading.metadataLine(at: now))
                 .font(HeadlineStyleTable199.quietText(.wristTile))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .minimumScaleFactor(reading.kind == .futureForecast ? 1.0 : 0.85)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("watch.complication.rectangular.metadata")
         }
