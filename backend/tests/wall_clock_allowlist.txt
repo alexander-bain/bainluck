@@ -109,6 +109,7 @@ tests/test_container_mlb_playoffs_v3.py  clock-invariant at +1/+32/+190/+400 d (
 tests/test_container_mlb_proven_duplicates_9886.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_container_nfl_relocation_5344.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_cross_board_twin_fold_5774.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
+tests/test_cricket_test_match_multiday_14178.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-03, --whole-clock); the dates are fixture data (TestEndToEnd uses relative base_day)
 tests/test_cu_fact_labeling_13900.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); clock-invariant at +1/+31/+60/+90 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); the dates are fixture data
 tests/test_date_bucket_ladder_1052.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_dated_fixture_carries_its_real_start_time.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
