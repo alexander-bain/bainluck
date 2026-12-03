@@ -345,6 +345,24 @@ def test_missing_short_label_keeps_delivery_with_the_original_title():
     }
 
 
+def test_matching_registered_codes_keep_the_original_title():
+    away = "Cultural Leonesa"
+    home = "Club Deportivo Castellón"
+    detail = _event_detail(
+        sport="soccer_spain_copa_del_rey", away_team=away, home_team=home
+    )
+    detail.update(
+        away_team_data={"abbreviation": "CL"},
+        home_team_data={"abbreviation": "cl"},
+    )
+    snapshot = project_activitykit_snapshot(detail)
+    original = f"{away} at {home}"
+
+    assert banner_title_width(original) > BANNER_TITLE_MAX_WIDTH
+    assert banner_title_width("CL at cl") <= BANNER_TITLE_MAX_WIDTH
+    assert build_game_alert_title(snapshot, between=" at ") == original
+
+
 def test_full_names_win_when_both_fit():
     detail = _event_detail(sport="soccer_epl", home_team="Aston Villa", away_team="Everton")
     detail.update(

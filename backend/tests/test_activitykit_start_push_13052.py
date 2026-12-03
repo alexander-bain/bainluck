@@ -373,6 +373,55 @@ async def test_dispatch_routes_prod_and_sandbox_dedups_and_handles_410_and_retry
 
 
 @pytest.mark.asyncio
+async def test_dispatch_counts_only_card_starts_with_unfitted_titles():
+    target = StartTarget(uuid4(), "production", True, "1.0.8", "aa" * 32)
+    details = {
+        4201: {
+            "id": 4201,
+            "status": "live",
+            "away_team": "Cultural Leonesa",
+            "home_team": "Club Deportivo Castellón",
+        },
+        4202: {
+            "id": 4202,
+            "status": "live",
+            "away_team": "Aston Villa",
+            "home_team": "Everton",
+        },
+    }
+    pool = _FakeTransportPool()
+    with (
+        patch(
+            "app.services.activitykit_start_dispatch.kickoff_plan",
+            new=AsyncMock(return_value=KickoffPlan(start=[target], alert=[], next_after=None)),
+        ),
+        patch(
+            "app.services.activitykit_start_dispatch._active_device_ids_for_event",
+            new=AsyncMock(return_value=set()),
+        ),
+    ):
+        summary = await dispatch_kickoff_starts(
+            _dummy_sessions(_DummyDB()),
+            pool,
+            AsyncMock(return_value="hdr.pay.sig"),
+            _MemoryDedup(),
+            now=_T0,
+            detail_reader=AsyncMock(side_effect=lambda _db, event_id: details[event_id]),
+            candidate_finder=AsyncMock(return_value=list(details)),
+        )
+
+    assert summary.attempted == summary.accepted == 2
+    assert summary.as_dict()["title_not_fitted"] == 1
+    titles = [
+        call["body"]["aps"]["alert"]["title"] for call in pool.by_env["production"].calls
+    ]
+    assert titles == [
+        "Cultural Leonesa at Club Deportivo Castellón",
+        "Aston Villa at Everton",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_task_is_default_off_and_scheduled():
     with patch.dict("os.environ", {}, clear=True):
         result = await run_activitykit_start_dispatch()
