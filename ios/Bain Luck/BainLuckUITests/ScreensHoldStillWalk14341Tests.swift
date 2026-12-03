@@ -23,6 +23,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
     private enum ScreenKind: String, CaseIterable {
         case discover = "Discover"
         case sports = "Sports"
+        case browse = "Browse"
         case myStuff = "My Stuff"
         case search = "Search"
         case gamePage = "Game page"
@@ -95,7 +96,11 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(rows.count, 10, "Walk must measure all 5 screens across both states")
+        XCTAssertEqual(
+            rows.count,
+            ScreenKind.allCases.count * ReaderState.allCases.count,
+            "Walk must measure all screens across both states"
+        )
 
         let passing = rows.filter(\.pass).count
         let table = formatMarkdownTable(rows: rows, passing: passing)
@@ -157,6 +162,8 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             _ = tapTab("My Stuff", tabBar: tabBar)
         case (.sports, _):
             _ = tapTab("Sports", tabBar: tabBar)
+        case (.browse, _):
+            _ = tapTab("Browse", tabBar: tabBar)
         case (.search, _):
             _ = tapTab("Search", tabBar: tabBar)
         case (.gamePage, _):
