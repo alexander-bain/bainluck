@@ -323,4 +323,92 @@ final class FuturesListHoldStill14341Tests: XCTestCase {
         let allMarketsY2 = try XCTUnwrap(topY(containing: "All Markets", in: obsSettled2))
         XCTAssertLessThanOrEqual(abs(allMarketsY2 - allMarketsY1), 1.0, "All Markets moved after timed-out movers (\(allMarketsY1) -> \(allMarketsY2))")
     }
+
+    func testSlowMoversResolvingAfterBudgetStillPopulatesAndFailedLoadRetriesOnRefresh() async throws {
+        let marketsResp = try decodeMarkets()
+        let moversResp = try decodeMovers()
+        let lateMoversGate = AsyncGate14341()
+        defer {
+            Task { await lateMoversGate.release() }
+        }
+
+        let vm = FuturesListViewModel(
+            fetchMarkets: { _, _, _, _ in
+                marketsResp
+            },
+            fetchMovers: { _, _ in
+                await lateMoversGate.wait()
+                return moversResp
+            },
+            moversWaitBudget: .milliseconds(150)
+        )
+        let (window, container) = makeHostedExplore(viewModel: vm, dynamicTypeSize: .large, height: 920)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        var textBeforeRelease = ""
+        for _ in 0..<20 {
+            try? await Task.sleep(for: .milliseconds(100))
+            let candidate = try ocrObservations(snapshot(container, height: 920), heightPt: 920)
+            let joined = candidate.map { $0.text }.joined(separator: " ")
+            if joined.localizedCaseInsensitiveContains("All Markets") {
+                textBeforeRelease = joined
+                break
+            }
+        }
+        XCTAssertTrue(textBeforeRelease.localizedCaseInsensitiveContains("All Markets"), "All Markets should appear after movers budget expires: \(textBeforeRelease)")
+        XCTAssertFalse(textBeforeRelease.localizedCaseInsensitiveContains("Biggest Movers"))
+
+        await lateMoversGate.release()
+
+        var textAfterRelease = ""
+        for _ in 0..<20 {
+            try? await Task.sleep(for: .milliseconds(100))
+            if !vm.movers.isEmpty {
+                let candidate = try ocrObservations(snapshot(container, height: 920), heightPt: 920)
+                let joined = candidate.map { $0.text }.joined(separator: " ")
+                if joined.localizedCaseInsensitiveContains("Biggest Movers") {
+                    textAfterRelease = joined
+                    break
+                }
+            }
+        }
+        XCTAssertEqual(vm.movers.count, 2, "Slow movers completing past wait budget must still populate")
+        XCTAssertTrue(textAfterRelease.localizedCaseInsensitiveContains("Biggest Movers"), "Late movers must render Biggest Movers: \(textAfterRelease)")
+
+        actor MoversAttempt14341 {
+            private var count = 0
+            func next() -> Int {
+                count += 1
+                return count
+            }
+        }
+        enum MoversError14341: Error { case transient }
+
+        let attempt = MoversAttempt14341()
+        let retryVM = FuturesListViewModel(
+            fetchMarkets: { _, _, _, _ in
+                marketsResp
+            },
+            fetchMovers: { _, _ in
+                if await attempt.next() == 1 {
+                    throw MoversError14341.transient
+                }
+                return moversResp
+            },
+            moversWaitBudget: .seconds(1)
+        )
+
+        await retryVM.loadInitial()
+        XCTAssertTrue(retryVM.movers.isEmpty, "Initial movers failure should leave movers empty")
+
+        await retryVM.load()
+        for _ in 0..<20 {
+            if retryVM.movers.count == 2 { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(retryVM.movers.count, 2, "Subsequent load() must retry movers when movers is still empty")
+    }
 }

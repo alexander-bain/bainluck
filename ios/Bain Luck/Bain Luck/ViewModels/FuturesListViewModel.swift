@@ -135,6 +135,12 @@ final class FuturesListViewModel: ObservableObject {
             }
             moversLoading = false
             applyFirstPage(response)
+            if fetchedMovers == nil, let moversHandle {
+                Task { @MainActor [weak self] in
+                    guard let late = await moversHandle.value, !late.isEmpty, let self, self.movers.isEmpty else { return }
+                    self.movers = late
+                }
+            }
         } catch {
             moversHandle?.cancel()
             moversLoading = false
@@ -160,9 +166,6 @@ final class FuturesListViewModel: ObservableObject {
                 settled = true
                 timeoutTask?.cancel()
                 observerTask?.cancel()
-                if value == nil {
-                    moversHandle.cancel()
-                }
                 continuation.resume(returning: value)
             }
 
@@ -195,6 +198,11 @@ final class FuturesListViewModel: ObservableObject {
             let response = try await fetchMarkets(tags, 1, search.isEmpty ? nil : search, sort.rawValue)
             guard shouldApplyLoadResult(generation: generation, category: category, search: search) else { return }
             applyFirstPage(response)
+            if movers.isEmpty && !moversLoading {
+                Task { @MainActor [weak self] in
+                    await self?.loadMovers()
+                }
+            }
         } catch {
             guard shouldApplyLoadResult(generation: generation, category: category, search: search) else { return }
             self.error = error.localizedDescription
