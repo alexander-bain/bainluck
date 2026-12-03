@@ -212,8 +212,10 @@ def test_aggregate_probabilities_and_allocate_whole_false_preserve_exact_parity(
     assert [r["probability"] for r in nobid_a] == [r["probability"] for r in nobid_b]
 
 
-def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity():
-    """Class guard: 25-outcome x 6,000-instant unthinned devig runs <0.6s with exact parity."""
+def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity(monkeypatch):
+    """Class guard: 25-outcome x 6,000-instant unthinned devig avoids Fraction/repeat overhead."""
+    import app.utils.odds_math as odds_math_mod
+
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
     oids = list(range(1, 26))
     # Warm lazy imports inside devigged_consensus_by_time
@@ -226,6 +228,12 @@ def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity():
         },
         mutually_exclusive=True,
     )
+
+    # Guard against regression back to statistics.mean (Fraction allocations).
+    def _no_fraction_mean(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("aggregate_probabilities must not fall back to statistics.mean")
+
+    monkeypatch.setattr(odds_math_mod, "mean", _no_fraction_mean)
 
     # 1. All-distinct 25x6000 multi-book instants
     quotes_distinct = {
@@ -245,9 +253,9 @@ def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity():
     res_distinct = devigged_consensus_by_time(quotes_distinct, mutually_exclusive=True)
     elapsed_distinct = time.perf_counter() - t_d0
     assert len(res_distinct) == 6000
-    assert elapsed_distinct < 0.6, f"25x6000 distinct devig took {elapsed_distinct:.3f}s"
+    assert elapsed_distinct < 2.0, f"25x6000 distinct devig took {elapsed_distinct:.3f}s"
 
-    # 2. Mixed flat stretches + parity against standalone evaluation
+    # 2. Mixed flat stretches: verify consecutive-instant memoization skips repeat devig_consensus calls
     quotes_mixed = {}
     for i in range(6000):
         step = (i // 10) * 1e-5
@@ -261,11 +269,21 @@ def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity():
             },
             "draftkings": {oid: round(1.18 / 25, 6) for oid in oids},
         }
+    orig_devig = odds_math_mod.devig_consensus
+    devig_calls = 0
+
+    def _counting_devig(*args, **kwargs):  # noqa: ANN002, ANN003
+        nonlocal devig_calls
+        devig_calls += 1
+        return orig_devig(*args, **kwargs)
+
+    monkeypatch.setattr(odds_math_mod, "devig_consensus", _counting_devig)
     t_m0 = time.perf_counter()
     res_mixed = devigged_consensus_by_time(quotes_mixed, mutually_exclusive=True)
     elapsed_mixed = time.perf_counter() - t_m0
     assert len(res_mixed) == 6000
-    assert elapsed_mixed < 0.3, f"25x6000 mixed devig took {elapsed_mixed:.3f}s"
+    assert devig_calls == 600, f"expected 600 distinct devig calls, got {devig_calls}"
+    assert elapsed_mixed < 1.0, f"25x6000 mixed devig took {elapsed_mixed:.3f}s"
 
     # Parity check between repeated instant and first instant of a stretch
     for base_idx in (0, 100, 500):
