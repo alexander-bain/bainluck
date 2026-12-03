@@ -10215,7 +10215,7 @@ def _typeahead_outcome_arm_budget_ms() -> int:
     return _TYPEAHEAD_OUTCOME_ARM_TIMEOUT_MS
 
 
-async def _resolve_typeahead_outcome_arm(
+async def _resolve_typeahead_outcome_arm_impl(
     db: AsyncSession,
     arm,
     open_now: tuple,
@@ -10275,12 +10275,6 @@ async def _resolve_typeahead_outcome_arm(
     )
     bound_ms = min(_typeahead_outcome_arm_budget_ms(), remaining_ms)
     if bound_ms < _SEARCH_MIN_STAGE_TIMEOUT_MS:
-        _log_search_partial_part(
-            part="outcome_names",
-            reason="shed",
-            elapsed_ms=0,
-            endpoint="typeahead",
-        )
         return None
 
     # 🔴 CERT-567 REPAIR (LAT-P166b/#2386). `statement_timeout` is PER STATEMENT, so
@@ -10325,15 +10319,8 @@ async def _resolve_typeahead_outcome_arm(
         return True
 
     if not await _arm_statement_timeout():
-        _log_search_partial_part(
-            part="outcome_names",
-            reason="shed",
-            elapsed_ms=0,
-            endpoint="typeahead",
-        )
         return None
 
-    _ta_outcome_t0 = time.perf_counter()
     try:
         # LAT-P166/#2386: resolve the match set FIRST when we were given the
         # pattern, so the trigram index drives instead of a 26,204-row sort of
@@ -10383,12 +10370,6 @@ async def _resolve_typeahead_outcome_arm(
         # When the probe did not run (`pattern is None`) almost none of the budget
         # is spent and this is a harmless re-set of the same number.
         if not await _arm_statement_timeout():
-            _log_search_partial_part(
-                part="outcome_names",
-                reason="shed",
-                elapsed_ms=round((time.perf_counter() - _ta_outcome_t0) * 1000),
-                endpoint="typeahead",
-            )
             return None
 
         result = await db.execute(
@@ -10401,19 +10382,40 @@ async def _resolve_typeahead_outcome_arm(
             .limit(_TYPEAHEAD_FUTURES_POOL)
         )
     except Exception as exc:  # noqa: BLE001
-        _ta_outcome_elapsed_ms = round((time.perf_counter() - _ta_outcome_t0) * 1000)
         if not _is_query_timeout(exc):
             raise
-        _log_search_partial_part(
-            part="outcome_names",
-            reason="budget_exceeded",
-            elapsed_ms=_ta_outcome_elapsed_ms,
-            endpoint="typeahead",
-        )
         await _recover_search_session(db, deadline)
         return None
 
     return [row[0] for row in result.all()]
+
+
+async def _resolve_typeahead_outcome_arm(
+    db: AsyncSession,
+    arm,
+    open_now: tuple,
+    deadline: float | None,
+    pattern: str | None = None,
+    outcome_cond=None,
+) -> list[int] | None:
+    """Wrap ``_resolve_typeahead_outcome_arm_impl`` with shed telemetry (#14162)."""
+    t0 = time.perf_counter()
+    res = await _resolve_typeahead_outcome_arm_impl(
+        db,
+        arm,
+        open_now,
+        deadline,
+        pattern=pattern,
+        outcome_cond=outcome_cond,
+    )
+    if res is None:
+        _log_search_partial_part(
+            part="outcome_names",
+            reason="shed",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000),
+            endpoint="typeahead",
+        )
+    return res
 
 
 # LAT-P002/#1494 (1d): strong references to in-flight search-log tasks. asyncio only
@@ -41623,10 +41625,8 @@ async def _warm_futures_outcome_arm_on_startup() -> str:
             await s.execute(
                 select(FuturesMarket)
                 .options(selectinload(FuturesMarket.outcomes))
-                .where(
-                    FuturesMarket.status == "open",
-                    _market_has_outcome(FuturesOutcome.name.ilike("%celtics%")),
-                )
+                .where(FuturesMarket.status == "open")
+                .where(_market_has_outcome(FuturesOutcome.name.ilike("%celtics%")))
                 .limit(1)
             )
             await _load_current_2027_super_bowl(s)
