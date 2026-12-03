@@ -670,6 +670,11 @@ class User(Base):
         String(255), unique=True, index=True
     )
 
+    # #11996 (537: A): stored account privilege tier (reader | labeler | admin | owner).
+    access_level: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="reader", server_default="reader"
+    )
+
     # Relationships
     favorites: Mapped[list["UserFavorite"]] = relationship(back_populates="user")
     preferences: Mapped[Optional["UserPreference"]] = relationship(
