@@ -381,13 +381,17 @@ class PublicationTests(TestCase):
             {"name": name, "browser_download_url": url, "updated_at": AT}
             for name, url in [("factory-next.json", "floor"), ("factory-cache.json", "cache")]
         ]}
+        test_wait = {"2026-11-23": {"runs": 1, "median_minutes": 3, "read_at": AT}}
         api.public_json.side_effect = [
             {"generated_at": AT, "_collector": {"old": "metadata"}},
-            {"generated_at": AT, "pulls": {"12": {"head_sha": "tip"}}, "crew_week": {"week": 1}},
+            {"generated_at": AT, "pulls": {"12": {"head_sha": "tip"}},
+             "crew_week": {"week": 1}, "test_wait": test_wait},
         ]
         _, previous, cache = collect.read_published(api)
         self.assertEqual(previous, {"generated_at": AT})
-        self.assertEqual(cache, {"12": {"head_sha": "tip"}, "crew_week": {"week": 1}})
+        self.assertEqual(cache, {
+            "12": {"head_sha": "tip"}, "crew_week": {"week": 1}, "test_wait": test_wait,
+        })
 
     def test_publisher_cleans_up_both_asset_names_before_promoting_the_new_read(self):
         api = Mock()
