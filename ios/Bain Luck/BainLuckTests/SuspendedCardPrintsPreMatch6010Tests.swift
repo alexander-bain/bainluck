@@ -190,7 +190,7 @@ final class SuspendedCardPrintsPreMatch6010Tests: XCTestCase {
         let code = try cardCode()
         XCTAssertTrue(
             code.contains(
-                "privatevarcanStillBeGraded:Bool{EventState.canStillBeGraded("
+                "privatevarcanStillBeGraded:Bool{silentWithinLive||EventState.canStillBeGraded("
                 + "event.status,commenceTime:event.commenceTime?.asDate)}"),
             """
             canStillBeGraded must delegate to EventState, passing the commence \

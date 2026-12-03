@@ -24,8 +24,8 @@ final class TheSignalBarsRideTheCaptionRow10373Tests: XCTestCase {
     func testAtStandardSizesTheMarksShareTheCaptionsRow() throws {
         let s = squashed(try source())
         XCTAssertTrue(
-            s.contains("} else { HStack(alignment: .center, spacing: 8) { contextCaption(contextText) footerMarks } }"),
-            "the caption and the footer marks must be ONE row at standard text sizes"
+            s.contains("ViewThatFits(in: .horizontal) { HStack(alignment: .center, spacing: 8) { contextCaption(contextText) Spacer(minLength: 4) footerMarks }"),
+            "the caption and the footer marks must share ONE row at standard text sizes when they fit"
         )
     }
 
@@ -34,10 +34,11 @@ final class TheSignalBarsRideTheCaptionRow10373Tests: XCTestCase {
         XCTAssertTrue(s.contains(
             "if let contextText { if dynamicTypeSize.isAccessibilitySize { contextCaption(contextText) HStack { Spacer() footerMarks } }"
         ))
+        XCTAssertTrue(s.contains("VStack(alignment: .leading, spacing: 8) { contextCaption(contextText) HStack { Spacer() footerMarks } }"))
         XCTAssertTrue(s.contains("} else { HStack { Spacer() footerMarks } }"))
-        // Exactly the two fallbacks above draw a free-standing marks row — a third
-        // is the regression this file exists for.
-        XCTAssertEqual(s.components(separatedBy: "HStack { Spacer() footerMarks }").count - 1, 2)
+        // Exactly the three paths above draw a free-standing marks row: accessibility sizes,
+        // the horizontal ViewThatFits overflow fallback, and a captionless card.
+        XCTAssertEqual(s.components(separatedBy: "HStack { Spacer() footerMarks }").count - 1, 3)
     }
 
     func testThereIsOneFooterDefinition() throws {

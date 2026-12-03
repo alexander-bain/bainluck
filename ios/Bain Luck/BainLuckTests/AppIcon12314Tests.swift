@@ -221,13 +221,13 @@ final class AppIcon12314Tests: XCTestCase {
         XCTAssertFalse(watchHome.contains("🍀"))
     }
 
-    /// Same name as the asset-catalog set, so no build setting changed: both
-    /// apps still name `AppIcon` in Debug and Release.
+    /// Same name as the asset-catalog set, so no build setting changed: iOS,
+    /// Watch, and the App Clip all name `AppIcon` in Debug and Release (3 × 2 = 6).
     func testBothAppsStillNameAppIconInDebugAndRelease() throws {
         let project = try String(
             contentsOf: projectDir.appendingPathComponent("Bain Luck.xcodeproj/project.pbxproj"),
             encoding: .utf8)
-        XCTAssertEqual(project.components(separatedBy: "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;").count - 1, 4)
+        XCTAssertEqual(project.components(separatedBy: "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;").count - 1, 6)
         XCTAssertFalse(project.contains("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon.icon"))
     }
 }

@@ -317,10 +317,11 @@ final class LiveProjectedFinalOnCardsAndPage2920Tests: XCTestCase {
         let discoverModel = try source("Utilities/DiscoverSingleGameCard190C.swift")
         XCTAssertTrue(sports.contains("structEventCardView:View{"), "anti-vacuity")
         XCTAssertTrue(discover.contains("structNativeEventDiscoverCard:View{"), "anti-vacuity")
+        XCTAssertTrue(sports.contains("guardisLive,!isSuspendedelse{returnnil}returnLiveProjectedFinal2920.card(event)"), "EventCardView")
+        XCTAssertTrue(discover.contains("guardisLive,!isSuspended,!silentWithinLiveelse{returnnil}returnLiveProjectedFinal2920.card(event)"), "DiscoverEventCard")
         for (name, code) in [("EventCardView", sports), ("DiscoverEventCard", discover)] {
             // Ruling 204-C: phone cards render live projection in the `Proj.` column with NO grey line.
             XCTAssertEqual(occurrences("LiveProjectedFinalLine2920(", in: code), 0, "\(name): no grey live line under 204-C")
-            XCTAssertTrue(code.contains("guardisLive,!isSuspendedelse{returnnil}returnLiveProjectedFinal2920.card(event)"), name)
             XCTAssertFalse(code.contains("liveProjection?."), "\(name): the card never reads the object's fields itself")
             XCTAssertFalse(code.contains("projectedHomeScore"), "\(name): no live card reads the bare pair")
         }
