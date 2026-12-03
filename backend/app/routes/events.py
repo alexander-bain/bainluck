@@ -2581,6 +2581,18 @@ _MATCHUP_CONNECTORS: frozenset[str] = frozenset({
 })
 
 
+_SEARCH_EDGE_PUNCTUATION = "?!.,;:'\"()[]{}"
+
+
+def _clean_search_terms(raw_terms: list[str]) -> list[str]:
+    """Strip leading/trailing edge punctuation so trailing '?' or quotes do not
+    break ILIKE matching (e.g. 'forces?' vs 'forces by...?'), preserving internal
+    punctuation like 'U.S.' or '2.5'. Falls back to ``raw_terms`` if empty."""
+    cleaned = [t.strip(_SEARCH_EDGE_PUNCTUATION) for t in raw_terms]
+    cleaned = [t for t in cleaned if t]
+    return cleaned if cleaned else raw_terms
+
+
 def _strip_search_scaffolding(terms: list[str]) -> list[str]:
     """Drop generic scaffolding and pure-punctuation tokens from >=3-term queries.
     Pure — safe to unit test. Leaves 1-2 word queries untouched (name collisions
@@ -4374,11 +4386,59 @@ def _unpriced_outcome_matches_last(
     return priced_or_non_outcome + unpriced_only
 
 
+def _strict_exact_search_title(text: str | None) -> str:
+    return " ".join((text or "").lower().split()).rstrip("?!").strip()
+
+
+def _folded_exact_search_title(text: str | None) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).split())
+
+
+def _exact_name_matches_first(markets: list, raw_query: str | None) -> list:
+    """#14459 Finish Line 2: an exact-title match for the typed query always leads
+    inexact, longer, higher-volume, or sibling-variant titles so searching an
+    open market by its own name puts it in the top 3 and wins dedup slots."""
+    if not raw_query or len(markets) < 2:
+        return markets
+    strict_q = _strict_exact_search_title(raw_query)
+    if not strict_q:
+        return markets
+    folded_q = _folded_exact_search_title(raw_query)
+
+    keys: list[tuple[int, int]] = []
+    any_exact = False
+    for m in markets:
+        candidates = (getattr(m, "name", None), futures_reader_name(m))
+        tier = 2
+        for title in candidates:
+            if not title:
+                continue
+            if _strict_exact_search_title(title) == strict_q:
+                tier = 0
+                break
+        if tier == 2 and folded_q:
+            for title in candidates:
+                if title and _folded_exact_search_title(title) == folded_q:
+                    tier = 1
+                    break
+        if tier < 2:
+            any_exact = True
+            decided = 1 if _search_board_is_decided(m) else 0
+            keys.append((tier, decided))
+        else:
+            keys.append((2, 0))
+
+    if not any_exact:
+        return markets
+    return [m for _, m in sorted(enumerate(markets), key=lambda pair: keys[pair[0]])]
+
+
 def _rerank_search_futures(
     markets: list,
     expanded: list[tuple[str, str | None]],
     resolved_sport_category: str | None = None,
     team_sport_categories: frozenset | None = None,
+    raw_query: str | None = None,
 ) -> list:
     """#993 Slice C — surface the entity's real markets on entity queries.
 
@@ -4475,6 +4535,7 @@ def _rerank_search_futures(
     # Last, and inside one question only (#8417): a frozen row — last season's
     # settled market still stored open — yields its place to the same question's
     # live row, so the volume sort above cannot hand dedup the dead one.
+    ordered = _exact_name_matches_first(ordered, raw_query)
     return _live_twin_first(ordered)
 
 
@@ -11136,6 +11197,7 @@ async def _run_parallel_search_futures(
             expanded,
             resolved_sport_category,
             team_sport_categories,
+            raw_query=q_raw,
         )
         probe_seen: set[str] = set()
         probe_kept: dict[str, set] = {}
@@ -11189,6 +11251,7 @@ async def _run_parallel_search_futures(
                     expanded,
                     resolved_sport_category,
                     team_sport_categories,
+                    raw_query=q_raw,
                 ):
                     if m.id not in existing_mids and _admit_search_future(
                         m, probe_seen, probe_kept, probe_boards
@@ -11603,6 +11666,7 @@ async def search_events(
     # It almost certainly died in the trigram/FTS rework that replaced the
     # whole-query ILIKE with the per-term arms below.
     terms = _strip_search_scaffolding(_q_identity.strip().split())  # #993 Slice C
+    terms = _strip_search_scaffolding(_clean_search_terms(terms))
     expanded = _apply_search_synonyms(expand_search_terms(terms))  # #993 Slice C
 
     # Collect sport alias keys from any term (not just full query), and remember
@@ -14147,7 +14211,7 @@ async def search_events(
     # partitioned on the same answer.
     reranked_futures = _rerank_search_futures(
         futures_markets_raw, expanded, _resolved_sport_category,
-        _team_sport_categories,
+        _team_sport_categories, raw_query=q,
     )
     seen_search_keys: set[str] = set()
     # #8378/#8410: question key -> (venue, person-series) kept, so a second venue's copy of a question
@@ -14327,7 +14391,7 @@ async def search_events(
                     await _refill_savepoint.commit()
         for m in _rerank_search_futures(
             refill_rows, expanded, _resolved_sport_category,
-            _team_sport_categories,
+            _team_sport_categories, raw_query=q,
         ):
             if not _admit_search_future(
                 m, seen_search_keys, kept_sources_by_question, kept_boards
@@ -14371,7 +14435,7 @@ async def search_events(
         _deduped_ids = {m.id for m in deduped_futures}
         for m in _rerank_search_futures(
             _spare_for_sunk, expanded, _resolved_sport_category,
-            _team_sport_categories,
+            _team_sport_categories, raw_query=q,
         ):
             if m.id in _deduped_ids or not _admit_search_future(
                 m, seen_search_keys, kept_sources_by_question, kept_boards
@@ -14412,7 +14476,7 @@ async def search_events(
         _deduped_ids = {m.id for m in deduped_futures}
         for m in _rerank_search_futures(
             _sunk_slot_rows, expanded, _resolved_sport_category,
-            _team_sport_categories,
+            _team_sport_categories, raw_query=q,
         ):
             if m.id in _deduped_ids or not _admit_search_future(
                 m, seen_search_keys, kept_sources_by_question, kept_boards
@@ -16381,6 +16445,7 @@ async def typeahead_search(
     suggestions = []
 
     terms = _strip_search_scaffolding(_q_identity.strip().split())  # #993 Slice C
+    terms = _strip_search_scaffolding(_clean_search_terms(terms))
     is_multi_word = len(terms) > 1
     ta_expanded = _apply_search_synonyms(expand_search_terms(terms))  # #993 Slice C
 
@@ -17589,6 +17654,7 @@ async def typeahead_search(
         ta_expanded,
         _ta_team_sport_category,
     )
+    ta_futures_ranked = _exact_name_matches_first(ta_futures_ranked, q)
     # #8447: a team query drops the rows only the stemmer admitted (`angels` ->
     # "Los Angeles Mayor"). This runs after the rerank, before the dropdown cut,
     # and only when the lead team's name carries every typed term; the helper
