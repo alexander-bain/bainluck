@@ -21064,7 +21064,9 @@ async def _coalesced_fresh_build(
     return result
 
 
-async def build_event_detail_uncoalesced(db: AsyncSession, event_id: int) -> dict:
+async def build_event_detail_uncoalesced(
+    db: AsyncSession, event_id: int, *, include_alert_locations: bool = False
+) -> dict:
     """Build canonical detail on the caller's session without shared cache state.
 
     The caller owns transaction isolation and serialization. This reader neither
@@ -21074,7 +21076,24 @@ async def build_event_detail_uncoalesced(db: AsyncSession, event_id: int) -> dic
     leader_token = _detail_fresh_leader.set(True)
     cache_token = _detail_skip_cache_publish.set(True)
     try:
-        return await get_event(event_id, db=db, fresh=True)
+        detail = await get_event(event_id, db=db, fresh=True)
+        if include_alert_locations:
+            # Only the alert senders need city/school labels. Read two indexed
+            # ids from the same canonical detail and transaction as the alert.
+            teams = [
+                team for key in ("away_team_data", "home_team_data")
+                if (team := detail.get(key)) and team.get("team_id") is not None
+            ]
+            if teams:
+                ids = [team["team_id"] for team in teams]
+                rows = await db.execute(
+                    select(Team.id, Team.location).where(Team.id.in_(ids))
+                )
+                locations = dict(rows.all())
+                for team in teams:
+                    if location := locations.get(team["team_id"]):
+                        team["location"] = location
+        return detail
     finally:
         _detail_skip_cache_publish.reset(cache_token)
         _detail_fresh_leader.reset(leader_token)
