@@ -227,6 +227,7 @@ async def auto_bank_env(monkeypatch):
         "today_pt",
         lambda now=None: today_pt(now or clock["now"]),
     )
+    monkeypatch.setattr(guess_routes.time, "time", lambda: clock["now"].timestamp())
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
 
     async def _override_rw():
