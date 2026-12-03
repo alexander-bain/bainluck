@@ -13,20 +13,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from app.utils.discover_odd_filter import CONFLICT_PWM_KEYWORDS, PWM_MONEY_CATEGORIES
-from app.utils.discover_opening_mix import (
-    classify_discover_opening_topic,
-    classify_discover_pwm_subtopic,
-    summarize_discover_form_and_look_variety,
-)
+from app.utils.discover_opening_mix import summarize_discover_form_and_look_variety
 from app.utils.set_split_audit_report import audit_served_public_sets_report_only
 from app.utils.feed_market_quality import (
-    _SPORTS_CATEGORIES,
     classify_market_quality,
     editorial_archetype,
     has_specific_explanation,
 )
-from app.utils.roundup_containers import _is_grouped_feed_card
 
 _NUMBER_RE = re.compile(r"[-+]?\$?\d+(?:,\d{3})*(?:\.\d+)?%?")
 _GAME_MARKET_RE = re.compile(
@@ -1163,6 +1156,17 @@ def classify_served_card_six_topic(
     item: Mapping[str, Any], *, _depth: int = 0
 ) -> str:
     """Classify one served Discover card into Alex's six topics (#14083)."""
+    from app.utils.discover_odd_filter import (
+        CONFLICT_PWM_KEYWORDS,
+        PWM_MONEY_CATEGORIES,
+    )
+    from app.utils.discover_opening_mix import (
+        classify_discover_opening_topic,
+        classify_discover_pwm_subtopic,
+    )
+    from app.utils.feed_market_quality import _SPORTS_CATEGORIES
+    from app.utils.roundup_containers import _is_grouped_feed_card
+
     item_type = str(item.get("type") or "").strip().lower()
     if item_type in ("event", "tournament"):
         return "sports"
