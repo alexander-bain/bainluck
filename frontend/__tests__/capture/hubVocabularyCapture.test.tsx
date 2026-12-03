@@ -314,6 +314,13 @@ describe("UX-P167 — the hub stops describing every sport as a fight card", () 
     expect(hs).not.toContain("Fighter Stats");
   });
 
+  it("credits the hub's readings alongside the product's source list", () => {
+    const text = visibleText(render("tennis", "after"));
+    expect(text).toContain(
+      "Bain Luck uses algorithms, prediction markets, and sportsbooks. This hub shows prediction market data.",
+    );
+  });
+
   it("AFTER: esports reads Matches", () => {
     const hs = headings(render("esports", "after"));
     expect(hs).toContain("Matches");

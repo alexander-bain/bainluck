@@ -16,6 +16,7 @@ import {
 } from "@/lib/story-content";
 import CaseStudyCard from "@/components/story/CaseStudyCard";
 import AboutPage189 from "@/components/story/AboutPage189";
+import ProbabilitySourceDiagram from "@/components/story/ProbabilitySourceDiagram";
 
 /* ── Intersection Observer hook for scroll-triggered reveals ── */
 function useScrollReveal(threshold = 0.1) {
@@ -184,29 +185,7 @@ export default function AboutPage() {
           <h2 className="text-title-1 text-text-primary">{STORY_BLEND.heading}</h2>
           <p className="text-body text-text-secondary leading-relaxed">{STORY_BLEND.body}</p>
 
-          {/* the blend, made visual */}
-          <div className="bg-surface-card rounded-2xl p-6 border border-surface-border shadow-card">
-            <div className="bg-surface-deep rounded-xl p-5 border border-surface-border">
-              {[
-                { label: "Betting Odds (20+ sportsbooks)", value: "61%" },
-                { label: "ESPN Win Probability", value: "58%" },
-                { label: "Kalshi", value: "63%" },
-                { label: "Polymarket", value: "59%" },
-              ].map((row) => (
-                <div
-                  key={row.label}
-                  className="flex items-center justify-between py-2 text-caption text-text-muted"
-                >
-                  <span>{row.label}</span>
-                  <span className="font-mono font-medium">{row.value}</span>
-                </div>
-              ))}
-              <div className="flex items-center justify-between border-t border-surface-border pt-3 mt-1">
-                <span className="text-caption-strong text-text-primary">Bain Luck Aggregate</span>
-                <span className="font-mono font-bold text-body text-accent-brand">60%</span>
-              </div>
-            </div>
-          </div>
+          <ProbabilitySourceDiagram />
 
           {/* public calibration proof */}
           <EmbedAwareLink

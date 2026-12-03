@@ -6,6 +6,7 @@ import useSWR from "swr";
 import type { RelatedFuture, RelatedFuturesResponse, TeamProgressionResponse } from "@/lib/types";
 import { fetchRelatedFutures, formatProbability } from "@/lib/api";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { PROBABILITY_SOURCE_LIST } from "@/lib/probabilitySourceCopy";
 import { disambiguateLabels } from "@/lib/labelDisambiguation";
 import { teamScopedColumnLabel } from "@/lib/teamScopedColumnLabel";
 import { teamShortName, teamShortNames } from "@/lib/teamShortName";
@@ -2326,7 +2327,8 @@ function TradeWatchPair({
         );
       })}
       <p className="text-[9px] text-text-muted px-3 pt-1">
-        Probabilities from prediction markets. Not betting advice.
+        Bain Luck uses {PROBABILITY_SOURCE_LIST}. These trade chances come from prediction
+        markets. Not betting advice.
       </p>
     </div>
   );

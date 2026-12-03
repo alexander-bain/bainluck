@@ -309,7 +309,7 @@ const SITES: Site[] = [
     site: "app/playoffs · no championship odds",
     file: "app/playoffs/[sport]/page.tsx",
     emptyState: "playoffs-no-championship-odds",
-    states: "This grid covers championship markets from sportsbooks and prediction markets.",
+    states: "This grid covers championship markets. Bain Luck uses",
     retired: "Odds will appear when sportsbooks and prediction markets publish",
   },
   {
