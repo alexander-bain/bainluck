@@ -103,7 +103,7 @@ def test_busy_day_splits_at_the_search_limit_and_reads_every_page():
     assert any(call["page"] == "6" for call in api.calls)
 
 
-def test_partial_read_retains_a_previously_measured_day_without_fabricating_zeros():
+def test_partial_read_logs_the_error_and_retains_a_previously_measured_day(capsys):
     api = HistoryAPI([passing_run(1, "2026-12-02T08:30:00Z", "2026-12-02T08:31:30Z")])
     _, cache = read_test_wait(api, REPO, NOW)
     api.partial = True
@@ -115,6 +115,9 @@ def test_partial_read_retains_a_previously_measured_day_without_fabricating_zero
         "median_minutes": 2,
         "last_known": True,
     }
+    assert capsys.readouterr().err.splitlines() == [
+        "Factory could not read test waits for 2026-12-02 (ValueError)",
+    ]
 
     unknown, _ = read_test_wait(api, REPO, NOW, {"2026-12-02": {"read_at": "bad data"}})
     assert unknown[0] == {"day": "2026-12-02", "runs": None, "median_minutes": None}

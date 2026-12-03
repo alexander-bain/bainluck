@@ -1,5 +1,6 @@
 """Daily time from GitHub receiving a change to its CI passing."""
 
+import sys
 from datetime import date, datetime, time, timedelta, timezone
 from http.client import HTTPException
 from statistics import median
@@ -104,8 +105,11 @@ def read_test_wait(
                     # The collector already retries network failures. Stop here
                     # so an outage cannot block the floor for eight sets of retries.
                     network_failed = True
-                except (KeyError, TypeError, ValueError):
-                    pass
+                except (KeyError, TypeError, ValueError) as error:
+                    print(
+                        f"Factory could not read test waits for {key} ({type(error).__name__})",
+                        file=sys.stderr,
+                    )
         view = {"day": key, "runs": None, "median_minutes": None}
         if record:
             cache[key] = record
