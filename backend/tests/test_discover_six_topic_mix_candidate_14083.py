@@ -60,8 +60,8 @@ def test_preserves_multiset_scores_and_protected_prefix() -> None:
         + [_futures(50 + i, f"US Treasury yield {i}", "economics", score=65 - i) for i in range(2)]
         + [
             _bundle("roundup:machinery-long-shots", "Odd long shot 1", kicker="Odd · Long shots", score=60),
-            _futures(60, "Will aliens be confirmed before 2027?", "odd", score=58),
-            _futures(61, "Will Bigfoot be found by 2027?", "odd", score=56),
+            _futures(60, "Will aliens be confirmed before 2033?", "odd", score=58),
+            _futures(61, "Will Bigfoot be found by 2033?", "odd", score=56),
         ]
     )
     scores_before = {id(it): it["score"] for it in items}
@@ -82,13 +82,13 @@ def test_preserves_multiset_scores_and_protected_prefix() -> None:
 
 def test_refuses_to_promote_ruled_down_nov24_and_408a_cards() -> None:
     ruled_down_candidates = [
-        _futures(901, "How high will NVIDIA (NVDA) close on December 31?", "tech", score=79),
+        _futures(901, "How high will NVIDIA (NVDA) close on Friday?", "tech", score=79),
         _futures(902, "Will Micron hit $600 before year end?", "tech", score=78),
-        _futures(903, "Reserve Bank of New Zealand decision in December?", "economics", score=77),
-        _futures(904, "Bank of Canada Decision in December", "economics", score=76),
-        _futures(905, "Brazil GDP Growth in Q3 2026", "economics", score=75),
+        _futures(903, "Reserve Bank of New Zealand decision in June 2032?", "economics", score=77),
+        _futures(904, "Bank of Canada Decision in June 2032", "economics", score=76),
+        _futures(905, "Brazil GDP Growth in Q3 2032", "economics", score=75),
         _futures(906, "James Madison advances to the Sun Belt Championship Game", "football", score=74),
-        _futures(907, "Houthis enter Aden by December 31", "geopolitics", score=73),
+        _futures(907, "Houthis enter Aden by month end", "geopolitics", score=73),
         _bundle("roundup:tomorrows-highs", "Where tomorrow's high is least certain", kicker="Odd · Weather", score=72),
         # Also blocked if a bundle wraps a ruled-down member:
         _bundle(
@@ -102,7 +102,7 @@ def test_refuses_to_promote_ruled_down_nov24_and_408a_cards() -> None:
     for cand in ruled_down_candidates:
         assert is_ruled_down_for_promotion(cand) is True
 
-    clean_odd = _futures(950, "Will aliens be confirmed in 2026?", "odd", score=60)
+    clean_odd = _futures(950, "Will aliens be confirmed in 2032?", "odd", score=60)
     assert is_ruled_down_for_promotion(clean_odd) is False
 
     # Construct an opening 20 heavily over on politics_world (slots 2..6), with ruled-down cards
@@ -125,7 +125,7 @@ def test_refuses_to_promote_ruled_down_nov24_and_408a_cards() -> None:
     for bad in ruled_down_candidates:
         bad_name = bad["data"].get("name") or bad["data"].get("title")
         assert bad_name not in top20_names
-    assert "Will aliens be confirmed in 2026?" in top20_names
+    assert "Will aliens be confirmed in 2032?" in top20_names
 
 
 def test_never_promotes_politics_world_or_money_even_when_under_target() -> None:

@@ -54,7 +54,7 @@ def test_classify_served_card_six_topic_covers_all_six_and_special_cases() -> No
         classify_served_card_six_topic(
             {
                 "type": "futures",
-                "data": {"id": 7, "name": "Largest Company end of December 2026?", "llm_sport_category": "economics"},
+                "data": {"id": 7, "name": "Largest Company end of 2032?", "llm_sport_category": "economics"},
             }
         )
         == "money"
@@ -66,15 +66,15 @@ def test_classify_served_card_six_topic_covers_all_six_and_special_cases() -> No
                 "type": "bundle",
                 "data": {
                     "id": "theme:polymarket:528018:27467306-27467322",
-                    "title": "Time person of the year 2026",
+                    "title": "Time person of the year 2032",
                     "items": [
                         {
                             "type": "futures",
-                            "data": {"id": 27467306, "name": "TIME Person of the Year 2026", "llm_sport_category": "entertainment"},
+                            "data": {"id": 27467306, "name": "TIME Person of the Year 2032", "llm_sport_category": "entertainment"},
                         },
                         {
                             "type": "futures",
-                            "data": {"id": 27467322, "name": "TIME Person of the Year 2026 runner-up", "llm_sport_category": "entertainment"},
+                            "data": {"id": 27467322, "name": "TIME Person of the Year 2032 runner-up", "llm_sport_category": "entertainment"},
                         },
                     ],
                 },
@@ -82,21 +82,21 @@ def test_classify_served_card_six_topic_covers_all_six_and_special_cases() -> No
         )
         == "entertainment"
     )
-    # 7. By December 31 geopolitics same-deadline bundle -> politics_world
+    # 7. Same-deadline geopolitics bundle -> politics_world (year in slug doesn't affect classification)
     assert (
         classify_served_card_six_topic(
             {
                 "type": "bundle",
                 "data": {
-                    "id": "roundup:by-december-31",
-                    "title": "By December 31",
+                    "id": "roundup:by-june-15-2020",
+                    "title": "By June 15, 2020",
                     "roundup": {"kicker": "Same deadline"},
                     "items": [
                         {
                             "type": "futures",
                             "data": {
                                 "id": 72441499,
-                                "name": "Will at least 5 ships transit the Strait of Hormuz by December 31?",
+                                "name": "Will at least 5 ships transit the Strait of Hormuz by June 15, 2020?",
                                 "llm_sport_category": "geopolitics",
                             },
                         }
