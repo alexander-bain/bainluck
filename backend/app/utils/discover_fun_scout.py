@@ -1335,6 +1335,13 @@ _SPLIT_SUBJECT_ALIASES: dict[str, tuple[str, ...]] = {
     "cast": ("cast",),
     "festival": ("festival",),
     "headliner": ("headliner", "headliners"),
+    "ai": ("ai", "agi"),
+}
+_TEMPLATE_SUFFIX_ROLE_FAMILIES: dict[str, tuple[str, ...]] = {
+    "cast": ("cast", "actor", "actress"),
+}
+_QUESTION_STEM_EQUIVALENT_TERMS: dict[str, tuple[str, ...]] = {
+    "movie": ("movie", "film", "box office", "opening weekend", "gross", "grossing"),
 }
 _SPLIT_CLAUSE_STARTERS: frozenset[str] = frozenset(
     {
@@ -1365,6 +1372,7 @@ _SPLIT_PERSON_NON_NAMES: frozenset[str] = frozenset(
         "minnesota yacht", "yacht club", "club festival", "jazz heritage",
         "largest company", "searched person", "spotify artist", "spotify song",
         "spotify album", "motion picture", "sale growth", "sales growth",
+        "billboard hot",
     }
 )
 _SPLIT_PLATFORM_BRANDS: tuple[str, ...] = (
@@ -1523,6 +1531,46 @@ def _extract_split_named_persons(text: str) -> set[str]:
     return persons
 
 
+def _compound_title_other_clause_covers_outliers(
+    set_title: str,
+    matched_word: str,
+    outlier_folded: Sequence[str],
+    outlier_tok_sets: Sequence[set[str]],
+) -> bool:
+    """Return True when an `A & B` title's other clause coherently covers >=2 outliers."""
+    if len(outlier_folded) < 2:
+        return False
+    clauses = [c.strip() for c in re.split(r"\s*&\s*", _split_fold(set_title)) if c.strip()]
+    if len(clauses) != 2:
+        return False
+    clause_tokens = [
+        {
+            _split_singularize(w)
+            for w in re.findall(r"[a-z0-9]+", c)
+            if (len(w) > 2 or w == "ai") and not w.isdigit() and w not in _SPLIT_TITLE_SUBJECT_STOP
+        }
+        for c in clauses
+    ]
+    in_first = matched_word in clause_tokens[0]
+    in_second = matched_word in clause_tokens[1]
+    if in_first == in_second:
+        return False
+    other_tokens = clause_tokens[1] if in_first else clause_tokens[0]
+    if not other_tokens:
+        return False
+    return all(
+        any(
+            tok in ts
+            or any(
+                re.search(rf"\b{re.escape(v)}s?\b", sf)
+                for v in _SPLIT_SUBJECT_ALIASES.get(tok, (tok,))
+            )
+            for tok in other_tokens
+        )
+        for sf, ts in zip(outlier_folded, outlier_tok_sets)
+    )
+
+
 def detect_scout_split_set(
     set_title: str,
     members: Sequence[ScoutMarketRow],
@@ -1556,6 +1604,13 @@ def detect_scout_split_set(
         )
         if 2 <= len(matched) < n:
             outliers = tuple(i for i in range(n) if i not in matched)
+            if _compound_title_other_clause_covers_outliers(
+                set_title,
+                tw,
+                [stripped_folded[i] for i in outliers],
+                [tok_sets[i] for i in outliers],
+            ):
+                continue
             return ScoutSplitSetFinding(
                 reason="title_subject_split",
                 shared_feature=tw,
@@ -1564,7 +1619,7 @@ def detect_scout_split_set(
                 trimmable=True,
             )
 
-    # Detector B1: Structured colon/middot series prefix shared by 2 <= k < N
+    # Detector B1: Structured colon/middot series prefix shared by >= half (2 <= k < N)
     prefix_map: dict[str, list[int]] = defaultdict(list)
     for i, raw in enumerate(stripped):
         m = re.match(r"^\s*([A-Z][A-Za-z0-9&'.\-\s]{3,40}?)\s*(?::|\u00b7)\s+\S", raw)
@@ -1573,7 +1628,7 @@ def detect_scout_split_set(
             if len(pfx) >= 4 and pfx not in {"next", "top", "who", "what"}:
                 prefix_map[pfx].append(i)
     for pfx, idxs in sorted(prefix_map.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        if 2 <= len(idxs) < n:
+        if 2 <= len(idxs) < n and len(idxs) * 2 >= n:
             matched = tuple(idxs)
             outliers = tuple(i for i in range(n) if i not in idxs)
             return ScoutSplitSetFinding(
@@ -1615,7 +1670,7 @@ def detect_scout_split_set(
         for person in _extract_split_named_persons(raw):
             person_map[person].append(i)
     for person, idxs in sorted(person_map.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        if 2 <= len(idxs) < n:
+        if 2 <= len(idxs) < n and len(idxs) * 2 >= n:
             matched = tuple(idxs)
             outliers = tuple(i for i in range(n) if i not in idxs)
             return ScoutSplitSetFinding(
@@ -1627,12 +1682,19 @@ def detect_scout_split_set(
             )
 
     # Detector B4: Platform / chart brand shared by 2 <= k < N
+    set_title_tokens = _split_norm_tokens(set_title)
     for brand in _SPLIT_PLATFORM_BRANDS:
         matched = tuple(
             i for i, sf in enumerate(stripped_folded) if re.search(rf"\b{re.escape(brand)}\b", sf)
         )
         if 2 <= len(matched) < n:
             outliers = tuple(i for i in range(n) if i not in matched)
+            if len(outliers) >= 2 and all(
+                re.search(r"\bof\s+the\s+year\b", stripped_folded[i]) for i in outliers
+            ):
+                continue
+            if brand == "billboard" and "chart" in set_title_tokens and len(outliers) >= 2:
+                continue
             return ScoutSplitSetFinding(
                 reason="platform_brand_split",
                 shared_feature=brand,
@@ -1652,8 +1714,14 @@ def detect_scout_split_set(
                 suffix_map[key].append(i)
     for sfx, idxs in sorted(suffix_map.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         if 2 <= len(idxs) < n:
-            matched = tuple(idxs)
             outliers = tuple(i for i in range(n) if i not in idxs)
+            role_terms = _TEMPLATE_SUFFIX_ROLE_FAMILIES.get(sfx)
+            if role_terms and all(
+                any(re.search(rf"\b{re.escape(term)}s?\b", stripped_folded[i]) for term in role_terms)
+                for i in outliers
+            ):
+                continue
+            matched = tuple(idxs)
             return ScoutSplitSetFinding(
                 reason="template_suffix_split",
                 shared_feature=sfx,
@@ -1690,8 +1758,18 @@ def detect_scout_split_set(
             stem_map[m.group(1)].append(i)
     for stem, idxs in sorted(stem_map.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         if 2 <= len(idxs) < n:
-            matched = tuple(idxs)
             outliers = tuple(i for i in range(n) if i not in idxs)
+            stem_parts = stem.split()
+            stem_noun = _split_singularize(stem_parts[1]) if len(stem_parts) >= 2 else ""
+            stem_terms = _QUESTION_STEM_EQUIVALENT_TERMS.get(
+                stem_noun, (stem_noun,) if stem_noun else ()
+            )
+            if stem_terms and all(
+                any(re.search(rf"\b{re.escape(term)}s?\b", stripped_folded[i]) for term in stem_terms)
+                for i in outliers
+            ):
+                continue
+            matched = tuple(idxs)
             return ScoutSplitSetFinding(
                 reason="question_stem_split",
                 shared_feature=stem,
@@ -1788,6 +1866,8 @@ def _detect_member_coherence_split(
             if any(re.search(rf"\b{re.escape(phrase)}\b", sf) for phrase in phrases)
         )
         if 2 <= len(matched) < n:
+            if feature == "taylor_swift" and len(matched) * 2 < n:
+                continue
             outliers = tuple(i for i in range(n) if i not in matched)
             return ScoutSplitSetFinding(
                 reason="member_coherence_split",
