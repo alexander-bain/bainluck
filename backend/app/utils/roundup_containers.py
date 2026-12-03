@@ -17,6 +17,7 @@ import copy
 import inspect
 import json
 import logging
+import math
 import re
 import time
 import zlib
@@ -6078,6 +6079,67 @@ def render_machinery_prewarm_bundle(
     }
 
 
+def _discover_member_scores_by_id(raw_items: Sequence[Mapping[str, Any]]) -> dict[int, float]:
+    """Collect best Discover ranking score seen for each market/event id in ``raw_items``."""
+    scores: dict[int, float] = {}
+    for it in raw_items:
+        if not isinstance(it, Mapping):
+            continue
+        item_score = float(it.get("_rank_score") or it.get("score") or 0.0)
+        data = it.get("data")
+        if not isinstance(data, Mapping):
+            continue
+        raw_id = data.get("id")
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            if item_score > scores.get(raw_id, 0.0):
+                scores[raw_id] = item_score
+        for child in data.get("items") or ():
+            if not isinstance(child, Mapping):
+                continue
+            child_score = float(child.get("_rank_score") or child.get("score") or item_score or 0.0)
+            cdata = child.get("data") if isinstance(child.get("data"), Mapping) else {}
+            cid = cdata.get("id")
+            if isinstance(cid, int) and not isinstance(cid, bool):
+                if child_score > scores.get(cid, 0.0):
+                    scores[cid] = child_score
+    return scores
+
+
+def _machinery_pass3_rank_key(
+    r_item: Mapping[str, Any],
+    *,
+    member_score_by_id: Mapping[int, float],
+    reg_order: Mapping[str, int],
+) -> tuple[float, float, float, float, int]:
+    """Rank unplaced Pass 3 machinery groupings highest score first (#14353)."""
+    own_score = float(r_item.get("_rank_score") or r_item.get("score") or 0.0)
+    covered_ids = _roundup_covered_market_ids(r_item)
+    covered_score = max(
+        (member_score_by_id.get(int(mid), 0.0) for mid in covered_ids),
+        default=0.0,
+    )
+    data = r_item.get("data") if isinstance(r_item.get("data"), Mapping) else {}
+    max_ei = 0.0
+    total_vol = 0.0
+    for ch in data.get("items") or ():
+        if not isinstance(ch, Mapping):
+            continue
+        ch_score = float(ch.get("_rank_score") or ch.get("score") or 0.0)
+        cdata = ch.get("data") if isinstance(ch.get("data"), Mapping) else {}
+        ei = float(cdata.get("interestingness_score") or cdata.get("excitement_index") or 0.0)
+        if ch_score > max_ei:
+            max_ei = ch_score
+        if ei > max_ei:
+            max_ei = ei
+        vol = float(cdata.get("volume") or cdata.get("total_volume") or 0.0)
+        if vol > 0.0:
+            total_vol += vol
+    log_vol = math.log10(1.0 + total_vol) if total_vol > 0.0 else 0.0
+    primary_score = max(own_score, covered_score, max_ei)
+    slug = _roundup_item_slug(r_item)
+    return (-primary_score, -covered_score, -max_ei, -log_vol, reg_order.get(slug, 10_000))
+
+
 def _splice_machinery_in_place(
     raw_items: list[dict[str, Any]],
     valid_roundups: Sequence[Mapping[str, Any]],
@@ -6103,6 +6165,7 @@ def _splice_machinery_in_place(
       last standing round-up with non-adjacent spacing so zero standing round-ups shift.
     """
     result: list[dict[str, Any]] = list(raw_items)
+    member_score_by_id = _discover_member_scores_by_id(raw_items)
     existing_ids = {
         it.get("data", {}).get("id")
         for it in result
@@ -6269,9 +6332,16 @@ def _splice_machinery_in_place(
 
     # Pass 3: Non-replacing machinery groupings seat strictly after the last standing
     # round-up (never counting already-placed machinery groupings or score-demoted
-    # lesser-soccer round-ups!) with non-adjacent spacing so zero standing round-ups shift.
+    # lesser-soccer round-ups!), ordered highest-scored first with non-adjacent spacing.
     unplaced = [r for r in ordered_roundups if r["data"].get("id") not in placed_rids]
     if unplaced:
+        unplaced.sort(
+            key=lambda r_item: _machinery_pass3_rank_key(
+                r_item,
+                member_score_by_id=member_score_by_id,
+                reg_order=reg_order,
+            )
+        )
         floor_idx = _opening_eligible_floor_index(result, seat_floor, now=now)
         last_standing_idx = max(
             (
