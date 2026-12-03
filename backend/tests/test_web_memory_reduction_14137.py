@@ -152,7 +152,7 @@ def test_http_game_markets_compressed_memo_honors_eviction_build_id_and_ttl():
                 "completed",
                 raw,
                 stamped_ts=now - (100 - i),
-                has_open_winner_quote=False,
+                fresh_ttl=gmc.FRESH_TTL_FINAL,
             )
 
         assert len(events_route._game_markets_cache) == events_route._GAME_MARKETS_MAX_SIZE
@@ -167,13 +167,13 @@ def test_http_game_markets_compressed_memo_honors_eviction_build_id_and_ttl():
         assert events_route._read_game_markets_http_bytes(12) is None
         assert events_route._read_game_markets_memo(12) is None
 
-        # Open winner quote keeps final entry at live TTL; closed quote gets final TTL.
+        # Compressed entries honor both TTLs selected by the payload policy.
         events_route._write_game_markets_http_memo(
             99,
             "completed",
             b'{"event_id":99}',
             stamped_ts=now - (gmc.FRESH_TTL_LIVE + 5),
-            has_open_winner_quote=True,
+            fresh_ttl=gmc.FRESH_TTL_LIVE,
         )
         assert events_route._read_game_markets_http_bytes(99) is None
 
@@ -182,7 +182,7 @@ def test_http_game_markets_compressed_memo_honors_eviction_build_id_and_ttl():
             "completed",
             b'{"event_id":98}',
             stamped_ts=now - (gmc.FRESH_TTL_LIVE + 5),
-            has_open_winner_quote=False,
+            fresh_ttl=gmc.FRESH_TTL_FINAL,
         )
         assert events_route._read_game_markets_http_bytes(98) == b'{"event_id":98}'
     finally:

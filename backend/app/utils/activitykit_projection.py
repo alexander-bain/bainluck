@@ -12,6 +12,7 @@ import re
 
 from app.utils.activitykit_payload import GameActivitySnapshot, Lifecycle, Result
 from app.utils.draw_priced_winner import sport_prices_a_draw
+from app.utils.game_state import served_stoppage_label
 from app.utils.graded_card import rendered_duel_percents, rendered_percent
 from app.utils.settled_hero import is_finished_status
 
@@ -43,9 +44,24 @@ def _clean_hex(value: object) -> str | None:
     return (text if text.startswith("#") else f"#{text}").upper()
 
 
+def _suspended_source_stoppage(
+    detail: Mapping[str, object], lifecycle: Lifecycle
+) -> str | None:
+    if lifecycle != "suspended":
+        return None
+    espn = detail.get("espn")
+    raw = espn.get("period") if isinstance(espn, Mapping) else None
+    if not isinstance(raw, str):
+        return None
+    return served_stoppage_label(raw)
+
+
 def _clean_period(detail: Mapping[str, object], lifecycle: Lifecycle) -> str | None:
     if lifecycle not in {"live", "suspended"}:
         return None
+    if lifecycle == "suspended":
+        text = _suspended_source_stoppage(detail, lifecycle)
+        return text if text and 1 <= len(text) <= 24 else None
     espn = detail.get("espn")
     raw = espn.get("period") if isinstance(espn, Mapping) else None
     if not isinstance(raw, str):
@@ -258,6 +274,7 @@ def project_activitykit_snapshot(detail: Mapping[str, object]) -> GameActivitySn
         pregame_away_percent=pregame_away,
         pregame_home_percent=pregame_home,
         score_source_unavailable=score_source_unavailable,
+        source_stoppage=_suspended_source_stoppage(detail, lifecycle),
         home_sub_one=home_sub_one,
         home_above_ninety_nine=home_above_ninety_nine,
         away_sub_one=away_sub_one,

@@ -701,6 +701,8 @@ ENFORCED_TASKS = frozenset({
     "collapse_snapshots:futures",
     # #14183 row 1: movement retirement, dated-basis banking, and movers warm.
     "update_max_movement",             # terminal + retire_deferred + movers_warm
+    # #14183 row 8: team-link backfill + phase budget + soft time limit handling.
+    "backfill_team_links",             # terminal + stopped_at + errors
     # #13081: Live Activity push-to-start sweep (`deliver_activitykit_starts`).
     # Enrolled so a pass whose pre-cut candidate pool exceeds MAX_EVENTS_PER_BEAT
     # (`events_scanned < events_matched`, `terminal: "partial"`) is loud via both
@@ -710,6 +712,11 @@ ENFORCED_TASKS = frozenset({
     # (`complete`/`partial`/`failed`) and slice/byte counters.
     "maintain_futures_chart_cache",
     "fill_futures_chart_cache_scope",
+    # #12492/#12611: Calibration Sentinel (`calibration_sentinel`). Enrolled so a
+    # failed or timed-out canonical published-curve evaluation (`terminal: "failed"`)
+    # records an authoritative FAILED verdict instead of silently reading GREEN
+    # while skipping cohort filing.
+    "calibration_sentinel",            # terminal + errors
 })
 
 
