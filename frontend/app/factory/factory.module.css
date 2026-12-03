@@ -2195,6 +2195,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .stationHeadings > span { background-position: center 68%; }
   .stationSign {
     --sign-type: var(--screen-type);
+    --plaque-top: calc(var(--sign-type) * 0.8);
+    --plaque-bottom: calc(var(--sign-type) * 0.41);
     min-height: calc(var(--sign-type) * 4.35);
     padding: calc(var(--sign-type) * 0.43) 11% calc(var(--sign-type) * 0.56);
   }
@@ -2202,7 +2204,7 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .stationSign::before {
     background: none;
     border-image: url("/factory/workshop/station-plaque.webp") 78 0 70 fill /
-      calc(var(--sign-type) * 0.8) 0 calc(var(--sign-type) * 0.41) stretch;
+      var(--plaque-top) 0 var(--plaque-bottom) stretch;
   }
   .stationSign svg {
     width: var(--sign-type);
@@ -2875,11 +2877,12 @@ details[open] > .summary > svg { transform: rotate(90deg); }
     grid-template-columns: auto minmax(0, 1fr);
     gap: 0 .45em;
     align-content: center;
-    min-height: calc(var(--sign-type) * 2.95);
-    padding: calc(var(--sign-type) * .32) 12% calc(var(--sign-type) * .31);
+    min-height: 0;
+    padding: calc(var(--plaque-top) + 4px) 16% calc(var(--plaque-bottom) + 3px);
     text-align: start;
   }
   .stationSign svg { grid-row: span 2; }
+  .stationSign :is(strong, span) { line-height: 1.1; }
   .machine:has(.dockTurns) .emptySlot { display: none; }
   .floorFooter .builderDay { line-height: 1.07; align-items: center; }
 }

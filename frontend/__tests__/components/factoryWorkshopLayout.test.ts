@@ -30,3 +30,8 @@ it("uses the shared station notes disclosure on landscape room displays", () => 
   expect(view).toMatch(/\.mobileStationNotes\s*\{\s*display:\s*block/);
   expect(view).toMatch(/\.stationNote\s*\{\s*display:\s*none/);
 });
+
+it("pads sign labels past the painted top and bottom rails", () => {
+  expect(css.toString()).toContain("var(--plaque-top) 0 var(--plaque-bottom) stretch");
+  expect(room?.toString()).toContain("padding: calc(var(--plaque-top) + 4px) 16% calc(var(--plaque-bottom) + 3px)");
+});
