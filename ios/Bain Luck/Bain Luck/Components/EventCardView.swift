@@ -169,7 +169,7 @@ struct EventCardView: View {
         if let text = formattedDateTimeString {
             Text(text)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
         }
     }
 
@@ -191,7 +191,7 @@ struct EventCardView: View {
         if let text = formattedDateString {
             Text(text)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
         }
     }
 
@@ -315,7 +315,7 @@ struct EventCardView: View {
                 Text(broadcast.trimmingCharacters(in: .whitespaces))
                     .font(.caption2)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DS.textSecondaryReadable)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
         }
@@ -334,7 +334,7 @@ struct EventCardView: View {
             // why the date arrives here and not from `formattedDateTime`.
             Text(detail)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .lineLimit(2)
         }
     }
@@ -570,7 +570,7 @@ struct EventCardView: View {
             HStack(spacing: 6) {
                 Text(leagueName)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 statusBadge
@@ -585,7 +585,7 @@ struct EventCardView: View {
                 HStack(alignment: .top, spacing: 6) {
                     Text(leagueName)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
                     cardSourceMarkButton
@@ -612,7 +612,7 @@ struct EventCardView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(leagueName)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             ViewThatFits(in: .horizontal) {
@@ -1285,7 +1285,7 @@ struct EventCardView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(displayName)
                         .font(HeadlineStyleTable199.names(.card, isLoser: isLoser, scaledSize: nameFontSize))
-                        .foregroundStyle(won ? .primary : (isFinished && outcome != .draw ? .secondary : .primary))
+                        .foregroundStyle(won ? Color.primary : (isFinished && outcome != .draw ? DS.textSecondaryReadable : Color.primary))
                         .lineLimit(nil)
                         .fixedSize(horizontal: false, vertical: true)
                     if isFinished, won {
@@ -1551,7 +1551,7 @@ struct EventCardView: View {
                     // #4915 — `!won` was standing in for "lost", and on a level
                     // result both sides are `!won`, so a finished draw greyed BOTH
                     // teams.
-                    .foregroundStyle(won ? .primary : (isFinished && outcome != .draw ? .secondary : .primary))
+                    .foregroundStyle(won ? Color.primary : (isFinished && outcome != .draw ? DS.textSecondaryReadable : Color.primary))
                     .lineLimit(unboundedWrap13121 ? nil : (singleWord ? 1 : 2))
                     .allowsTightening(!unboundedWrap13121)
                     .fixedSize(horizontal: !unboundedWrap13121 && singleWord && preventSingleWordTruncation, vertical: true)
@@ -1638,7 +1638,7 @@ struct EventCardView: View {
                 ))
                 // #4915 — a SUSPENDED row's scores keep their dim; the draw is
                 // the one settled arm that moves.
-                .foregroundStyle(isLive ? .primary : (won || outcome == .draw ? .primary : .secondary))
+                .foregroundStyle(isLive ? Color.primary : (won || outcome == .draw ? Color.primary : DS.textSecondaryReadable))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
@@ -1663,7 +1663,7 @@ struct EventCardView: View {
                         scaledSize: scaled,
                         uncapped: usesAccessibilityGrowth466A
                     ))
-                    .foregroundStyle(prominent ? .primary : .secondary)
+                    .foregroundStyle(prominent ? Color.primary : DS.textSecondaryReadable)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -1699,7 +1699,7 @@ struct EventCardView: View {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text("Draw")
                     .font(HeadlineStyleTable199.names(.card, isLoser: isFinished && !drawWon, scaledSize: resolvedNameFontSize))
-                    .foregroundStyle(isFinished ? (drawWon ? .primary : .secondary) : .primary)
+                    .foregroundStyle(isFinished ? (drawWon ? Color.primary : DS.textSecondaryReadable) : Color.primary)
                     .lineLimit(stacked ? nil : 1)
                     .fixedSize(horizontal: !stacked, vertical: true)
                 if isFinished {
@@ -1831,7 +1831,7 @@ struct EventCardView: View {
                 )
                 Text(displayLabel)
                     .font(.system(size: nameSize, weight: won ? .bold : .medium))
-                    .foregroundStyle(won ? .primary : (isFinished && outcome != .draw ? .secondary : .primary))
+                    .foregroundStyle(won ? Color.primary : (isFinished && outcome != .draw ? DS.textSecondaryReadable : Color.primary))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1840,7 +1840,7 @@ struct EventCardView: View {
                     Text("\(score)")
                         .font(isLive ? .title3.monospacedDigit() : .subheadline.monospacedDigit())
                         .fontWeight(isLive ? .bold : (won ? .bold : .regular))
-                        .foregroundStyle(isLive ? .primary : (won || outcome == .draw ? .primary : .secondary))
+                        .foregroundStyle(isLive ? Color.primary : (won || outcome == .draw ? Color.primary : DS.textSecondaryReadable))
                 }
                 if canStillBeGraded {
                     probabilityWithMovement(for: side)
@@ -2197,7 +2197,7 @@ struct EventCardView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Pregame win chance")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
                     number
                         .fixedSize()
@@ -2222,7 +2222,7 @@ struct EventCardView: View {
                         scaledSize: usesAccessibilityGrowth466A ? axLayout466A.pregameFontSize : min(compactPregameSize, 18),
                         uncapped: usesAccessibilityGrowth466A
                     ))
-                    .foregroundStyle(.secondary.opacity(0.7))
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .lineLimit(1)
                     .fixedSize(horizontal: usesAccessibilityGrowth466A, vertical: false)
                     .accessibilityLabel(spokenProbabilityText(text))

@@ -23,10 +23,10 @@ def _metadata(basis, *, oid=7, hours=18):
     return {DATED_BASIS_METADATA_KEY: {str(oid): [basis, stamp.isoformat()]}}
 
 
-def _outcome(basis=None, *, source="polymarket", stored=-0.56, hours=18):
+def _outcome(basis=None, *, source="polymarket", stored=-0.56, hours=18, market_id=59567948):
     market = SimpleNamespace(source=source, name="Colts Win Total",
                              market_metadata=_metadata(basis, hours=hours))
-    return SimpleNamespace(id=7, name="6.5+ Wins", market_id=59567948, market=market,
+    return SimpleNamespace(id=7, name="6.5+ Wins", market_id=market_id, market=market,
                            current_probability=0.15, probability_change_24h=stored,
                            current_american_odds=567, rank=1, rank_change_24h=0)
 
@@ -49,8 +49,8 @@ def test_public_movers_omit_unknown_and_flat_moves_but_keep_dated_moves():
         _outcome(),
         _outcome(0.15),
         _outcome(0.12),
-        _outcome(source="kalshi"),
-        _outcome(0.10, source="kalshi"),
+        _outcome(source="kalshi", market_id=59567949),
+        _outcome(0.10, source="kalshi", market_id=59567950),
     ]
     payload = _movers_payload(rows, 24)
     assert payload["timeframe_hours"] == 24
@@ -76,10 +76,10 @@ def test_a_withdrawn_current_price_cannot_keep_advertising_its_old_move(source):
 def test_a_real_zero_and_an_adjacent_priced_mover_are_not_withdrawals():
     from app.routes.futures import _movers_payload
 
-    zero = _outcome(0.60, source="kalshi", stored=-0.60)
+    zero = _outcome(0.60, source="kalshi", stored=-0.60, market_id=59567949)
     zero.current_probability = 0.0
     healthy = _outcome(0.12)
-    missing = _outcome(0.60, source="kalshi")
+    missing = _outcome(0.60, source="kalshi", market_id=59567950)
     missing.current_probability = None
     payload = _movers_payload([zero, missing, healthy], 24)
     assert [row["current_probability"] for row in payload["movers"]] == [0.0, 0.15]

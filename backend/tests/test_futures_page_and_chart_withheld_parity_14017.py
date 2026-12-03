@@ -1049,7 +1049,7 @@ class TestUnscaledGuardsPinned14017:
         assert all("rendered_percent" not in r for r in detail["outcomes"])
         assert detail["outcome_prices_are_independent"] is True
 
-    async def test_one_bid_backed_row_refuses_unscaled_rendered_percent(self, monkeypatch):
+    async def test_one_bid_backed_row_has_no_current_probability(self, monkeypatch):
         now = datetime.now(timezone.utc) - timedelta(minutes=2)
         market = _market([
             _outcome(1, "Alpha", 0.85, yes_bid=0.84, yes_ask=0.86, last_updated=now),
@@ -1059,4 +1059,5 @@ class TestUnscaledGuardsPinned14017:
         market.market_type = "field"
         detail = await TestUnscaledOneWinnerRenderedPercent14017._route_detail(monkeypatch, market)
         assert all("rendered_percent" not in r for r in detail["outcomes"])
-        assert detail["outcome_prices_are_independent"] is True
+        assert all(row["probability"] is None for row in detail["outcomes"])
+        assert detail["lone_quote_withheld_outcome_id"] == 1

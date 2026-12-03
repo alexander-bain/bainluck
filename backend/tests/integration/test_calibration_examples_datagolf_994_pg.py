@@ -491,3 +491,262 @@ async def test_a_cancelled_request_leaves_no_statement_running(session, monkeypa
             break
         await asyncio.sleep(0.05)
     assert await _probe_backends(session) == 0
+
+
+# ---------------------------------------------------------------------------
+# #11527: Kalshi & Polymarket candidate-seed -> roster -> frozen chunk parity
+# ---------------------------------------------------------------------------
+CAND_SPORT_ID = 1152700
+CAND_EVENT_ID = 1152790
+CAND_KALSHI_B2 = 1152701
+CAND_KALSHI_B5 = 1152702
+CAND_KALSHI_B7 = 1152703
+CAND_POLY_B2 = 1152711
+CAND_POLY_B5 = 1152712
+CAND_POLY_B7 = 1152713
+CROSS_KALSHI_MIDS = (1152731, 1152732, 1152733)
+CROSS_POLY_MID = 1152734
+CAND_ALL_MIDS = (
+    CAND_KALSHI_B2,
+    CAND_KALSHI_B5,
+    CAND_KALSHI_B7,
+    CAND_POLY_B2,
+    CAND_POLY_B5,
+    CAND_POLY_B7,
+    *CROSS_KALSHI_MIDS,
+    CROSS_POLY_MID,
+)
+
+
+async def _unscoped_source_bucket(
+    session, *, source: str, bucket: int, moved_only: bool
+) -> set[tuple[int, int]]:
+    from app.tasks.precompute_calibration import _calibration_population_ctes
+
+    moved = "AND d.price_moved = true" if moved_only else ""
+    rows = await session.execute(
+        text(
+            "WITH "
+            + _calibration_population_ctes()
+            + f"""
+            SELECT d.market_id, d.outcome_id
+            FROM deduped d
+            WHERE d.source = :source
+              AND LEAST(FLOOR(d.adj_opening_probability * 10)::int, 9) = :bucket
+              {moved}
+            """
+        ),
+        {"source": source, "bucket": bucket},
+    )
+    out = {(int(r.market_id), int(r.outcome_id)) for r in rows.all()}
+    await session.rollback()
+    return out
+
+
+async def _clear_11527(session) -> None:
+    await session.rollback()
+    for mid in CAND_ALL_MIDS:
+        await session.execute(
+            text(
+                "DELETE FROM futures_odds_snapshots WHERE outcome_id IN "
+                "(SELECT id FROM futures_outcomes WHERE market_id = :mid)"
+            ),
+            {"mid": mid},
+        )
+        await session.execute(
+            text("DELETE FROM futures_outcomes WHERE market_id = :mid"),
+            {"mid": mid},
+        )
+        await session.execute(
+            text("DELETE FROM futures_markets WHERE id = :mid"),
+            {"mid": mid},
+        )
+    await session.execute(text("DELETE FROM events WHERE id = :eid"), {"eid": CAND_EVENT_ID})
+    await session.execute(text("DELETE FROM sports WHERE id = :sid"), {"sid": CAND_SPORT_ID})
+    await session.commit()
+
+
+async def _seed_11527_fixture(session) -> None:
+    await _clear_11527(session)
+    await session.execute(
+        text(
+            "INSERT INTO sports (id, key, name, active) "
+            "VALUES (:id, 'test_11527', 'Test 11527', true) "
+            "ON CONFLICT (id) DO NOTHING"
+        ),
+        {"id": CAND_SPORT_ID},
+    )
+    await session.execute(
+        text(
+            "INSERT INTO events (id, sport_id, external_id, home_team_name, "
+            "away_team_name, commence_time, status) "
+            "VALUES (:id, :sid, 'evt-11527-cross', 'Alpha', 'Beta', :ct, 'completed') "
+            "ON CONFLICT (id) DO NOTHING"
+        ),
+        {"id": CAND_EVENT_ID, "sid": CAND_SPORT_ID, "ct": COMMENCE},
+    )
+
+    async def _add_market(
+        mid: int,
+        *,
+        source: str,
+        settled_at,
+        group_id: str | None = None,
+        event_id: int | None = None,
+        outcomes: list[tuple[str, float, float, bool]],
+    ) -> None:
+        await session.execute(
+            text(
+                "INSERT INTO futures_markets (id, external_id, name, source, status, "
+                "category, mutually_exclusive, market_type, llm_sport_category, volume, "
+                "commence_time, resolution_date, settled_at, group_id, event_id) VALUES "
+                "(:id, :xid, :nm, :src, 'resolved', 'politics', true, "
+                "'duel', 'politics', 1000, :ct, :rd, :sa, :gid, :eid)"
+            ),
+            {
+                "id": mid,
+                "xid": f"{source}:11527:{mid}",
+                "nm": f"Fixture 11527 Market {mid}",
+                "src": source,
+                "ct": COMMENCE,
+                "rd": NOW - timedelta(days=5),
+                "sa": settled_at,
+                "gid": group_id,
+                "eid": event_id,
+            },
+        )
+        bk = "kalshi" if source == "kalshi" else "polymarket"
+        for idx, (oname, op, cp, won) in enumerate(outcomes):
+            oid = mid * 1000 + idx
+            await _seed_outcome(
+                session,
+                oid,
+                mid,
+                oname,
+                op,
+                cp,
+                won,
+                "api_settlement",
+                [(bk, cp, LATE_PRE)],
+            )
+
+    t_newest = NOW - timedelta(minutes=10)
+    t_newer = NOW - timedelta(minutes=20)
+    t_cross_new = NOW - timedelta(minutes=30)
+    t_b7 = NOW - timedelta(minutes=40)
+    t_cross_old = NOW - timedelta(minutes=50)
+
+    # Newer markets strictly outside bucket 7 (buckets 2/8 and 5/4) so limit=2 fails if :bucket is dropped.
+    await _add_market(
+        CAND_KALSHI_B2,
+        source="kalshi",
+        settled_at=t_newest,
+        group_id="kalshi:11527-b2",
+        outcomes=[("Yes b2 moved", 0.14, 0.21, True), ("No b2", 0.86, 0.81, False)],
+    )
+    await _add_market(
+        CAND_KALSHI_B5,
+        source="kalshi",
+        settled_at=t_newer,
+        group_id="kalshi:11527-b5",
+        outcomes=[("Yes b5 moved", 0.42, 0.55, True), ("No b5", 0.58, 0.45, False)],
+    )
+    await _add_market(
+        CAND_KALSHI_B7,
+        source="kalshi",
+        settled_at=t_b7,
+        group_id="kalshi:11527-b7",
+        outcomes=[("Yes b7 moved", 0.55, 0.74, True), ("No b7 still", 0.28, 0.28, False)],
+    )
+    await _add_market(
+        CAND_POLY_B2,
+        source="polymarket",
+        settled_at=t_newest,
+        group_id="polymarket:11527-b2",
+        outcomes=[("Yes p-b2 moved", 0.14, 0.21, True), ("No p-b2", 0.86, 0.81, False)],
+    )
+    await _add_market(
+        CAND_POLY_B5,
+        source="polymarket",
+        settled_at=t_newer,
+        group_id="polymarket:11527-b5",
+        outcomes=[("Yes p-b5 moved", 0.40, 0.54, False), ("No p-b5", 0.60, 0.46, True)],
+    )
+    await _add_market(
+        CAND_POLY_B7,
+        source="polymarket",
+        settled_at=t_b7,
+        group_id="polymarket:11527-b7",
+        outcomes=[("Yes p-b7 moved", 0.52, 0.76, True), ("No p-b7 still", 0.25, 0.25, False)],
+    )
+
+    # Cross-source event (kalshi + polymarket on same event_id): one sits right above t_b7 so
+    # limit=2 pulls both cross-source and pure-source bucket-7 candidates into the roster check.
+    for idx, km in enumerate(CROSS_KALSHI_MIDS):
+        await _add_market(
+            km,
+            source="kalshi",
+            settled_at=t_cross_new if idx == 0 else t_cross_old,
+            group_id=None,
+            event_id=CAND_EVENT_ID,
+            outcomes=[("Yes cross", 0.50, 0.75, True), ("No cross", 0.50, 0.25, False)],
+        )
+    await _add_market(
+        CROSS_POLY_MID,
+        source="polymarket",
+        settled_at=t_cross_new,
+        group_id=None,
+        event_id=CAND_EVENT_ID,
+        outcomes=[("Yes poly cross", 0.50, 0.75, True), ("No poly cross", 0.50, 0.25, False)],
+    )
+    await session.commit()
+
+
+async def test_11527_candidate_chunks_real_postgres_parity_and_cross_source_exclusion(
+    session, monkeypatch
+) -> None:
+    """#11527 real-PG contract: range seed filtering, whole-population parity, cross-source exclusion."""
+    from app.routes import calibration as cal
+
+    await _seed_11527_fixture(session)
+    monkeypatch.setattr(cal, "_examples_redis_enabled", lambda _db: False)
+    # Tight seed limit (< number of newer markets in buckets 2 & 5): fails if seed SQL ignores :bucket.
+    monkeypatch.setattr(cal, "_EXAMPLES_CANDIDATE_MARKETS", 2)
+
+    try:
+        for source in ("kalshi", "polymarket"):
+            for wt in (1, 0):
+                cal._examples_cache.clear()
+                res = await cal.calibration_examples(
+                    db=session, source=source, bucket=7, well_traded=wt, limit=10
+                )
+                assert getattr(res, "status_code", 200) == 200
+                examples = res["examples"]
+                assert len(examples) >= 1, (source, wt, "populated bucket 7 returned empty")
+                returned_pairs = {(int(e["market_id"]), int(e["outcome_id"])) for e in examples}
+                unscoped_pairs = await _unscoped_source_bucket(
+                    session, source=source, bucket=7, moved_only=bool(wt)
+                )
+                assert returned_pairs <= unscoped_pairs, (
+                    f"{source} wt={wt}: {returned_pairs - unscoped_pairs} not in unscoped population"
+                )
+                assert not ({e["market_id"] for e in examples} & set(CROSS_KALSHI_MIDS))
+
+        # Direct roster SQL check: cross-source event_id shared with polymarket is excluded from kalshi.
+        roster_rows = (
+            await session.execute(
+                text(cal._examples_candidate_roster_sql()),
+                {
+                    "source": "kalshi",
+                    "seed_ids": [CAND_KALSHI_B7, *CROSS_KALSHI_MIDS],
+                    "group_ids": ["kalshi:11527-b7"],
+                    "event_ids": [CAND_EVENT_ID],
+                },
+            )
+        ).all()
+        roster_mids = {int(r.market_id) for r in roster_rows}
+        assert CAND_KALSHI_B7 in roster_mids
+        assert roster_mids.isdisjoint(CROSS_KALSHI_MIDS)
+        await session.rollback()
+    finally:
+        await _clear_11527(session)

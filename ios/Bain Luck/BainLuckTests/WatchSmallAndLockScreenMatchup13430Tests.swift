@@ -190,6 +190,22 @@ final class WatchSmallAndLockScreenMatchup13430Tests: XCTestCase {
         )
         XCTAssertFalse(watchContentSource.contains("Circular and corner families remain explicit launchers"))
         XCTAssertTrue(watchContentSource.contains("if let share = model.gaugeShare, model.isGame"))
+        XCTAssertTrue(
+            watchContentSource.contains("LockScreenSmallSlotFit13430.circularSubjectLabel(model.subjectLabel, isGame: model.isGame)"),
+            "Watch circular slot must share LockScreenSmallSlotFit13430.circularSubjectLabel"
+        )
+        XCTAssertEqual(
+            LockScreenSmallSlotFit13430.circularSubjectLabel("Boston Celtics", isGame: false),
+            "Celtics"
+        )
+        XCTAssertNotEqual(
+            LockScreenSmallSlotFit13430.circularSubjectLabel("Boston Celtics", isGame: false),
+            "BC"
+        )
+        XCTAssertEqual(
+            LockScreenSmallSlotFit13430.circularSubjectLabel("San Francisco 49ers", isGame: false),
+            "49ers"
+        )
     }
 
     func testSmallSlotModelAndLockScreenFitShareSingleRule() {

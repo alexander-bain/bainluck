@@ -516,3 +516,14 @@ async def test_day_walk_emits_zero_rows_collapsed_alert_when_slices_processed_de
     assert out_noop["slices_processed"] == 0
     assert out_noop["caught_up"] is True
     assert "collapse_snapshots_alert" not in caplog.text
+
+
+def test_collapse_odds_daily_schedule_uses_day_walk_and_futures_stays_off():
+    """#14164: nightly odds collapse runs day_walk (1h slices); futures stays off beat."""
+    from app.utils.task_verdict import ENFORCED_TASKS
+
+    entry = celery_app.conf.beat_schedule["collapse-odds-snapshots-daily"]
+    assert entry["task"] == "app.tasks.collapse_snapshots"
+    assert entry["kwargs"] == {"table": "odds", "mode": "day_walk", "slice_hours": 1.0}
+    assert "collapse-futures-snapshots-daily" not in celery_app.conf.beat_schedule
+    assert "collapse_snapshots:odds" in ENFORCED_TASKS

@@ -52,6 +52,7 @@ import type {
   EventConceptResponse,
   Event,
   EventStatus,
+  FeedEventData,
   GolfLeaderboardResponse,
   TeamData,
   RelatedGameListing,
@@ -2253,6 +2254,7 @@ export interface LeagueGameBrief {
     live_projection?: unknown;
   };
   opening_odds?: { home_probability: number; away_probability: number };
+  prematch_odds?: FeedEventData["prematch_odds"];
   home_team_data?: TeamData;
   away_team_data?: TeamData;
   espn?: { period?: string; game_clock?: string; broadcast?: string };

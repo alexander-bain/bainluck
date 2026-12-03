@@ -249,7 +249,8 @@ def _extract_subject(market: Mapping[str, Any], domain: str) -> str:
             re.IGNORECASE,
         )
         if m:
-            return m.group("film").strip(" -–—:?")
+            film = m.group("film").strip(" -–—:?")
+            return _rc().clean_roundup_row_label(film)
     elif domain == "economic_releases_week":
         m = re.search(
             r"^(?P<rel>.+?)(?:\s+in\s+[A-Za-z]+\s+20\d{2}|\?|$)",
@@ -317,6 +318,44 @@ _BOX_OFFICE_HIGH_TAIL_RE = re.compile(
     r"|\$?\s*(?P<val2>\d+(?:\.\d+)?)\s*(?P<u2>[kmb])?\s*(?:\+|or\s+(?:more|higher|above|greater))",
     re.IGNORECASE,
 )
+
+# #14372: awards/nomination markets (e.g. "nominated for the award for Cinematic
+# and Box Office Achievement at the Golden Globes") contain "Box Office" but
+# are never opening-weekend theatrical gross markets.
+_AWARDS_MARKET_RE = re.compile(
+    r"\b(?:award|awards|nominated|nomination|nominations|oscar|oscars|academy\s+award|"
+    r"golden\s+globe|golden\s+globes|emmy|emmys|grammy|grammys|bafta|tony\s+award|"
+    r"critics\s+choice|achievement)\b",
+    re.IGNORECASE,
+)
+_BOX_OFFICE_TITLE_RE = re.compile(
+    r"\b(?:opening\s+weekend|domestic\s+opening|opening\s+gross|box\s+office)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_box_office_opening_weekend_market(
+    market: Mapping[str, Any],
+    outcome_mappings: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Return True only for theatrical box-office opening gross bracket markets (#14372)."""
+    name = str(market.get("name") or "").strip()
+    if not name or _AWARDS_MARKET_RE.search(name):
+        return False
+    if not _BOX_OFFICE_TITLE_RE.search(name):
+        return False
+    gross_bucket_count = 0
+    for o in outcome_mappings:
+        label = str(o.get("name") or o.get("label") or "").strip()
+        if not label:
+            continue
+        if (
+            _BOX_OFFICE_RANGE_RE.search(label)
+            or _BOX_OFFICE_LOW_TAIL_RE.search(label)
+            or _BOX_OFFICE_HIGH_TAIL_RE.search(label)
+        ):
+            gross_bucket_count += 1
+    return gross_bucket_count >= 2
 
 
 def _to_millions(raw_val: str, raw_unit: Optional[str], fallback_unit: Optional[str] = None) -> float:
@@ -559,6 +598,11 @@ def select_field_leaders(
             continue
 
         outcome_mappings = [o for o in outcomes if isinstance(o, Mapping)]
+        if domain == "box_office_opening_weekend" and not _is_box_office_opening_weekend_market(
+            m, outcome_mappings
+        ):
+            dropped_reasons.append(("field_leaders", f"not_box_office_opening_weekend:{mid}"))
+            continue
         if _is_cumulative_threshold_ladder(outcome_mappings):
             dropped_reasons.append(("field_leaders", f"cumulative_ladder_not_allowed:{mid}"))
             continue
@@ -783,7 +827,7 @@ def select_field_leaders(
     revision_ids: list[int] = []
 
     for c in ordered_selected:
-        row_label = f"{c.subject} · {c.leader.label}"
+        row_label = rc.clean_roundup_row_label(f"{c.subject} · {c.leader.label}")
         rows_out.append(
             {
                 "market_id": c.market_id,
@@ -868,6 +912,12 @@ async def _load_field_leaders_from_db(
                 FuturesMarket.name.ilike("%opening%"),
                 FuturesMarket.name.ilike("%box office%"),
             ),
+            ~FuturesMarket.name.ilike("%nominated%"),
+            ~FuturesMarket.name.ilike("%nomination%"),
+            ~FuturesMarket.name.ilike("%award%"),
+            ~FuturesMarket.name.ilike("%golden globe%"),
+            ~FuturesMarket.name.ilike("%oscar%"),
+            ~FuturesMarket.name.ilike("%achievement%"),
             FuturesMarket.resolution_date >= window_floor,
             FuturesMarket.resolution_date <= window_ceil,
         )

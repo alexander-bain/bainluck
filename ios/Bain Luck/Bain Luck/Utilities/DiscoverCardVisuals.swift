@@ -254,6 +254,7 @@ struct FuturesHeroBackground: View {
             Text(FuturesHero.emoji(for: category))
                 .font(.system(size: 96))
                 .opacity(0.10)
+                .accessibilityHidden(true)
         }
     }
 }

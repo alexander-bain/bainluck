@@ -5,7 +5,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from app.utils.event_twin_fold import fold_twin_events
+from app.utils.event_twin_fold import (
+    _SAME_ORIENTATION_DISJOINT_ANCHOR_LEAGUES,
+    fold_twin_events,
+)
 
 
 def _event(
@@ -220,3 +223,7 @@ def test_refuses_conflicting_provider_ids_and_non_unique_pairs():
     )
     res = fold_twin_events([e1, x1, x2])
     assert sorted(e.id for e in res.events) == [1, 2, 3]
+
+
+def test_same_orientation_disjoint_anchor_league_set_pinned_to_wncaab():
+    assert _SAME_ORIENTATION_DISJOINT_ANCHOR_LEAGUES == frozenset({"basketball_wncaab"})

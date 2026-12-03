@@ -467,34 +467,34 @@ final class ChartScaleRule12750Tests: XCTestCase {
         let golfEarlyContenders: [EventAtlasGolfTournament11666.JourneyContender] = [
             EventAtlasGolfTournament11666.JourneyContender(
                 name: "Scottie Scheffler", colorIndex: 0,
-                openingProbability: 0.19, currentProbability: 0.23, finalVerdict: nil,
+                pregameProbability: 0.19, currentProbability: 0.23, finalVerdict: nil,
                 points: makeGolfPoints(golfer: "Scottie Scheffler", count: 4, step: 1800, p0: 0.19, dp: 0.013)
             ),
             EventAtlasGolfTournament11666.JourneyContender(
                 name: "Rory McIlroy", colorIndex: 1,
-                openingProbability: 0.14, currentProbability: 0.15, finalVerdict: nil,
+                pregameProbability: 0.14, currentProbability: 0.15, finalVerdict: nil,
                 points: makeGolfPoints(golfer: "Rory McIlroy", count: 4, step: 1800, p0: 0.14, dp: 0.004)
             ),
             EventAtlasGolfTournament11666.JourneyContender(
                 name: "Jon Rahm", colorIndex: 2,
-                openingProbability: 0.11, currentProbability: 0.10, finalVerdict: nil,
+                pregameProbability: 0.11, currentProbability: 0.10, finalVerdict: nil,
                 points: makeGolfPoints(golfer: "Jon Rahm", count: 4, step: 1800, p0: 0.11, dp: -0.003)
             ),
         ]
         let golfLateContenders: [EventAtlasGolfTournament11666.JourneyContender] = [
             EventAtlasGolfTournament11666.JourneyContender(
                 name: "Scottie Scheffler", colorIndex: 0,
-                openingProbability: 0.19, currentProbability: 0.41, finalVerdict: nil,
+                pregameProbability: 0.19, currentProbability: 0.41, finalVerdict: nil,
                 points: makeGolfPoints(golfer: "Scottie Scheffler", count: 14, step: 3600, p0: 0.19, dp: 0.017)
             ),
             EventAtlasGolfTournament11666.JourneyContender(
                 name: "Rory McIlroy", colorIndex: 1,
-                openingProbability: 0.14, currentProbability: 0.24, finalVerdict: nil,
+                pregameProbability: 0.14, currentProbability: 0.24, finalVerdict: nil,
                 points: makeGolfPoints(golfer: "Rory McIlroy", count: 14, step: 3600, p0: 0.14, dp: 0.008)
             ),
             EventAtlasGolfTournament11666.JourneyContender(
                 name: "Jon Rahm", colorIndex: 2,
-                openingProbability: 0.11, currentProbability: 0.08, finalVerdict: nil,
+                pregameProbability: 0.11, currentProbability: 0.08, finalVerdict: nil,
                 points: makeGolfPoints(golfer: "Jon Rahm", count: 14, step: 3600, p0: 0.11, dp: -0.002)
             ),
         ]
