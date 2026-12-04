@@ -12,5 +12,12 @@
     "added": "2026-12-03",
     "expires": "2026-12-10",
     "reason": "Failed on #14484 backend-tests (3) (run 47204639664, 1.905s vs 1.5s), passed on rerun, untouched by PR (Ruling 241: A)"
+  },
+  {
+    "nodeid": "tests/test_loop_cpu_sampler_10090.py::test_sampler_costs_under_half_a_percent_at_10hz",
+    "issue": 14508,
+    "added": "2026-12-03",
+    "expires": "2026-12-10",
+    "reason": "Failed on #14486 backend-tests (3), passed on its single rerun; sampler and test match master (Ruling 241: A)"
   }
 ]
