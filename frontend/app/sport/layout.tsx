@@ -13,10 +13,11 @@ export const metadata: Metadata = {
   // against this file, so changing this to `{ default, template }` fails there
   // rather than shipping "NFL | Bain Luck | Bain Luck" in a tab.
   //
-  // The wordmark is spaced. "BainLuck" was in this tab and in the `og:title`
-  // below, and it is not the brand — the same rule
-  // `chartFooterOneSourceLegend4083.test.tsx` asserts one surface over.
-  title: "Sports | Bain Luck",
+  // Set a plain string without "| Bain Luck" so root's "%s | Bain Luck"
+  // template formats `/sport` itself once ("Sports | Bain Luck", never
+  // "Sports | Bain Luck | Bain Luck") while still replacing the template for
+  // descendants beneath `/sport`.
+  title: "Sports",
   description: SPORT_DESCRIPTION,
   // #4193: LAT-P278 gave this route its own `og:url` but not its own
   // `canonical`, so it still inherited the root's `"/"` — the one page on the
