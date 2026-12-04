@@ -129,6 +129,8 @@ export interface UnifiedBatchListResponse {
   grader: string | null;
   daily_status_message?: string | null;
   daily_streak?: number;
+  flagged_resolved_count?: number;
+  flagged_resolved_message?: string | null;
   batches: UnifiedBatchSummaryOption[];
 }
 
@@ -146,6 +148,8 @@ export interface UnifiedBatchDetailResponse {
   already_completed: number;
   check_score?: CheckScoreSummary;
   daily_streak?: number;
+  flagged_resolved_count?: number;
+  flagged_resolved_message?: string | null;
   items: UnifiedLabelItem[];
 }
 
@@ -247,9 +251,43 @@ export interface OwnerLabelBatchResults {
   cards: OwnerLabelCardRow[];
 }
 
+export interface FlaggedCardNote {
+  answer: string;
+  display_name: string;
+  note: string;
+}
+
+export interface FlaggedCardListItem {
+  item_key: string;
+  title: string;
+  headline?: string | null;
+  category: string;
+  date_line: string;
+  source: string;
+  drop_count: number;
+  fix_count: number;
+  keep_count: number;
+  flag_count: number;
+  helpers_agreed: number;
+  majority_answer: string;
+  notes: FlaggedCardNote[];
+  status: "left_discover" | "updated" | "still_live";
+  status_label: string;
+  last_flagged_at: string | null;
+}
+
+export interface DailyFlaggedList {
+  day: string;
+  flagged_count: number;
+  items: FlaggedCardListItem[];
+  issue_title: string;
+  issue_markdown: string;
+}
+
 export interface OwnerLabelResultsResponse {
   helpers: OwnerLabelHelperRow[];
   batches: OwnerLabelBatchResults[];
+  flagged_lists?: DailyFlaggedList[];
 }
 
 export const GRADER_NAME_STORAGE_KEY = "bainluck_unified_label_grader";

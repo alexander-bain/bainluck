@@ -83,6 +83,7 @@ function UnifiedLabelSession() {
   const [sessionSaved, setSessionSaved] = useState(0);
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
+  const [flaggedResolvedMessage, setFlaggedResolvedMessage] = useState<string | null>(null);
   const [checkScore, setCheckScore] = useState<CheckScoreSummary | null>(null);
   const [lastCheckFeedback, setLastCheckFeedback] = useState<AnswerCheckFeedback | null>(null);
   const [loading, setLoading] = useState(true);
@@ -118,6 +119,9 @@ function UnifiedLabelSession() {
         setDailyStatusMessage(res.daily_status_message ?? null);
         if (typeof res.daily_streak === "number") {
           setDailyStreak(res.daily_streak);
+        }
+        if (res.flagged_resolved_message !== undefined) {
+          setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
         if (res.batches.length && !res.batches.some((b) => b.batch_id === selectedBatchId)) {
           setSelectedBatchId(res.batches[0].batch_id);
@@ -193,6 +197,9 @@ function UnifiedLabelSession() {
         setCheckScore(detail.check_score ?? null);
         if (typeof detail.daily_streak === "number") {
           setDailyStreak(detail.daily_streak);
+        }
+        if (detail.flagged_resolved_message !== undefined) {
+          setFlaggedResolvedMessage(detail.flagged_resolved_message ?? null);
         }
         setExampleIdx(0);
         setExamplePick(null);
@@ -399,6 +406,15 @@ function UnifiedLabelSession() {
               <strong className="font-semibold">
                 {dailyStreak} {dailyStreak === 1 ? "day" : "days"} in a row
               </strong>
+            </div>
+          )}
+
+          {flaggedResolvedMessage && (
+            <div
+              data-testid="flagged-resolved-banner"
+              className="mt-3 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
+            >
+              {flaggedResolvedMessage}
             </div>
           )}
 
@@ -692,6 +708,15 @@ function UnifiedLabelSession() {
             }`}
           >
             {lastCheckFeedback.line}
+          </div>
+        )}
+
+        {flaggedResolvedMessage && (
+          <div
+            data-testid="flagged-resolved-banner"
+            className="mt-3 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
+          >
+            {flaggedResolvedMessage}
           </div>
         )}
 

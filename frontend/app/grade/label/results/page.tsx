@@ -7,6 +7,7 @@ import { adminFetchJSON } from "@/lib/adminFetch";
 import {
   type ClaimTruthCardData,
   type ComparePairCardData,
+  type DailyFlaggedList,
   type KeepFixDropCardData,
   type OwnerLabelBatchResults,
   type OwnerLabelCardRow,
@@ -82,6 +83,16 @@ function cardContextLine(row: OwnerLabelCardRow): string | null {
   return [c.category, c.date_line, c.headline].filter(Boolean).join(" · ") || null;
 }
 
+function flaggedStatusBadgeClass(status: string): string {
+  if (status === "updated") {
+    return "border-accent-success/40 bg-accent-success/10 text-accent-success";
+  }
+  if (status === "left_discover") {
+    return "border-surface-border bg-surface-elevated text-text-primary";
+  }
+  return "border-accent-warning/40 bg-accent-warning/10 text-accent-warning";
+}
+
 function SetMetricCells({ setRow }: { setRow: OwnerLabelHelperSetRow | undefined }) {
   if (!setRow) {
     return (
@@ -146,8 +157,20 @@ function OwnerLabelResultsView() {
 
   const [data, setData] = useState<OwnerLabelResultsResponse | null>(null);
   const [selectedBatchId, setSelectedBatchId] = useState<string>("label-claim-v1");
+  const [copiedDay, setCopiedDay] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const copyIssueText = useCallback(async (dayList: DailyFlaggedList) => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(dayList.issue_markdown);
+      }
+      setCopiedDay(dayList.day);
+    } catch {
+      setCopiedDay(null);
+    }
+  }, []);
 
   const loadResults = useCallback(async () => {
     if (!isOwner) {
@@ -310,6 +333,102 @@ function OwnerLabelResultsView() {
           </table>
         </div>
       </section>
+
+      {data && (data.flagged_lists?.length ?? 0) > 0 && (
+        <section aria-labelledby="daily-flagged-heading" className="space-y-3">
+          <h2
+            id="daily-flagged-heading"
+            className="text-sm font-semibold text-text-primary"
+          >
+            Daily Drop &amp; Fix list
+          </h2>
+          <div className="space-y-3">
+            {data.flagged_lists!.map((dayList) => (
+              <div
+                key={dayList.day}
+                data-testid={`flagged-day-${dayList.day}`}
+                className="rounded-xl border border-surface-border bg-surface-card p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border pb-2.5">
+                  <div>
+                    <h3 className="text-sm font-semibold text-text-primary">
+                      {dayList.issue_title}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-text-secondary-strong">
+                      Real Discover cards helpers marked Drop or Fix (planted checks excluded).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyIssueText(dayList)}
+                    className="rounded-lg border border-surface-border bg-surface-elevated px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-surface-deep"
+                  >
+                    {copiedDay === dayList.day ? "Copied" : "Copy issue text"}
+                  </button>
+                </div>
+                <ul className="mt-3 space-y-2.5">
+                  {dayList.items.map((item) => (
+                    <li
+                      key={`${dayList.day}:${item.item_key}`}
+                      className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-text-primary">
+                          {item.title}
+                        </span>
+                        <span
+                          className={`rounded border px-2 py-0.5 font-medium ${flaggedStatusBadgeClass(item.status)}`}
+                        >
+                          {item.status_label}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-text-secondary-strong">
+                        {[item.category, item.date_line, item.source].filter(Boolean).join(" · ")}
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        {item.drop_count > 0 && (
+                          <span className="rounded border border-accent-danger/40 bg-accent-danger/10 px-2 py-0.5 font-semibold text-accent-danger">
+                            Drop: {item.drop_count}
+                          </span>
+                        )}
+                        {item.fix_count > 0 && (
+                          <span className="rounded border border-accent-warning/40 bg-accent-warning/10 px-2 py-0.5 font-semibold text-accent-warning">
+                            Fix: {item.fix_count}
+                          </span>
+                        )}
+                        {item.keep_count > 0 && (
+                          <span className="rounded border border-accent-success/40 bg-accent-success/10 px-2 py-0.5 font-semibold text-accent-success">
+                            Keep: {item.keep_count}
+                          </span>
+                        )}
+                        <span className="text-text-secondary-strong">
+                          {item.helpers_agreed}{" "}
+                          {item.helpers_agreed === 1 ? "helper" : "helpers"} agreed
+                        </span>
+                      </div>
+                      {item.notes.length > 0 && (
+                        <ul className="mt-2 space-y-1 border-t border-surface-border pt-2">
+                          {item.notes.map((n, idx) => (
+                            <li
+                              key={`${item.item_key}:note:${idx}`}
+                              className="text-text-secondary-strong"
+                            >
+                              <span className="font-medium text-text-primary">
+                                {n.answer} ({n.display_name}):
+                              </span>{" "}
+                              {n.note}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {data && activeBatch && (
         <section aria-labelledby="cards-review-heading" className="space-y-3">

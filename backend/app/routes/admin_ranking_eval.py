@@ -93,6 +93,10 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
+from app.utils.label_flagged_list import (
+    build_daily_flagged_list,
+    count_helper_resolved_flags,
+)
 
 router = APIRouter(prefix="/admin/ranking", tags=["admin-ranking-eval"])
 
@@ -3480,11 +3484,18 @@ async def list_unified_label_batches(
         if clean_grader
         else 0
     )
+    resolved_summary = (
+        await _helper_flagged_resolution_summary(db, clean_grader)
+        if clean_grader
+        else {"resolved_count": 0, "banner_message": None}
+    )
 
     return {
         "grader": clean_grader or None,
         "allowed_categories": allowed_categories,
         "daily_streak": daily_streak,
+        "flagged_resolved_count": resolved_summary["resolved_count"],
+        "flagged_resolved_message": resolved_summary["banner_message"],
         "daily_status_message": STALE_SLATE_REFUSAL_MESSAGE if refused_stale else None,
         "batches": list_batches_payload(
             completed,
@@ -3564,6 +3575,13 @@ async def get_unified_label_batch(
         if clean_grader
         else 0
     )
+    resolved_summary = (
+        await _helper_flagged_resolution_summary(db, clean_grader)
+        if clean_grader
+        else {"resolved_count": 0, "banner_message": None}
+    )
+    payload["flagged_resolved_count"] = resolved_summary["resolved_count"]
+    payload["flagged_resolved_message"] = resolved_summary["banner_message"]
     return payload
 
 
@@ -3854,13 +3872,201 @@ async def _build_daily_owner_result_specs(
     return daily_decoded, daily_specs
 
 
+async def _load_user_display_labels(
+    db: AsyncSession,
+    rows_by_batch: dict[str, list[Any]],
+) -> dict[str, str]:
+    """Resolve safe non-PII display names for ``user:<id>`` graders in batch rows."""
+    from app.models.models import User
+
+    user_ids: set[int] = set()
+    for decoded_rows in rows_by_batch.values():
+        for entry in decoded_rows:
+            g = str(entry.get("grader") or "")
+            if g.startswith("user:"):
+                raw_uid = g.removeprefix("user:")
+                if raw_uid.isdigit():
+                    user_ids.add(int(raw_uid))
+
+    user_labels: dict[str, str] = {}
+    if user_ids:
+        user_rows = (
+            await db.execute(
+                select(User.id, User.display_name, User.email).where(User.id.in_(user_ids))
+            )
+        ).all()
+        for uid, display_name, email in user_rows:
+            clean_label = str(display_name or "").strip() or str(email or "").strip() or f"user:{uid}"
+            user_labels[f"user:{uid}"] = clean_label
+    return user_labels
+
+
+async def _helper_flagged_resolution_summary(
+    db: AsyncSession,
+    clean_grader: str,
+) -> dict[str, Any]:
+    """Count real cards flagged Drop/Fix by ``clean_grader`` that left Discover or changed."""
+    empty = {
+        "resolved_count": 0,
+        "fixed_count": 0,
+        "removed_count": 0,
+        "banner_message": None,
+    }
+    if not clean_grader:
+        return empty
+    triage_rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                RankingGrade.grader == clean_grader,
+            )
+        )
+    ).scalars().all()
+    if not triage_rows:
+        return empty
+
+    decoded = latest_grades(triage_rows)
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    for entry in decoded:
+        day_str = parse_daily_triage_date(str(entry.get("slate_id") or ""))
+        if day_str is not None:
+            by_day.setdefault(day_str, []).append(entry)
+    if not by_day:
+        return empty
+
+    today_day = today_daily_date_str()
+    latest_slate, _ = await _load_discover_slate_for_day(
+        db, today_day, allow_fallback_within_48h=True, enforce_freshness=False
+    )
+    if latest_slate is None:
+        return empty
+    latest_day = slate_day_str(latest_slate, today_day)
+
+    slates_by_day: dict[str, dict[str, Any] | None] = {}
+    for day_str in sorted(by_day.keys()):
+        slate, _ = await _load_discover_slate_for_day(
+            db, day_str, allow_fallback_within_48h=False, enforce_freshness=False
+        )
+        slates_by_day[day_str] = slate
+
+    static_check_keys = {
+        chk["item_key"]
+        for chk in (*DAILY_TRIAGE_PLANTED_CHECKS, *DAILY_TRIAGE_CLEAN_CHECKS)
+    }
+    return count_helper_resolved_flags(
+        by_day,
+        slates_by_day,
+        latest_slate,
+        latest_day=latest_day,
+        check_keys=static_check_keys,
+    )
+
+
+async def _build_daily_flagged_lists(
+    db: AsyncSession,
+    daily_decoded: dict[str, list[Any]],
+    daily_specs: dict[str, dict[str, Any]],
+    *,
+    user_labels: dict[str, str],
+) -> list[dict[str, Any]]:
+    """Build owner Drop & Fix lists across all daily batches, newest day first."""
+    if not daily_decoded:
+        return []
+
+    today_day = today_daily_date_str()
+    latest_slate, _ = await _load_discover_slate_for_day(
+        db, today_day, allow_fallback_within_48h=True, enforce_freshness=False
+    )
+    latest_day = slate_day_str(latest_slate, today_day) if latest_slate is not None else today_day
+
+    dated_batches: list[tuple[str, str]] = []
+    for bid in daily_decoded:
+        day_str = parse_daily_triage_date(bid)
+        if day_str is not None:
+            dated_batches.append((day_str, bid))
+    dated_batches.sort(key=lambda item: item[0], reverse=True)
+
+    flagged_lists: list[dict[str, Any]] = []
+    for day_str, bid in dated_batches:
+        flagged_slate, _ = await _load_discover_slate_for_day(
+            db, day_str, allow_fallback_within_48h=False, enforce_freshness=False
+        )
+        spec = daily_specs.get(bid) or {}
+        check_keys = {
+            chk["item_key"]
+            for chk in (
+                *(spec.get("planted_items") or ()),
+                *(spec.get("known_clean_items") or ()),
+                *DAILY_TRIAGE_PLANTED_CHECKS,
+                *DAILY_TRIAGE_CLEAN_CHECKS,
+            )
+            if chk.get("item_key")
+        }
+        entry = build_daily_flagged_list(
+            day_str,
+            daily_decoded.get(bid) or (),
+            flagged_slate,
+            latest_slate,
+            latest_day=latest_day,
+            check_keys=check_keys,
+            user_labels=user_labels,
+        )
+        if entry["flagged_count"] > 0:
+            flagged_lists.append(entry)
+    return flagged_lists
+
+
+@router.get("/label/flagged")
+async def get_unified_label_flagged_list(
+    request: Request,
+    day: str | None = Query(None, max_length=16),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Owner-only daily Drop & Fix worklist and copyable GitHub issue markdown (#14562 Item 3)."""
+    from app.routes.admin_utils import require_owner_account
+
+    require_owner_account(request)
+    rows = (
+        await db.execute(
+            select(RankingGrade).where(RankingGrade.surface == SURFACE_LABEL_TRIAGE)
+        )
+    ).scalars().all()
+    daily_decoded, daily_specs = await _build_daily_owner_result_specs(db, rows)
+    user_labels = await _load_user_display_labels(db, daily_decoded)
+    flagged_lists = await _build_daily_flagged_lists(
+        db,
+        daily_decoded,
+        daily_specs,
+        user_labels=user_labels,
+    )
+    clean_day = str(day or "").strip() or None
+    selected = None
+    if clean_day is not None:
+        selected = next((fl for fl in flagged_lists if fl["day"] == clean_day), None)
+        if selected is None:
+            selected = {
+                "day": clean_day,
+                "flagged_count": 0,
+                "items": [],
+                "issue_title": f"Helper-flagged cards — {clean_day} (0 cards)",
+                "issue_markdown": f"### Helper-flagged Discover cards — {clean_day}\n\nNo real cards flagged Drop or Fix.",
+            }
+    elif flagged_lists:
+        selected = flagged_lists[0]
+
+    return {
+        "day": selected["day"] if selected else clean_day,
+        "flagged_lists": flagged_lists,
+        "selected": selected,
+    }
+
+
 @router.get("/label/results")
 async def get_unified_label_results(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Owner-only readout of all helpers' set metrics and per-card answers (#14559, #14562)."""
-    from app.models.models import User
     from app.routes.admin_utils import require_owner_account
     from app.utils.unified_labeling import UNIFIED_LABEL_BATCHES
 
@@ -3892,30 +4098,20 @@ async def get_unified_label_results(
     daily_decoded, daily_specs = await _build_daily_owner_result_specs(db, rows)
     rows_by_batch.update(daily_decoded)
 
-    user_ids: set[int] = set()
-    for decoded_rows in rows_by_batch.values():
-        for entry in decoded_rows:
-            g = str(entry.get("grader") or "")
-            if g.startswith("user:"):
-                raw_uid = g.removeprefix("user:")
-                if raw_uid.isdigit():
-                    user_ids.add(int(raw_uid))
+    user_labels = await _load_user_display_labels(db, rows_by_batch)
+    flagged_lists = await _build_daily_flagged_lists(
+        db,
+        daily_decoded,
+        daily_specs,
+        user_labels=user_labels,
+    )
 
-    user_labels: dict[str, str] = {}
-    if user_ids:
-        user_rows = (
-            await db.execute(
-                select(User.id, User.display_name, User.email).where(User.id.in_(user_ids))
-            )
-        ).all()
-        for uid, display_name, email in user_rows:
-            clean_label = str(display_name or "").strip() or str(email or "").strip() or f"user:{uid}"
-            user_labels[f"user:{uid}"] = clean_label
-
-    return build_owner_label_results(
+    out = build_owner_label_results(
         rows_by_batch,
         user_labels=user_labels,
         extra_specs=daily_specs or None,
     )
+    out["flagged_lists"] = flagged_lists
+    return out
 
 
