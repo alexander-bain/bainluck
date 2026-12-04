@@ -35,7 +35,7 @@ SPORTS_DAY_FUTURE_TTL_SECONDS = 300
 SPORTS_DAY_ACTIVE_TTL_SECONDS = SPORTS_DAY_TODAY_TTL_SECONDS
 
 SPORTS_DAY_PREWARM_TIMEZONES = ("America/Los_Angeles", "America/New_York")
-SPORTS_DAY_PREWARM_DAY_OFFSETS = (1, 2, 3)
+SPORTS_DAY_PREWARM_DAY_OFFSETS = (-1, 1, 2, 3)
 SPORTS_DAY_FUTURE_PREWARM_MIN_TTL_SECONDS = 150
 SPORTS_DAY_PREWARM_SCOPE_KEY = "_sports_day_prewarm_internal"
 
@@ -43,7 +43,6 @@ _SLIM_DROP_EVENT_DATA_KEYS = (
     "win_probability_sources",
     "event_tags",
     "confidence_signals",
-    "opening_odds",
 )
 
 
@@ -291,12 +290,12 @@ def sort_and_dedupe_sports_day_items(
 
 
 def slim_sports_day_item(item: dict[str, Any]) -> dict[str, Any]:
-    """Strip non-row diagnostic/opening blobs from a Sports-day event card."""
+    """Strip non-row diagnostic blobs; drop prematch_odds only before a game starts."""
     data = item.get("data")
     if isinstance(data, dict):
         for key in _SLIM_DROP_EVENT_DATA_KEYS:
             data.pop(key, None)
-        if data.get("status") not in ("completed", "closed"):
+        if data.get("status") in ("upcoming", "scheduled"):
             data.pop("prematch_odds", None)
     return item
 

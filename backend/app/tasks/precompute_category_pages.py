@@ -2530,7 +2530,7 @@ async def _prewarm_sports_day_upcoming(
     *,
     rc: object | None = None,
 ) -> dict:
-    """Keep tomorrow..+3 Sports-day caches warm for major US timezones (#14515).
+    """Keep yesterday (-1) and tomorrow..+3 Sports-day caches warm for major US timezones (#14515).
 
     Uses ``get_sports_day_feed`` directly (single writer -> identical cache key
     and payload shape), skips keys whose remaining Redis TTL still exceeds

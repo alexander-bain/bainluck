@@ -571,18 +571,50 @@ def test_sports_day_slim_item_strips_heavy_blobs_and_keeps_settled_prematch():
         },
     }
 
+    live_card = {
+        "type": "event",
+        "score": 85.0,
+        "data": {
+            "id": 12,
+            "external_id": "ext-12",
+            "sport": "nba",
+            "sport_name": "NBA",
+            "home_team": "Home3",
+            "away_team": "Away3",
+            "commence_time": "2025-01-15T22:00:00+00:00",
+            "status": "live",
+            "home_score": 55,
+            "away_score": 51,
+            "current_odds": {"home_probability": 0.62, "away_probability": 0.38},
+            "opening_odds": {"home_probability": 0.50},
+            "prematch_odds": {"home_probability": 0.53, "source": "kalshi"},
+            "win_probability_sources": {"betting": 0.61},
+            "event_tags": ["nba", "live"],
+            "confidence_signals": {"books": 7},
+            "source_mark": {"label": "Books"},
+            "hero_probability": 0.62,
+            "hero_probability_away": 0.38,
+        },
+    }
+
     def _strip_private(card):
         for k in [k for k in card["data"] if k.startswith("_")]:
             card["data"].pop(k)
 
-    out = publish_sports_day_items([future_card, settled_card], _strip_private)
+    out = publish_sports_day_items([future_card, settled_card, live_card], _strip_private)
     by_id = {c["data"]["id"]: c["data"] for c in out}
 
-    for k in ("win_probability_sources", "event_tags", "confidence_signals", "opening_odds", "_internal_rank"):
+    for k in ("win_probability_sources", "event_tags", "confidence_signals"):
         assert k not in by_id[10]
         assert k not in by_id[11]
+        assert k not in by_id[12]
+    assert "_internal_rank" not in by_id[10]
+    assert by_id[10]["opening_odds"] == {"home_probability": 0.55}
+    assert by_id[11]["opening_odds"] == {"home_probability": 0.52}
+    assert by_id[12]["opening_odds"] == {"home_probability": 0.50}
     assert "prematch_odds" not in by_id[10]
     assert by_id[11]["prematch_odds"] == {"home_probability": 0.54, "source": "kalshi"}
+    assert by_id[12]["prematch_odds"] == {"home_probability": 0.53, "source": "kalshi"}
     assert by_id[10]["source_mark"] == {"label": "Books"}
     assert by_id[10]["hero_probability"] == 0.6
 
@@ -697,8 +729,9 @@ async def test_sports_day_cold_300_candidates_under_budget_and_compact(monkeypat
         assert body["total"] == 300
         assert body["truncated"] is False
         sample = body["items"][0]["data"]
-        for dropped_key in ("win_probability_sources", "event_tags", "confidence_signals", "opening_odds", "prematch_odds"):
+        for dropped_key in ("win_probability_sources", "event_tags", "confidence_signals", "prematch_odds"):
             assert dropped_key not in sample
+        assert "opening_odds" in sample
         encoded_bytes = len(json.dumps(body))
         assert encoded_bytes / len(body["items"]) < 1400
     finally:
@@ -755,10 +788,13 @@ async def test_prewarm_sports_day_upcoming_skips_warm_and_builds_cold(monkeypatc
         mp.setattr(_dt_mod, "datetime", _FrozenDT)
         result = await pcp._prewarm_sports_day_upcoming(deadline_s=15.0, rc=_FakeRC())
 
+    assert -1 in SPORTS_DAY_PREWARM_DAY_OFFSETS
     expected_total = len(SPORTS_DAY_PREWARM_TIMEZONES) * len(SPORTS_DAY_PREWARM_DAY_OFFSETS)
     assert result["skipped"] == 1
     assert result["warmed"] == expected_total - 1
     assert result["failed"] == 0
     assert all(scoped for _, _, scoped in calls)
+    assert ("2025-01-14", "America/Los_Angeles", True) in calls
+    assert ("2025-01-14", "America/New_York", True) in calls
     assert ("2025-01-16", "America/Los_Angeles", True) not in calls
     assert ("2025-01-16", "America/New_York", True) in calls
