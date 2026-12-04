@@ -612,15 +612,35 @@ def _is_sha(value: str | None) -> bool:
     )
 
 
-def floor_exemption(floor_exempt: bool | None, heavy_releases_24h: int | None) -> tuple[bool, str]:
-    """234: A — may this sync skip the cycle floor? ``(exempt, note for the verdict)``.
+def floor_exemption(
+    floor_exempt: bool | None,
+    heavy_releases_24h: int | None,
+    *,
+    schedule_changed: bool | None = None,
+) -> tuple[bool, str]:
+    """234: A + 611: B — may this sync skip the cycle floor (and cap on schedule change)?
 
     THE OPPOSITE POLARITY TO THE COST GATES, ON PURPOSE. An unreadable age
     proceeds (see :func:`decide`), but this is a LOOSENING: it may only apply when
-    both of its facts are proven. An unreadable diff or an unreadable release
-    count leaves the floor exactly where it was, so the worst a broken reader can
-    do is cost the old wait, never an extra cycle.
+    its facts are proven. Under 234: A, an unreadable diff or release count leaves
+    the floor exactly where it was. Under 611: B, a proven ``beat_schedule`` change
+    may release past the 12-a-day cap (still inside the hourly window).
     """
+    if schedule_changed is True:
+        if heavy_releases_24h is not None and heavy_releases_24h >= DAILY_CYCLE_CAP:
+            return True, (
+                f"floor and daily cap waived (611: B): beat_schedule changed; "
+                f"overriding {heavy_releases_24h} of {DAILY_CYCLE_CAP} releases in the last 24 h"
+            )
+        if heavy_releases_24h is None:
+            return True, (
+                "floor and daily cap waived (611: B): beat_schedule changed "
+                "(releases in the last 24 h unreadable)"
+            )
+        return True, (
+            f"floor waived (234: A): the diff touches what heavy schedules or runs; "
+            f"{heavy_releases_24h} of {DAILY_CYCLE_CAP} releases in the last 24 h"
+        )
     if floor_exempt is not True:
         return False, ""
     if heavy_releases_24h is None:
@@ -646,6 +666,7 @@ def decide(
     now: datetime | None = None,
     floor_exempt: bool | None = None,
     heavy_releases_24h: int | None = None,
+    schedule_changed: bool | None = None,
 ) -> Decision:
     """Judge one sync opportunity. Pure apart from the clock it reads itself.
 
@@ -697,7 +718,9 @@ def decide(
         )
 
     floor = min_cycle_interval_min()
-    exempt, exempt_note = floor_exemption(floor_exempt, heavy_releases_24h)
+    exempt, exempt_note = floor_exemption(
+        floor_exempt, heavy_releases_24h, schedule_changed=schedule_changed
+    )
     inside_floor = heavy_release_age_min is not None and heavy_release_age_min < floor
     if not dispatched and inside_floor and not exempt:
         return Decision(
@@ -729,6 +752,7 @@ def wait_seconds(
     now: datetime | None = None,
     floor_exempt: bool | None = None,
     heavy_releases_24h: int | None = None,
+    schedule_changed: bool | None = None,
 ) -> int:
     """Seconds to sleep so THIS run reaches the band; ``0`` when waiting cannot help.
 
@@ -852,8 +876,10 @@ def wait_seconds(
     if dispatched:
         return 0
     opens_in = seconds_until_window_opens(now)
-    # 234: A — an exempt sync does not wait for the floor, only for the band.
-    exempt, _ = floor_exemption(floor_exempt, heavy_releases_24h)
+    # 234: A / 611: B — an exempt sync does not wait for the floor, only for the band.
+    exempt, _ = floor_exemption(
+        floor_exempt, heavy_releases_24h, schedule_changed=schedule_changed
+    )
     secs = max(opens_in, 0 if exempt else seconds_until_floor_clears(heavy_release_age_min))
     if secs <= 0:
         return 0
@@ -891,6 +917,7 @@ def wait_seconds(
         now=now + timedelta(seconds=secs),
         floor_exempt=floor_exempt,
         heavy_releases_24h=heavy_releases_24h,
+        schedule_changed=schedule_changed,
     )
     return secs if at_target.code == PUSH else 0
 
@@ -1424,6 +1451,30 @@ def floor_exempt_between(heavy_live: str, main_live: str, repo: str = ".") -> tu
     return True, "; ".join(reasons[:5]) + (f" and {len(reasons) - 5} more" if len(reasons) > 5 else "")
 
 
+def schedule_changed_between(heavy_live: str, main_live: str, repo: str = ".") -> tuple[bool | None, str]:
+    """``(changed, why)`` for ``beat_schedule`` across ``heavy_live..main_live``; ``None`` when unreadable."""
+    if not (_is_sha(heavy_live) and _is_sha(main_live)):
+        return None, "a live ref is not a full sha"
+    try:
+        old_src = _git(repo, "show", f"{heavy_live}:{HEAVY_TASKS_SOURCE}")
+        new_src = _git(repo, "show", f"{main_live}:{HEAVY_TASKS_SOURCE}")
+    except Exception as exc:  # noqa: BLE001 — unreadable refuses exemption
+        return None, f"diff unreadable ({type(exc).__name__}: {exc})"
+    old_entries = beat_schedule_entries(old_src)
+    new_entries = beat_schedule_entries(new_src)
+    if old_entries is None or new_entries is None:
+        return None, "beat_schedule parse failed"
+    changed_names = sorted(
+        k
+        for k in set(old_entries) | set(new_entries)
+        if k not in old_entries or k not in new_entries or old_entries[k][0] != new_entries[k][0]
+    )
+    if not changed_names:
+        return False, "beat_schedule unchanged"
+    summary = ", ".join(changed_names[:5]) + (f" and {len(changed_names) - 5} more" if len(changed_names) > 5 else "")
+    return True, f"beat_schedule changed: {summary}"
+
+
 def _heroku_get(path: str, token: str, extra: dict | None = None):
     """One Platform API read. Stdlib only — this script imports nothing external
     and must stay that way so it runs on a bare runner before any `pip install`.
@@ -1849,11 +1900,14 @@ def next_sync_window_utc(
     heavy_release_age_min: int | None = None,
     floor_exempt: bool | None = None,
     heavy_releases_24h: int | None = None,
+    schedule_changed: bool | None = None,
 ) -> datetime:
     """Earliest UTC instant the heavy sync could next push when a run HOLDS now."""
     now_utc = (now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now).astimezone(timezone.utc)
     opens, _closes = window_bounds()
-    exempt, _ = floor_exemption(floor_exempt, heavy_releases_24h)
+    exempt, _ = floor_exemption(
+        floor_exempt, heavy_releases_24h, schedule_changed=schedule_changed
+    )
     blocked_until = now_utc + timedelta(minutes=1)
     if not exempt:
         if heavy_release_age_min is not None and heavy_release_age_min < min_cycle_interval_min():
@@ -1925,6 +1979,34 @@ def schedule_hold_notice(
     )
 
 
+def schedule_cap_override_notice(
+    *,
+    heavy_live: str,
+    main_live: str,
+    changed_entries: list[dict] | None,
+    heavy_releases_24h: int | None,
+    removed_names: list[str] | None = None,
+) -> str | None:
+    """Return one-line `#14274` notice when a 611: B schedule sync releases past the 12/day cap."""
+    if heavy_releases_24h is None or heavy_releases_24h < DAILY_CYCLE_CAP:
+        return None
+    changed_list = list(changed_entries or ())
+    removed_list = list(removed_names or ())
+    if not changed_list and not removed_list:
+        return None
+    parts = [f"`{entry['name']}` ({_format_due_pair(entry.get('next_due_utc'))})" for entry in changed_list]
+    parts.extend(f"`{name}` (removed)" for name in removed_list)
+    shown = parts[:3]
+    if len(parts) > 3:
+        shown.append(f"+{len(parts) - 3} more")
+    marker = f"<!-- heavy-schedule-cap-override:{heavy_live[:10]}:{main_live[:10]} -->"
+    return (
+        f"Speed · **Heavy app sync cap override (611: B, #14549):** released `{main_live[:10]}` "
+        f"(was `{heavy_live[:10]}`) past the {DAILY_CYCLE_CAP}-a-day cap ({heavy_releases_24h} releases in 24h) "
+        f"inside the hourly window for beat_schedule change: {', '.join(shown)}. {marker}"
+    )
+
+
 def _age_arg(value: str | None) -> int | None:
     """Minutes, or ``None`` for "the workflow could not read it".
 
@@ -1993,6 +2075,11 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="heavy's releases in the last 24 h, from `releases-24h`. Empty or "
         "unparseable is unreadable and grants no exemption.",
+    )
+    d.add_argument(
+        "--schedule-changed",
+        default="",
+        help="true|false from `schedule-changed` (611: B). Empty or unreadable grants no cap override.",
     )
     f = sub.add_parser(
         "inflight",
@@ -2072,6 +2159,11 @@ def main(argv: list[str] | None = None) -> int:
         help="heavy's releases in the last 24 h, from `releases-24h`. Empty or "
         "unparseable is unreadable and grants no exemption.",
     )
+    w.add_argument(
+        "--schedule-changed",
+        default="",
+        help="true|false from `schedule-changed` (611: B). Empty or unreadable grants no cap override.",
+    )
     e = sub.add_parser(
         "floor-exempt",
         help="234: A — print true/false: does the diff heavy-live..main-live touch what "
@@ -2079,6 +2171,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     e.add_argument("--from", dest="from_sha", required=True, help="heavy's live sha (40 hex)")
     e.add_argument("--to", dest="to_sha", required=True, help="main's live sha (40 hex)")
+    sc = sub.add_parser(
+        "schedule-changed",
+        help="611: B — print true/false: did beat_schedule change between heavy-live and main-live? "
+        "Empty when unreadable. Always exits 0.",
+    )
+    sc.add_argument("--from", dest="from_sha", required=True, help="heavy's live sha (40 hex)")
+    sc.add_argument("--to", dest="to_sha", required=True, help="main's live sha (40 hex)")
+    sc.add_argument("--repo", default=".", help="git repo path (default '.')")
     r = sub.add_parser(
         "releases-24h",
         help="print the app's release count in the last 24 h (empty if unreadable)",
@@ -2105,6 +2205,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--heavy-release-age-min", default="")
     s.add_argument("--floor-exempt", default="")
     s.add_argument("--heavy-releases-24h", default="")
+    s.add_argument("--schedule-changed", default="")
+    co = sub.add_parser(
+        "schedule-cap-override-notice",
+        help="print one-line #14549 / 611: B notice when a beat_schedule sync released past the 12/day cap",
+    )
+    co.add_argument("--from", dest="from_sha", required=True, help="heavy's live sha (40 hex)")
+    co.add_argument("--to", dest="to_sha", required=True, help="main's live sha (40 hex)")
+    co.add_argument("--heavy-releases-24h", default="")
+    co.add_argument("--repo", default=".", help="git repo path (default '.')")
 
     try:
         args = parser.parse_args(argv)
@@ -2180,6 +2289,7 @@ def main(argv: list[str] | None = None) -> int:
             heavy_release_age_min=_age_arg(args.heavy_release_age_min),
             floor_exempt=_bool_arg(args.floor_exempt),
             heavy_releases_24h=_age_arg(args.heavy_releases_24h),
+            schedule_changed=_bool_arg(args.schedule_changed),
         )
         opens, closes = window_bounds()
         if secs:
@@ -2233,6 +2343,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"floor-exempt: {why}", file=sys.stderr)
         if exempt is not None:
             print("true" if exempt else "false")
+        return 0
+
+    if args.command == "schedule-changed":
+        changed, why = schedule_changed_between(args.from_sha, args.to_sha, repo=args.repo)
+        print(f"schedule-changed: {why}", file=sys.stderr)
+        if changed is not None:
+            print("true" if changed else "false")
         return 0
 
     if args.command == "releases-24h":
@@ -2309,6 +2426,7 @@ def main(argv: list[str] | None = None) -> int:
             heavy_release_age_min=_age_arg(args.heavy_release_age_min),
             floor_exempt=_bool_arg(args.floor_exempt),
             heavy_releases_24h=_age_arg(args.heavy_releases_24h),
+            schedule_changed=_bool_arg(args.schedule_changed),
         )
         notice = schedule_hold_notice(
             heavy_live=args.from_sha,
@@ -2323,6 +2441,32 @@ def main(argv: list[str] | None = None) -> int:
             print(notice)
         return 0
 
+    if args.command == "schedule-cap-override-notice":
+        if not (_is_sha(args.from_sha) and _is_sha(args.to_sha)):
+            return 0
+        now_utc = datetime.now(timezone.utc)
+        try:
+            heavy_src = _git(args.repo, "show", f"{args.from_sha}:{HEAVY_TASKS_SOURCE}")
+            main_src = _git(args.repo, "show", f"{args.to_sha}:{HEAVY_TASKS_SOURCE}")
+        except Exception:
+            return 0
+        old_entries = beat_schedule_entries(heavy_src)
+        new_entries = beat_schedule_entries(main_src)
+        if old_entries is None or new_entries is None:
+            return 0
+        entries = changed_beat_entries(heavy_src, main_src, now_utc) or []
+        removed = sorted(set(old_entries) - set(new_entries))
+        notice = schedule_cap_override_notice(
+            heavy_live=args.from_sha,
+            main_live=args.to_sha,
+            changed_entries=entries,
+            heavy_releases_24h=_age_arg(args.heavy_releases_24h),
+            removed_names=removed,
+        )
+        if notice:
+            print(notice)
+        return 0
+
     decision = decide(
         main_live=args.main_live,
         heavy_live=args.heavy_live,
@@ -2331,6 +2475,7 @@ def main(argv: list[str] | None = None) -> int:
         heavy_release_age_min=_age_arg(args.heavy_release_age_min),
         floor_exempt=_bool_arg(args.floor_exempt),
         heavy_releases_24h=_age_arg(args.heavy_releases_24h),
+        schedule_changed=_bool_arg(args.schedule_changed),
     )
     print(f"{decision.verdict}: {decision.reason}")
     return decision.code
