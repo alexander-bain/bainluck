@@ -933,6 +933,9 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.guess_daily_maintenance",
     # #14482 / 574: A: nightly /guess card writing pass under hard token/USD cap.
     "app.tasks.write_guess_daily_cards",
+    # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
+    "app.tasks.compute_guess_return_forecast",
+    "app.tasks.grade_guess_return_forecast",
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
@@ -8345,6 +8348,20 @@ def write_guess_daily_cards(self):
     return _tracked_run("write_guess_daily_cards", run_write_guess_daily_cards())
 
 
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.compute_guess_return_forecast")
+def compute_guess_return_forecast(self):
+    """Compute tomorrow's /guess return forecast rules + signed-in user scores (#14564)."""
+    from app.tasks.guess_daily import run_compute_guess_return_forecast
+    return _tracked_run("compute_guess_return_forecast", run_compute_guess_return_forecast())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.grade_guess_return_forecast")
+def grade_guess_return_forecast(self):
+    """Morning grade of /guess return forecast vs plain return rate (#14564)."""
+    from app.tasks.guess_daily import run_grade_guess_return_forecast
+    return _tracked_run("grade_guess_return_forecast", run_grade_guess_return_forecast())
+
+
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precompute_admin_matured_linkage")
 def precompute_admin_matured_linkage(self):
     """Precompute the matured-linkage metric into Redis (Queue #220/221 Item 2)."""
@@ -11169,6 +11186,17 @@ celery_app.conf.beat_schedule = {
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
         "schedule": crontab(minute=0, hour=3),
+        "options": {"queue": "background"},
+    },
+    # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
+    "compute-guess-return-forecast": {
+        "task": "app.tasks.compute_guess_return_forecast",
+        "schedule": crontab(minute=15, hour=3),
+        "options": {"queue": "background"},
+    },
+    "grade-guess-return-forecast": {
+        "task": "app.tasks.grade_guess_return_forecast",
+        "schedule": crontab(minute=15, hour=15),
         "options": {"queue": "background"},
     },
 }

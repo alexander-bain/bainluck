@@ -105,6 +105,13 @@ import {
   type DailyCheckInState,
 } from "@/lib/guess/dailyCheckIn";
 import { clearGame, loadGame, saveGame, type Phase, type SavedGame } from "@/lib/guess/storage";
+import {
+  defaultReturnForecastConfig,
+  evaluateReturnForecast,
+  fetchReturnForecast,
+  resolveAndSaveLocalReturnSettlement,
+  type ReturnForecastResponse,
+} from "@/lib/guess/returnForecast";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
 
@@ -798,6 +805,10 @@ export default function ChanceGame({
   const [unhideBusyId, setUnhideBusyId] = useState<number | null>(null);
   const [moderationError, setModerationError] = useState<string | null>(null);
   const [cardVotes, setCardVotes] = useState<Record<string, CardRatingVote>>({});
+  const [returnConfig, setReturnConfig] = useState<ReturnForecastResponse>(() => defaultReturnForecastConfig(pack.id));
+  const [sharedReturnSignal, setSharedReturnSignal] = useState(false);
+  const [localReturnSettlement, setLocalReturnSettlement] = useState<string | null>(null);
+  const settledPackRef = useRef<string | null>(null);
   // When the card in front of the current player was shown, to time the decision.
   const shownAt = useRef<{ at: string; time: number }>({ at: "", time: 0 });
   const savedKeysRef = useRef<Set<string>>(new Set());
@@ -821,6 +832,65 @@ export default function ChanceGame({
   useEffect(() => {
     setCheckInState(loadDailyCheckInState(pack.id, dailyCheckIn));
   }, [pack.id, dailyCheckIn]);
+
+  useEffect(() => {
+    if (isLegacyPack) return;
+    let cancelled = false;
+    void fetchReturnForecast(pack.id).then((cfg) => {
+      if (!cancelled) setReturnConfig(cfg);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pack.id, isLegacyPack]);
+
+  const doneCardsCount = game.here[0]?.guesses.filter((g) => g !== null).length ?? 0;
+  const ratedAnyCard = Object.keys(cardVotes).length > 0 || (game.here[0]?.ratings.some((r) => r > 0) ?? false);
+  const currentStepIdx = Math.min(pack.steps.length - 1, stepOf(pack, game.index));
+  const liveReturnForecast = useMemo(
+    () =>
+      evaluateReturnForecast(returnConfig, {
+        easy_finished: doneCardsCount >= pack.perRound || game.phase === "round" || game.phase === "results",
+        medium_finished:
+          doneCardsCount >= pack.perRound * 2 || (game.phase === "round" && currentStepIdx >= 1) || game.phase === "results",
+        all_finished: game.phase === "results" || doneCardsCount >= total,
+        rated_card: ratedAnyCard,
+        shared_link: sharedReturnSignal,
+        joined_group: Boolean(groupCode) || joinedGroups.length > 0,
+      }),
+    [
+      returnConfig,
+      doneCardsCount,
+      pack.perRound,
+      game.phase,
+      currentStepIdx,
+      total,
+      ratedAnyCard,
+      sharedReturnSignal,
+      groupCode,
+      joinedGroups.length,
+    ],
+  );
+
+  useEffect(() => {
+    if (isLegacyPack) return;
+    const localSettled = resolveAndSaveLocalReturnSettlement(
+      pack.id,
+      liveReturnForecast.pct,
+      liveReturnForecast.basis,
+    );
+    if (settledPackRef.current !== pack.id) {
+      settledPackRef.current = pack.id;
+      if (localSettled?.line) {
+        setLocalReturnSettlement(localSettled.line);
+      }
+    }
+  }, [isLegacyPack, pack.id, liveReturnForecast.pct, liveReturnForecast.basis]);
+
+  const returnSettlementLine =
+    returnConfig.mode === "account" && returnConfig.yesterday?.line
+      ? returnConfig.yesterday.line
+      : localReturnSettlement;
 
   const answerDailyCheckIn = useCallback(
     (answerValue: string) => {
@@ -1557,6 +1627,12 @@ export default function ChanceGame({
             </div>
           )}
 
+          {!isLegacyPack && returnSettlementLine && (
+            <div className={PANEL} data-testid="return-settlement">
+              <div className="text-sm font-black text-text-primary">{returnSettlementLine}</div>
+            </div>
+          )}
+
           {saved && (
             <div className={PANEL} data-testid="saved-game">
               <div className="text-sm font-black text-text-primary">
@@ -1792,6 +1868,19 @@ export default function ChanceGame({
               {joinNames(earlier)} played this card earlier. You see {earlier.length === 1 ? "that guess" : "those guesses"} after you lock in.
             </p>
           )}
+          {!isLegacyPack && (
+            <section className={`${PANEL} mt-2`} data-testid="return-forecast-card">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-black text-text-primary">Chance you&apos;re back tomorrow</span>
+                <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
+                  {liveReturnForecast.pct}%
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-text-secondary" data-testid="return-forecast-basis">
+                {liveReturnForecast.basis}
+              </p>
+            </section>
+          )}
         </div>
       </div>
     );
@@ -1985,17 +2074,31 @@ export default function ChanceGame({
                 message={stepMessage}
                 canShare={canShare}
                 testId="step-share-panel"
-                onShared={(method) =>
+                onShared={(method) => {
+                  setSharedReturnSignal(true);
                   trackGuessLinkShare({
                     guess_day: pack.id,
                     share_method: method,
                     share_surface: "step_end",
                     has_group: Boolean(groupCode),
                     is_legacy_pack: isLegacyPack,
-                  })
-                }
+                  });
+                }}
               />
             </details>
+          )}
+          {!isLegacyPack && (
+            <section className={PANEL} data-testid="return-forecast-card">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-black text-text-primary">Chance you&apos;re back tomorrow</span>
+                <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
+                  {liveReturnForecast.pct}%
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-text-secondary" data-testid="return-forecast-basis">
+                {liveReturnForecast.basis}
+              </p>
+            </section>
           )}
         </div>
       </div>
@@ -2152,6 +2255,25 @@ export default function ChanceGame({
           )}
         </div>
 
+        {!isLegacyPack && (
+          <section className={PANEL} data-testid="return-forecast-card">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-sm font-black text-text-primary">Chance you&apos;re back tomorrow</span>
+              <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
+                {liveReturnForecast.pct}%
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-text-secondary" data-testid="return-forecast-basis">
+              {liveReturnForecast.basis}
+            </p>
+            {returnSettlementLine && (
+              <p className="mt-1.5 text-sm font-bold text-text-primary" data-testid="return-settlement">
+                {returnSettlementLine}
+              </p>
+            )}
+          </section>
+        )}
+
         <StepTable
           pack={pack}
           rows={stepRows}
@@ -2267,15 +2389,16 @@ export default function ChanceGame({
             message={message}
             canShare={canShare}
             testId="share-panel"
-            onShared={(method) =>
+            onShared={(method) => {
+              setSharedReturnSignal(true);
               trackGuessLinkShare({
                 guess_day: pack.id,
                 share_method: method,
                 share_surface: "results",
                 has_group: Boolean(groupCode),
                 is_legacy_pack: isLegacyPack,
-              })
-            }
+              });
+            }}
           />
         </section>
 

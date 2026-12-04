@@ -368,6 +368,33 @@ export interface GuessEvalSummaryInput {
     note: string;
   };
   cannot_count_note?: string;
+  return_forecast_available?: boolean;
+  return_forecast_error?: string | null;
+  return_forecast_grades?: {
+    days: {
+      day: string;
+      n_graded: number;
+      actual_return_rate: number | null;
+      plain_rate_pct: number;
+      model_brier: number | null;
+      plain_brier: number | null;
+      model_beats_plain: boolean | null;
+      trailing_14d_days: number;
+      trailing_14d_model_brier: number | null;
+      trailing_14d_plain_brier: number | null;
+      model_behind_plain_14d: boolean;
+    }[];
+    latest_run: {
+      day: string;
+      status: string;
+      model_name: string;
+      plain_rate_pct: number;
+      estimated_cost_usd: number;
+      cap_usd: number;
+    } | null;
+    model_behind_plain_14d: boolean;
+    daily_cap_usd: number;
+  };
 }
 
 export interface BuildAdminEvalsInput {

@@ -34,7 +34,17 @@ from app.models.models import (
     GuessCardUserRating,
     GuessDailyEdition,
     GuessGroupEntry,
+    GuessReturnDailyGrade,
+    GuessReturnModelRun,
+    GuessReturnUserForecast,
     User,
+)
+from app.utils.guess_return_forecast import (
+    DEFAULT_SESSION_RULES,
+    MAX_RETURN_FORECAST_COST_USD_PER_DAY,
+    build_settlement_line,
+    normalize_rules,
+    sanitize_basis_text,
 )
 from app.routes.admin_utils import (
     _admin_user_emails,
@@ -1122,6 +1132,62 @@ async def get_guess_admin_eval_summary(
         ratings=rating_rows,
         signed_in_level_counts=signed_in_level_counts,
     )
+
+    return_grades_available = True
+    return_grades_error: Optional[str] = None
+    return_grades_rows: list[dict] = []
+    latest_run_info: Optional[dict] = None
+    model_behind_plain_14d = False
+    try:
+        grade_rows = (
+            await db.scalars(
+                select(GuessReturnDailyGrade)
+                .where(GuessReturnDailyGrade.day_pt <= target_end)
+                .order_by(GuessReturnDailyGrade.day_pt.desc())
+                .limit(14)
+            )
+        ).all()
+        return_grades_rows = [
+            {
+                "day": g.day_pt.isoformat(),
+                "n_graded": int(g.n_graded or 0),
+                "actual_return_rate": g.actual_return_rate,
+                "plain_rate_pct": int(g.plain_rate_pct or 25),
+                "model_brier": g.model_brier,
+                "plain_brier": g.plain_brier,
+                "model_beats_plain": g.model_beats_plain,
+                "trailing_14d_days": int(g.trailing_14d_days or 0),
+                "trailing_14d_model_brier": g.trailing_14d_model_brier,
+                "trailing_14d_plain_brier": g.trailing_14d_plain_brier,
+                "model_behind_plain_14d": bool(g.model_behind_plain_14d),
+            }
+            for g in grade_rows
+        ]
+        if grade_rows:
+            model_behind_plain_14d = bool(grade_rows[0].model_behind_plain_14d)
+        run_row = await db.scalar(
+            select(GuessReturnModelRun).order_by(GuessReturnModelRun.day_pt.desc()).limit(1)
+        )
+        if run_row is not None:
+            latest_run_info = {
+                "day": run_row.day_pt.isoformat(),
+                "status": run_row.status,
+                "model_name": run_row.model_name,
+                "plain_rate_pct": int(run_row.plain_rate_pct or 25),
+                "estimated_cost_usd": float(run_row.estimated_cost_usd or 0.0),
+                "cap_usd": float(run_row.cap_usd or MAX_RETURN_FORECAST_COST_USD_PER_DAY),
+            }
+    except (OperationalError, ProgrammingError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        return_grades_available = False
+        if _is_missing_table_error(exc):
+            return_grades_error = "table_missing"
+        else:
+            return_grades_error = "query_failed"
+            logger.exception("eval-summary guess_return_forecast query failed: %s", exc)
+
     return {
         "authorized": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1129,5 +1195,93 @@ async def get_guess_admin_eval_summary(
         "ratings_error": ratings_error,
         "signed_in_ratings_available": signed_in_ratings_available,
         "signed_in_ratings_error": signed_in_ratings_error,
+        "return_forecast_available": return_grades_available,
+        "return_forecast_error": return_grades_error,
+        "return_forecast_grades": {
+            "days": return_grades_rows,
+            "latest_run": latest_run_info,
+            "model_behind_plain_14d": model_behind_plain_14d,
+            "daily_cap_usd": MAX_RETURN_FORECAST_COST_USD_PER_DAY,
+        },
         **summary,
+    }
+
+
+@router.get("/return-forecast")
+async def get_guess_return_forecast(
+    current_user: Optional[User] = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve stored nightly return-forecast rules (zero LLM calls, signed-out safe; #14564)."""
+    day = today_pt()
+    rules = normalize_rules(DEFAULT_SESSION_RULES)
+    try:
+        run_row = await db.scalar(
+            select(GuessReturnModelRun)
+            .where(GuessReturnModelRun.day_pt <= day)
+            .order_by(GuessReturnModelRun.day_pt.desc())
+            .limit(1)
+        )
+        if run_row is not None and isinstance(run_row.rules_json, dict):
+            rules = normalize_rules(run_row.rules_json)
+    except (OperationalError, ProgrammingError):
+        return {
+            "mode": "session",
+            "day": day.isoformat(),
+            "base_pct": int(rules["base_pct"]),
+            "basis": sanitize_basis_text(rules.get("base_basis")),
+            "rules": rules,
+            "yesterday": None,
+        }
+
+    base_pct = int(rules["base_pct"])
+    basis = sanitize_basis_text(rules.get("base_basis"))
+    mode = "session"
+    yesterday_payload: Optional[dict] = None
+
+    if current_user is not None:
+        uid = int(current_user.id)
+        try:
+            user_today = await db.scalar(
+                select(GuessReturnUserForecast).where(
+                    GuessReturnUserForecast.user_id == uid,
+                    GuessReturnUserForecast.day_pt == day,
+                )
+            )
+            if user_today is not None:
+                mode = "account"
+                base_pct = int(user_today.predicted_pct)
+                basis = sanitize_basis_text(user_today.basis_text, basis)
+
+            prev_row = await db.scalar(
+                select(GuessReturnUserForecast)
+                .where(
+                    GuessReturnUserForecast.user_id == uid,
+                    GuessReturnUserForecast.day_pt < day,
+                )
+                .order_by(GuessReturnUserForecast.day_pt.desc())
+                .limit(1)
+            )
+            if prev_row is not None:
+                returned = (
+                    True
+                    if prev_row.day_pt == day - timedelta(days=1)
+                    else bool(prev_row.returned_next_day)
+                )
+                yesterday_payload = {
+                    "day": prev_row.day_pt.isoformat(),
+                    "predicted_pct": int(prev_row.predicted_pct),
+                    "returned": returned,
+                    "line": build_settlement_line(int(prev_row.predicted_pct), returned),
+                }
+        except (OperationalError, ProgrammingError):
+            yesterday_payload = None
+
+    return {
+        "mode": mode,
+        "day": day.isoformat(),
+        "base_pct": base_pct,
+        "basis": basis,
+        "rules": rules,
+        "yesterday": yesterday_payload,
     }

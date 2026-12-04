@@ -1,0 +1,350 @@
+"""Tests for #14564 (606: A, 609: A) — return forecast, nightly $0.50 cap, morning grading."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.dependencies.auth import get_optional_user
+from app.main import app
+from app.models.models import (
+    Base,
+    GuessCardRating,
+    GuessCardUserRating,
+    GuessGroupEntry,
+    GuessReturnDailyGrade,
+    GuessReturnModelRun,
+    GuessReturnUserForecast,
+    Team,
+    User,
+    UserFavorite,
+    UserPin,
+    UserPrediction,
+)
+from app.services import llm_request
+from app.services.database import get_db
+from app.services.llm_request import MemoryBudgetLedger, set_ledger
+from app.utils.guess_return_forecast import (
+    MAX_RETURN_FORECAST_COST_USD_PER_DAY,
+    build_settlement_line,
+    compute_session_return_forecast,
+    run_morning_return_forecast_grade,
+    run_nightly_return_forecast,
+    sanitize_basis_text,
+)
+
+
+class _SyncAsyncSession:
+    def __init__(self, session):
+        self._session = session
+
+    def add(self, instance):
+        self._session.add(instance)
+
+    async def get(self, model, ident):
+        return self._session.get(model, ident)
+
+    async def flush(self):
+        self._session.flush()
+
+    async def commit(self):
+        self._session.commit()
+
+    async def rollback(self):
+        self._session.rollback()
+
+    async def execute(self, statement, params=None):
+        return self._session.execute(statement, params or {})
+
+    async def scalar(self, statement):
+        return self._session.scalar(statement)
+
+    async def scalars(self, statement):
+        return self._session.scalars(statement)
+
+
+@pytest.fixture(autouse=True)
+def _memory_budget():
+    set_ledger(MemoryBudgetLedger())
+    yield
+
+
+def _create_forecast_tables(engine):
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            User.__table__,
+            Team.__table__,
+            UserFavorite.__table__,
+            UserPin.__table__,
+            UserPrediction.__table__,
+            GuessGroupEntry.__table__,
+            GuessCardRating.__table__,
+            GuessCardUserRating.__table__,
+            GuessReturnModelRun.__table__,
+            GuessReturnUserForecast.__table__,
+            GuessReturnDailyGrade.__table__,
+        ],
+    )
+
+
+def test_basis_always_present_and_forbids_cohort():
+    res = compute_session_return_forecast(
+        {
+            "base_pct": 25,
+            "base_basis": "Daily cohort behavior baseline.",
+            "deltas": {
+                "all_finished": {"delta": 14, "reason": "Finished all 15 cards in cohort B."},
+            },
+        },
+        {"all_finished": True},
+    )
+    assert res["pct"] == 39
+    assert res["basis"]
+    assert "cohort" not in res["basis"].lower()
+    assert sanitize_basis_text("", "Based on today's game.") == "Based on today's game."
+    assert build_settlement_line(38, True) == "We said 38%. You came back."
+    assert build_settlement_line(38, False) == "We said 38%. You missed that day."
+
+
+@pytest.mark.asyncio
+async def test_return_forecast_endpoint_never_calls_llm_and_separates_signed_out_vs_signed_in(
+    monkeypatch,
+):
+    engine = create_engine("sqlite:///:memory:")
+    _create_forecast_tables(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+
+    def _forbid_llm(*args, **kwargs):
+        raise AssertionError("LLM call forbidden on HTTP request paths")
+
+    monkeypatch.setattr(llm_request, "complete_chat_detailed", _forbid_llm)
+    monkeypatch.setattr(llm_request, "complete_chat", _forbid_llm)
+
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+    user = User(id=42, email="player42@example.com", access_level="user")
+    db_sess.add(user)
+    db_sess.add(
+        GuessReturnModelRun(
+            day_pt=today,
+            status="model_ready",
+            model_name="gpt-4o-mini",
+            plain_rate_pct=25,
+            rules_json={
+                "base_pct": 27,
+                "base_basis": "Based on today's game.",
+                "deltas": {
+                    "easy_finished": {"delta": 7, "reason": "Finished the Easy cards."},
+                    "all_finished": {"delta": 13, "reason": "Finished all 15 cards."},
+                },
+            },
+            prompt_tokens=100,
+            completion_tokens=50,
+            estimated_cost_usd=0.01,
+            cap_usd=MAX_RETURN_FORECAST_COST_USD_PER_DAY,
+        )
+    )
+    db_sess.add(
+        GuessReturnUserForecast(
+            day_pt=yesterday,
+            user_id=42,
+            predicted_pct=38,
+            basis_text="You played and rated games across 2 recent days.",
+            signals_json={"rating_days": 2},
+            returned_next_day=True,
+            settled_at=datetime.now(timezone.utc),
+        )
+    )
+    db_sess.add(
+        GuessReturnUserForecast(
+            day_pt=today,
+            user_id=42,
+            predicted_pct=61,
+            basis_text="You follow teams or pinned markets on your account.",
+            signals_json={"follows": 2},
+        )
+    )
+    db_sess.commit()
+
+    async def _override_get_db():
+        yield async_db
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        # 1. Signed-out request: reads only session rules + aggregate basis, zero account/yesterday leakage
+        app.dependency_overrides[get_optional_user] = lambda: None
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_anon = await client.get("/api/guess/return-forecast")
+        assert r_anon.status_code == 200
+        d_anon = r_anon.json()
+        assert d_anon["mode"] == "session"
+        assert d_anon["base_pct"] == 27
+        assert d_anon["basis"]
+        assert "cohort" not in json.dumps(d_anon).lower()
+        assert d_anon["yesterday"] is None
+
+        # 2. Signed-in request: returns personal stored forecast + yesterday's settlement line
+        app.dependency_overrides[get_optional_user] = lambda: user
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_auth = await client.get("/api/guess/return-forecast")
+        assert r_auth.status_code == 200
+        d_auth = r_auth.json()
+        assert d_auth["mode"] == "account"
+        assert d_auth["base_pct"] == 61
+        assert "pinned markets" in d_auth["basis"]
+        assert d_auth["yesterday"]["line"] == "We said 38%. You came back."
+        assert "cohort" not in json.dumps(d_auth).lower()
+    finally:
+        app.dependency_overrides.clear()
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_nightly_cap_refusal_and_morning_grading_and_14d_flag():
+    engine = create_engine("sqlite:///:memory:")
+    _create_forecast_tables(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+
+    now = datetime(2026, 12, 4, 3, 15, tzinfo=timezone.utc)
+    day = date(2026, 12, 4)
+
+    # Create 2 signed-in users: user 1 comes back next day (Dec 5), user 2 misses
+    db_sess.add_all(
+        [
+            User(id=1, email="u1@example.com", access_level="user"),
+            User(id=2, email="u2@example.com", access_level="user"),
+            GuessCardUserRating(
+                user_id=1,
+                day_pt=date(2026, 12, 3),
+                card_id="c1",
+                target="card",
+                vote="up",
+            ),
+            UserPin(
+                user_id=2,
+                pin_type="event",
+                target_id=777,
+                created_at=datetime(2026, 12, 3, 18, 0, tzinfo=timezone.utc),
+            ),
+        ]
+    )
+    db_sess.commit()
+
+    # Budget exhaustion / cap enforcement ($0.50/day): simulated over-cap error refuses safely and falls back
+    model_calls: list[dict] = []
+
+    def _mock_model(**kwargs):
+        model_calls.append(kwargs)
+        payload = {
+            "base_pct": 28,
+            "base_basis": "Based on yesterday's cohort rate.",
+            "deltas": {
+                "all_finished": {"delta": 14, "reason": "Finished all 15 cards."},
+            },
+            "signed_in_bonus": {"has_rating_history": 12, "has_follows_or_pins": -8},
+        }
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
+            usage=SimpleNamespace(prompt_tokens=300, completion_tokens=120),
+        )
+
+    ok_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_mock_model)))
+    res_night = await run_nightly_return_forecast(
+        async_db,
+        target_day=day,
+        reference_time=now,
+        client=ok_client,
+        max_cost_usd=MAX_RETURN_FORECAST_COST_USD_PER_DAY,
+    )
+    assert res_night["terminal"] == "complete"
+    assert res_night["status"] == "model_ready"
+    assert res_night["cap_usd"] == 0.50
+    assert res_night["estimated_cost_usd"] <= 0.50
+    assert len(model_calls) == 1
+    assert res_night["users_written"] == 2
+
+    run_row = db_sess.get(GuessReturnModelRun, day)
+    assert run_row is not None
+    assert "cohort" not in run_row.rules_json["base_basis"].lower()
+
+    # Simulate user 1 returning on Dec 5 PT (pin created Dec 5 18:00Z) while user 2 does not
+    db_sess.add(
+        UserPin(
+            user_id=1,
+            pin_type="future",
+            target_id=888,
+            created_at=datetime(2026, 12, 5, 18, 0, tzinfo=timezone.utc),
+        )
+    )
+    # Seed 13 earlier poor grades so day Dec 4 completes a 14-day window where model trails plain rate
+    for offset in range(1, 14):
+        d_prev = day - timedelta(days=offset)
+        db_sess.add(
+            GuessReturnDailyGrade(
+                day_pt=d_prev,
+                n_graded=5,
+                actual_return_rate=0.4,
+                plain_rate_pct=40,
+                model_brier=0.32,
+                plain_brier=0.18,
+                model_beats_plain=False,
+                trailing_14d_days=offset,
+                model_behind_plain_14d=False,
+                graded_at=now,
+            )
+        )
+    db_sess.commit()
+
+    grade_res = await run_morning_return_forecast_grade(
+        async_db,
+        graded_day=day,
+        reference_time=datetime(2026, 12, 6, 15, 15, tzinfo=timezone.utc),
+    )
+    assert grade_res["terminal"] == "complete"
+    assert grade_res["n_graded"] == 2
+    assert grade_res["actual_return_rate"] == 0.5
+    assert grade_res["plain_rate_pct"] == 50
+    assert grade_res["trailing_14d_days"] == 14
+    assert grade_res["model_behind_plain_14d"] is True
+
+    u1_row = (
+        db_sess.query(GuessReturnUserForecast)
+        .filter_by(day_pt=day, user_id=1)
+        .one()
+    )
+    u2_row = (
+        db_sess.query(GuessReturnUserForecast)
+        .filter_by(day_pt=day, user_id=2)
+        .one()
+    )
+    assert u1_row.returned_next_day is True
+    assert u2_row.returned_next_day is False
+
+    # Cap enforcement: zero-dollar cap refuses LLM call before calling client
+    set_ledger(MemoryBudgetLedger())
+    refused_calls: list[dict] = []
+    refuse_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: refused_calls.append(kw)))
+    )
+    res_capped = await run_nightly_return_forecast(
+        async_db,
+        target_day=date(2026, 12, 7),
+        reference_time=now,
+        client=refuse_client,
+        max_cost_usd=0.0,
+    )
+    assert res_capped["status"] == "budget_refused"
+    assert len(refused_calls) == 0
+
+    db_sess.close()
+    engine.dispose()
