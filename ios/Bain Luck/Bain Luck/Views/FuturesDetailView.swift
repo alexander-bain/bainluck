@@ -425,16 +425,40 @@ struct FuturesDetailView: View {
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
             } else if let leader, let prob = leader.probability {
+                let resolvedNumber = percentNumber(prob * 100, renderedPercent: heroPercent)
+                let heroNumber = MarketChanceLabel14518.heroPercentNumber(
+                    probability: prob,
+                    renderedPercent: heroPercent,
+                    isResolved: isResolved,
+                    resolvedNumber: resolvedNumber
+                )
                 HStack(alignment: .bottom, spacing: 10) {
                     // #5899: the 52pt figure said `0%` for a leader the venue
                     // prices at 0.05%, three scrolls above `<1%` on every
                     // other row of the same market.
-                    Text("\(percentNumber(prob * 100, renderedPercent: heroPercent))%")
-                        .font(.system(size: 52, weight: .black).monospacedDigit())
-                        .minimumScaleFactor(0.76)
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
-                        .accessibilityLabel(spokenProbabilityText("\(percentNumber(prob * 100, renderedPercent: heroPercent))%"))
+                    // #14518 (592: A): follow active hero percents with "chance"
+                    // on the same baseline.
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(heroNumber)%")
+                            .font(.system(size: 52, weight: .black).monospacedDigit())
+                        if !isResolved {
+                            Text(MarketChanceLabel14518.unitWord)
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.92))
+                        }
+                    }
+                    .minimumScaleFactor(0.72)
+                    .lineLimit(1)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(
+                        MarketChanceLabel14518.heroAccessibilityLabel(
+                            probability: prob,
+                            renderedPercent: heroPercent,
+                            isResolved: isResolved
+                        )
+                    )
 
                     detailMovementBadge(leader.probabilityChange24h)
                         .padding(.bottom, 8)

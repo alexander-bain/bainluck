@@ -90,8 +90,8 @@ final class DiscoverSwipeDoesNotOpenCard13668Tests: XCTestCase {
         )
         XCTAssertEqual(
             source.components(separatedBy: "guard tapGuard.allowsTap() else { return }").count - 1,
-            8,
-            "All 8 grouped + single-paired callback sites in DiscoverView must check tapGuard.allowsTap()"
+            10,
+            "All 10 grouped, owner-machinery-preview, and single-paired callback sites in DiscoverView must check tapGuard.allowsTap()"
         )
         XCTAssertTrue(
             source.contains(".accessibilityIdentifier(\"discover.group.collection\")")
