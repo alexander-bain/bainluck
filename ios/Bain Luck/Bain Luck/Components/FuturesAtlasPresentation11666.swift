@@ -1381,6 +1381,8 @@ struct FuturesAtlasHeadlineCard192A: View {
         let logoURL = timelineMeta?.logoSmall
         let servedAbbreviation = timelineMeta?.abbreviation
 
+        let showChanceWord = headlineRows.count == 1
+
         if dynamicTypeSize >= .xxLarge {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
@@ -1399,7 +1401,7 @@ struct FuturesAtlasHeadlineCard192A: View {
                 HStack(spacing: 8) {
                     rowSecondaryContext(row)
                     Spacer()
-                    rowPrimaryValue(row, color: color)
+                    rowPrimaryValue(row, color: color, showChanceWord: showChanceWord)
                 }
             }
             .padding(.vertical, 2)
@@ -1418,7 +1420,7 @@ struct FuturesAtlasHeadlineCard192A: View {
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 rowSecondaryContext(row)
-                rowPrimaryValue(row, color: color)
+                rowPrimaryValue(row, color: color, showChanceWord: showChanceWord)
                     .frame(minWidth: 46, alignment: .trailing)
             }
             .padding(.vertical, 2)
@@ -1474,13 +1476,21 @@ struct FuturesAtlasHeadlineCard192A: View {
     @ViewBuilder
     private func rowPrimaryValue(
         _ row: FuturesAtlasPresentation11666.ContenderRow,
-        color: Color
+        color: Color,
+        showChanceWord: Bool
     ) -> some View {
         switch row.displayValue {
-        case .chance:
-            Text(row.displayValue.primaryLabel)
+        case .chance(_, let formattedText, _, _, _, _):
+            Text(showChanceWord ? "\(formattedText) \(MarketChanceLabel14518.unitWord)" : formattedText)
                 .font(.callout.weight(.bold).monospacedDigit())
                 .foregroundStyle(color)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel(
+                    showChanceWord
+                        ? "\(spokenProbabilityText(formattedText)) \(MarketChanceLabel14518.unitWord)"
+                        : spokenProbabilityText(formattedText)
+                )
         case .won:
             Text(row.displayValue.primaryLabel)
                 .font(.subheadline.weight(.bold))
@@ -1502,6 +1512,13 @@ struct FuturesAtlasHeaderCardView11666: View {
     let onOpenDetails: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var headerPrimaryText: String {
+        if case .chance(_, let formattedText, _, _, _, _) = header.primaryDisplay {
+            return "\(formattedText) \(MarketChanceLabel14518.unitWord)"
+        }
+        return header.primaryDisplay.primaryLabel
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1584,7 +1601,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                 if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(header.primaryDisplay.primaryLabel)
+                            Text(headerPrimaryText)
                                 .font(primaryValueFont)
                                 .foregroundStyle(primaryValueColor)
                                 .monospacedDigit()
@@ -1615,7 +1632,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(header.primaryDisplay.primaryLabel)
+                            Text(headerPrimaryText)
                                 .font(primaryValueFont)
                                 .foregroundStyle(primaryValueColor)
                                 .monospacedDigit()
@@ -1646,7 +1663,7 @@ struct FuturesAtlasHeaderCardView11666: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Text(header.primaryDisplay.primaryLabel)
+                                Text(headerPrimaryText)
                                     .font(primaryValueFont)
                                     .foregroundStyle(primaryValueColor)
                                     .monospacedDigit()

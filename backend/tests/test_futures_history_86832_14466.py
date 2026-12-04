@@ -312,3 +312,41 @@ async def test_page_cache_compresses_large_history_serves_stale_and_serializes_m
     assert r1.headers["X-Feed-Cache"] == "miss"
     assert r2.headers["X-Feed-Cache"] == "miss"
     fpc._reset_for_tests()
+
+
+@pytest.mark.anyio
+async def test_route_gates_market_lock_and_allow_stale_by_window(monkeypatch):
+    from app.routes import futures as futures_routes
+
+    captured: list[dict] = []
+
+    async def _fake_serve_cached_or_build(**kwargs):
+        captured.append(kwargs)
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(futures_routes, "get_registered_futures_pair", lambda _mid: None)
+    monkeypatch.setattr(
+        futures_routes._futures_page_cache,
+        "serve_cached_or_build",
+        _fake_serve_cached_or_build,
+    )
+
+    for hours, history_range, exp_lock, exp_stale in (
+        (168, None, None, False),
+        (169, None, ("history_market", 86832), True),
+        (168, "full", ("history_market", 86832), True),
+    ):
+        await futures_routes.get_futures_history_cached(
+            market_id=86832,
+            outcome_id=None,
+            hours=hours,
+            top_n=10,
+            champion=None,
+            db=object(),
+            history_range=history_range,
+            fresh=False,
+            representation=None,
+        )
+        call = captured[-1]
+        assert call["market_lock_key"] == exp_lock
+        assert call["allow_stale"] is exp_stale

@@ -336,6 +336,9 @@ final class FollowManager295A: ObservableObject {
     /// #14244: Previously saved unsupported category follows preserved verbatim in
     /// `UserDefaults` whenever `save()` runs, while staying hidden from `subjects`.
     private var preservedIgnoredSubjects: [FollowedSubject295A] = []
+    /// #14514: Tracks followed team IDs already probed in-session for missing `sportKey`
+    /// backfill so repeated tab visits never issue duplicate network requests.
+    private var attemptedSportKeyBackfillIds14514: Set<String> = []
 
     init(
         defaults: UserDefaults = .standard,
@@ -349,6 +352,7 @@ final class FollowManager295A: ObservableObject {
         if let initialSubjects {
             self.subjects = initialSubjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
             self.preservedIgnoredSubjects = initialSubjects.filter { !FollowSupportPolicy14244.isSupportedForMyStuff($0) }
+            _ = normalizeStoredLeagueKeys14514()
             save()
         } else {
             load()
@@ -390,6 +394,11 @@ final class FollowManager295A: ObservableObject {
                     if subjects[existingIdx].logoUrl == nil {
                         subjects[existingIdx].logoUrl = fav.logoUrl
                     }
+                    changed = true
+                }
+                if SportsLeagueVisibility14338.canonicalLeagueKey(for: subjects[existingIdx].sportKey) == nil,
+                   let canonicalFavSport = SportsLeagueVisibility14338.canonicalLeagueKey(for: fav.sportKey) {
+                    subjects[existingIdx].sportKey = canonicalFavSport
                     changed = true
                 }
             } else {
@@ -558,11 +567,163 @@ final class FollowManager295A: ObservableObject {
         }
         subjects = decoded.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
         preservedIgnoredSubjects = decoded.filter { !FollowSupportPolicy14244.isSupportedForMyStuff($0) }
+        if normalizeStoredLeagueKeys14514() {
+            save()
+        }
     }
 
     private func save() {
         guard let data = try? JSONEncoder().encode(subjects + preservedIgnoredSubjects) else { return }
         defaults.set(data, forKey: Self.subjectsPrefName)
+    }
+
+    /// Normalizes any non-canonical alias `sportKey` on stored `.team` and `.league`
+    /// subjects (and fills `.league` `sportKey` from `slug`/`name` when missing) (#14514).
+    private func normalizeStoredLeagueKeys14514() -> Bool {
+        var changed = false
+        for idx in subjects.indices where subjects[idx].kind == .team || subjects[idx].kind == .league {
+            guard let resolved = SportsLeagueVisibility14338.resolvedLeagueKey(for: subjects[idx]) else {
+                continue
+            }
+            if subjects[idx].sportKey != resolved {
+                subjects[idx].sportKey = resolved
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /// Persists `event.sport` onto any followed `.team` missing a canonical `sportKey`
+    /// when that team is spotted in loaded feed events (#14514).
+    @MainActor
+    func backfillSportKeysFromEvents14514(_ items: [FeedItem]) {
+        guard !items.isEmpty else { return }
+        let unresolvedIndices = subjects.indices.filter { idx in
+            subjects[idx].kind == .team && SportsLeagueVisibility14338.resolvedLeagueKey(for: subjects[idx]) == nil
+        }
+        guard !unresolvedIndices.isEmpty else { return }
+
+        var changed = false
+        for idx in unresolvedIndices {
+            let subject = subjects[idx]
+            let targetTeamId = subject.teamId
+            let targetSlug = FollowedSubject295A.normalizeSlug(subject.slug)
+            let targetName = subject.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+            for item in items {
+                guard let event = item.event,
+                      let canonicalSport = SportsLeagueVisibility14338.canonicalLeagueKey(for: event.sport) else {
+                    continue
+                }
+                let matchedId = targetTeamId.map { tid in
+                    tid > 0 && (event.homeTeamData?.teamId == tid || event.awayTeamData?.teamId == tid)
+                } ?? false
+                let matchedSlug = !targetSlug.isEmpty && (
+                    event.homeTeamData?.slug.map(FollowedSubject295A.normalizeSlug) == targetSlug
+                        || event.awayTeamData?.slug.map(FollowedSubject295A.normalizeSlug) == targetSlug
+                )
+                let matchedName = !targetName.isEmpty && (
+                    event.homeTeam.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetName
+                        || event.awayTeam.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetName
+                )
+                if matchedId || matchedSlug || matchedName {
+                    subjects[idx].sportKey = canonicalSport
+                    changed = true
+                    break
+                }
+            }
+        }
+        if changed {
+            save()
+            userActionRevision &+= 1
+        }
+    }
+
+    /// Resolves missing `sportKey` on legacy followed teams saved before `#14514`
+    /// via team page (for non-numeric slugs) or search, persisting the league key so
+    /// the Sports tab keeps that team's league open even on days the team does not play.
+    @MainActor
+    func backfillMissingTeamSportKeys14514(
+        teamPageLoader: (@Sendable (String) async throws -> TeamPageResponse)? = nil,
+        searchLoader: (@Sendable (String) async throws -> SearchResponse)? = nil
+    ) async {
+        let candidates = subjects.filter { subject in
+            subject.kind == .team
+                && SportsLeagueVisibility14338.resolvedLeagueKey(for: subject) == nil
+                && !attemptedSportKeyBackfillIds14514.contains(subject.id)
+        }
+        guard !candidates.isEmpty else { return }
+        for candidate in candidates {
+            attemptedSportKeyBackfillIds14514.insert(candidate.id)
+        }
+
+        let loadTeamPage = teamPageLoader ?? { slug in
+            try await APIClient.shared.fetchTeamPage(slug: slug)
+        }
+        let loadSearch = searchLoader ?? { query in
+            try await APIClient.shared.fetchSearch(query: query)
+        }
+
+        var changed = false
+        for candidate in candidates {
+            var resolvedSportKey: String? = nil
+            var resolvedTeamId: Int? = nil
+
+            let trimmedSlug = candidate.slug.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isNumericSlug = !trimmedSlug.isEmpty && trimmedSlug.allSatisfy(\.isNumber)
+            if !trimmedSlug.isEmpty && !isNumericSlug,
+               let page = try? await loadTeamPage(trimmedSlug) {
+                resolvedSportKey = SportsLeagueVisibility14338.canonicalLeagueKey(for: page.team.sportKey)
+                if page.team.id > 0 {
+                    resolvedTeamId = page.team.id
+                }
+            }
+
+            if resolvedSportKey == nil {
+                let query = (candidate.searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? candidate.searchQuery!.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !query.isEmpty, let response = try? await loadSearch(query) {
+                    let targetSlug = FollowedSubject295A.normalizeSlug(candidate.slug)
+                    let targetName = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let matchedTeam = (response.teams ?? []).first { team in
+                        if let tid = candidate.teamId, tid > 0, team.id == tid {
+                            return true
+                        }
+                        if let teamSlug = team.slug.map(FollowedSubject295A.normalizeSlug),
+                           !targetSlug.isEmpty, !isNumericSlug, teamSlug == targetSlug {
+                            return true
+                        }
+                        let candidateTeamName = team.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        return !targetName.isEmpty && candidateTeamName == targetName
+                    }
+                    if let matchedTeam {
+                        resolvedSportKey = SportsLeagueVisibility14338.canonicalLeagueKey(for: matchedTeam.sportKey)
+                        if matchedTeam.id > 0 {
+                            resolvedTeamId = matchedTeam.id
+                        }
+                    }
+                }
+            }
+
+            guard let canonicalKey = resolvedSportKey,
+                  let idx = subjects.firstIndex(where: { $0.id == candidate.id }) else {
+                continue
+            }
+            if subjects[idx].sportKey != canonicalKey {
+                subjects[idx].sportKey = canonicalKey
+                changed = true
+            }
+            if (subjects[idx].teamId ?? 0) <= 0, let tid = resolvedTeamId {
+                subjects[idx].teamId = tid
+                changed = true
+            }
+        }
+
+        if changed {
+            save()
+            userActionRevision &+= 1
+        }
     }
 }
 

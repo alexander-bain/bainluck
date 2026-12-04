@@ -22,6 +22,7 @@ from app.models.models import (
     BugReport,
     DeviceToken,
     DiscoverInteraction,
+    GuessCardUserRating,
     OscarsPoolMember,
     PredictionChallenge,
     SearchQueryLog,
@@ -66,6 +67,8 @@ _ACCOUNT_OWNED_ROWS = [
     (UserPrediction, UserPrediction.user_id),
     (UserSeenMarket, UserSeenMarket.user_id),
     (DiscoverInteraction, DiscoverInteraction.user_id),
+    # 581: C / 588: A — signed-in per-card/roast rating rows; aggregate totals remain in guess_card_ratings.
+    (GuessCardUserRating, GuessCardUserRating.user_id),
 ]
 
 #: Rows that belong to something other than the account and would damage

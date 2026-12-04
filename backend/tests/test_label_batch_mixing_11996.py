@@ -18,6 +18,7 @@ from app.models.models import RankingGrade
 from app.services.database import get_db, get_db_rw
 from app.utils.label_batch_mixing import (
     compute_peer_agreement,
+    is_signed_in_grader,
     mix_batch_items,
     score_labeler_checks,
     strip_check_answers,
@@ -101,23 +102,75 @@ def test_score_labeler_checks_computes_catch_rate_and_false_alarm_rate() -> None
 
 
 def test_compute_peer_agreement_returns_none_with_no_overlap_and_exact_rate_with_peers() -> None:
-    solo = [{"grader": "Fable", "item_key": "k1", "grade": "true"}]
-    solo_stats = compute_peer_agreement("Fable", solo)
+    solo = [{"grader": "user:101", "item_key": "k1", "grade": "true"}]
+    solo_stats = compute_peer_agreement("user:101", solo)
     assert solo_stats["done_count"] == 1
     assert solo_stats["peer_overlap_items"] == 0
     assert solo_stats["peer_agreement_rate"] is None
 
     paired = [
-        {"grader": "Fable", "item_key": "k1", "grade": "true"},
-        {"grader": "Fable", "item_key": "k2", "grade": "false"},
-        {"grader": "Alex", "item_key": "k1", "grade": "true"},
-        {"grader": "Alex", "item_key": "k2", "grade": "true"},
+        {"grader": "user:101", "item_key": "k1", "grade": "true"},
+        {"grader": "user:101", "item_key": "k2", "grade": "false"},
+        {"grader": "user:202", "item_key": "k1", "grade": "true"},
+        {"grader": "user:202", "item_key": "k2", "grade": "true"},
     ]
-    paired_stats = compute_peer_agreement("Fable", paired)
+    paired_stats = compute_peer_agreement("user:101", paired)
     assert paired_stats["done_count"] == 2
     assert paired_stats["peer_overlap_items"] == 2
     assert paired_stats["peer_matched_items"] == 1
     assert paired_stats["peer_agreement_rate"] == 0.5
+
+
+def test_call120_peer_agreement_counts_signed_in_accounts_only_never_double_counting_legacy_keys() -> None:
+    assert is_signed_in_grader("user:364") is True
+    assert is_signed_in_grader(" user:42 ") is True
+    assert is_signed_in_grader("Alex") is False
+    assert is_signed_in_grader("user:0") is False
+    assert is_signed_in_grader("user:abc") is False
+    assert is_signed_in_grader("") is False
+
+    # Same person labeled once under legacy typed name and again under signed-in user:<id>:
+    # must NEVER count as two peers agreeing in either direction.
+    same_person_two_keys = [
+        {"grader": "Alex", "item_key": "k1", "grade": "true"},
+        {"grader": "Alex", "item_key": "k2", "grade": "false"},
+        {"grader": "user:364", "item_key": "k1", "grade": "true"},
+        {"grader": "user:364", "item_key": "k2", "grade": "false"},
+    ]
+    signed_stats = compute_peer_agreement("user:364", same_person_two_keys)
+    assert signed_stats["done_count"] == 2
+    assert signed_stats["peer_overlap_items"] == 0
+    assert signed_stats["peer_matched_items"] == 0
+    assert signed_stats["peer_agreement_rate"] is None
+    assert signed_stats["other_labeler_count"] == 0
+
+    legacy_stats = compute_peer_agreement("Alex", same_person_two_keys)
+    assert legacy_stats["done_count"] == 2
+    assert legacy_stats["peer_overlap_items"] == 0
+    assert legacy_stats["peer_matched_items"] == 0
+    assert legacy_stats["peer_agreement_rate"] is None
+    assert legacy_stats["other_labeler_count"] == 0
+
+    # Two legacy typed-name labelers also never compute peer agreement against each other.
+    two_legacy = [
+        {"grader": "Alex", "item_key": "k1", "grade": "true"},
+        {"grader": "Fable Helper", "item_key": "k1", "grade": "true"},
+    ]
+    assert compute_peer_agreement("Alex", two_legacy)["peer_agreement_rate"] is None
+    assert compute_peer_agreement("Fable Helper", two_legacy)["peer_overlap_items"] == 0
+
+    # When two distinct signed-in accounts disagree, a legacy typed-name row on the
+    # same item cannot swing or tie-break peer agreement.
+    signed_disagree_with_legacy = [
+        {"grader": "user:364", "item_key": "k1", "grade": "true"},
+        {"grader": "user:901", "item_key": "k1", "grade": "false"},
+        {"grader": "Alex", "item_key": "k1", "grade": "true"},
+    ]
+    disagree_stats = compute_peer_agreement("user:364", signed_disagree_with_legacy)
+    assert disagree_stats["peer_overlap_items"] == 1
+    assert disagree_stats["peer_matched_items"] == 0
+    assert disagree_stats["peer_agreement_rate"] == 0.0
+    assert disagree_stats["other_labeler_count"] == 1
 
 
 def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_clean_probs() -> None:
@@ -161,12 +214,12 @@ def test_summarize_batch_rows_keeps_non_expert_helpers_apart_from_expert_gold() 
     clean = next(i for i in mixed if i.get("check_kind") == "known_clean")
 
     rows = [
-        {"grader": "Fable Helper", "expert": False, "item_key": first_real, "grade": "true"},
-        {"grader": "Fable Helper", "expert": False, "item_key": planted["item_key"], "grade": planted["expected_answer"]},
-        {"grader": "Fable Helper", "expert": False, "item_key": clean["item_key"], "grade": clean["expected_answer"]},
-        {"grader": "Alex", "expert": True, "item_key": first_real, "grade": "true"},
+        {"grader": "user:202", "expert": False, "item_key": first_real, "grade": "true"},
+        {"grader": "user:202", "expert": False, "item_key": planted["item_key"], "grade": planted["expected_answer"]},
+        {"grader": "user:202", "expert": False, "item_key": clean["item_key"], "grade": clean["expected_answer"]},
+        {"grader": "user:101", "expert": True, "item_key": first_real, "grade": "true"},
     ]
-    summary = summarize_batch_rows("label-claim-v1", rows, grader="Fable Helper")
+    summary = summarize_batch_rows("label-claim-v1", rows, grader="user:202")
     assert summary["helper_rows_kept_apart"] is True
     assert summary["grader_pool"] == "helper_separate"
     assert summary["grader_expert"] is False
@@ -176,6 +229,33 @@ def test_summarize_batch_rows_keeps_non_expert_helpers_apart_from_expert_gold() 
     assert summary["peer_agreement_rate"] == 1.0
     assert summary["check_performance"]["planted_caught"] == 1
     assert summary["check_performance"]["false_alarms"] == 0
+
+
+def test_summarize_batch_rows_preserves_legacy_rows_untouched_while_isolating_peer_agreement() -> None:
+    mixed = get_mixed_batch_items("label-claim-v1")
+    first_real = next(i for i in mixed if i.get("check_kind") is None)["item_key"]
+
+    rows = [
+        {"grader": "Alex", "expert": True, "item_key": first_real, "grade": "true"},
+        {"grader": "user:364", "expert": True, "item_key": first_real, "grade": "true"},
+    ]
+    summary_signed = summarize_batch_rows("label-claim-v1", rows, grader="user:364")
+    # Both rows stay preserved in completion counts / labeler roster.
+    assert {row["grader"]: row["done_count"] for row in summary_signed["labelers"]} == {
+        "Alex": 1,
+        "user:364": 1,
+    }
+    assert summary_signed["expert_labeler_count"] == 2
+    # But Alex (legacy typed name) + user:364 (signed-in) never count as peers agreeing.
+    assert summary_signed["peer_overlap_items"] == 0
+    assert summary_signed["peer_agreement_rate"] is None
+    assert summary_signed["other_labeler_count"] == 0
+
+    # A signed-in user who has not labeled any row yet counts only signed-in peers.
+    unstarted = summarize_batch_rows("label-claim-v1", rows, grader="user:999")
+    assert unstarted["other_labeler_count"] == 1
+    unstarted_legacy = summarize_batch_rows("label-claim-v1", rows, grader="Legacy Name")
+    assert unstarted_legacy["other_labeler_count"] == 0
 
 
 def test_claim_examples_are_grounded_in_shipped_eval_markets() -> None:
@@ -463,7 +543,8 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
             assert solo["check_performance"]["planted_caught"] == 1
             assert solo["check_performance"]["false_alarms"] == 0
 
-            # 6. Overlapping expert=True peer answer updates match rate and keeps pools apart.
+            # 6. Call 120: legacy typed-name rows stay saved without computing peer agreement;
+            # signed-in peers (user:<id>) compute peer agreement strictly among signed-in peers.
             assert (
                 await client.post(
                     "/api/admin/ranking/label/answers",
@@ -478,19 +559,47 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                     },
                 )
             ).status_code == 200
-            r_paired = await client.get(
+            r_legacy_pair = await client.get(
                 "/api/admin/ranking/label/summary",
                 params={"batch_id": "label-claim-v1"},
                 headers={**headers, "X-Grader-Name": "Fable Helper"},
+            )
+            assert r_legacy_pair.status_code == 200, r_legacy_pair.text
+            legacy_pair = r_legacy_pair.json()
+            assert legacy_pair["peer_overlap_items"] == 0
+            assert legacy_pair["peer_matched_items"] == 0
+            assert legacy_pair["peer_agreement_rate"] is None
+            assert legacy_pair["helper_rows_kept_apart"] is True
+            assert legacy_pair["expert_labeler_count"] == 1
+            assert legacy_pair["helper_labeler_count"] == 1
+
+            # Signed-in peers user:202 and user:101 agree without counting legacy rows.
+            for g_key, is_exp in (("user:202", False), ("user:101", True)):
+                assert (
+                    await client.post(
+                        "/api/admin/ranking/label/answers",
+                        headers=headers,
+                        json={
+                            "batch_id": "label-claim-v1",
+                            "grader": g_key,
+                            "expert": is_exp,
+                            "position": real_item["position"],
+                            "item_key": real_item["item_key"],
+                            "answer": "true",
+                        },
+                    )
+                ).status_code == 200
+            r_paired = await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": "label-claim-v1"},
+                headers={**headers, "X-Grader-Name": "user:202"},
             )
             assert r_paired.status_code == 200, r_paired.text
             paired = r_paired.json()
             assert paired["peer_overlap_items"] == 1
             assert paired["peer_matched_items"] == 1
             assert paired["peer_agreement_rate"] == 1.0
-            assert paired["helper_rows_kept_apart"] is True
-            assert paired["expert_labeler_count"] == 1
-            assert paired["helper_labeler_count"] == 1
+            assert paired["other_labeler_count"] == 1
 
             # Save once on compare + triage too and verify /grades excludes all label surfaces.
             cmp_item = get_mixed_batch_items("label-compare-v1")[0]
@@ -539,7 +648,7 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
             assert len(alex_rows) == 1 and alex_rows[0].expert is True
 
             all_rows = sync_session.scalars(select(RankingGrade)).all()
-            assert len(all_rows) == 7
+            assert len(all_rows) == 9
             assert all(r.grade in ("shareable", "interesting", "neither") for r in all_rows)
 
             r_grades = await client.get("/api/admin/ranking/grades", headers=headers)
