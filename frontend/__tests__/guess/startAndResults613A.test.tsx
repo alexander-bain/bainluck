@@ -240,15 +240,22 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     // No board POST fired for unnamed "You".
     expect(boardPosts.filter((p) => p.url.includes("/board") || p.url.includes("/group"))).toHaveLength(0);
 
-    // Winner leads the screen (Share, with unnamed-board-save inside it, follows winner and sits above surveys).
+    // Winner leads the screen, and Decision 633 challenge card comes immediately before StepTable / PublicBoard / surveys.
     const winnerEl = host.querySelector('[data-testid="winner"]') as HTMLElement;
     const shareEl = host.querySelector('[data-testid="share"]') as HTMLElement;
+    const stepTableEl = host.querySelector('[data-testid="step-table"]') as HTMLElement;
+    const publicBoardEl = host.querySelector('[data-testid="public-board"]') as HTMLElement;
     const unnamedSaveEl = host.querySelector('[data-testid="unnamed-board-save"]') as HTMLElement;
     const funVoteEl = host.querySelector('[data-testid="fun-vote"]') as HTMLElement;
     const checkInEl = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
     expect(winnerEl.textContent ?? "").not.toContain("You wins");
+    expect(shareEl.textContent).toMatch(/Which friend could beat \d+\? 🤔/);
+    expect(shareEl.textContent).not.toContain("You set the bar. Send it.");
+    expect(shareEl.textContent).not.toContain("Send it on.");
     expect(shareEl.contains(unnamedSaveEl)).toBe(true);
     expect(Boolean(winnerEl.compareDocumentPosition(shareEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(shareEl.compareDocumentPosition(stepTableEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(shareEl.compareDocumentPosition(publicBoardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(shareEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(shareEl.compareDocumentPosition(checkInEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
