@@ -1,7 +1,6 @@
 """Verify DELETE /api/auth/me strips user:<id> from RankingGrade.grader (#14679 follow-up)."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
-import re
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -79,7 +78,7 @@ class _SyncAsyncSession:
 
 @pytest.mark.asyncio
 async def test_delete_account_deidentifies_helper_ranking_grades():
-    """Deleting an account rewrites RankingGrade.grader from user:<id> to deleted_user."""
+    """Deleting an account rewrites RankingGrade.grader from user:<id> to deleted:<12-hex>."""
     engine = create_engine("sqlite:///:memory:")
     tables = [
         User.__table__,
@@ -147,7 +146,7 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
                     id=3,
                     slate_id="slate-1",
                     surface="daily",
-                    grader="alex",
+                    grader="staff-reviewer",
                     expert=True,
                     position=3,
                     item_key="card-c",
@@ -180,7 +179,13 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
     app.dependency_overrides[get_db_rw] = _override_rw
     app.dependency_overrides[get_current_user] = lambda: MagicMock(id=current_uid["id"])
     try:
-        with patch("app.main.init_db", new_callable=AsyncMock):
+        with (
+            patch("app.main.init_db", new_callable=AsyncMock),
+            patch(
+                "app.routes.auth.secrets.token_hex",
+                side_effect=["a1b2c3d4e5f6", "112233445566", "abcdef012345"],
+            ),
+        ):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 resp = await client.delete("/api/auth/me")
                 assert resp.status_code == 200
@@ -207,13 +212,12 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
             g2 = rows_by_id[2].grader
             g3 = rows_by_id[3].grader
 
-            assert re.fullmatch(r"deleted:[0-9a-f]{12}", g1)
-            assert re.fullmatch(r"deleted:[0-9a-f]{12}", g2)
+            assert g1 == "deleted:a1b2c3d4e5f6"
+            assert g2 == "deleted:112233445566"
             assert len(g1) <= 40 and len(g2) <= 40
-            assert "42" not in g1 and "99" not in g2
             assert g1 != g2
             assert g1 != "deleted_user" and g2 != "deleted_user"
-            assert g3 == "alex"
+            assert g3 == "staff-reviewer"
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
