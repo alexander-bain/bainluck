@@ -173,7 +173,7 @@ export function cutToHalfSentence(short: string): string | null {
     nameLen = 1;
   } else if (
     words.length >= 4 &&
-    isHalfSentenceNameWord(words[0]) &&
+    (isHalfSentenceNameWord(words[0]) || words[0] === "The") &&
     isHalfSentenceNameWord(words[1]) &&
     isHalfSentenceVerbWord(words[2])
   ) {
@@ -242,23 +242,16 @@ export function pickPreviewSubjects(cards: readonly PackCard[]): PreviewSubjectP
   const distinctTopics = new Set(allEligibleCards.map((entry) => entry.topicKey));
   const subjects: string[] = [];
   const pickedHalves: string[] = [];
+  const pickedHalfIndexes = new Set<number>();
 
+  const indexedEligible = allEligibleCards.map((entry, idx) => ({ ...entry, idx }));
   if (distinctTopics.size === 1) {
     let pickedSportsSubjectInSingle = false;
-    let pickedSportsHalfInSingle = false;
-    for (const entry of allEligibleCards) {
+    for (const entry of indexedEligible) {
       const cardIsSports = isSportsTopic(entry.topicKey);
       if (subjects.length < 3 && !(hasNonSports && cardIsSports && pickedSportsSubjectInSingle)) {
         if (cardIsSports) pickedSportsSubjectInSingle = true;
         subjects.push(entry.short);
-      }
-      if (
-        entry.half &&
-        pickedHalves.length < 3 &&
-        !(hasNonSports && cardIsSports && pickedSportsHalfInSingle)
-      ) {
-        if (cardIsSports) pickedSportsHalfInSingle = true;
-        pickedHalves.push(entry.half);
       }
     }
   } else {
@@ -269,17 +262,55 @@ export function pickPreviewSubjects(cards: readonly PackCard[]): PreviewSubjectP
       const bestCuttable = list.find((entry) => entry.half !== null);
       subjects.push((bestCuttable ?? list[0]).short);
     }
-
-    for (const topicKey of topicOrder) {
-      const firstHalf = (candidatesByTopic.get(topicKey) ?? []).find((entry) => entry.half !== null);
-      if (firstHalf?.half) {
-        pickedHalves.push(firstHalf.half);
-        if (pickedHalves.length >= 3) break;
-      }
-    }
   }
 
   if (subjects.length < 3) return null;
+
+  // Pass 1: one kept half-sentence per topic in first-appearance topic order (at most 1 sports when non-sports exist).
+  let pickedSportsHalf = false;
+  if (distinctTopics.size > 1) {
+    for (const topicKey of topicOrder) {
+      const firstHalf = indexedEligible.find(
+        (entry) => entry.topicKey === topicKey && entry.half !== null,
+      );
+      if (!firstHalf?.half) continue;
+      if (isSportsTopic(topicKey)) pickedSportsHalf = true;
+      pickedHalves.push(firstHalf.half);
+      pickedHalfIndexes.add(firstHalf.idx);
+      if (pickedHalves.length >= 3) break;
+    }
+  } else {
+    for (const entry of indexedEligible) {
+      if (!entry.half) continue;
+      const cardIsSports = isSportsTopic(entry.topicKey);
+      if (hasNonSports && cardIsSports && pickedSportsHalf) continue;
+      if (cardIsSports) pickedSportsHalf = true;
+      pickedHalves.push(entry.half);
+      pickedHalfIndexes.add(entry.idx);
+      if (pickedHalves.length >= 3) break;
+    }
+  }
+
+  // Pass 2a: if any topic had no kept line, fill remaining slots with non-sports kept lines first.
+  if (pickedHalves.length < 3) {
+    for (const entry of indexedEligible) {
+      if (!entry.half || pickedHalfIndexes.has(entry.idx)) continue;
+      if (isSportsTopic(entry.topicKey)) continue;
+      pickedHalves.push(entry.half);
+      pickedHalfIndexes.add(entry.idx);
+      if (pickedHalves.length >= 3) break;
+    }
+  }
+
+  // Pass 2b: only if non-sports kept lines are exhausted, fill remaining slots with sports kept lines.
+  if (pickedHalves.length < 3) {
+    for (const entry of indexedEligible) {
+      if (!entry.half || pickedHalfIndexes.has(entry.idx)) continue;
+      pickedHalves.push(entry.half);
+      pickedHalfIndexes.add(entry.idx);
+      if (pickedHalves.length >= 3) break;
+    }
+  }
 
   return {
     subjects: [subjects[0], subjects[1], subjects[2]],
@@ -384,7 +415,6 @@ export function buildGuessShareMetadata(input: {
   }
 
   return {
-    title: shareTitle,
     description: shareDescription,
     alternates: { canonical: "/guess" },
     robots: { index: false, follow: false },

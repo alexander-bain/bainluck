@@ -90,23 +90,40 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
     expect(cutToHalfSentence("McIlroy wins the Open")).toBe("McIlroy wins\u2026");
     expect(cutToHalfSentence("Chiefs win in January")).toBe("Chiefs win in\u2026");
     expect(cutToHalfSentence("Taylor Swift is Spotify\u2019s number three")).toBe("Taylor Swift is\u2026");
+    expect(cutToHalfSentence("The EU fines TikTok")).toBe("The EU fines\u2026");
+    expect(cutToHalfSentence("The Times says \u201cWordle\u201d")).toBe("The Times says\u2026");
+    expect(cutToHalfSentence("The FTC sues YouTube")).toBe("The FTC sues\u2026");
     expect(cutToHalfSentence("Will a team win")).toBeNull();
     expect(cutToHalfSentence("Messi retires")).toBeNull();
     expect(cutToHalfSentence("Bloomberg IPO")).toBeNull();
     expect(cutToHalfSentence("Yes")).toBeNull();
   });
 
-  test("pickPreviewSubjects never uses bad cuts or non-cuts, falls back to Guess the Chance with <3 topics, and handles 1-topic packs", () => {
-    const twoKeptTopics = makePack([
-      makeSideCard("c1", "Odd stuff", "The EU fines TikTok"),
+  test("pickPreviewSubjects fills from another kept topic when a topic has none, keeps tab title default, and handles 1-topic packs", () => {
+    const underThreeKept = makePack([
+      makeSideCard("c1", "Odd stuff", "No magnitude 8 this year"),
       makeSideCard("c2", "Stars", "Hathaway wins an Oscar"),
       makeSideCard("c3", "Sports", "McIlroy wins the Open"),
     ]);
-    const twoPicked = pickPreviewSubjects(twoKeptTopics.cards);
-    expect(twoPicked?.halfSentences).toBeNull();
-    expect(buildGuessShareMetadata({ pack: twoKeptTopics }).openGraph?.title).toBe(
-      DEFAULT_GUESS_TITLE,
-    );
+    const underPicked = pickPreviewSubjects(underThreeKept.cards);
+    expect(underPicked?.halfSentences).toBeNull();
+    const underMeta = buildGuessShareMetadata({ pack: underThreeKept });
+    expect(underMeta.title).toBeUndefined();
+    expect(underMeta.openGraph?.title).toBe(DEFAULT_GUESS_TITLE);
+    expect(underMeta.twitter?.title).toBe(DEFAULT_GUESS_TITLE);
+
+    const fillFromNonSports = makePack([
+      makeSideCard("f1", "Odd stuff", "No magnitude 8 this year"),
+      makeSideCard("f2", "Stars", "Hathaway wins an Oscar"),
+      makeSideCard("f3", "Sports", "McIlroy wins the Open"),
+      makeSideCard("f4", "Sports", "McGregor fights Holloway next"),
+      makeSideCard("f5", "Stars", "Digger gets a best picture nomination"),
+    ]);
+    expect(pickPreviewSubjects(fillFromNonSports.cards)?.halfSentences).toEqual([
+      "Hathaway wins\u2026",
+      "McIlroy wins\u2026",
+      "Digger gets\u2026",
+    ]);
 
     const singleTopicPack = makePack([
       makeSideCard("s1", "Top pick", "The Odyssey: best picture"),
@@ -155,6 +172,7 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
     ]);
     for (const rawScore of [undefined, "", "-1", "16.5", "999", "abc"]) {
       const meta = buildGuessShareMetadata({ pack, rawName: "Sam", rawScore });
+      expect(meta.title).toBeUndefined();
       expect(meta.openGraph?.title).toBe(
         "Brady runs for\u2026 Hathaway wins\u2026 McIlroy wins\u2026 Guess the chance.",
       );
@@ -167,6 +185,7 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
   test("row 2: valid n and valid s prints challenger score title and Today description", () => {
     const pack = makeStandard15Pack();
     const meta = buildGuessShareMetadata({ pack, rawName: "  Sam  ", rawScore: "165" });
+    expect(meta.title).toBeUndefined();
     expect(meta.openGraph?.title).toBe("Sam scored 165. Can you beat it?");
     expect(meta.twitter?.title).toBe("Sam scored 165. Can you beat it?");
     expect(meta.openGraph?.description).toBe(
@@ -183,6 +202,7 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
     const pack = makeStandard15Pack();
     for (const rawName of [undefined, "", "   ", "\x00\x1f"]) {
       const meta = buildGuessShareMetadata({ pack, rawName, rawScore: "165" });
+      expect(meta.title).toBeUndefined();
       expect(meta.openGraph?.title).toBe("Can you beat 165 today?");
       expect(meta.twitter?.title).toBe("Can you beat 165 today?");
       expect(meta.openGraph?.description).toBe(
@@ -444,7 +464,9 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
           "Moore wins\u2026",
           "Bills win\u2026",
           "Madonna wins\u2026",
+          "The Times says\u2026",
           "Boozer is\u2026",
+          "The FTC sues\u2026",
         ],
         expectedDropped: [
           "A Spurs NBA Cup, or 45,000 points for LeBron",
@@ -454,8 +476,6 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
           "47,400 McDonald’s restaurants",
           "TIME’s Athlete of the Year",
           "The next Bond film’s female lead",
-          "The Times says “Wordle”",
-          "The FTC sues YouTube",
         ],
         expectedTitle: "Duolingo says\u2026 Raya keeps\u2026 Moore wins\u2026 Guess the chance.",
       },
@@ -497,7 +517,7 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
           "Best soundtrack album",
           "An astronaut is Person of the Year",
         ],
-        expectedTitle: DEFAULT_GUESS_TITLE,
+        expectedTitle: "Brazil makes\u2026 Olivia Rodrigo wins\u2026 Spider-Man gets\u2026 Guess the chance.",
       },
       {
         label: "2024-06-15",
@@ -525,6 +545,7 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
           "Hathaway wins\u2026",
           "McIlroy wins\u2026",
           "Cardi B wins\u2026",
+          "The EU fines\u2026",
           "McGregor fights\u2026",
         ],
         expectedDropped: [
@@ -534,7 +555,6 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
           "Holland’s Spider-Man in Doomsday",
           "1,400 Musk posts in December",
           "Top of the Champions League table",
-          "The EU fines TikTok",
           "Six weeks at number one for Taylor",
         ],
         expectedTitle: "Brady runs for\u2026 Digger gets\u2026 McIlroy wins\u2026 Guess the chance.",
@@ -554,7 +574,9 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
       expect(dropped).toEqual(daySpec.expectedDropped);
       const pack = makePack(packCards, daySpec.label);
       const meta = buildGuessShareMetadata({ pack });
+      expect(meta.title).toBeUndefined();
       expect(meta.openGraph?.title).toBe(daySpec.expectedTitle);
+      expect(meta.twitter?.title).toBe(daySpec.expectedTitle);
     }
   });
 });
