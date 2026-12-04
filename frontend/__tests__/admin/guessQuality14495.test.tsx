@@ -16,6 +16,9 @@ describe("/admin/guess-quality page contracts (#14495)", () => {
     expect(src).toContain("One Row Per PT Day");
     expect(src).toContain("Roast Good+");
     expect(src).toContain("roast_good_plus_share");
+    expect(src).toContain("ratings_available");
+    expect(src).toContain("Ratings unavailable");
+    expect(src).toContain('data-testid="ratings-unavailable-banner"');
 
     // Light mode design system invariant: no dark: utility classes or raw hex colors
     expect(src).not.toMatch(/\bdark:/);

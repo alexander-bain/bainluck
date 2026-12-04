@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -21,7 +22,22 @@ from app.services.database import get_db
 from app.utils.guess_daily import today_pt
 from app.utils.guess_quality import build_guess_quality_table
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/guess/admin", tags=["guess"])
+
+
+def _is_missing_table_error(exc: Exception) -> bool:
+    orig = getattr(exc, "orig", exc)
+    pgcode = str(getattr(orig, "pgcode", "") or getattr(exc, "pgcode", "") or "")
+    if pgcode == "42P01":
+        return True
+    msg = f"{orig} {exc}".lower()
+    return (
+        "no such table" in msg
+        or "does not exist" in msg
+        or "undefinedtable" in msg
+        or "undefined table" in msg
+    )
 
 _CARD_RATINGS_SQL = text(
     """
@@ -105,6 +121,8 @@ async def get_guess_admin_quality(
     ).all()
 
     card_ratings: list[dict[str, Any]] = []
+    ratings_available = True
+    ratings_error: Optional[str] = None
     try:
         res = await db.execute(
             _CARD_RATINGS_SQL,
@@ -127,13 +145,22 @@ async def get_guess_admin_quality(
                     "roast_too_good": m.get("roast_too_good"),
                 }
             )
-    except (OperationalError, ProgrammingError):
+    except (OperationalError, ProgrammingError) as exc:
         rollback_fn = getattr(db, "rollback", None)
         if callable(rollback_fn):
             await rollback_fn()
         card_ratings = []
+        ratings_available = False
+        if _is_missing_table_error(exc):
+            ratings_error = "table_missing"
+            logger.warning("guess_quality_ratings_unavailable reason=table_missing: %s", exc)
+        else:
+            ratings_error = "query_failed"
+            logger.exception("guess_quality_ratings_unavailable reason=query_failed")
 
     owner_ratings_by_day: dict[date, int] = {}
+    owner_ratings_available = True
+    owner_ratings_error: Optional[str] = None
     try:
         res = await db.execute(
             _OWNER_RATINGS_SQL,
@@ -155,11 +182,18 @@ async def get_guess_admin_quality(
             )
             if is_owner:
                 owner_ratings_by_day[r_day] = owner_ratings_by_day.get(r_day, 0) + 1
-    except (OperationalError, ProgrammingError):
+    except (OperationalError, ProgrammingError) as exc:
         rollback_fn = getattr(db, "rollback", None)
         if callable(rollback_fn):
             await rollback_fn()
         owner_ratings_by_day = {}
+        owner_ratings_available = False
+        if _is_missing_table_error(exc):
+            owner_ratings_error = "table_missing"
+            logger.warning("guess_quality_owner_ratings_unavailable reason=table_missing: %s", exc)
+        else:
+            owner_ratings_error = "query_failed"
+            logger.exception("guess_quality_owner_ratings_unavailable reason=query_failed")
 
     table = build_guess_quality_table(
         editions,
@@ -172,5 +206,9 @@ async def get_guess_admin_quality(
     return {
         "authorized": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "ratings_available": ratings_available,
+        "ratings_error": ratings_error,
+        "owner_ratings_available": owner_ratings_available,
+        "owner_ratings_error": owner_ratings_error,
         **table,
     }

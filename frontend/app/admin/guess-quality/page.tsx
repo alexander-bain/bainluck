@@ -86,6 +86,10 @@ interface GuessQualityRow {
 interface GuessQualityResponse {
   authorized: boolean;
   generated_at: string;
+  ratings_available?: boolean;
+  ratings_error?: string | null;
+  owner_ratings_available?: boolean;
+  owner_ratings_error?: string | null;
   window_days: number;
   start_day: string;
   end_day: string;
@@ -171,6 +175,8 @@ export default function GuessQualityPage() {
 
   const summary = data?.summary;
   const rows = data?.rows ?? [];
+  const ratingsUnavailable = data?.ratings_available === false;
+  const ownerRatingsUnavailable = data?.owner_ratings_available === false;
 
   const headerStatus: "good" | "warning" | "critical" | "loading" | "unauthorized" = !secret
     ? "unauthorized"
@@ -180,7 +186,7 @@ export default function GuessQualityPage() {
         ? isAdminAuthError(error)
           ? "unauthorized"
           : "critical"
-        : summary && summary.fallback_days > 0
+        : (summary && summary.fallback_days > 0) || ratingsUnavailable || ownerRatingsUnavailable
           ? "warning"
           : "good";
 
@@ -242,6 +248,14 @@ export default function GuessQualityPage() {
         </div>
       ) : null}
 
+      {ratingsUnavailable || ownerRatingsUnavailable ? (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900" data-testid="ratings-unavailable-banner">
+          Ratings unavailable: {data?.ratings_error === "table_missing" || data?.owner_ratings_error === "table_missing"
+            ? "the card ratings tables have not migrated in this environment yet (showing unavailable rather than zero)."
+            : "could not read card ratings from the database right now (showing unavailable rather than zero)."}
+        </div>
+      ) : null}
+
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="rounded-xl border border-surface-border bg-surface-card p-3.5">
           <div className="text-[11px] font-medium text-text-muted uppercase tracking-wide">
@@ -284,10 +298,14 @@ export default function GuessQualityPage() {
             Card Thumbs Up
           </div>
           <div className="mt-1 text-xl font-semibold text-text-primary tabular-nums">
-            {pct(summary?.card_up_share)}
+            {ratingsUnavailable ? "Unavailable" : pct(summary?.card_up_share)}
           </div>
           <div className="mt-0.5 text-xs text-text-secondary">
-            {summary ? `${summary.card_up} up / ${summary.card_down} down` : "—"}
+            {ratingsUnavailable
+              ? "Ratings unavailable"
+              : summary
+                ? `${summary.card_up} up / ${summary.card_down} down`
+                : "—"}
           </div>
         </div>
 
@@ -296,10 +314,14 @@ export default function GuessQualityPage() {
             Roast Good+
           </div>
           <div className="mt-1 text-xl font-semibold text-text-primary tabular-nums">
-            {pct(summary?.roast_good_plus_share)}
+            {ratingsUnavailable ? "Unavailable" : pct(summary?.roast_good_plus_share)}
           </div>
           <div className="mt-0.5 text-xs text-text-secondary">
-            {summary ? `${summary.roast_good_plus} of ${summary.roast_total} faces` : "—"}
+            {ratingsUnavailable
+              ? "Ratings unavailable"
+              : summary
+                ? `${summary.roast_good_plus} of ${summary.roast_total} faces`
+                : "—"}
           </div>
         </div>
 
@@ -308,10 +330,10 @@ export default function GuessQualityPage() {
             Owner Gold Ratings
           </div>
           <div className="mt-1 text-xl font-semibold text-text-primary tabular-nums">
-            {summary?.owner_ratings_total ?? "—"}
+            {ownerRatingsUnavailable ? "Unavailable" : (summary?.owner_ratings_total ?? "—")}
           </div>
           <div className="mt-0.5 text-xs text-text-secondary">
-            Layer 2 gold set input
+            {ownerRatingsUnavailable ? "Ratings unavailable" : "Layer 2 gold set input"}
           </div>
         </div>
       </div>
@@ -419,7 +441,7 @@ export default function GuessQualityPage() {
                             {row.layer2.judge_score ?? "Pending"}
                           </div>
                           <div className="text-[11px] text-text-muted tabular-nums">
-                            {row.layer3.owner_ratings_count} owner
+                            {ownerRatingsUnavailable ? "Ratings unavailable" : `${row.layer3.owner_ratings_count} owner`}
                           </div>
                         </td>
 
@@ -446,19 +468,19 @@ export default function GuessQualityPage() {
 
                         <td className="py-2.5 px-2 tabular-nums">
                           <div className="text-text-primary font-medium">
-                            {pct(row.layer3.card_up_share)}
+                            {ratingsUnavailable ? "Unavailable" : pct(row.layer3.card_up_share)}
                           </div>
                           <div className="text-[11px] text-text-muted">
-                            {row.layer3.card_up}↑/{row.layer3.card_down}↓
+                            {ratingsUnavailable ? "Ratings unavailable" : `${row.layer3.card_up}↑/${row.layer3.card_down}↓`}
                           </div>
                         </td>
 
                         <td className="py-2.5 px-2 tabular-nums">
                           <div className="text-text-primary font-medium">
-                            {pct(row.layer3.roast_good_plus_share)}
+                            {ratingsUnavailable ? "Unavailable" : pct(row.layer3.roast_good_plus_share)}
                           </div>
                           <div className="text-[11px] text-text-muted">
-                            {row.layer3.roast_good_plus}/{row.layer3.roast_total} good+
+                            {ratingsUnavailable ? "Ratings unavailable" : `${row.layer3.roast_good_plus}/${row.layer3.roast_total} good+`}
                           </div>
                         </td>
 
@@ -514,12 +536,14 @@ export default function GuessQualityPage() {
                                             : pct(card.within_10_share)}
                                         </td>
                                         <td className="py-1.5 px-2.5 tabular-nums text-text-secondary">
-                                          {card.card_up}↑ / {card.card_down}↓
+                                          {ratingsUnavailable ? "Unavailable" : `${card.card_up}↑ / ${card.card_down}↓`}
                                         </td>
                                         <td className="py-1.5 px-2.5 tabular-nums text-text-secondary">
-                                          {card.roast_total > 0
-                                            ? `${card.roast_good_plus}/${card.roast_total} good+`
-                                            : "—"}
+                                          {ratingsUnavailable
+                                            ? "Unavailable"
+                                            : card.roast_total > 0
+                                              ? `${card.roast_good_plus}/${card.roast_total} good+`
+                                              : "—"}
                                         </td>
                                       </tr>
                                     ))}

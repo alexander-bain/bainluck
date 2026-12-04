@@ -281,6 +281,10 @@ async def test_quality_pre_migration_layer1_and_layer3_one_row_per_day(guess_qua
     )
     assert res.status_code == 200
     body = res.json()
+    assert body["ratings_available"] is False
+    assert body["ratings_error"] == "table_missing"
+    assert body["owner_ratings_available"] is False
+    assert body["owner_ratings_error"] == "table_missing"
 
     assert [r["day"] for r in body["rows"]] == ["2026-12-06", "2026-12-05", "2026-12-04"]
     r_draft, r_today, r_fb = body["rows"]
@@ -415,6 +419,10 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
     )
     assert res.status_code == 200
     body = res.json()
+    assert body["ratings_available"] is True
+    assert body["ratings_error"] is None
+    assert body["owner_ratings_available"] is True
+    assert body["owner_ratings_error"] is None
     assert len(body["rows"]) == 1
     l3 = body["rows"][0]["layer3"]
     assert l3["card_up"] == 12
@@ -436,3 +444,76 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
     assert leaks == []
     raw_text = json.dumps(body)
     assert "364" not in raw_text and "901" not in raw_text
+
+
+@pytest.mark.asyncio
+async def test_quality_flags_missing_table_and_query_error_and_logs(guess_quality_env, caplog):
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+
+    client, db, _engine = guess_quality_env
+
+    class _RaisingDb:
+        def __init__(self, exc_to_raise: Exception):
+            self._exc = exc_to_raise
+
+        async def scalars(self, statement):
+            return db.scalars(statement)
+
+        async def scalar(self, statement):
+            return db.scalar(statement)
+
+        async def execute(self, statement, params=None):
+            raise self._exc
+
+        async def rollback(self):
+            db.rollback()
+
+    # 1. ProgrammingError missing relation -> ratings_available=False, ratings_error="table_missing", warning logged
+    async def _override_missing():
+        yield _RaisingDb(
+            ProgrammingError(
+                "SELECT ...",
+                {},
+                Exception('relation "guess_card_ratings" does not exist'),
+            )
+        )
+
+    app.dependency_overrides[get_db] = _override_missing
+    with caplog.at_level("WARNING", logger="app.routes.guess_quality"):
+        res_missing = await client.get(
+            "/api/guess/admin/quality?days=7",
+            headers={"Authorization": "Bearer owner-secret-tok"},
+        )
+    assert res_missing.status_code == 200
+    body_missing = res_missing.json()
+    assert body_missing["ratings_available"] is False
+    assert body_missing["ratings_error"] == "table_missing"
+    assert body_missing["owner_ratings_available"] is False
+    assert body_missing["owner_ratings_error"] == "table_missing"
+    assert any("reason=table_missing" in rec.getMessage() for rec in caplog.records)
+
+    # 2. OperationalError query timeout -> ratings_available=False, ratings_error="query_failed", exception logged
+    caplog.clear()
+
+    async def _override_timeout():
+        yield _RaisingDb(
+            OperationalError(
+                "SELECT ...",
+                {},
+                Exception("canceling statement due to statement timeout"),
+            )
+        )
+
+    app.dependency_overrides[get_db] = _override_timeout
+    with caplog.at_level("ERROR", logger="app.routes.guess_quality"):
+        res_err = await client.get(
+            "/api/guess/admin/quality?days=7",
+            headers={"Authorization": "Bearer owner-secret-tok"},
+        )
+    assert res_err.status_code == 200
+    body_err = res_err.json()
+    assert body_err["ratings_available"] is False
+    assert body_err["ratings_error"] == "query_failed"
+    assert body_err["owner_ratings_available"] is False
+    assert body_err["owner_ratings_error"] == "query_failed"
+    assert any("reason=query_failed" in rec.getMessage() for rec in caplog.records)
