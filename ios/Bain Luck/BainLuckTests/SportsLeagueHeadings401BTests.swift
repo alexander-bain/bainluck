@@ -274,6 +274,11 @@ final class SportsLeagueHeadings401BTests: XCTestCase {
         ]
 
         for cfg in configs {
+            let suiteName = "SportsLeagueHeadings401BTests-\(cfg.tag)-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
             let feed = try dec.decode(FeedResponse.self, from: Data(cfg.feedJSON.utf8))
             let vm = FeedViewModel(
                 client: FakeSportsProvider401B(main: feed, backfill: emptyBackfill, grouped: emptyGrouped),
@@ -281,9 +286,18 @@ final class SportsLeagueHeadings401BTests: XCTestCase {
                 autoRefreshEnabled: false
             )
             await vm.startLoad()
-            let view = FeedView(viewModel: vm)
+            let view = FeedView(
+                viewModel: vm,
+                leagueExpansionDefaults: defaults,
+                sportAffinitiesOverride: [:]
+            )
                 .environmentObject(NavigationCoordinator())
-                .environmentObject(PinManager())
+                .environmentObject(PinManager(
+                    defaults: defaults,
+                    allowLegacyGuestPins: false,
+                    serverLoad: { PinsResponse(events: [], futures: []) },
+                    serverSync: { _, _, _ in }
+                ))
                 .environment(\.horizontalSizeClass, .compact)
                 .environment(\.colorScheme, cfg.scheme)
 

@@ -67,6 +67,7 @@ import ast
 import pathlib
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 import pytest
 
@@ -369,8 +370,19 @@ def scan_touch_stamp_writes(
 
     Raises on a value shape it cannot classify as either a clock or a read.
     """
+    if files is None:
+        return list(_cached_default_touch_stamp_writes())
+    return _scan_touch_stamp_writes_in(files)
+
+
+@lru_cache(maxsize=1)
+def _cached_default_touch_stamp_writes() -> tuple[Site, ...]:
+    return tuple(_scan_touch_stamp_writes_in(weak_reading_files()))
+
+
+def _scan_touch_stamp_writes_in(files: list[pathlib.Path]) -> list[Site]:
     sites: list[Site] = []
-    for path in sorted(files if files is not None else weak_reading_files()):
+    for path in sorted(files):
         text = path.read_text()
         tree = ast.parse(text)
         lines = text.splitlines()
@@ -425,6 +437,11 @@ def scan_touch_stamp_writes(
     return sites
 
 
+@lru_cache(maxsize=1)
+def _weak_reading_files_cached() -> tuple[pathlib.Path, ...]:
+    return tuple(p for p in sorted(APP_ROOT.rglob("*.py")) if COLUMN in p.read_text())
+
+
 def weak_reading_files() -> list[pathlib.Path]:
     """Every ``*.py`` under ``app/`` whose TEXT mentions the column.
 
@@ -433,7 +450,7 @@ def weak_reading_files() -> list[pathlib.Path]:
     shape ``_SHAPES`` does not yet recognise still enters the scan and still gets
     the chance to raise.
     """
-    return [p for p in sorted(APP_ROOT.rglob("*.py")) if COLUMN in p.read_text()]
+    return list(_weak_reading_files_cached())
 
 
 # ---------------------------------------------------------------------------

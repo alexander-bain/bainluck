@@ -443,8 +443,11 @@ def _stamps_same_local(tree: ast.AST, owner: dict[int, str], fn: str, local: str
 def _scan_app():
     stamped, unstamped, unrecognised = [], [], []
     for path in sorted(APP_ROOT.rglob("*.py")):
+        src = path.read_text()
+        if PRICE not in src and MODEL not in src:
+            continue
         rel = str(path.relative_to(APP_ROOT.parent))
-        s, u, x = _sites_in_tree(rel, ast.parse(path.read_text(), filename=str(path)))
+        s, u, x = _sites_in_tree(rel, ast.parse(src, filename=str(path)))
         stamped += s
         unstamped += u
         unrecognised += x

@@ -441,7 +441,10 @@ private struct MyStuffLandingBody295A: View {
                     EarnedSignInCard212A(
                         onAppleSignIn: onAppleSignIn212A,
                         onGoogleSignIn: onGoogleSignIn212A,
-                        onDismissLocalOnly: { earnedSignInDismissed = true }
+                        onDismissLocalOnly: {
+                            earnedSignInDismissed = true
+                            AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: false)
+                        }
                     )
                     .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
                 }
@@ -1029,15 +1032,25 @@ private struct MyStuffLandingBody295A: View {
     @ViewBuilder
     private var reservedInitialLoadingPlaceholder: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Loading your stuff")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DS.textSecondaryReadable)
-                Spacer(minLength: 0)
+            if displayedFollowedSubjects.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Loading your stuff")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 22)
+            } else {
+                // #14519 item 6: followed teams appear immediately in the top strip above
+                // quiet skeleton placeholders with no spinner before team cards arrive.
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.secondary.opacity(0.14))
+                    .frame(width: 110, height: 14)
+                    .frame(minHeight: 22, alignment: .leading)
+                    .accessibilityHidden(true)
             }
-            .frame(minHeight: 22)
 
             ForEach(0..<2, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 10) {

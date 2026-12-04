@@ -75,6 +75,7 @@ const PILLARS: NavPillar[] = [
       // legacy tabbed /admin/eval stays for the full-context review view.
       { label: "Label Speed Pass", href: "/admin/label-pass" },
       { label: "Bain-in-the-Loop", href: "/admin/eval" },
+      { label: "Game Quality", href: "/admin/guess-quality" },
       { label: "Labeling Coverage", href: "/admin/labeling-coverage" },
     ],
   },

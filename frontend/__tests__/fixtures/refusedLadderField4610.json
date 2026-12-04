@@ -92,6 +92,7 @@
   ],
   "market_tier": 1,
   "market_type": null,
+  "mutually_exclusive": null,
   "name": "Netflix App Downloads in September",
   "outcome_count": 3,
   "price_observed_at": null,

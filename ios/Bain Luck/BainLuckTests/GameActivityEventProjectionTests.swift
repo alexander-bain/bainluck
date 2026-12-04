@@ -72,8 +72,18 @@ final class GameActivityEventProjectionTests: XCTestCase {
         XCTAssertNil(reading.probabilityObservedAt)
     }
 
-    func testUpcomingOpeningLineDoesNotStartThisLiveSlice() throws {
-        XCTAssertNil(GameActivitySnapshot.liveActivityReading(for: try event(status: "scheduled")))
+    func testUpcomingOpeningLineWithholdsProbabilitiesUnderScheduledSupport() throws {
+        // #14525 — scheduled events now produce a pregame snapshot so users can track
+        // before kickoff, while opening-line pricing still never prints as blended chance.
+        let scheduled = try XCTUnwrap(GameActivitySnapshot.liveActivityReading(
+            for: try event(status: "scheduled",
+                           extra: #""hero_probability_source":"opening","#)))
+        XCTAssertEqual(scheduled.lifecycle, .scheduled)
+        XCTAssertNil(scheduled.homeScore)
+        XCTAssertNil(scheduled.awayScore)
+        XCTAssertNil(scheduled.homeRenderedPercent)
+        XCTAssertNil(scheduled.awayRenderedPercent)
+        XCTAssertNil(scheduled.probabilityObservedAt)
     }
 
     private func liveChanceEvent(source: String, hasCurrentOdds: Bool = true,

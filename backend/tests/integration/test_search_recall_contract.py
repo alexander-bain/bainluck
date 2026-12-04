@@ -3454,3 +3454,83 @@ async def test_14459_table_queries_return_inauguration_market(search_own_name_co
         payload = await search_own_name_corpus(q)
         ids = [f["id"] for f in (payload.get("futures") or [])]
         assert 108326 in ids[:3], (q, ids)
+
+
+# --------------------------------------------------------------------------
+# #14522 — "elections", "rain", and "weather" lead with what a person means
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def search_everyday_words_corpus(seeded_db, search):
+    """Seed Postgres futures matching #14522's three everyday queries."""
+    from app.models.models import FuturesMarket, FuturesOutcome
+
+    _engine, maker = seeded_db
+    future_date = datetime.now(timezone.utc) + timedelta(days=365)
+    async with maker() as session:
+        specs = [
+            # `elections`: singular US marquee vs lower-volume foreign plural titles
+            ("kalshi-us-pres-2028", "Presidential Election Winner 2028", 1, 600_000_000.0, "politics", "Donald Trump", 0.50),
+            ("kalshi-us-inaug-2029", "2028 U.S. Presidential Election winner?", 1, 56_000_000.0, "politics", "JD Vance", 0.35),
+            ("kalshi-us-senate-control", "U.S. Senate control after 2026 election?", 1, 15_000_000.0, "politics", "Republican", 0.60),
+            ("kalshi-italy-elec", "Italy general elections winner?", 1, 100_000.0, "politics", "Meloni", 0.55),
+            ("kalshi-taiwan-elec", "Taiwan Local Elections winner?", 1, 80_000.0, "politics", "KMT", 0.50),
+            # `rain` / `weather`
+            ("kalshi-rain-dec3", "Where will it rain on Dec 3, 2026?", 2, 180_000.0, "weather", "Seattle", 0.55),
+            ("kalshi-weather-disasters", "Will the US break its record for billion-dollar weather and climate disasters in 2026?", 2, 250_000.0, "weather", "Yes", 0.40),
+            ("kalshi-grammy-poetry", "Grammy Winner: Best Spoken Word Poetry Album", 1, 50_000.0, "entertainment", "the color of rain", 0.25),
+            ("kalshi-weather-delay", "Miami vs Denver: Weather Delay", 5, 500_000.0, "football", "Yes", 0.20),
+            ("kalshi-delta-earnings", "What will Delta Air Lines say during their next earnings call?", 2, 1_000_000.0, "economics", "Weather", 0.62),
+        ]
+        for ext_id, name, tier, vol, cat, out_name, out_prob in specs:
+            m = FuturesMarket(
+                source="kalshi",
+                external_id=ext_id,
+                name=name,
+                status="open",
+                market_tier=tier,
+                volume=vol,
+                category=cat,
+                llm_sport_category=cat,
+                resolution_date=future_date,
+            )
+            session.add(m)
+            await session.flush()
+            session.add(
+                FuturesOutcome(
+                    market_id=m.id,
+                    external_id=f"{ext_id}:{out_name}",
+                    name=out_name,
+                    current_probability=out_prob,
+                )
+            )
+        await session.commit()
+    return search
+
+
+async def test_14522_elections_rain_weather_lead_top_three(
+    search_everyday_words_corpus,
+):
+    elec_names = [
+        f["name"]
+        for f in (await search_everyday_words_corpus("elections")).get("futures") or []
+    ]
+    assert "Presidential Election Winner 2028" in elec_names[:3], elec_names
+    assert elec_names[0] == "Presidential Election Winner 2028", elec_names
+
+    rain_names = [
+        f["name"]
+        for f in (await search_everyday_words_corpus("rain")).get("futures") or []
+    ]
+    assert rain_names[0] == "Where will it rain on Dec 3, 2026?", rain_names
+
+    weather_names = [
+        f["name"]
+        for f in (await search_everyday_words_corpus("weather")).get("futures") or []
+    ]
+    assert "Where will it rain on Dec 3, 2026?" in weather_names[:3], weather_names
+    assert weather_names[0] in {
+        "Will the US break its record for billion-dollar weather and climate disasters in 2026?",
+        "Where will it rain on Dec 3, 2026?",
+    }, weather_names

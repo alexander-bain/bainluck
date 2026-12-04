@@ -29,8 +29,21 @@ from app.utils.feed_event_candidates import deduplicated_event_ids
 SPORTS_DAY_PAST_LIMIT_DAYS = 2
 SPORTS_DAY_FUTURE_LIMIT_DAYS = 8
 SPORTS_DAY_SAFETY_CAP = 500
-SPORTS_DAY_PAST_TTL_SECONDS = 120
-SPORTS_DAY_ACTIVE_TTL_SECONDS = 60
+SPORTS_DAY_PAST_TTL_SECONDS = 600
+SPORTS_DAY_TODAY_TTL_SECONDS = 60
+SPORTS_DAY_FUTURE_TTL_SECONDS = 300
+SPORTS_DAY_ACTIVE_TTL_SECONDS = SPORTS_DAY_TODAY_TTL_SECONDS
+
+SPORTS_DAY_PREWARM_TIMEZONES = ("America/Los_Angeles", "America/New_York")
+SPORTS_DAY_PREWARM_DAY_OFFSETS = (-1, 1, 2, 3)
+SPORTS_DAY_FUTURE_PREWARM_MIN_TTL_SECONDS = 150
+SPORTS_DAY_PREWARM_SCOPE_KEY = "_sports_day_prewarm_internal"
+
+_SLIM_DROP_EVENT_DATA_KEYS = (
+    "win_probability_sources",
+    "event_tags",
+    "confidence_signals",
+)
 
 
 def escape_like_literal(raw: str) -> str:
@@ -157,12 +170,12 @@ def sports_day_cache_key(
 
 
 def sports_day_ttl_seconds(day_kind: str) -> int:
-    """Return cache TTL for past vs active/future Sports days."""
-    return (
-        SPORTS_DAY_PAST_TTL_SECONDS
-        if day_kind == "past"
-        else SPORTS_DAY_ACTIVE_TTL_SECONDS
-    )
+    """Return cache TTL for past vs active today vs future Sports days."""
+    if day_kind == "past":
+        return SPORTS_DAY_PAST_TTL_SECONDS
+    if day_kind == "future":
+        return SPORTS_DAY_FUTURE_TTL_SECONDS
+    return SPORTS_DAY_TODAY_TTL_SECONDS
 
 
 def sports_day_where_clauses(
@@ -276,13 +289,25 @@ def sort_and_dedupe_sports_day_items(
     return sorted(unique, key=_sort_key)
 
 
+def slim_sports_day_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Strip non-row diagnostic blobs; drop prematch_odds only before a game starts."""
+    data = item.get("data")
+    if isinstance(data, dict):
+        for key in _SLIM_DROP_EVENT_DATA_KEYS:
+            data.pop(key, None)
+        if data.get("status") in ("upcoming", "scheduled"):
+            data.pop("prematch_odds", None)
+    return item
+
+
 def publish_sports_day_items(
     items: list[dict[str, Any]],
     publish_fn: Callable[[dict[str, Any]], Any],
 ) -> list[dict[str, Any]]:
-    """Run the shared card publish boundary then dedupe and rank biggest-first."""
+    """Run the shared card publish boundary, slim non-row blobs, then dedupe and rank."""
     for card in items:
         publish_fn(card)
+        slim_sports_day_item(card)
     return sort_and_dedupe_sports_day_items(items)
 
 
@@ -299,3 +324,45 @@ def decode_cached_sports_day_payload(raw: Any) -> Optional[dict[str, Any]]:
             return None
         return parsed if isinstance(parsed, dict) else None
     return raw if isinstance(raw, dict) else None
+
+
+async def count_sports_day_events_for_windows(
+    db: Any,
+    windows: Sequence[SportsDayWindow],
+    *,
+    now: datetime,
+) -> dict[str, int]:
+    """Count non-esports, non-retired candidate timestamps per Sports-day window in one query."""
+    if not windows:
+        return {}
+    from app.utils.event_completion import RETIRED_STATUSES
+    from app.utils.proven_duplicates import not_a_proven_duplicate
+
+    min_start = min(w.day_start_utc for w in windows)
+    max_end = max(w.day_end_utc for w in windows)
+    stmt = (
+        select(Event.commence_time)
+        .join(Sport, Event.sport_id == Sport.id)
+        .where(
+            Event.commence_time >= min_start,
+            Event.commence_time < max_end,
+            Event.status.notin_(list(RETIRED_STATUSES)),
+            not_a_proven_duplicate(),
+            ~Sport.key.ilike("esports%"),
+            or_(Sport.group.is_(None), func.lower(Sport.group) != "esports"),
+            not_a_blank_card(now),
+        )
+    )
+    timestamps = (await db.execute(stmt)).scalars().all()
+    bounds = [
+        (sports_day_cache_key(w), w.day_start_utc, w.day_end_utc) for w in windows
+    ]
+    counts: dict[str, int] = {key: 0 for key, _, _ in bounds}
+    for raw_ct in timestamps:
+        if not isinstance(raw_ct, datetime):
+            continue
+        ct_utc = raw_ct if raw_ct.tzinfo is not None else raw_ct.replace(tzinfo=timezone.utc)
+        for key, start_utc, end_utc in bounds:
+            if start_utc <= ct_utc < end_utc:
+                counts[key] += 1
+    return counts

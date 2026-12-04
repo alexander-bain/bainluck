@@ -8,6 +8,16 @@ import Foundation
 /// figure (`percentNumber(_:renderedPercent:)`) with no trailing `"chance"`.
 enum MarketChanceLabel14518 {
     nonisolated static let unitWord = "chance"
+    nonisolated static let outcomeColumnHeading = "Chance"
+
+    /// Call 125 (`#14518`): Show `"Chance"` once as a right-aligned column heading
+    /// over multi-outcome percentage rows when 2+ outcomes carry an active price.
+    nonisolated static func showsOutcomeColumnHeading(
+        pricedOutcomeCount: Int,
+        isResolved: Bool = false
+    ) -> Bool {
+        !isResolved && pricedOutcomeCount > 1
+    }
 
     /// Returns the probability string without its trailing `"%"` so the hero can
     /// render the numeral and `"%"` with their tuned typography while appending

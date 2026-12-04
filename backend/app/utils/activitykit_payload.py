@@ -91,6 +91,11 @@ class GameActivitySnapshot:
     pregame_home_above_ninety_nine: bool | None = None
     pregame_away_sub_one: bool | None = None
     pregame_away_above_ninety_nine: bool | None = None
+    # #14525 — projected final score beside live score or pregame chance; omitted
+    # on terminal/suspended states or when withheld, keeping earlier pushes valid.
+    projected_home_score: int | None = None
+    projected_away_score: int | None = None
+    projection_label: str | None = None
 
     def __post_init__(self) -> None:
         _integer(self.event_id, "event_id", minimum=1, maximum=_MAX_SWIFT_INT)
@@ -234,6 +239,46 @@ class GameActivitySnapshot:
                 raise ActivityKitPayloadError(
                     f"{sub_name} and {above_name} cannot both be True"
                 )
+        proj_fields = (
+            self.projected_home_score,
+            self.projected_away_score,
+            self.projection_label,
+        )
+        if any(value is not None for value in proj_fields):
+            if any(value is None for value in proj_fields):
+                raise ActivityKitPayloadError(
+                    "projected_home_score, projected_away_score, and projection_label must appear together"
+                )
+            if self.lifecycle not in _FORECAST_LIFECYCLES:
+                raise ActivityKitPayloadError(
+                    "This lifecycle must suppress projections"
+                )
+            _integer(
+                self.projected_home_score,
+                "projected_home_score",
+                minimum=0,
+                maximum=_MAX_SWIFT_INT,
+            )
+            _integer(
+                self.projected_away_score,
+                "projected_away_score",
+                minimum=0,
+                maximum=_MAX_SWIFT_INT,
+            )
+            if (
+                not isinstance(self.projection_label, str)
+                or not 1 <= len(self.projection_label.strip()) <= 40
+            ):
+                raise ActivityKitPayloadError(
+                    "projection_label must be 1..40 characters"
+                )
+            lower_label = self.projection_label.strip().lower()
+            if self.lifecycle == "live" and (
+                "pregame" in lower_label or "before scheduled start" in lower_label
+            ):
+                raise ActivityKitPayloadError(
+                    "Live snapshot refuses pregame projection_label"
+                )
 
     @property
     def is_terminal(self) -> bool:
@@ -273,6 +318,9 @@ class GameActivitySnapshot:
             ("pregameHomeAboveNinetyNine", self.pregame_home_above_ninety_nine),
             ("pregameAwaySubOne", self.pregame_away_sub_one),
             ("pregameAwayAboveNinetyNine", self.pregame_away_above_ninety_nine),
+            ("projectedHomeScore", self.projected_home_score),
+            ("projectedAwayScore", self.projected_away_score),
+            ("projectionLabel", self.projection_label),
         ):
             if value is not None:
                 snapshot[key] = value
