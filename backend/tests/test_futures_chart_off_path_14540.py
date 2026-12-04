@@ -546,3 +546,280 @@ async def test_worker_fill_persists_resp_scope_and_candidates_prewarm_recent_and
             assert (90030, "resp:tl:full:t10") in cands
     finally:
         engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_midsize_168h_and_verified_title_timeouts_serve_shorter_fallback_and_dedup_enqueue(
+    monkeypatch, caplog
+):
+    """Fable Items 1, 4, 12: 168h mid-size and verified_title timeouts return 200 shorter chart + 1 enqueue."""
+    from fastapi import HTTPException
+
+    engine, maker = await _sqlite_session_factory()
+    try:
+        monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: True)
+        dispatched: list[tuple[int, str]] = []
+        redis_locks: dict[str, str] = {}
+
+        class _FakeRedis:
+            def set(self, key, val, ex=None, nx=False):
+                if nx and key in redis_locks:
+                    return False
+                redis_locks[key] = str(val)
+                return True
+
+        monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda **_kw: _FakeRedis())
+        monkeypatch.setattr(
+            "app.tasks.fill_futures_chart_cache_scope",
+            type("_Delay", (), {"delay": staticmethod(lambda mid, skey: dispatched.append((mid, skey)))})(),
+        )
+
+        async def _slow_168_hist(*, market_id, hours, history_range=None, **_kwargs):
+            if int(hours) >= 168:
+                raise HTTPException(status_code=504, detail="Chart history timed out")
+            return {
+                "market_id": market_id,
+                "market_name": f"Midsize {market_id}",
+                "hours": hours,
+                "actual_hours": hours,
+                "outcomes": [{"outcome_id": 900401, "name": "Leader", "history": []}],
+                "total_data_points": 12,
+            }
+
+        async def _slow_full_tl(*, market_id, top, hours, representation="source", history_range=None, **_kwargs):
+            if history_range == "full" or int(hours) > 168:
+                raise HTTPException(status_code=504, detail="Chart history timed out")
+            return {
+                "market_id": market_id,
+                "market_name": f"Midsize {market_id}",
+                "hours": hours,
+                "actual_hours": hours,
+                "top": top,
+                "timeline": [{"timestamp": datetime.now(UTC).isoformat(), "outcomes": {"Leader": 0.6}}],
+                "outcomes": [
+                    {
+                        "id": 900401,
+                        "name": "Leader",
+                        "current_probability": 0.6,
+                        "contributing_sources": ["kalshi"],
+                        "rank": 1,
+                    }
+                ],
+            }
+
+        monkeypatch.setattr(futures_route, "get_futures_history", _slow_168_hist)
+        monkeypatch.setattr(futures_route, "get_probability_timeline", _slow_full_tl)
+        monkeypatch.setattr(futures_route, "get_registered_futures_pair", lambda _mid: None)
+
+        async with maker() as db:
+            # Mid-size market (4 outcomes < 12 threshold) hits inline 3.5s budget on 168h.
+            await _seed_market(db, market_id=90040, outcome_count=4, with_snapshots=False)
+
+            caplog.clear()
+            with caplog.at_level(logging.INFO):
+                resp1 = await futures_route.get_futures_history_cached(
+                    90040, outcome_id=None, hours=168, top_n=10, champion=None, db=db, history_range=None, fresh=False
+                )
+            assert resp1.status_code == 200
+            assert resp1.headers.get("X-Feed-Cache") == "shorter-fallback"
+            body1 = json.loads(resp1.body)
+            assert body1["preparing"] is True
+            assert body1["requested_hours"] == 168
+            assert body1["served_hours"] == 24
+            assert body1["preparing_scope"] == "resp:hist:h168:t10"
+            assert any(
+                "futures_chart_shorter_fallback" in rec.message and "route=hist" in rec.message
+                for rec in caplog.records
+            )
+            assert dispatched == [(90040, "resp:hist:h168:t10")]
+
+            # Second identical 168h request while build is queued must NOT enqueue a second task.
+            resp2 = await futures_route.get_futures_history_cached(
+                90040, outcome_id=None, hours=168, top_n=10, champion=None, db=db, history_range=None, fresh=False
+            )
+            assert resp2.status_code == 200
+            assert json.loads(resp2.body)["served_hours"] == 24
+            assert dispatched == [(90040, "resp:hist:h168:t10")]
+
+            # Item 12: verified_title timeline hitting timeout also returns 200 shorter fallback.
+            tl_resp = await futures_route.get_probability_timeline_cached(
+                90040, top=10, hours=168, db=db, representation="verified_title", history_range="full", fresh=False
+            )
+            assert tl_resp.status_code == 200
+            assert tl_resp.headers.get("X-Feed-Cache") == "shorter-fallback"
+            tl_body = json.loads(tl_resp.body)
+            assert tl_body["preparing"] is True
+            assert tl_body["served_hours"] == 168
+            assert tl_body["timeline"]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_shortest_window_timeout_still_returns_504(monkeypatch):
+    """Fable Item 1: 504 remains only when even the shortest fallback window cannot be built."""
+    from fastapi import HTTPException
+
+    engine, maker = await _sqlite_session_factory()
+    try:
+        async def _always_timeout(**_kwargs):
+            raise HTTPException(status_code=504, detail="Chart history timed out")
+
+        monkeypatch.setattr(futures_route, "get_futures_history", _always_timeout)
+        async with maker() as db:
+            await _seed_market(db, market_id=90041, outcome_count=3, with_snapshots=False)
+            with pytest.raises(HTTPException) as exc_info:
+                await futures_route.get_futures_history_cached(
+                    90041, outcome_id=None, hours=6, top_n=10, champion=None, db=db, history_range=None, fresh=False
+                )
+            assert exc_info.value.status_code == 504
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_candidates_with_40k_recent_small_markets_runs_in_db_without_id_list():
+    """Fable Item 5: 40,000 recent small open markets stay inside SQL and never blow driver params."""
+    from sqlalchemy import event, insert
+
+    engine, maker = await _sqlite_session_factory()
+    max_params_seen = 0
+
+    def _on_before_cursor(_conn, _cursor, _stmt, parameters, _context, _executemany):
+        nonlocal max_params_seen
+        if isinstance(parameters, (list, tuple)):
+            if parameters and isinstance(parameters[0], (list, tuple, dict)):
+                for item in parameters:
+                    max_params_seen = max(max_params_seen, len(item))
+            else:
+                max_params_seen = max(max_params_seen, len(parameters))
+        elif isinstance(parameters, dict):
+            max_params_seen = max(max_params_seen, len(parameters))
+
+    try:
+        now = datetime.now(UTC)
+        with engine.begin() as conn:
+            batch_markets = []
+            batch_outcomes = []
+            for idx in range(1, 40_001):
+                mid = 200_000 + idx
+                batch_markets.append(
+                    {
+                        "id": mid,
+                        "name": f"Small {mid}",
+                        "source": "polymarket",
+                        "external_id": f"pm-{mid}",
+                        "canonical_market_key": f"ck-{mid}",
+                        "status": "open",
+                        "mutually_exclusive": False,
+                        "volume": 10.0,
+                        "volume_24h": 1.0,
+                        "created_at": now - timedelta(days=1),
+                    }
+                )
+                batch_outcomes.append(
+                    {
+                        "id": mid * 10,
+                        "market_id": mid,
+                        "name": "Yes",
+                        "external_id": f"yes-{mid}",
+                        "current_probability": 0.5,
+                        "rank": 1,
+                    }
+                )
+                if len(batch_markets) >= 1000:
+                    conn.execute(insert(FuturesMarket), batch_markets)
+                    conn.execute(insert(FuturesOutcome), batch_outcomes)
+                    batch_markets.clear()
+                    batch_outcomes.clear()
+
+        async with maker() as db:
+            # 1 recent large open market that SHOULD be discovered alongside the 40k small ones.
+            await _seed_market(db, market_id=299_999, outcome_count=8, created_at=now - timedelta(days=1), with_snapshots=False)
+            m_recent = (await db.execute(select(FuturesMarket).where(FuturesMarket.id == 299_999))).scalar_one()
+            m_recent.volume = 1.0
+            m_recent.volume_24h = 0.0
+            await db.commit()
+
+            event.listen(engine, "before_cursor_execute", _on_before_cursor)
+            try:
+                cands = await fcc.select_futures_chart_cache_candidates(db, now=now, limit=250)
+            finally:
+                event.remove(engine, "before_cursor_execute", _on_before_cursor)
+
+            assert max_params_seen <= 200, f"unexpected huge SQL parameter list: {max_params_seen}"
+            assert (299_999, "resp:hist:full:t10") in cands
+            assert (299_999, "resp:tl:full:t10") in cands
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_oversized_response_rebuild_preserves_existing_kept_answer(monkeypatch):
+    """Fable Item 6: response_payload_too_large keeps previous ready rows_zlib and built_at."""
+    engine, maker = await _sqlite_session_factory()
+    try:
+        monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: True)
+        now = datetime.now(UTC)
+        good_built_at = now - timedelta(hours=1)
+        good_blob = fcc.encode_cached_response_bytes(
+            {"market_id": 90050, "market_name": "Good", "outcomes": [], "total_data_points": 5}
+        )
+
+        async with maker() as db:
+            await _seed_market(db, market_id=90050, outcome_count=8, with_snapshots=False)
+            outcomes = (await db.execute(select(FuturesOutcome).where(FuturesOutcome.market_id == 90050))).scalars().all()
+            fp = fcc.compute_market_fingerprint([o.id for o in outcomes], mutually_exclusive=True, source="kalshi")
+            db.add(
+                FuturesChartCache(
+                    market_id=90050,
+                    scope_key="resp:hist:full:t10",
+                    schema_version=fcc.CHART_CACHE_SCHEMA_VERSION,
+                    market_fingerprint=fp,
+                    fill_status="ready",
+                    fill_fail_streak=0,
+                    watermark_captured_at=good_built_at,
+                    row_count=5,
+                    rows_zlib=good_blob,
+                    built_at=good_built_at,
+                    dirty=True,
+                )
+            )
+            await db.commit()
+
+            async def _huge_hist(*, market_id, **_kwargs):
+                return {
+                    "market_id": market_id,
+                    "market_name": "Huge",
+                    "outcomes": [{"outcome_id": 1, "name": "X" * 5000, "history": []}],
+                    "total_data_points": 1,
+                }
+
+            monkeypatch.setattr(futures_route, "get_futures_history", _huge_hist)
+            monkeypatch.setattr(fcc, "MAX_RESPONSE_ZLIB_BYTES", 32)
+            res = await fcc.fill_futures_chart_cache_scope_async(db, 90050, "resp:hist:full:t10", now=now)
+            assert res["terminal"] == "failed"
+            assert res["reason"] == "response_payload_too_large"
+
+            row = (
+                await db.execute(
+                    select(FuturesChartCache).where(
+                        FuturesChartCache.market_id == 90050,
+                        FuturesChartCache.scope_key == "resp:hist:full:t10",
+                    )
+                )
+            ).scalar_one()
+            assert row.fill_status == "ready"
+            assert row.rows_zlib == good_blob
+            assert row.row_count == 5
+            assert row.built_at is not None
+    finally:
+        engine.dispose()
+
+
+def test_no_market_id_86832_hardcode_in_route_or_cache_service():
+    """Fable Items 3 & 7: 86832 must not be special-cased by ID in code paths."""
+    import inspect
+
+    assert "86832" not in inspect.getsource(futures_route._is_large_chart_off_path_candidate)
+    assert "86832" not in inspect.getsource(fcc.select_futures_chart_cache_candidates)

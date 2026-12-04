@@ -70,7 +70,8 @@ CHART_CACHE_SCHEMA_VERSION = 1
 MAX_SCOPES_CEILING = 2500
 MAX_PAYLOAD_BYTES_CEILING = 256 * 1024 * 1024  # 256 MiB compressed (< 512 MiB relation)
 MAX_SINGLE_ROW_ZLIB_BYTES = 4 * 1024 * 1024    # 4 MiB safety cap per raw prefix scope
-MAX_RESPONSE_ZLIB_BYTES = 12 * 1024 * 1024     # 12 MiB safety cap per pre-built resp:* JSON
+MAX_RESPONSE_ZLIB_BYTES = 2 * 1024 * 1024      # 2 MiB compressed cap (~2x worst-case response)
+MAX_RESPONSE_RAW_BYTES = 16 * 1024 * 1024      # 16 MiB decompressed cap (~2x top-50 response)
 MAX_MARKET_SCOPE_ROWS = 250_000
 EVICTION_MAX_IDLE_DAYS = 30
 
@@ -424,7 +425,15 @@ def decode_cached_response_bytes(blob: bytes | None) -> bytes:
     """Decompress stored UTF-8 HTTP response JSON bytes without re-parsing."""
     if not blob:
         return b""
-    return zlib.decompress(blob)
+    decomp = zlib.decompressobj()
+    raw = decomp.decompress(blob, MAX_RESPONSE_RAW_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_RAW_BYTES or decomp.unconsumed_tail:
+        raise ValueError(
+            f"cached response exceeded raw size cap ({MAX_RESPONSE_RAW_BYTES} bytes)"
+        )
+    if not decomp.eof:
+        raise zlib.error("incomplete zlib stream")
+    return raw + decomp.flush()
 
 
 def encode_cached_rows_payload(
@@ -2910,9 +2919,25 @@ async def _fill_response_cache_scope_async(
     payload_out = dict(payload)
     payload_out.setdefault("built_at", now_utc.isoformat())
     blob = encode_cached_response_bytes(payload_out)
-    if len(blob) > MAX_RESPONSE_ZLIB_BYTES:
-        msg = f"response compressed payload {len(blob)} bytes exceeded {MAX_RESPONSE_ZLIB_BYTES}"
+    raw_exceeded = False
+    if len(blob) <= MAX_RESPONSE_ZLIB_BYTES:
+        try:
+            decomp = zlib.decompressobj()
+            probe = decomp.decompress(blob, MAX_RESPONSE_RAW_BYTES + 1)
+            raw_exceeded = len(probe) > MAX_RESPONSE_RAW_BYTES or bool(decomp.unconsumed_tail)
+        except Exception:  # noqa: BLE001
+            raw_exceeded = False
+    if len(blob) > MAX_RESPONSE_ZLIB_BYTES or raw_exceeded:
+        if len(blob) > MAX_RESPONSE_ZLIB_BYTES:
+            msg = f"response compressed payload {len(blob)} bytes exceeded {MAX_RESPONSE_ZLIB_BYTES}"
+        else:
+            msg = f"response raw payload exceeded {MAX_RESPONSE_RAW_BYTES} bytes"
         logger.warning("futures_chart_cache resp skip market=%s scope=%s: %s", target_market_id, scope_key, msg)
+        keep_existing = (
+            existing is not None
+            and existing.fill_status == "ready"
+            and bool(existing.rows_zlib)
+        )
         await _upsert_cache_row(
             db,
             market_id=target_market_id,
@@ -2921,16 +2946,16 @@ async def _fill_response_cache_scope_async(
                 "schema_version": CHART_CACHE_SCHEMA_VERSION,
                 "market_fingerprint": fingerprint,
                 "window_cutoff": None,
-                "fill_status": "failed",
+                "fill_status": existing.fill_status if keep_existing else "failed",
                 "fill_cursor_at": now_utc,
                 "fill_fail_streak": MAX_FAIL_STREAK,
                 "last_fill_error": msg,
-                "watermark_captured_at": None,
+                "watermark_captured_at": existing.watermark_captured_at if keep_existing else None,
                 "tail_from": None,
-                "row_count": 0,
-                "rows_zlib": b"",
+                "row_count": int(existing.row_count or 0) if keep_existing else 0,
+                "rows_zlib": existing.rows_zlib if keep_existing else b"",
                 "carry_state_zlib": None,
-                "built_at": None,
+                "built_at": existing.built_at if keep_existing else None,
                 "last_read_at": preserved_last_read,
                 "dirty": False,
                 "fold_sig_text": None,
@@ -4078,10 +4103,7 @@ async def select_futures_chart_cache_candidates(
                     _add(m.id, oskey)
             if (
                 large_resp_prewarmed < PREWARM_TOP_LARGE_RESPONSES
-                and (
-                    count_by_market.get(m.id, 0) >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD
-                    or m.id == 86832
-                )
+                and count_by_market.get(m.id, 0) >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD
             ):
                 large_resp_prewarmed += 1
                 for rk in ("hist", "tl"):
@@ -4092,73 +4114,94 @@ async def select_futures_chart_cache_candidates(
                 return candidates[:limit]
 
     # Call 121 #3: pre-build ahead of readers for large open markets opened in the
-    # last 7 days and pinned futures markets (`UserPin`).
+    # last 7 days and pinned futures markets (`UserPin`) via DB-side JOIN/HAVING/LIMIT.
     if len(candidates) < limit:
         open_status = "open"
-        extra_ids: set[int] = set()
         recent_cutoff = now_utc - timedelta(days=7)
-        recent_rows = (
+        recent_limit = max(limit * 2, PREWARM_TOP_LARGE_RESPONSES * 2)
+        large_extra: list[int] = []
+        seen_extra: set[int] = set()
+
+        recent_large_rows = (
             await db.execute(
-                select(FuturesMarket.id).where(
+                select(FuturesMarket.id)
+                .join(FuturesOutcome, FuturesOutcome.market_id == FuturesMarket.id)
+                .where(
                     FuturesMarket.status == open_status,
                     FuturesMarket.created_at >= recent_cutoff,
                 )
+                .group_by(FuturesMarket.id)
+                .having(
+                    func.count(FuturesOutcome.id)
+                    >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD
+                )
+                .order_by(func.count(FuturesOutcome.id).desc(), FuturesMarket.id.desc())
+                .limit(recent_limit)
             )
         ).all()
-        extra_ids.update(int(r[0]) for r in recent_rows if r and r[0] is not None)
+        for r in recent_large_rows:
+            if r and r[0] is not None:
+                mid = int(r[0])
+                if mid not in seen_extra:
+                    seen_extra.add(mid)
+                    large_extra.append(mid)
+
         try:
             from app.models.models import UserPin
 
-            pin_stmt = (
-                select(UserPin.target_id)
-                .join(FuturesMarket, FuturesMarket.id == UserPin.target_id)
+            pin_large_stmt = (
+                select(FuturesMarket.id)
+                .join(UserPin, UserPin.target_id == FuturesMarket.id)
+                .join(FuturesOutcome, FuturesOutcome.market_id == FuturesMarket.id)
                 .where(
                     UserPin.pin_type == "future",
                     FuturesMarket.status == open_status,
                 )
+                .group_by(FuturesMarket.id)
+                .having(
+                    func.count(FuturesOutcome.id)
+                    >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD
+                )
+                .order_by(func.count(FuturesOutcome.id).desc(), FuturesMarket.id.desc())
+                .limit(recent_limit)
             )
             if hasattr(db, "begin_nested"):
                 async with db.begin_nested():
-                    pin_rows = (await db.execute(pin_stmt)).all()
+                    pin_rows = (await db.execute(pin_large_stmt)).all()
             else:
-                pin_rows = (await db.execute(pin_stmt)).all()
-            extra_ids.update(int(r[0]) for r in pin_rows if r and r[0] is not None)
-        except Exception:  # noqa: BLE001 — optional in slim test fixtures without user_pins
-            pass
+                pin_rows = (await db.execute(pin_large_stmt)).all()
+            for r in pin_rows:
+                if r and r[0] is not None:
+                    mid = int(r[0])
+                    if mid not in seen_extra:
+                        seen_extra.add(mid)
+                        large_extra.append(mid)
+        except Exception as exc:  # noqa: BLE001 — optional in slim test fixtures without user_pins
+            logger.warning(
+                "futures_chart_cache: user_pins prewarm query failed (%s)",
+                type(exc).__name__,
+            )
 
-        if extra_ids:
-            extra_list = sorted(extra_ids)
-            oc_rows = (
-                await db.execute(
-                    select(FuturesOutcome.market_id, func.count(FuturesOutcome.id))
-                    .where(FuturesOutcome.market_id.in_(extra_list))
-                    .group_by(FuturesOutcome.market_id)
-                )
-            ).all()
-            large_extra = [
-                int(mid)
-                for mid, cnt in oc_rows
-                if int(cnt or 0) >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD or int(mid) == 86832
-            ]
-            if large_extra:
-                existing_extra_keys = {
-                    (int(mid), str(skey))
-                    for mid, skey in (
-                        await db.execute(
-                            select(FuturesChartCache.market_id, FuturesChartCache.scope_key).where(
-                                FuturesChartCache.market_id.in_(large_extra),
-                                FuturesChartCache.scope_key.startswith("resp:"),
-                            )
+        large_extra = large_extra[:recent_limit]
+        if large_extra:
+            existing_extra_keys = {
+                (int(mid), str(skey))
+                for mid, skey in (
+                    await db.execute(
+                        select(FuturesChartCache.market_id, FuturesChartCache.scope_key).where(
+                            FuturesChartCache.market_id.in_(large_extra),
+                            FuturesChartCache.scope_key.startswith("resp:"),
                         )
-                    ).all()
-                }
-                for mid in large_extra:
-                    for rk in ("hist", "tl"):
-                        rskey = response_scope_key(rk, full_range=True, top_n=10)
-                        if (mid, rskey) not in existing_extra_keys:
-                            _add(mid, rskey)
-                    if len(candidates) >= limit:
-                        return candidates[:limit]
+                    )
+                ).all()
+            }
+            for mid in large_extra:
+                for rk in ("hist", "tl"):
+                    rskey = response_scope_key(rk, full_range=True, top_n=10)
+                    if (mid, rskey) not in existing_extra_keys:
+                        _add(mid, rskey)
+                if len(candidates) >= limit:
+                    return candidates[:limit]
 
     return candidates[:limit]
 
