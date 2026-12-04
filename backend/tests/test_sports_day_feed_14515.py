@@ -589,7 +589,7 @@ def test_sports_day_slim_item_strips_heavy_blobs_and_keeps_settled_prematch():
 
 @pytest.mark.asyncio
 async def test_sports_day_cold_300_candidates_under_budget_and_compact(monkeypatch):
-    """300-candidate guard: cold day stays <1.5s, skips champ probs, strips heavy blobs."""
+    """300-candidate guard: tight SQL statement ceiling, cache-only champ probs, compact payload."""
     import json
     import time as _time
 
@@ -634,9 +634,14 @@ async def test_sports_day_cold_300_candidates_under_budget_and_compact(monkeypat
             fold_result=SimpleNamespace(dropped_ids=[], folded_count=0, merged_sources=[]),
         )
 
-    champ_mock = AsyncMock(return_value={})
+    champ_db_mock = AsyncMock(return_value={})
+    champ_full_mock = AsyncMock(return_value={})
+    monkeypatch.setattr(feed_route, "_champ_prob_cache", None)
+    monkeypatch.setattr(feed_route, "_champ_prob_cache_ts", 0.0)
+    monkeypatch.setattr(feed_route.champ_cache, "read", lambda: ({1: 0.25}, _time.time()))
     monkeypatch.setattr("app.utils.unified_game_read.load_unified_game_reads", _no_unified_reads)
-    monkeypatch.setattr(feed_route, "_get_championship_probabilities", champ_mock)
+    monkeypatch.setattr(feed_route, "_query_championship_probabilities", champ_db_mock)
+    monkeypatch.setattr(feed_route, "_get_championship_probabilities", champ_full_mock)
     monkeypatch.setattr(feed_route, "_attach_feed_venue_settlement", AsyncMock(return_value="ok"))
     monkeypatch.setattr(feed_route, "_attach_card_projected_pairs", AsyncMock(return_value=None))
     monkeypatch.setattr(feed_route, "_attach_pregame_projections", AsyncMock(return_value=None))
@@ -657,9 +662,16 @@ async def test_sports_day_cold_300_candidates_under_budget_and_compact(monkeypat
     monkeypatch.setattr(_rc, "bounded_redis_call", lambda fn, **_kw: _run_redis_fn(fn))
     monkeypatch.setattr(_rc, "schedule_background", lambda coro: asyncio.ensure_future(coro))
 
+    exec_counts = {"db_execute": 0}
+
+    class _CountingAsyncSession(_AsyncSessionAdapter):
+        async def execute(self, statement, params=None):
+            exec_counts["db_execute"] += 1
+            return await super().execute(statement, params)
+
     async def _override_db():
         with SessionLocal() as s:
-            yield _AsyncSessionAdapter(s)
+            yield _CountingAsyncSession(s)
 
     prior_overrides = dict(app.dependency_overrides)
     app.dependency_overrides[get_db] = _override_db
@@ -675,8 +687,11 @@ async def test_sports_day_cold_300_candidates_under_budget_and_compact(monkeypat
 
         assert resp.status_code == 200, resp.text
         assert resp.headers.get("X-Feed-Cache") == "miss"
-        assert elapsed_s < 1.5, f"cold 300-candidate sports-day took {elapsed_s:.3f}s >= 1.5s"
-        assert champ_mock.await_count == 0
+        assert exec_counts["db_execute"] <= 4, f"too many DB statements: {exec_counts['db_execute']}"
+        assert champ_db_mock.await_count == 0
+        assert champ_full_mock.await_count == 0
+        assert feed_route._champ_prob_cache == {1: 0.25}
+        assert elapsed_s < 15.0
         body = resp.json()
         assert body["candidate_count"] == 300
         assert body["total"] == 300

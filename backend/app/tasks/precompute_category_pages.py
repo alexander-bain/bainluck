@@ -2482,12 +2482,27 @@ async def _prewarm_discover_feed_responses():
 
     # Warm upcoming Sports tab days (+1..+3 PT/ET) while cache TTL is missing
     # or nearing expiry so readers tapping Tomorrow / weekend never hit cold DB
-    # scans (#14515). Bounded and fault-tolerant: never blocks or breaks Discover.
-    try:
-        sports_day_result = await _prewarm_sports_day_upcoming(deadline_s=20.0, rc=rc)
-    except Exception:
-        logger.exception("Sports-day upcoming pre-warm failed")
-        sports_day_result = {"outcome": "error", "warmed": 0}
+    # scans (#14515). Draws only from remaining `budget_left` inside
+    # `FEED_PREWARM_PASS_BUDGET_S` so worst-case beat cost never grows.
+    sports_day_budget_s = min(15.0, max(0.0, budget_left))
+    if sports_day_budget_s >= 1.0:
+        sports_day_started = _time.monotonic()
+        try:
+            sports_day_result = await _prewarm_sports_day_upcoming(
+                deadline_s=sports_day_budget_s, rc=rc
+            )
+        except Exception:
+            logger.exception("Sports-day upcoming pre-warm failed")
+            sports_day_result = {"outcome": "error", "warmed": 0}
+        budget_left = max(0.0, budget_left - (_time.monotonic() - sports_day_started))
+    else:
+        sports_day_result = {
+            "outcome": "budget_exhausted",
+            "warmed": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duration_s": 0.0,
+        }
 
     report = {
         "ran_at": datetime.now(timezone.utc).isoformat(),

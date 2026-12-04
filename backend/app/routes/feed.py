@@ -14107,8 +14107,12 @@ async def _score_events(
 
         champ_probs = (
             {}
-            if (price_refresh_events is not None or day_events is not None)
-            else await _get_championship_probabilities(db)
+            if price_refresh_events is not None
+            else (
+                _get_championship_probabilities_cached_only()
+                if day_events is not None
+                else await _get_championship_probabilities(db)
+            )
         )
         _mark_event_stage("champ_probs")
 
@@ -18901,6 +18905,24 @@ def _champ_prob_l1() -> Optional[dict[int, float]]:
     if _champ_prob_cache is not None and champ_cache.is_fresh(_champ_prob_cache_ts):
         return _champ_prob_cache
     return None
+
+
+def _get_championship_probabilities_cached_only() -> dict[int, float]:
+    """Return cached {team_id: max_championship_probability} without querying Postgres (#14515).
+
+    Reads process L1 first, then shared Redis ``champ_cache``, falling back to ``{}``
+    so per-day Sports-day cold builds keep identical ordering whenever the 2-minute
+    worker warmer has populated ``champ_cache`` while never paying a Postgres scan.
+    """
+    global _champ_prob_cache, _champ_prob_cache_ts
+    cached = _champ_prob_l1()
+    if cached is not None:
+        return cached
+    shared = champ_cache.read()
+    if shared is not None:
+        _champ_prob_cache, _champ_prob_cache_ts = shared
+        return _champ_prob_cache
+    return {}
 
 
 async def _get_championship_probabilities(db: AsyncSession) -> dict[int, float]:
