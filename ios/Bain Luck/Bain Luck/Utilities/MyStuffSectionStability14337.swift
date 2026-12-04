@@ -83,6 +83,31 @@ nonisolated struct MyStuffSectionStabilityGuard14337: Equatable, Sendable {
 /// so neither shows excess empty card space (#14337).
 nonisolated enum MyStuffPinnedSlotLayout14337 {
     static let slotSpacing: CGFloat = 10
+    private static let superBowlWinnerMarketID = 86832
+
+    static func usesExpandedMarketPreview(for pin: SavedPin) -> Bool {
+        pin.type == "future" && pin.value == superBowlWinnerMarketID
+    }
+
+    static func slotHeight(for pin: SavedPin, dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        guard usesExpandedMarketPreview(for: pin) else {
+            return slotHeight(for: pin.type, dynamicTypeSize: dynamicTypeSize)
+        }
+        // Reserve the five shared card rows from frame one. At larger sizes the
+        // card stacks each team's name above its chance.
+        switch dynamicTypeSize {
+        case .xSmall, .small, .medium, .large: return 248
+        case .xLarge: return 285
+        case .xxLarge: return 320
+        case .xxxLarge: return 446
+        case .accessibility1: return 560
+        case .accessibility2: return 660
+        case .accessibility3: return 775
+        case .accessibility4: return 900
+        case .accessibility5: return 1_160
+        @unknown default: return 248
+        }
+    }
 
     static func slotHeight(for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
         slotHeight(for: "event", dynamicTypeSize: dynamicTypeSize)

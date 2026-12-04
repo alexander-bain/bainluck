@@ -600,41 +600,22 @@ class TestTheOtherConsumersKeptTheirAnswer:
 
 
 class TestTheLegCountTracksTheCard:
-    def test_the_constant_matches_the_slice_the_serializers_print(self):
-        """Both futures serializers slice `card_outcomes[:3]`.
-
-        A fold over more legs than the card shows OVER-states the age; one over
-        fewer UNDER-states it. #5809 is on record that both directions are
-        equally a lie, so the number may not drift in either.
-
-        Completed: the slice is now spelled with the CONSTANT rather than a
-        literal, and bound to `printed_outcomes` so the same list reaches
-        `top_outcomes_data` and the age. The scan therefore asserts the binding
-        as well as the number — two slices that agree today are how a later edit
-        to one of them dates a card by a leg it has stopped printing.
-        """
+    def test_each_serializer_slices_the_printed_legs_once(self):
+        """The rendered rows and the age calculation share each card's slice."""
         source = Path(inspect.getfile(feed_module)).read_text()
-        slices = {
+        slices = [
             line.strip()
             for line in source.splitlines()
             if "card_outcomes[:" in line and not line.lstrip().startswith("#")
-        }
+        ]
 
-        assert slices, "the card slice moved — re-aim this scan before trusting it"
-        expected = "printed_outcomes = card_outcomes[:CARD_PRICE_AGE_LEG_COUNT]"
-        assert slices == {expected}, (
-            "the printed legs are selected ONCE per serializer, from the "
-            f"constant, and bound: {sorted(slices)}"
-        )
+        assert sorted(slices) == [
+            "printed_outcomes = card_outcomes[:CARD_PRICE_AGE_LEG_COUNT]",
+            "printed_outcomes = card_outcomes[:preview_limit]",
+        ]
 
     def test_the_fold_actually_honours_the_constant(self):
-        """So the scan above is not a pin on a number nothing reads.
-
-        Built from the constant rather than from a literal 3: a caller that
-        sliced a hard-coded three would pass the scan above only by spelling the
-        constant, and this is the other half — the constant is the number of
-        legs whose age actually reaches the wire.
-        """
+        """A standard card's age comes from the rows inside its default limit."""
         base = datetime(2026, 9, 13, 2, 0, tzinfo=UTC)
         count = fms.CARD_PRICE_AGE_LEG_COUNT
         inside = [

@@ -104,6 +104,7 @@ from app.utils.futures_verified_title import (
     NFL_TITLE,
     SUPER_BOWL_2027_ALIAS_ID,
     SUPER_BOWL_2027_BOARD_ID,
+    SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
     BoardRow,
     Composition,
     MarketFacts,
@@ -5561,6 +5562,8 @@ async def get_futures_market(
             )
         ):
             detail["canonical_market_id"] = SUPER_BOWL_2027_BOARD_ID
+    if market.id == SUPER_BOWL_2027_BOARD_ID and detail.get("status") == "open":
+        detail["preview_outcome_limit"] = SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
     served_outcomes = detail.get("outcomes") or ()
     if (
         detail.get("status") in {"open", "active"}

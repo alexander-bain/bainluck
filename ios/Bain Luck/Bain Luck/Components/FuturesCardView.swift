@@ -42,9 +42,27 @@ struct FuturesCardView: View {
         return SourceLabels.label(for: futures.source)
     }
 
-    var body: some View {
+    private var outcomeLimit: Int { FeedFuturesData.previewRowLimit(futures.previewOutcomeLimit) }
+
+    var displayedOutcomes: (rows: [FeedFuturesOutcome], showsRank: Bool) {
         let outcomes = futures.topOutcomes ?? []
         let listed = SettledQuote.isSettled(futures.status) ? outcomes : outcomes.filter { $0.probability != nil }
+        // Direction 228 #12885: numerical scales list ascending without #rank.
+        let numerical = NumericalMarketScaleOrder228.orderedSlice(
+            listed,
+            limit: outcomeLimit,
+            label: \.name,
+            probability: \.probability,
+            explicitSortKey: \.sortKey,
+            marketType: futures.marketType,
+            totalOutcomeCount: futures.outcomeCount ?? outcomes.count,
+            isCumulative: futures.mutuallyExclusive == false
+        )
+        return (numerical?.map(\.element) ?? Array(listed.prefix(outcomeLimit)), numerical == nil)
+    }
+
+    var body: some View {
+        let (shown, showsRank) = displayedOutcomes
         VStack(alignment: .leading, spacing: 8) {
             // Header
             if namesWrap {
@@ -94,20 +112,7 @@ struct FuturesCardView: View {
                 .allowsTightening(namesWrap)
                 .fixedSize(horizontal: false, vertical: true)
 
-            // Top outcomes (Direction 228 #12885: numerical scales list ascending without #rank)
-            if !listed.isEmpty {
-                let numerical = NumericalMarketScaleOrder228.orderedSlice(
-                    listed,
-                    limit: 3,
-                    label: \.name,
-                    probability: \.probability,
-                    explicitSortKey: \.sortKey,
-                    marketType: futures.marketType,
-                    totalOutcomeCount: futures.outcomeCount ?? outcomes.count,
-                    isCumulative: futures.mutuallyExclusive == false
-                )
-                let shown = numerical?.map(\.element) ?? Array(listed.prefix(3))
-                let showsRank = numerical == nil
+            if !shown.isEmpty {
                 VStack(spacing: 4) {
                     ForEach(shown) { outcome in
                         outcomeRow(outcome, showsRank: showsRank)
@@ -120,7 +125,7 @@ struct FuturesCardView: View {
                     .font(.caption2)
                     .foregroundStyle(DS.textSecondaryReadable)
             } else if let total = futures.outcomeCount,
-                      let shown = futures.topOutcomes?.count,
+                      let shown = futures.topOutcomes.map({ min($0.count, outcomeLimit) }),
                       total > shown {
                 Text("+\(total - shown) more")
                     .font(.caption2)
