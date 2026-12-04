@@ -50,7 +50,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSnapshot
+from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSnapshot, User
 from app.routes.admin_utils import _check_admin_secret
 from app.services.database import get_db, get_db_rw
 from app.utils.game_nuggets import reader_league_name
@@ -4202,18 +4202,39 @@ async def get_unified_label_results(
     rows_by_batch.update(daily_decoded)
 
     outside_spec = get_batch_spec(BATCH_OUTSIDE_TEST_100) or {}
-    outside_single_keys = [
-        str(it["item_key"])
+    expected_slate_by_key = {
+        str(it["item_key"]): str(it["slate_id"])
         for it in (outside_spec.get("real_items") or ())
-        if it.get("kind") == "discover_single" and it.get("item_key")
-    ]
+        if it.get("kind") == "discover_single"
+        and it.get("item_key")
+        and it.get("slate_id")
+    }
+    outside_single_keys = list(expected_slate_by_key.keys())
     owner_answers_by_batch: dict[str, dict[str, str]] = {}
     if outside_single_keys:
+        owner_users = (
+            await db.execute(
+                select(User).where(func.lower(User.access_level) == "owner")
+            )
+        ).scalars().all()
+        owner_grader_names: set[str] = set()
+        for owner_user in owner_users:
+            if getattr(owner_user, "id", None) is not None:
+                owner_grader_names.add(f"user:{int(owner_user.id)}")
+            disp = " ".join(str(getattr(owner_user, "display_name", "") or "").split()).lower()
+            if disp:
+                owner_grader_names.add(disp)
+                owner_grader_names.add(disp.split()[0])
+        if not owner_grader_names:
+            owner_grader_names.add("owner")
+
         owner_rows = (
             await db.execute(
                 select(RankingGrade).where(
                     RankingGrade.surface == SURFACE_DISCOVER,
                     RankingGrade.expert.is_(True),
+                    func.lower(RankingGrade.grader).in_(owner_grader_names),
+                    RankingGrade.slate_id.in_(set(expected_slate_by_key.values())),
                     RankingGrade.item_key.in_(outside_single_keys),
                 )
             )
@@ -4225,7 +4246,9 @@ async def get_unified_label_results(
                 owner_decoded,
                 key=lambda e: str(e.get("graded_at") or ""),
             ):
-                owner_map[str(entry["item_key"])] = str(entry["grade"])
+                item_key = str(entry["item_key"])
+                if str(entry.get("slate_id") or "") == expected_slate_by_key.get(item_key):
+                    owner_map[item_key] = str(entry["grade"])
             if owner_map:
                 owner_answers_by_batch[BATCH_OUTSIDE_TEST_100] = owner_map
 

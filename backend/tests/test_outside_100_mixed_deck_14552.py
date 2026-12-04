@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 
 import httpx
@@ -18,6 +19,8 @@ from app.utils.outside_test_set import (
     BATCH_OUTSIDE_TEST_100,
     CHOICES_BY_KIND,
     FROZEN_OUTSIDE_TEST_DATA_PATH,
+    OUTSIDE_100_KNOWN_CLEAN_CHECKS,
+    OUTSIDE_100_PLANTED_CHECKS,
     OUTSIDE_KIND_TO_DB,
     SURFACE_LABEL_OUTSIDE_100,
     decode_outside_grade,
@@ -59,16 +62,82 @@ class _AsyncSessionAdapter:
         self._s.close()
 
 
-def test_frozen_json_contains_no_owner_answers_or_personal_names() -> None:
+ALLOWED_FROZEN_OUTSIDE_FIELD_NAMES = frozenset(
+    {
+        "batch_id",
+        "captured_at",
+        "card",
+        "category",
+        "date_line",
+        "footer_note",
+        "grouping_items",
+        "headline",
+        "issue_context",
+        "item_key",
+        "items",
+        "kind",
+        "label",
+        "layout",
+        "outcomes",
+        "percent",
+        "preview_rows",
+        "probability_text",
+        "prompt",
+        "slate_id",
+        "source",
+        "title",
+        "version",
+        "what_to_check",
+    }
+)
+
+
+def _collect_field_names(obj: object) -> set[str]:
+    names: set[str] = set()
+    if isinstance(obj, dict):
+        for key, val in obj.items():
+            names.add(str(key))
+            names.update(_collect_field_names(val))
+    elif isinstance(obj, list):
+        for item in obj:
+            names.update(_collect_field_names(item))
+    return names
+
+
+def test_frozen_json_only_contains_drawing_and_capture_fields() -> None:
     raw = FROZEN_OUTSIDE_TEST_DATA_PATH.read_text(encoding="utf-8")
-    assert "owner_grade" not in raw
-    assert "Alex Bain" not in raw
     parsed = json.loads(raw)
+    assert _collect_field_names(parsed) <= ALLOWED_FROZEN_OUTSIDE_FIELD_NAMES
     assert len(parsed["items"]) == 100
     assert len(parsed["grouping_items"]) == 8
+
+    final_game_keys = {
+        "event:15345301",
+        "event:15345499",
+        "event:15345865",
+        "event:15345987",
+    }
     for entry in parsed["items"]:
         assert entry["kind"] == "discover_single"
-        assert str(entry["card"].get("date_line") or "").startswith("As it looked ")
+        assert str(entry.get("slate_id") or "").strip()
+        date_line = str(entry["card"].get("date_line") or "")
+        if entry["item_key"] in final_game_keys:
+            assert date_line.startswith("Final · As it looked ")
+        else:
+            assert date_line.startswith("As it looked ")
+        cat = str(entry["card"].get("category") or "")
+        assert cat and not cat.islower(), f"Unclean category label: {cat!r}"
+
+    for g_entry in parsed["grouping_items"]:
+        cat = str(g_entry["card"].get("category") or "")
+        assert cat and not cat.islower(), f"Unclean grouping category label: {cat!r}"
+
+    m1 = next(c for c in OUTSIDE_100_PLANTED_CHECKS if c["item_key"] == "outside:v1:m1")
+    assert m1["check_explanation"] == (
+        "Planted mistake: the headline names one leader and the rows show another."
+    )
+    k1 = next(c for c in OUTSIDE_100_KNOWN_CLEAN_CHECKS if c["item_key"] == "outside:v1:k1")
+    assert "Yes leads at 64%" in k1["card"]["headline"]
 
 
 def test_outside_100_mixed_deck_counts_kinds_and_identical_sequence() -> None:
@@ -143,26 +212,51 @@ async def test_outside_100_e2e_roundtrip_and_owner_agreement_isolation(
     first_triage = next(x for x in mixed if x["kind"] == "keep_fix_drop")
     first_compare = next(x for x in mixed if x["kind"] == "compare_pair")
 
-    # Seed owner's Discover grades in Postgres DB (never in repo JSON).
+    # Seed owner's Discover grades on each item's exact captured slate_id, plus:
+    # 1) a newer grade by the owner on a different slate_id (must be ignored), and
+    # 2) a newer grade by another non-kid grader (expert=True) on the frozen slate (must be ignored).
+    base_time = datetime(2024, 6, 15, 12, 0, tzinfo=timezone.utc)
     sync_db.add_all(
         [
             RankingGrade(
-                slate_id="3e614681879f78a3",
+                slate_id=str(first_single["slate_id"]),
                 surface="discover",
                 grader="Owner",
                 expert=True,
                 position=1,
                 item_key=first_single["item_key"],
                 grade="shareable",
+                graded_at=base_time,
             ),
             RankingGrade(
-                slate_id="3e614681879f78a3",
+                slate_id="later_slate_should_be_ignored",
+                surface="discover",
+                grader="Owner",
+                expert=True,
+                position=1,
+                item_key=first_single["item_key"],
+                grade="neither",
+                graded_at=base_time + timedelta(days=3),
+            ),
+            RankingGrade(
+                slate_id=str(first_single["slate_id"]),
+                surface="discover",
+                grader="Other Expert",
+                expert=True,
+                position=1,
+                item_key=first_single["item_key"],
+                grade="neither",
+                graded_at=base_time + timedelta(days=5),
+            ),
+            RankingGrade(
+                slate_id=str(second_single["slate_id"]),
                 surface="discover",
                 grader="Owner",
                 expert=True,
                 position=2,
                 item_key=second_single["item_key"],
                 grade="neither",
+                graded_at=base_time,
             ),
         ]
     )
@@ -204,7 +298,14 @@ async def test_outside_100_e2e_roundtrip_and_owner_agreement_isolation(
             # Helper 1 gets full 126-card batch with per-item choices; mismatched answer rejected 422.
             b_resp = await client.get(f"/api/admin/ranking/label/batch/{BATCH_OUTSIDE_TEST_100}", headers=h1_headers)
             assert b_resp.status_code == 200
-            assert b_resp.json()["total_items"] == 126
+            b_json = b_resp.json()
+            assert b_json["total_items"] == 126
+            assert b_json["title"] == "100 cards"
+            assert b_json["short_label"] == "100 cards"
+            assert b_json["instructions"] == [
+                "Judge each card as it looked on its date, not as things stand today.",
+                "Most cards ask the same question. A few ask a different one, so read the question first.",
+            ]
 
             bad_resp = await client.post(
                 "/api/admin/ranking/label/answers",

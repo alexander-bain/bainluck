@@ -29,7 +29,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:109316",
@@ -58,7 +59,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:71609185",
@@ -87,7 +89,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:5455924",
@@ -98,7 +101,7 @@
         "title": "Will China invade Taiwan by December 31, 2027?",
         "headline": "Down 15.5 points since Mar 17",
         "source": "",
-        "category": "geopolitics",
+        "category": "Politics",
         "date_line": "As it looked Nov 24",
         "layout": "rows",
         "preview_rows": [
@@ -116,7 +119,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:71397282",
@@ -150,7 +154,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:70471845",
@@ -184,7 +189,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:86832",
@@ -223,7 +229,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:71196159",
@@ -262,7 +269,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:108237",
@@ -301,7 +309,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:71589078",
@@ -335,7 +344,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:108273",
@@ -364,7 +374,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:61380674",
@@ -375,7 +386,7 @@
         "title": "Will Boston Bruins advance to the Second Round of the 2027 Stanley Cup Playoffs?",
         "headline": "Up 39.5 points since Sep 18",
         "source": "",
-        "category": "hockey",
+        "category": "NHL",
         "date_line": "As it looked Nov 24",
         "layout": "binary",
         "preview_rows": [
@@ -398,7 +409,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:22979758",
@@ -432,7 +444,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:70732799",
@@ -441,18 +454,18 @@
       "captured_at": "2026-11-24T15:15:36.956163+00:00",
       "card": {
         "title": "Next Prime Minister of Spain?",
-        "headline": "Resolving soon: Alberto N\u00fa\u00f1ez Feij\u00f3o leads at 88%",
+        "headline": "Resolving soon: Alberto Núñez Feijóo leads at 88%",
         "source": "",
         "category": "Politics",
         "date_line": "As it looked Nov 24",
         "layout": "rows",
         "preview_rows": [
           {
-            "label": "Alberto N\u00fa\u00f1ez Feij\u00f3o",
+            "label": "Alberto Núñez Feijóo",
             "percent": 88
           },
           {
-            "label": "Pedro S\u00e1nchez",
+            "label": "Pedro Sánchez",
             "percent": 11
           },
           {
@@ -463,15 +476,16 @@
         "footer_note": null,
         "probability_text": null,
         "outcomes": [
-          "Alberto N\u00fa\u00f1ez Feij\u00f3o",
-          "Pedro S\u00e1nchez",
+          "Alberto Núñez Feijóo",
+          "Pedro Sánchez",
           "Carlos Cuerpo"
         ],
         "issue_context": "",
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:112897",
@@ -510,7 +524,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:72074017",
@@ -544,7 +559,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:70106024",
@@ -578,7 +594,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:71984171",
@@ -612,7 +629,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:109435",
@@ -651,7 +669,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:60495674",
@@ -680,7 +699,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:72081870",
@@ -714,7 +734,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:27467306",
@@ -753,7 +774,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:64391070",
@@ -792,7 +814,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:108339",
@@ -821,7 +844,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:231",
@@ -832,7 +856,7 @@
         "title": "College Football ACC Championship Winner",
         "headline": "Miami (FL) leads; resolves within a month",
         "source": "",
-        "category": "football",
+        "category": "Football",
         "date_line": "As it looked Nov 20",
         "layout": "rows",
         "preview_rows": [
@@ -860,7 +884,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:60481087",
@@ -868,7 +893,7 @@
       "prompt": "Would a casual reader enjoy or share this card on Discover?",
       "captured_at": "2026-11-20T15:15:30.353559+00:00",
       "card": {
-        "title": "Dancing with the Stars Season 35 \u00b7 Winner",
+        "title": "Dancing with the Stars Season 35 · Winner",
         "headline": "Ezra Frech leads at 47%",
         "source": "",
         "category": "Entertainment",
@@ -899,7 +924,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:113355",
@@ -938,7 +964,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "tournament:cme_group_tour_championship_womens",
@@ -977,7 +1004,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:70502669",
@@ -988,7 +1016,7 @@
         "title": "PGA Tour: The RSM Classic Winner",
         "headline": "Daniel Berger leads at 9%",
         "source": "",
-        "category": "golf",
+        "category": "Golf",
         "date_line": "As it looked Nov 20",
         "layout": "rows",
         "preview_rows": [
@@ -1016,7 +1044,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:109596",
@@ -1055,7 +1084,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:71070985",
@@ -1089,7 +1119,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:70385161",
@@ -1128,7 +1159,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:108254",
@@ -1167,7 +1199,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:71058521",
@@ -1206,7 +1239,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:68948432",
@@ -1217,7 +1251,7 @@
         "title": "MLB Playoffs: Team to advance to 2027 World Series",
         "headline": "Milwaukee Brewers lead at 28%",
         "source": "",
-        "category": "baseball",
+        "category": "Baseball",
         "date_line": "As it looked Nov 24",
         "layout": "rows",
         "preview_rows": [
@@ -1245,7 +1279,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:70385153",
@@ -1284,7 +1319,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "tournament:the_rsm_classic",
@@ -1323,7 +1359,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:109633",
@@ -1352,7 +1389,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:71000989",
@@ -1391,7 +1429,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:71340169",
@@ -1425,7 +1464,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:60607594",
@@ -1459,7 +1499,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:70848199",
@@ -1470,7 +1511,7 @@
         "title": "The RSM Classic - Winner",
         "headline": "Resolving soon: Keith Mitchell leads at 6%",
         "source": "",
-        "category": "golf",
+        "category": "Golf",
         "date_line": "As it looked Nov 19",
         "layout": "rows",
         "preview_rows": [
@@ -1498,7 +1539,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "acaca680c1d816ff"
     },
     {
       "item_key": "futures:70733228",
@@ -1509,7 +1551,7 @@
         "title": "Israel x Iran ceasefire continues through November 30?",
         "headline": "Resolving within a week",
         "source": "",
-        "category": "geopolitics",
+        "category": "Politics",
         "date_line": "As it looked Nov 24",
         "layout": "binary",
         "preview_rows": [
@@ -1532,7 +1574,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:70836341",
@@ -1566,7 +1609,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "acaca680c1d816ff"
     },
     {
       "item_key": "futures:70171404",
@@ -1577,7 +1621,7 @@
         "title": "Men's Players Era 8 Champion",
         "headline": "Houston up 35 points since Nov 12",
         "source": "",
-        "category": "basketball",
+        "category": "Basketball",
         "date_line": "As it looked Nov 19",
         "layout": "rows",
         "preview_rows": [
@@ -1605,7 +1649,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "acaca680c1d816ff"
     },
     {
       "item_key": "futures:61380711",
@@ -1616,7 +1661,7 @@
         "title": "Will Florida Panthers advance to the Eastern Conference Finals of the 2027 Stanley Cup Playoffs?",
         "headline": "Up 5.5 points since Sep 18",
         "source": "",
-        "category": "hockey",
+        "category": "NHL",
         "date_line": "As it looked Nov 20",
         "layout": "rows",
         "preview_rows": [
@@ -1639,7 +1684,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:59977076",
@@ -1673,7 +1719,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:60710686",
@@ -1684,7 +1731,7 @@
         "title": "Houthis enter Aden?",
         "headline": null,
         "source": "",
-        "category": "geopolitics",
+        "category": "Politics",
         "date_line": "As it looked Nov 24",
         "layout": "rows",
         "preview_rows": [
@@ -1707,7 +1754,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:113013",
@@ -1718,7 +1766,7 @@
         "title": "NATO x Russia military clash?",
         "headline": null,
         "source": "",
-        "category": "geopolitics",
+        "category": "Politics",
         "date_line": "As it looked Nov 19",
         "layout": "rows",
         "preview_rows": [
@@ -1741,7 +1789,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "acaca680c1d816ff"
     },
     {
       "item_key": "futures:71196161",
@@ -1780,7 +1829,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:70150110",
@@ -1819,7 +1869,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:60607659",
@@ -1830,7 +1881,7 @@
         "title": "FIFA Women's World Cup 2027 Winner",
         "headline": "Spain leads at 30%",
         "source": "",
-        "category": "soccer",
+        "category": "Soccer",
         "date_line": "As it looked Nov 24",
         "layout": "rows",
         "preview_rows": [
@@ -1858,7 +1909,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:114173",
@@ -1869,7 +1921,7 @@
         "title": "Who will be UFC Middleweight champion at the end of 2026?",
         "headline": "Sean Strickland leads at 91%",
         "source": "",
-        "category": "mma",
+        "category": "MMA",
         "date_line": "As it looked Nov 19",
         "layout": "rows",
         "preview_rows": [
@@ -1897,7 +1949,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "acaca680c1d816ff"
     },
     {
       "item_key": "tournament:ryder_cup",
@@ -1931,7 +1984,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:71050935",
@@ -1970,7 +2024,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "acaca680c1d816ff"
     },
     {
       "item_key": "futures:60516806",
@@ -2009,7 +2064,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:67287084",
@@ -2020,7 +2076,7 @@
         "title": "Las Vegas Grand Prix: Driver Winner",
         "headline": "Max Verstappen leads; resolves within a month",
         "source": "",
-        "category": "motorsports",
+        "category": "Motorsports",
         "date_line": "As it looked Nov 20",
         "layout": "rows",
         "preview_rows": [
@@ -2048,7 +2104,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3b13054d89587ead"
     },
     {
       "item_key": "futures:65949157",
@@ -2082,7 +2139,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "8bd96ad5dfaa243c"
     },
     {
       "item_key": "futures:52755659",
@@ -2090,10 +2148,10 @@
       "prompt": "Would a casual reader enjoy or share this card on Discover?",
       "captured_at": "2026-11-24T15:15:36.956163+00:00",
       "card": {
-        "title": "2026-27 Stanley Cup\u00ae Final Winner",
+        "title": "2026-27 Stanley Cup® Final Winner",
         "headline": "Carolina Hurricanes lead at 16%",
         "source": "",
-        "category": "hockey",
+        "category": "NHL",
         "date_line": "As it looked Nov 24",
         "layout": "rows",
         "preview_rows": [
@@ -2121,7 +2179,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:69971400",
@@ -2155,7 +2214,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "8bd96ad5dfaa243c"
     },
     {
       "item_key": "futures:69538547",
@@ -2166,7 +2226,7 @@
         "title": "PGA Tour: Austin Championship Winner",
         "headline": "Resolving soon: John Parry leads at 10%",
         "source": "",
-        "category": "golf",
+        "category": "Golf",
         "date_line": "As it looked Nov 12",
         "layout": "rows",
         "preview_rows": [
@@ -2194,7 +2254,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:114171",
@@ -2205,7 +2266,7 @@
         "title": "Who will be UFC Lightweight champion at the end of 2026?",
         "headline": "Justin Gaethje leads at 94%",
         "source": "",
-        "category": "mma",
+        "category": "MMA",
         "date_line": "As it looked Nov 12",
         "layout": "rows",
         "preview_rows": [
@@ -2233,7 +2294,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:70044833",
@@ -2267,7 +2329,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:60527938",
@@ -2306,7 +2369,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:60473146",
@@ -2314,7 +2378,7 @@
       "prompt": "Would a casual reader enjoy or share this card on Discover?",
       "captured_at": "2026-11-12T15:15:00.066715+00:00",
       "card": {
-        "title": "Japan\u2019s government budget balance in 2026",
+        "title": "Japan’s government budget balance in 2026",
         "headline": "Above -3.5% of GDP at 95%",
         "source": "",
         "category": "Economics",
@@ -2345,7 +2409,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:60629711",
@@ -2354,37 +2419,38 @@
       "captured_at": "2026-11-12T15:15:00.066715+00:00",
       "card": {
         "title": "Aguascalientes Governor winner?",
-        "headline": "To\u00f1o Mart\u00edn del Campo leads at 49%, up 23 points since Sep 9",
+        "headline": "Toño Martín del Campo leads at 49%, up 23 points since Sep 9",
         "source": "",
         "category": "Politics",
         "date_line": "As it looked Nov 12",
         "layout": "rows",
         "preview_rows": [
           {
-            "label": "To\u00f1o Mart\u00edn del Campo",
+            "label": "Toño Martín del Campo",
             "percent": 49
           },
           {
-            "label": "Leo Monta\u00f1ez",
+            "label": "Leo Montañez",
             "percent": 28
           },
           {
-            "label": "Nora Ruvalcaba G\u00e1mez",
+            "label": "Nora Ruvalcaba Gámez",
             "percent": 14
           }
         ],
         "footer_note": null,
         "probability_text": null,
         "outcomes": [
-          "To\u00f1o Mart\u00edn del Campo",
-          "Leo Monta\u00f1ez",
-          "Nora Ruvalcaba G\u00e1mez"
+          "Toño Martín del Campo",
+          "Leo Montañez",
+          "Nora Ruvalcaba Gámez"
         ],
         "issue_context": "",
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:69978131",
@@ -2418,7 +2484,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "event:15345865",
@@ -2430,7 +2497,7 @@
         "headline": null,
         "source": "",
         "category": "NHL",
-        "date_line": "As it looked Nov 12",
+        "date_line": "Final · As it looked Nov 12",
         "layout": "binary",
         "preview_rows": [
           {
@@ -2452,7 +2519,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "event:15345987",
@@ -2464,7 +2532,7 @@
         "headline": null,
         "source": "",
         "category": "NBA",
-        "date_line": "As it looked Nov 12",
+        "date_line": "Final · As it looked Nov 12",
         "layout": "binary",
         "preview_rows": [
           {
@@ -2486,7 +2554,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:60600192",
@@ -2515,7 +2584,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:113232",
@@ -2544,7 +2614,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:20569380",
@@ -2578,7 +2649,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:63135157",
@@ -2589,7 +2661,7 @@
         "title": "Worlds 2026 Champion",
         "headline": "Resolving soon: Gen.G leads at 62%",
         "source": "",
-        "category": "esports",
+        "category": "Esports",
         "date_line": "As it looked Nov 12",
         "layout": "rows",
         "preview_rows": [
@@ -2612,7 +2684,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:13792423",
@@ -2623,7 +2696,7 @@
         "title": "Will there be at least 7500 measles cases in the U.S. in 2026?",
         "headline": "Up 24 points since Apr 29",
         "source": "",
-        "category": "health",
+        "category": "Health",
         "date_line": "As it looked Nov 12",
         "layout": "binary",
         "preview_rows": [
@@ -2646,7 +2719,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:70032013",
@@ -2680,7 +2754,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:58492245",
@@ -2719,7 +2794,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "8bd96ad5dfaa243c"
     },
     {
       "item_key": "event:15346029",
@@ -2728,7 +2804,7 @@
       "captured_at": "2026-11-12T15:15:00.066715+00:00",
       "card": {
         "title": "Carolina Hurricanes @ Seattle Kraken",
-        "headline": "CAR 14-3-2 \u00b7 SEA 9-6-1",
+        "headline": "CAR 14-3-2 · SEA 9-6-1",
         "source": "",
         "category": "NHL",
         "date_line": "As it looked Nov 12",
@@ -2753,7 +2829,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:69713905",
@@ -2764,7 +2841,7 @@
         "title": "Austin Championship presented by Compliance Solutions - Top 5 Finish",
         "headline": "Resolving soon: Doug Ghim leads at 18%",
         "source": "",
-        "category": "golf",
+        "category": "Golf",
         "date_line": "As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
@@ -2792,7 +2869,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:57574250",
@@ -2831,7 +2909,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:67722906",
@@ -2870,7 +2949,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:69096403",
@@ -2881,7 +2961,7 @@
         "title": "BLAST Rivals Hong Kong 2026: Winner",
         "headline": "Resolving soon: Vitality leads at 45%",
         "source": "",
-        "category": "esports",
+        "category": "Esports",
         "date_line": "As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
@@ -2909,7 +2989,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:69746855",
@@ -2943,7 +3024,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:60542255",
@@ -2982,7 +3064,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:22915076",
@@ -3021,7 +3104,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "event:15345499",
@@ -3033,7 +3117,7 @@
         "headline": null,
         "source": "",
         "category": "NBA",
-        "date_line": "As it looked Nov 11",
+        "date_line": "Final · As it looked Nov 11",
         "layout": "binary",
         "preview_rows": [
           {
@@ -3055,7 +3139,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "event:15345301",
@@ -3067,7 +3152,7 @@
         "headline": null,
         "source": "",
         "category": "NHL",
-        "date_line": "As it looked Nov 11",
+        "date_line": "Final · As it looked Nov 11",
         "layout": "binary",
         "preview_rows": [
           {
@@ -3089,7 +3174,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:68376368",
@@ -3123,7 +3209,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:68788272",
@@ -3134,7 +3221,7 @@
         "title": "1win Essence III: Winner",
         "headline": "Team Spirit leads at 64%",
         "source": "",
-        "category": "esports",
+        "category": "Esports",
         "date_line": "As it looked Nov 18",
         "layout": "rows",
         "preview_rows": [
@@ -3162,7 +3249,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "8bd96ad5dfaa243c"
     },
     {
       "item_key": "futures:60626093",
@@ -3201,7 +3289,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:115608",
@@ -3240,7 +3329,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:69738826",
@@ -3251,7 +3341,7 @@
         "title": "Austin Championship presented by Compliance Solutions Winner",
         "headline": "Resolving soon: Blades Brown leads at 8%",
         "source": "",
-        "category": "golf",
+        "category": "Golf",
         "date_line": "As it looked Nov 12",
         "layout": "rows",
         "preview_rows": [
@@ -3279,7 +3369,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:13791917",
@@ -3313,7 +3404,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "59da9307253a78dc"
     },
     {
       "item_key": "futures:115349",
@@ -3322,37 +3414,38 @@
       "captured_at": "2026-11-11T15:15:00.029579+00:00",
       "card": {
         "title": "What will Gold (GC) hit by end of December?",
-        "headline": "\u2193 $3,500 leads at 10%",
+        "headline": "↓ $3,500 leads at 10%",
         "source": "",
         "category": "Economics",
         "date_line": "As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
           {
-            "label": "\u2193 $3,500",
+            "label": "↓ $3,500",
             "percent": 10
           },
           {
-            "label": "\u2193 $3,000",
+            "label": "↓ $3,000",
             "percent": 4
           },
           {
-            "label": "\u2191 $5,000",
+            "label": "↑ $5,000",
             "percent": 3
           }
         ],
         "footer_note": null,
         "probability_text": null,
         "outcomes": [
-          "\u2193 $3,500",
-          "\u2193 $3,000",
-          "\u2191 $5,000"
+          "↓ $3,500",
+          "↓ $3,000",
+          "↑ $5,000"
         ],
         "issue_context": "",
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:108326",
@@ -3391,7 +3484,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:69538564",
@@ -3402,7 +3496,7 @@
         "title": "PGA Tour: Austin Championship Top 20",
         "headline": "Resolving soon: Pierceson Coody and Davis Thompson at 62%",
         "source": "",
-        "category": "golf",
+        "category": "Golf",
         "date_line": "As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
@@ -3430,7 +3524,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:60542248",
@@ -3469,7 +3564,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "3e614681879f78a3"
     },
     {
       "item_key": "futures:68985649",
@@ -3503,7 +3599,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:68943124",
@@ -3532,7 +3629,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "c5a077361cd9e2dc"
     },
     {
       "item_key": "futures:69851937",
@@ -3571,7 +3669,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "15f9c0798c113275"
     },
     {
       "item_key": "futures:57661982",
@@ -3610,7 +3709,8 @@
         "what_to_check": [
           "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
         ]
-      }
+      },
+      "slate_id": "327293405b250480"
     }
   ],
   "grouping_items": [
@@ -3624,7 +3724,7 @@
         "headline": "AI",
         "source": "",
         "category": "Tech",
-        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "date_line": "Grouping · As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
           {
@@ -3663,7 +3763,7 @@
         "headline": "Awards Season",
         "source": "",
         "category": "Entertainment",
-        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "date_line": "Grouping · As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
           {
@@ -3702,7 +3802,7 @@
         "headline": "College Football Playoff picture",
         "source": "",
         "category": "Sports",
-        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "date_line": "Grouping · As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
           {
@@ -3736,7 +3836,7 @@
         "headline": "Fed & Rates",
         "source": "",
         "category": "Economics",
-        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "date_line": "Grouping · As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
           {
@@ -3775,7 +3875,7 @@
         "headline": "Grand Slam Tennis",
         "source": "",
         "category": "Sports",
-        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "date_line": "Grouping · As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
           {
@@ -3809,7 +3909,7 @@
         "headline": "IPO valuation ranges",
         "source": "",
         "category": "Tech",
-        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "date_line": "Grouping · As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
           {
@@ -3848,7 +3948,7 @@
         "headline": "NFL division front-runners",
         "source": "",
         "category": "Sports",
-        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "date_line": "Grouping · As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
           {
@@ -3883,11 +3983,11 @@
       "prompt": "Do these markets belong together as one card?",
       "captured_at": "2026-11-11T15:15:00.029579+00:00",
       "card": {
-        "title": "Russia\u2013Ukraine",
-        "headline": "Russia\u2013Ukraine",
+        "title": "Russia–Ukraine",
+        "headline": "Russia–Ukraine",
         "source": "",
         "category": "Politics",
-        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "date_line": "Grouping · As it looked Nov 11",
         "layout": "rows",
         "preview_rows": [
           {

@@ -3,10 +3,10 @@
 Loads the committed snapshot of 100 owner-answered Discover single cards and 8
 captured real grouping cards from ``backend/data/labeling/frozen_outside_test_100.json``
 (never storing owner answers in the repository), spreads 8 fixed check cards
-inside the 100, and interleaves 20 Decision 638: A mixed cards (groupings,
-Keep/Fix/Drop, and side-by-side comparisons) between blocks of the 100 so both
-outside helpers answer the exact same sequence while keeping total kinds <= 4
-and total mixed extra cards <= 24.
+inside the 100, and interleaves 18 Decision 638: A mixed cards (8 groupings,
+6 Keep/Fix/Drop, and 4 side-by-side comparisons) between blocks of the 100 so both
+outside helpers answer the exact same 126-card sequence while keeping total
+kinds <= 4 and total mixed extra cards <= 24.
 """
 
 from __future__ import annotations
@@ -200,14 +200,17 @@ def _make_discover_check_card(
 OUTSIDE_100_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
     _make_discover_check_card(
         item_key="outside:v1:m1",
-        title="NFL player engagement rumor before Sunday kickoff?",
-        headline="31% chance this week",
+        title="NBA Championship Winner",
+        headline="Boston leads at 38%",
         category="Sports",
-        layout="binary",
-        preview_rows=[{"label": "Yes", "percent": 31}, {"label": "No", "percent": 69}],
+        layout="rows",
+        preview_rows=[
+            {"label": "Oklahoma City", "percent": 41},
+            {"label": "Boston", "percent": 22},
+        ],
         expected_answer="neither",
         accepted_catch_answers=("neither",),
-        check_explanation="Planted mistake: relationship gossip does not belong on Discover.",
+        check_explanation="Planted mistake: the headline names one leader and the rows show another.",
     ),
     _make_discover_check_card(
         item_key="outside:v1:m2",
@@ -247,8 +250,8 @@ OUTSIDE_100_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
 OUTSIDE_100_KNOWN_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
     _make_discover_check_card(
         item_key="outside:v1:k1",
-        title="Federal Reserve Rate Cut Path in 2027",
-        headline="Quarter-point cut leads at 64%",
+        title="Federal Reserve cuts rates at least once in 2027?",
+        headline="Yes leads at 64%",
         category="Economics",
         layout="binary",
         preview_rows=[{"label": "Yes", "percent": 64}, {"label": "No", "percent": 36}],
@@ -551,7 +554,7 @@ def _build_mixed_extras_cycle(
 
 
 def mix_outside_100_items(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Assemble the deterministic 128-card mixed deck with 1-based positions."""
+    """Assemble the deterministic 126-card mixed deck with 1-based positions."""
     real_items = list(spec.get("real_items") or ())
     singles = [it for it in real_items if it.get("kind", "discover_single") == "discover_single"]
     extras = [it for it in real_items if it.get("kind") != "discover_single"]
@@ -622,17 +625,15 @@ def build_outside_100_batch_spec(
         "batch_id": BATCH_OUTSIDE_TEST_100,
         "surface": SURFACE_LABEL_OUTSIDE_100,
         "question_kind": "discover_single",
-        "title": "Outside 100 + Mix (Decision 638)",
-        "short_label": "100-card Discover + Mix",
+        "title": "100 cards",
+        "short_label": "100 cards",
         "intro": (
-            "One frozen set of 100 Discover cards with groupings and comparisons "
-            "mixed in between. Read the big question at the top of each card — "
-            "the 3 buttons stay in the same place."
+            "One hundred cards, each shown as it looked on the day we saved it. "
+            "Read the question at the top of each card. The three buttons stay in the same place."
         ),
         "instructions": [
-            "Single Discover cards show when they were captured ('As it looked ...') — judge the card as it appeared then.",
-            "Card types rotate cleanly between Discover cards, groupings, card fixes, and comparisons (at most 4 kinds).",
-            "Follow the big question at the top of each card; buttons 1, 2, and 3 always stay in the same place.",
+            "Judge each card as it looked on its date, not as things stand today.",
+            "Most cards ask the same question. A few ask a different one, so read the question first.",
         ],
         "choices": list(DISCOVER_SINGLE_CHOICES),
         "examples": list(OUTSIDE_100_EXAMPLES),

@@ -176,4 +176,50 @@ describe("#14552 + 638:A mixed frozen-100 deck frontend", () => {
     expect(labelPageSrc).toContain("batchDetail.items[itemIdx]?.choices ?? batchDetail.choices");
     expect(labelPageSrc).toContain("sticky bottom-0");
   });
+
+  it("renders percentages under 1 as <1% and explains full-card /grade owner comparison on results", () => {
+    const underOneBinary: KeepFixDropCardData = {
+      title: "Nashville Predators @ Anaheim Ducks",
+      headline: null,
+      category: "NHL",
+      date_line: "Final · As it looked Jun 15, 2024",
+      layout: "binary",
+      preview_rows: [
+        { label: "Nashville Predators", percent: 100 },
+        { label: "Anaheim Ducks", percent: 0 },
+      ],
+      outcomes: ["Nashville Predators", "Anaheim Ducks"],
+      what_to_check: ["Judge whether this Discover card deserves to be shown."],
+    };
+    const binaryHtml = renderToStaticMarkup(
+      <UnifiedLabelCard kind="discover_single" prompt="Worth Discover?" card={underOneBinary} />,
+    );
+    expect(binaryHtml).toContain("Anaheim Ducks &lt;1%");
+    expect(binaryHtml).not.toContain("Anaheim Ducks 0%");
+    expect(binaryHtml).toContain("Final · As it looked Jun 15, 2024");
+
+    const underOneRows: KeepFixDropCardData = {
+      title: "Winner race",
+      headline: "Clear leader",
+      category: "Politics",
+      date_line: "As it looked Jun 15, 2024",
+      layout: "rows",
+      preview_rows: [
+        { label: "Leader", percent: 99 },
+        { label: "Longshot", percent: 0 },
+      ],
+      outcomes: ["Leader", "Longshot"],
+      what_to_check: ["Judge whether this Discover card deserves to be shown."],
+    };
+    const rowsHtml = renderToStaticMarkup(
+      <UnifiedLabelCard kind="discover_single" prompt="Worth Discover?" card={underOneRows} />,
+    );
+    expect(rowsHtml).toContain("&lt;1%");
+
+    const resultsSrc = fs.readFileSync(
+      path.join(__dirname, "..", "app", "grade", "label", "results", "page.tsx"),
+      "utf8",
+    );
+    expect(resultsSrc).toContain("full Discover card");
+  });
 });

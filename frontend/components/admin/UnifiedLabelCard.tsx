@@ -141,6 +141,10 @@ function KeepFixDropBody({ card }: { card: KeepFixDropCardData }) {
   );
 }
 
+function formatCardPercent(percent: number): string {
+  return percent < 1 ? "<1%" : `${percent}%`;
+}
+
 function DiscoverReaderCard({
   category,
   eyebrowDate,
@@ -192,11 +196,11 @@ function DiscoverReaderCard({
             <>
               <div className="flex items-center justify-between text-xs font-semibold text-text-primary">
                 <span>
-                  {firstRow.label} {firstRow.percent}%
+                  {firstRow.label} {formatCardPercent(firstRow.percent)}
                 </span>
                 {secondRow && typeof secondRow.percent === "number" && (
                   <span className="text-text-secondary-strong">
-                    {secondRow.label} {secondRow.percent}%
+                    {secondRow.label} {formatCardPercent(secondRow.percent)}
                   </span>
                 )}
               </div>
@@ -236,7 +240,7 @@ function DiscoverReaderCard({
               {typeof r.percent === "number" ? (
                 <QuietFillPercentBox percent={r.percent} tone="emerald">
                   <span className="text-xs font-semibold tabular-nums text-text-primary">
-                    {r.percent}%
+                    {formatCardPercent(r.percent)}
                   </span>
                 </QuietFillPercentBox>
               ) : (

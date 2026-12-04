@@ -246,12 +246,17 @@ function OwnerLabelResultsView() {
       )}
 
       <section aria-labelledby="helper-summary-heading" className="space-y-3">
-        <h2
-          id="helper-summary-heading"
-          className="text-sm font-semibold text-text-primary"
-        >
-          Helpers by set
-        </h2>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2
+            id="helper-summary-heading"
+            className="text-sm font-semibold text-text-primary"
+          >
+            Helpers by set
+          </h2>
+          <p className="text-xs text-text-secondary-strong">
+            Owner match compares against the owner&apos;s /grade answers on the full Discover card; helpers saw the compact card snapshot.
+          </p>
+        </div>
         <div className="overflow-x-auto rounded-xl border border-surface-border bg-surface-card">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-surface-border bg-surface-elevated text-text-secondary-strong">
