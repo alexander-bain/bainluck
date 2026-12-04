@@ -5167,6 +5167,20 @@ jobs:
             echo "::error::#14324 search trending entities gate did not execute both cases"
             exit 1
           }
+      - name: "#14564 nightly return forecast and morning grade survive missing optional tables (real Postgres)"
+        id: db_14564_guess_return_forecast_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: |
+          set -o pipefail
+          python -m pytest tests/integration/test_guess_return_forecast_14564_pg.py -v -rs 2>&1 | tee /tmp/forecast14564.txt
+          if grep -qiE "[0-9]+ skipped" /tmp/forecast14564.txt; then
+            echo "::error::#14564 return forecast savepoint gate SKIPPED — the gate did not run"
+            exit 1
+          fi
+          grep -qE "[^0-9]1 passed([,[:space:]]|$)" /tmp/forecast14564.txt || {
+            echo "::error::#14564 return forecast savepoint gate did not pass"
+            exit 1
+          }
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.
