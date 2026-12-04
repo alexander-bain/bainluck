@@ -396,6 +396,17 @@ export interface GuessEvalSummaryInput {
     daily_cap_usd: number;
     signed_in_players_today?: number;
     small_sample_threshold?: number;
+    observed_bases?: Record<
+      string,
+      {
+        key: string;
+        n: number;
+        returned: number;
+        pct: number | null;
+        margin_pct: number | null;
+        sentence: string | null;
+      }
+    >;
   };
 }
 

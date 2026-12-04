@@ -25,7 +25,12 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveGame } from "@/lib/guess/storage";
-import { evaluateReturnForecast, resolveLocalReturnStage } from "@/lib/guess/returnForecast";
+import {
+  TOO_FEW_PLAYERS_LINE,
+  evaluateReturnForecast,
+  resolveLocalReturnStage,
+  type ObservedReturnBasis,
+} from "@/lib/guess/returnForecast";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,7 +54,59 @@ async function flushUi(rounds = 3): Promise<void> {
   }
 }
 
-function installFetchMock(stage: "first_session" | "first_return" | "done" = "first_session") {
+function buildObservedBases(
+  overrides: Partial<Record<string, { n: number; returned: number; pct?: number | null; sentence?: string | null }>> = {},
+): Record<string, ObservedReturnBasis> {
+  const keys: Array<[string, string]> = [
+    ["plain", "on their first day"],
+    ["easy_finished", "who finished Easy on their first day"],
+    ["all_finished", "who finished all fifteen on their first day"],
+    ["self_yes", "who said yes to coming back on their first day"],
+    ["self_maybe", "who said maybe to coming back on their first day"],
+    ["self_no", "who said no to coming back on their first day"],
+    ["ask_reminder", "who turned on a reminder on their first day"],
+    ["ask_challenge", "who sent a challenge on their first day"],
+    ["ask_follow", "who followed something on their first day"],
+    ["ask_account", "who made an account on their first day"],
+  ];
+  const out: Record<string, ObservedReturnBasis> = {};
+  for (const [key, phrase] of keys) {
+    const ov = overrides[key];
+    const n = ov?.n ?? 0;
+    const returned = ov?.returned ?? 0;
+    const pct = ov?.pct !== undefined ? ov.pct : n >= 100 ? Math.round((returned * 100) / n) : null;
+    const sentence =
+      ov?.sentence !== undefined
+        ? ov.sentence
+        : n >= 100
+          ? `Of ${n} players ${phrase}, ${returned} came back the next day.`
+          : null;
+    out[key] = { key, n, returned, pct, margin_pct: null, sentence };
+  }
+  return out;
+}
+
+function installFetchMock(
+  stage: "first_session" | "first_return" | "done" = "first_session",
+  mode: "observed_200" | "under_100" = "observed_200",
+) {
+  const observed_bases =
+    mode === "observed_200"
+      ? buildObservedBases({
+          plain: { n: 200, returned: 75, pct: 38 },
+          easy_finished: { n: 150, returned: 63, pct: 42 },
+          all_finished: { n: 100, returned: 60, pct: 60 },
+          self_yes: { n: 100, returned: 66, pct: 66 },
+        })
+      : buildObservedBases({
+          all_finished: { n: 99, returned: 60, pct: null, sentence: null },
+        });
+  const basePct = mode === "observed_200" ? 38 : null;
+  const basisLine =
+    mode === "observed_200"
+      ? "Of 200 players on their first day, 75 came back the next day."
+      : TOO_FEW_PLAYERS_LINE;
+
   globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
     if (url.includes("/api/guess/return-forecast")) {
@@ -57,8 +114,8 @@ function installFetchMock(stage: "first_session" | "first_return" | "done" = "fi
         mode: stage === "first_session" ? "session" : "account",
         stage,
         day: DAILY_PACK.id,
-        base_pct: 24,
-        basis: "Based on what you played today.",
+        base_pct: basePct,
+        basis: basisLine,
         rules: {
           base_pct: 24,
           base_basis: "Based on what you played today.",
@@ -73,6 +130,7 @@ function installFetchMock(stage: "first_session" | "first_return" | "done" = "fi
             ask_reminder: { delta: 8, reason: "Turned on the daily reminder." },
             ask_account: { delta: 8, reason: "Saved your game to an account." },
           },
+          observed_bases,
         },
         yesterday:
           stage === "first_return"
@@ -130,13 +188,13 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     jest.useRealTimers();
   });
 
-  it("uses only Call 134 sentences, grades first return once (return or miss), and disappears afterward", () => {
-    const cfg = {
+  it("uses only observed 28-day Door G rates (>=100), prints no percentage below 100, and grades once", () => {
+    const emptyCfg = {
       mode: "session" as const,
       stage: "first_session" as const,
       day: "2026-12-04",
-      base_pct: 24,
-      basis: "Daily cohort baseline.",
+      base_pct: null,
+      basis: TOO_FEW_PLAYERS_LINE,
       rules: {
         base_pct: 24,
         base_basis: "Based on what you played today.",
@@ -144,19 +202,44 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
           easy_finished: { delta: 6, reason: "Finished the Easy cards." },
           all_finished: { delta: 12, reason: "Finished all 15 cards." },
         },
+        observed_bases: buildObservedBases({
+          all_finished: { n: 99, returned: 60, pct: null, sentence: null },
+        }),
       },
       yesterday: null,
+    };
+    const under = evaluateReturnForecast(emptyCfg, { easy_finished: true, all_finished: true });
+    expect(under.pct).toBeNull();
+    expect(under.basis).toBe(TOO_FEW_PLAYERS_LINE);
+
+    const cfg = {
+      ...emptyCfg,
+      base_pct: 38,
+      basis: "Of 200 players on their first day, 75 came back the next day.",
+      rules: {
+        ...emptyCfg.rules,
+        observed_bases: buildObservedBases({
+          plain: { n: 200, returned: 75, pct: 38 },
+          easy_finished: { n: 120, returned: 54, pct: 45 },
+          all_finished: { n: 100, returned: 60, pct: 60 },
+        }),
+      },
     };
 
     const s0 = evaluateReturnForecast(cfg, {});
     const s1 = evaluateReturnForecast(cfg, { easy_finished: true });
     const s2 = evaluateReturnForecast(cfg, { easy_finished: true, all_finished: true });
-    expect(s0.pct).toBe(24);
-    expect(s0.basis).toBe("Based on what you played today.");
-    expect(s1.pct).toBe(30);
-    expect(s1.basis).toBe("Finished the Easy cards.");
-    expect(s2.pct).toBe(42);
-    expect(s2.basis).toBe("Finished the Easy cards. Finished all 15 cards.");
+    expect(s0.pct).toBe(38);
+    expect(s0.basis).toBe("Of 200 players on their first day, 75 came back the next day.");
+    expect(s1.pct).toBe(45);
+    expect(s1.basis).toBe("Of 120 players who finished Easy on their first day, 54 came back the next day.");
+    expect(s2.pct).toBe(60);
+    expect(s2.basis).toBe("Of 100 players who finished all fifteen on their first day, 60 came back the next day.");
+
+    // When a basis has null pct (<100), returning on day 2 emits no fake "We said 0%" grade.
+    localStorage.clear();
+    expect(resolveLocalReturnStage("2026-12-03", null)).toEqual({ stage: "first_session", line: null });
+    expect(resolveLocalReturnStage("2026-12-04", null)).toEqual({ stage: "done", line: null });
 
     // First session saves forecast, first return grades once, second return is permanently done.
     localStorage.clear();
@@ -196,21 +279,23 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
       link: [],
     });
 
-    // 1. First session: shows forecast card with plain line under number, Back tomorrow? buttons, and no settlement line
-    installFetchMock("first_session");
+    // 1. First session (200 observed players, 100 finished all 15 w/ 60 returning): shows 60% and observed sentence
+    installFetchMock("first_session", "observed_200");
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
     });
     await flushUi(5);
     expect(host.querySelector('[data-testid="return-forecast-card"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("42%");
+    expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("60%");
     const basisEl = host.querySelector('[data-testid="return-forecast-basis"]') as HTMLElement;
-    expect(basisEl.textContent).toBe("Finished the Easy cards. Finished all 15 cards.");
+    expect(basisEl.textContent).toBe(
+      "Of 100 players who finished all fifteen on their first day, 60 came back the next day.",
+    );
     expect(basisEl.className).toContain("text-text-primary");
     expect(basisEl.className).not.toContain("text-text-secondary");
     expect(host.querySelector('[data-testid="return-settlement"]')).toBeNull();
 
-    // Tapping "Yes" updates forecast live, saves to device storage, and sends identifier-free funnel count
+    // Tapping "Yes" switches to the observed self_yes rate (66%) and sends closed-6-field back_yes count
     const yesBtn = host.querySelector('[data-testid="return-self-yes"]') as HTMLButtonElement;
     expect(yesBtn).not.toBeNull();
     await act(async () => {
@@ -218,35 +303,29 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     });
     await flushUi(3);
     expect(yesBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("60%");
+    expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("66%");
     expect(host.querySelector('[data-testid="return-forecast-basis"]')?.textContent).toBe(
-      "Finished the Easy cards. Finished all 15 cards. You said yes to tomorrow.",
+      "Of 100 players who said yes to coming back on their first day, 66 came back the next day.",
     );
 
     const fetchMock = globalThis.fetch as jest.Mock;
     const funnelCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/funnel/count"));
-    expect(funnelCalls).toHaveLength(1);
-    const [, funnelInit] = funnelCalls[0] as [string, RequestInit];
-    expect(funnelInit.credentials).toBe("omit");
-    expect((funnelInit.headers as Record<string, string>)?.Authorization).toBeUndefined();
-    expect(JSON.parse(String(funnelInit.body))).toEqual({
-      step: "back_tomorrow_yes",
-      door: "G",
-      day_pt: DAILY_PACK.id,
-      app_version: "web",
-      campaign: "none",
-      count: 1,
-    });
-
-    // Sharing a challenge on results records ask_accepted_challenge and updates live forecast
-    const copyBtn = host.querySelector('[data-testid="share-panel-copy"]') as HTMLButtonElement | null;
-    if (copyBtn) {
-      await act(async () => {
-        copyBtn.click();
-      });
-      await flushUi(3);
-      expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("66%");
-    }
+    const backYesBodies = funnelCalls
+      .flatMap(([, init]) => {
+        const b = JSON.parse(String((init as RequestInit).body)) as { items?: Record<string, unknown>[] } & Record<string, unknown>;
+        return Array.isArray(b.items) ? b.items : [b];
+      })
+      .filter((item) => item.step === "d1_back_yes");
+    expect(backYesBodies).toEqual([
+      {
+        step: "d1_back_yes",
+        door: "G",
+        day_pt: DAILY_PACK.id,
+        app_version: "web",
+        campaign: "none",
+        count: 1,
+      },
+    ]);
 
     await act(async () => {
       root?.unmount();
@@ -279,5 +358,29 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     await flushUi(5);
     expect(host.querySelector('[data-testid="return-forecast-card"]')).toBeNull();
     expect(host.querySelector('[data-testid="return-settlement"]')).toBeNull();
+  });
+
+  it("prints no percentage when fewer than 100 players exist on every basis (n = 99)", async () => {
+    const alex = {
+      ...emptyEntry(DAILY_PACK, "Alex", "here"),
+      guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      times: [10, 12, 14],
+    };
+    saveGame({
+      packId: DAILY_PACK.id,
+      phase: "results",
+      index: DAILY_PACK.cards.length - 1,
+      turn: 0,
+      here: [alex],
+      link: [],
+    });
+    installFetchMock("first_session", "under_100");
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi(5);
+    expect(host.querySelector('[data-testid="return-forecast-card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="return-forecast-pct"]')).toBeNull();
+    expect(host.querySelector('[data-testid="return-forecast-basis"]')?.textContent).toBe(TOO_FEW_PLAYERS_LINE);
   });
 });

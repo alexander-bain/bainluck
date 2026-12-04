@@ -17,6 +17,7 @@ from app.dependencies.auth import get_current_user, get_optional_user
 from app.main import app
 from app.models.models import (
     Base,
+    FunnelStepCounter,
     GuessCardRating,
     GuessCardUserRating,
     GuessGroupEntry,
@@ -36,6 +37,7 @@ from app.utils.guess_return_forecast import (
     DEFAULT_SESSION_RULES,
     MAX_RETURN_FORECAST_COST_USD_PER_DAY,
     RETURN_FORECAST_RETENTION_DAYS,
+    TOO_FEW_PLAYERS_LINE,
     build_settlement_line,
     compute_session_return_forecast,
     normalize_rules,
@@ -72,6 +74,9 @@ class _SyncAsyncNested:
 class _SyncAsyncSession:
     def __init__(self, session):
         self._session = session
+
+    def get_bind(self):
+        return self._session.get_bind()
 
     def add(self, instance):
         self._session.add(instance)
@@ -131,6 +136,7 @@ def _create_forecast_tables(engine):
             GuessReturnModelRun.__table__,
             GuessReturnUserForecast.__table__,
             GuessReturnDailyGrade.__table__,
+            FunnelStepCounter.__table__,
         ],
     )
 
@@ -147,7 +153,8 @@ def test_call_134_only_kept_sentences_and_model_prose_ignored():
         "ask_reminder",
         "ask_account",
     }
-    res = compute_session_return_forecast(
+    # With fewer than 100 observed players on every basis, no percentage is fabricated.
+    res_small = compute_session_return_forecast(
         {
             "base_pct": 25,
             "base_basis": "Model tried to inject cohort or lines here.",
@@ -158,8 +165,23 @@ def test_call_134_only_kept_sentences_and_model_prose_ignored():
         },
         {"easy_finished": True, "all_finished": True},
     )
-    assert res["pct"] == 45
-    assert res["basis"] == "Finished the Easy cards. Finished all 15 cards."
+    assert res_small["pct"] is None
+    assert res_small["basis"] == TOO_FEW_PLAYERS_LINE
+    assert "cohort" not in res_small["basis"].lower()
+
+    # With >= 100 players on observed bases, the real observed rate + count sentence wins.
+    res = compute_session_return_forecast(
+        {
+            "observed_bases": {
+                "plain": {"n": 200, "returned": 75},
+                "easy_finished": {"n": 120, "returned": 54},
+                "all_finished": {"n": 100, "returned": 60},
+            }
+        },
+        {"easy_finished": True, "all_finished": True},
+    )
+    assert res["pct"] == 60
+    assert res["basis"] == "Of 100 players who finished all fifteen on their first day, 60 came back the next day."
     assert "cohort" not in res["basis"].lower()
     norm = normalize_rules({"base_basis": "Bad prose", "deltas": {"easy_finished": 7}})
     assert norm["base_basis"] == "Based on what you played today."
@@ -206,6 +228,12 @@ async def test_return_forecast_endpoint_first_session_then_one_grade_then_done(
                     "easy_finished": {"delta": 6, "reason": "Finished the Easy cards."},
                     "all_finished": {"delta": 12, "reason": "Finished all 15 cards."},
                 },
+                "observed_bases": {
+                    "plain": {"n": 200, "returned": 75},
+                    "easy_finished": {"n": 150, "returned": 63},
+                    "all_finished": {"n": 100, "returned": 60},
+                    "self_yes": {"n": 100, "returned": 66},
+                },
             },
             prompt_tokens=100,
             completion_tokens=50,
@@ -218,7 +246,7 @@ async def test_return_forecast_endpoint_first_session_then_one_grade_then_done(
     app.dependency_overrides[get_db] = lambda: async_db
     app.dependency_overrides[get_db_rw] = lambda: async_db
     try:
-        # 1. Signed-out request: first_session rules only
+        # 1. Signed-out request: first_session rules only (from observed plain basis)
         app.dependency_overrides[get_optional_user] = lambda: None
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             r_anon = await client.get("/api/guess/return-forecast")
@@ -226,8 +254,8 @@ async def test_return_forecast_endpoint_first_session_then_one_grade_then_done(
         d_anon = r_anon.json()
         assert d_anon["mode"] == "session"
         assert d_anon["stage"] == "first_session"
-        assert d_anon["base_pct"] == 24
-        assert d_anon["basis"] == "Based on what you played today."
+        assert d_anon["base_pct"] == 38
+        assert d_anon["basis"] == "Of 200 players on their first day, 75 came back the next day."
         assert d_anon["yesterday"] is None
         assert "cohort" not in json.dumps(d_anon).lower()
 
@@ -245,7 +273,7 @@ async def test_return_forecast_endpoint_first_session_then_one_grade_then_done(
         assert r_self.status_code == 200
         assert r_self.json()["self_forecast"] == "yes"
         assert r_self.json()["asks_accepted"] == ["challenge"]
-        assert r_self.json()["predicted_pct"] == 66  # 24 + 6 + 12 + 18 + 6
+        assert r_self.json()["predicted_pct"] == 66
         assert r_day1.status_code == 200
         d_day1 = r_day1.json()
         assert d_day1["stage"] == "first_session"
@@ -255,7 +283,7 @@ async def test_return_forecast_endpoint_first_session_then_one_grade_then_done(
         assert d_day1["asks_accepted"] == ["challenge"]
         assert (
             d_day1["basis"]
-            == "Finished the Easy cards. Finished all 15 cards. You said yes to tomorrow. Sent a challenge to a friend."
+            == "Of 100 players who said yes to coming back on their first day, 66 came back the next day."
         )
         assert d_day1["yesterday"] is None
 
@@ -548,3 +576,130 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
 
     db_sess.close()
     engine.dispose()
+
+
+async def _post_browser_counts(client: AsyncClient, records: list[tuple[str, str]]) -> None:
+    """Push `count=1` browser events through POST /api/funnel/count in allowed batch sizes."""
+    for i in range(0, len(records), 25):
+        chunk = records[i : i + 25]
+        resp = await client.post(
+            "/api/funnel/count",
+            json={
+                "items": [
+                    {
+                        "day_pt": day_str,
+                        "door": "G",
+                        "step": step_name,
+                        "campaign": "none",
+                        "app_version": "web",
+                        "count": 1,
+                    }
+                    for day_str, step_name in chunk
+                ]
+            },
+        )
+        assert resp.status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_200_made_up_browsers_all_fifteen_returns_60_pct_and_exact_sentence(monkeypatch):
+    """Fable Done-when test #1: 200 browsers pushed through POST /api/funnel/count produce 60%."""
+    from app.routes import guess as guess_route
+
+    engine = create_engine("sqlite:///:memory:")
+    _create_forecast_tables(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    monkeypatch.setattr(guess_route, "today_pt", lambda: date(2026, 12, 4))
+
+    app.dependency_overrides[get_db] = lambda: async_db
+    app.dependency_overrides[get_db_rw] = lambda: async_db
+    app.dependency_overrides[get_optional_user] = lambda: None
+    try:
+        events: list[tuple[str, str]] = []
+        # 100 made-up browsers finish all 15 on Dec 3 (60 return Dec 4)
+        for idx in range(100):
+            events.append(("2026-12-03", "arrived"))
+            events.append(("2026-12-03", "d1_all_fifteen_finished"))
+            if idx < 60:
+                events.append(("2026-12-04", "opened_next_day"))
+                events.append(("2026-12-04", "back_after_all_fifteen_finished"))
+        # 100 made-up browsers do not finish all 15 on Dec 3 (15 return Dec 4)
+        for idx in range(100):
+            events.append(("2026-12-03", "arrived"))
+            if idx < 15:
+                events.append(("2026-12-04", "opened_next_day"))
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            await _post_browser_counts(client, events)
+
+            r_forecast = await client.get("/api/guess/return-forecast")
+            assert r_forecast.status_code == 200
+            payload = r_forecast.json()
+            assert payload["base_pct"] == 38
+            assert payload["basis"] == "Of 200 players on their first day, 75 came back the next day."
+
+            eval_all15 = compute_session_return_forecast(payload["rules"], {"all_finished": True})
+            assert eval_all15["pct"] == 60
+            assert (
+                eval_all15["basis"]
+                == "Of 100 players who finished all fifteen on their first day, 60 came back the next day."
+            )
+    finally:
+        app.dependency_overrides.clear()
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_99_players_has_no_number_of_its_own_and_falls_back(monkeypatch):
+    """Fable Done-when test #2: 99 players on a basis prints no percentage for that basis."""
+    from app.routes import guess as guess_route
+
+    engine = create_engine("sqlite:///:memory:")
+    _create_forecast_tables(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    monkeypatch.setattr(guess_route, "today_pt", lambda: date(2026, 12, 4))
+
+    app.dependency_overrides[get_db] = lambda: async_db
+    app.dependency_overrides[get_db_rw] = lambda: async_db
+    app.dependency_overrides[get_optional_user] = lambda: None
+    try:
+        events: list[tuple[str, str]] = []
+        for idx in range(99):
+            events.append(("2026-12-03", "arrived"))
+            events.append(("2026-12-03", "d1_all_fifteen_finished"))
+            if idx < 40:
+                events.append(("2026-12-04", "opened_next_day"))
+            if idx < 60:
+                events.append(("2026-12-04", "back_after_all_fifteen_finished"))
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            await _post_browser_counts(client, events)
+
+            r_under = await client.get("/api/guess/return-forecast")
+            assert r_under.status_code == 200
+            d_under = r_under.json()
+            assert d_under["base_pct"] is None
+            assert d_under["basis"] == TOO_FEW_PLAYERS_LINE
+            eval_under = compute_session_return_forecast(d_under["rules"], {"all_finished": True})
+            assert eval_under["pct"] is None
+            assert eval_under["basis"] == TOO_FEW_PLAYERS_LINE
+
+            # Adding 1 plain arrival reaches 100 overall while all_finished stays at 99 -> falls back to plain.
+            r_one = await client.post(
+                "/api/funnel/count",
+                json={"day_pt": "2026-12-03", "door": "G", "step": "arrived", "campaign": "none", "app_version": "web", "count": 1},
+            )
+            assert r_one.status_code == 202
+            r_plain_only = await client.get("/api/guess/return-forecast")
+            d_plain = r_plain_only.json()
+            eval_plain_fallback = compute_session_return_forecast(d_plain["rules"], {"all_finished": True})
+            assert eval_plain_fallback["basis_key"] == "plain"
+            assert eval_plain_fallback["pct"] == 40
+            assert eval_plain_fallback["basis"] == "Of 100 players on their first day, 40 came back the next day."
+    finally:
+        app.dependency_overrides.clear()
+        db_sess.close()
+        engine.dispose()

@@ -41,9 +41,51 @@ export const FUNNEL_STEPS = [
   "invite_sent",
   "opened_next_day",
   "opened_within_week",
+  "d1_easy_finished",
+  "d1_all_fifteen_finished",
+  "d1_back_yes",
+  "d1_back_maybe",
+  "d1_back_no",
+  "d1_reminder_yes",
+  "d1_invite_sent",
+  "d1_first_follow",
+  "d1_account_yes",
+  "back_after_easy_finished",
+  "back_after_all_fifteen_finished",
+  "back_after_back_yes",
+  "back_after_back_maybe",
+  "back_after_back_no",
+  "back_after_reminder_yes",
+  "back_after_invite_sent",
+  "back_after_first_follow",
+  "back_after_account_yes",
 ] as const;
 
 export type FunnelStep = (typeof FUNNEL_STEPS)[number];
+
+export const FIRST_DAY_FACTS = [
+  "easy_finished",
+  "all_fifteen_finished",
+  "back_yes",
+  "back_maybe",
+  "back_no",
+  "reminder_yes",
+  "invite_sent",
+  "first_follow",
+  "account_yes",
+] as const;
+
+export type FirstDayFactKey = (typeof FIRST_DAY_FACTS)[number];
+
+const ALLOWED_FIRST_DAY_FACTS = new Set<string>(FIRST_DAY_FACTS);
+const STEP_TO_FIRST_DAY_FACT = new Set<string>([
+  "easy_finished",
+  "all_fifteen_finished",
+  "reminder_yes",
+  "invite_sent",
+  "first_follow",
+  "account_yes",
+]);
 
 export interface FunnelCountPayloadItem {
   step: FunnelStep;
@@ -57,6 +99,7 @@ export interface FunnelCountPayloadItem {
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const WEB_APP_VERSION = "web";
 const FIRST_OPEN_PREFIX = "bl_608a_first_open_day_pt";
+const D1_FACTS_STORE = "bl_608a_d1_facts_G";
 const RETURN_BUCKETS_PREFIX = "bl_608a_sent_return_buckets";
 const FIRST_FOLLOW_FLAG = "bl_608a_first_follow_sent";
 const STEP_SENT_PREFIX = "bl_608a_step_sent";
@@ -87,7 +130,8 @@ export function resolveWebFunnelCampaign(override?: string | null): FunnelCampai
   if (typeof window === "undefined") return "none";
   try {
     const params = new URLSearchParams(window.location.search || "");
-    const rawParam = params.get("c");
+    const rawC = params.get("c");
+    const rawParam = rawC !== null ? rawC : params.get("utm_campaign");
     if (rawParam !== null) {
       const parsed = parseFunnelCampaign(rawParam);
       if (parsed !== "none") {
@@ -160,7 +204,7 @@ export async function flushFunnelCounts(): Promise<void> {
   const body =
     items.length === 1
       ? JSON.stringify(items[0])
-      : JSON.stringify({ items: items.slice(0, 13) });
+      : JSON.stringify({ items: items.slice(0, FUNNEL_STEPS.length) });
 
   try {
     await fetch(`${API_URL}/api/funnel/count`, {
@@ -211,6 +255,10 @@ export function recordFunnelStep(
     });
   }
 
+  if (door === "G" && STEP_TO_FIRST_DAY_FACT.has(step)) {
+    recordGuessFirstDayFact(step as FirstDayFactKey, opts);
+  }
+
   if (opts?.flushImmediately) {
     void flushFunnelCounts();
     return true;
@@ -222,6 +270,59 @@ export function recordFunnelStep(
     }, 800);
   }
   return true;
+}
+
+function readStoredFirstDayFacts(): { dayPt: string; facts: FirstDayFactKey[] } | null {
+  if (typeof window === "undefined" || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(D1_FACTS_STORE);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { dayPt?: unknown; facts?: unknown };
+    if (typeof parsed?.dayPt !== "string" || !Array.isArray(parsed.facts)) return null;
+    const facts = parsed.facts.filter(
+      (f): f is FirstDayFactKey => typeof f === "string" && ALLOWED_FIRST_DAY_FACTS.has(f),
+    );
+    return { dayPt: parsed.dayPt, facts };
+  } catch {
+    return null;
+  }
+}
+
+export function recordGuessFirstDayFact(
+  fact: FirstDayFactKey,
+  opts?: { flushImmediately?: boolean; now?: Date; campaign?: string | null },
+): boolean {
+  if (typeof window === "undefined" || !ALLOWED_FIRST_DAY_FACTS.has(fact)) return false;
+  const todayPt = pacificTodayString(opts?.now);
+  const openStore = `${FIRST_OPEN_PREFIX}_G`;
+  let firstOpenDay: string | null = null;
+  try {
+    firstOpenDay = window.localStorage?.getItem(openStore) ?? null;
+    if (!firstOpenDay) {
+      firstOpenDay = todayPt;
+      window.localStorage?.setItem(openStore, todayPt);
+    }
+  } catch {
+    firstOpenDay = todayPt;
+  }
+  if (firstOpenDay !== todayPt) {
+    return false;
+  }
+  try {
+    const existing = readStoredFirstDayFacts();
+    const facts: FirstDayFactKey[] =
+      existing && existing.dayPt === todayPt ? [...existing.facts] : [];
+    if (!facts.includes(fact)) {
+      facts.push(fact);
+      window.localStorage?.setItem(
+        D1_FACTS_STORE,
+        JSON.stringify({ dayPt: todayPt, facts }),
+      );
+    }
+  } catch {
+    // Continue emitting d1_* even if storage write is unavailable.
+  }
+  return recordFunnelStep("G", `d1_${fact}` as FunnelStep, opts);
 }
 
 export function checkAndRecordFunnelReturn(door: WebFunnelDoor, now: Date = new Date()): void {
@@ -247,6 +348,14 @@ export function checkAndRecordFunnelReturn(door: WebFunnelDoor, now: Date = new 
     if (deltaDays === 1 && !sent.has("opened_next_day")) {
       sent.add("opened_next_day");
       recordFunnelStep(door, "opened_next_day", { now });
+      if (door === "G") {
+        const storedFacts = readStoredFirstDayFacts();
+        if (storedFacts && storedFacts.dayPt === firstOpenDay) {
+          for (const fact of storedFacts.facts) {
+            recordFunnelStep("G", `back_after_${fact}` as FunnelStep, { now });
+          }
+        }
+      }
       changed = true;
     }
     if (deltaDays >= 1 && deltaDays <= 7 && !sent.has("opened_within_week")) {
@@ -293,10 +402,19 @@ export function recordFirstFollowOnce(
   } catch {
     // Continue even if storage is unavailable; step flag still guards in-memory.
   }
-  return recordFunnelStep(activeDoor, "first_follow", {
+  const sentFollow = recordFunnelStep(activeDoor, "first_follow", {
     flushImmediately: true,
     campaign,
   });
+  try {
+    const firstGuessDay = window.localStorage?.getItem(`${FIRST_OPEN_PREFIX}_G`);
+    if (firstGuessDay && firstGuessDay === pacificTodayString()) {
+      recordGuessFirstDayFact("first_follow", { flushImmediately: true, campaign });
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return sentFollow;
 }
 
 export function _resetFunnelQueueForTest(): void {

@@ -444,3 +444,78 @@ async def test_funnel_count_normalizes_campaigns_and_splits_summary(monkeypatch)
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_funnel_count_accepts_all_18_return_basis_steps_with_closed_6_fields():
+    """Fable Done-when test #3: all 18 closed d1_* / back_after_* steps work with 6 fields only."""
+    basis_steps = [
+        "d1_easy_finished",
+        "d1_all_fifteen_finished",
+        "d1_back_yes",
+        "d1_back_maybe",
+        "d1_back_no",
+        "d1_reminder_yes",
+        "d1_invite_sent",
+        "d1_first_follow",
+        "d1_account_yes",
+        "back_after_easy_finished",
+        "back_after_all_fifteen_finished",
+        "back_after_back_yes",
+        "back_after_back_maybe",
+        "back_after_back_no",
+        "back_after_reminder_yes",
+        "back_after_invite_sent",
+        "back_after_first_follow",
+        "back_after_account_yes",
+    ]
+    assert set(basis_steps).issubset(set(FUNNEL_STEPS))
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[FunnelStepCounter.__table__])
+    session_factory = sessionmaker(engine, expire_on_commit=False)
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    app.dependency_overrides[get_db_rw] = _override_db
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with patch("app.main.init_db", new_callable=AsyncMock):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                r_ok = await client.post(
+                    "/api/funnel/count",
+                    json={
+                        "items": [
+                            {
+                                "day_pt": "2026-12-04",
+                                "door": "G",
+                                "step": step_name,
+                                "campaign": "none",
+                                "app_version": "web",
+                                "count": 1,
+                            }
+                            for step_name in basis_steps
+                        ]
+                    },
+                )
+                assert r_ok.status_code == 202
+                assert r_ok.json()["accepted"] == 18
+
+                r_extra = await client.post(
+                    "/api/funnel/count",
+                    json={
+                        "day_pt": "2026-12-04",
+                        "door": "G",
+                        "step": "d1_back_yes",
+                        "campaign": "none",
+                        "app_version": "web",
+                        "count": 1,
+                        "extra_field": "nope",
+                    },
+                )
+                assert r_extra.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

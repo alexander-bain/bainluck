@@ -46,7 +46,9 @@ from app.utils.guess_return_forecast import (
     MAX_RETURN_FORECAST_COST_USD_PER_DAY,
     RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD,
     SELF_FORECAST_VALUES,
+    TOO_FEW_PLAYERS_LINE,
     build_settlement_line,
+    compute_observed_return_bases,
     compute_session_return_forecast,
     normalize_rules,
     sanitize_basis_text,
@@ -1202,6 +1204,8 @@ async def get_guess_admin_eval_summary(
             return_grades_error = "query_failed"
             logger.exception("eval-summary guess_return_forecast query failed: %s", exc)
 
+    observed_bases_admin = await compute_observed_return_bases(db, target_day=today_pt())
+
     return {
         "authorized": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1218,6 +1222,7 @@ async def get_guess_admin_eval_summary(
             "daily_cap_usd": MAX_RETURN_FORECAST_COST_USD_PER_DAY,
             "signed_in_players_today": signed_in_players_today,
             "small_sample_threshold": RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD,
+            "observed_bases": observed_bases_admin,
         },
         **summary,
     }
@@ -1276,21 +1281,32 @@ async def get_guess_return_forecast(
         )
         if run_row is not None and isinstance(run_row.rules_json, dict):
             rules = normalize_rules(run_row.rules_json)
+        has_today_observed = (
+            run_row is not None
+            and run_row.day_pt == day
+            and isinstance(run_row.rules_json, dict)
+            and isinstance(run_row.rules_json.get("observed_bases"), dict)
+        )
+        if not has_today_observed:
+            rules["observed_bases"] = await compute_observed_return_bases(db, target_day=day)
     except (OperationalError, ProgrammingError):
         return {
             "mode": "session",
             "stage": "first_session",
             "day": day.isoformat(),
-            "base_pct": int(rules["base_pct"]),
-            "basis": sanitize_basis_text(rules.get("base_basis")),
+            "base_pct": None,
+            "basis": TOO_FEW_PLAYERS_LINE,
             "rules": rules,
             "self_forecast": None,
             "asks_accepted": [],
             "yesterday": None,
         }
 
-    base_pct = int(rules["base_pct"])
-    basis = sanitize_basis_text(rules.get("base_basis"))
+    plain_eval = compute_session_return_forecast(rules, {})
+    base_pct: Optional[int] = (
+        int(plain_eval["pct"]) if plain_eval.get("pct") is not None else None
+    )
+    basis = sanitize_basis_text(plain_eval.get("basis"), TOO_FEW_PLAYERS_LINE)
     mode = "session"
     stage = "first_session"
     self_forecast: Optional[str] = None
@@ -1313,7 +1329,11 @@ async def get_guess_return_forecast(
                 mode = "account"
                 if first_row.day_pt == day:
                     stage = "first_session"
-                    base_pct = int(first_row.predicted_pct)
+                    base_pct = (
+                        int(first_row.predicted_pct)
+                        if first_row.predicted_pct is not None
+                        else None
+                    )
                     basis = sanitize_basis_text(first_row.basis_text, basis)
                     if first_row.self_forecast in SELF_FORECAST_VALUES:
                         self_forecast = first_row.self_forecast
@@ -1325,7 +1345,7 @@ async def get_guess_return_forecast(
                         ]
                 else:
                     sig = first_row.signals_json if isinstance(first_row.signals_json, dict) else {}
-                    if sig.get("grade_shown"):
+                    if sig.get("grade_shown") or first_row.predicted_pct is None:
                         stage = "done"
                     else:
                         stage = "first_return"
@@ -1334,11 +1354,12 @@ async def get_guess_return_forecast(
                             if first_row.day_pt == day - timedelta(days=1)
                             else bool(first_row.returned_next_day)
                         )
+                        pred_pct = int(first_row.predicted_pct)
                         yesterday_payload = {
                             "day": first_row.day_pt.isoformat(),
-                            "predicted_pct": int(first_row.predicted_pct),
+                            "predicted_pct": pred_pct,
                             "returned": returned,
-                            "line": build_settlement_line(int(first_row.predicted_pct), returned),
+                            "line": build_settlement_line(pred_pct, returned),
                         }
             elif await _account_played_before_day(db, user_id=uid, day=day):
                 mode = "account"
@@ -1401,6 +1422,14 @@ async def record_guess_return_activity(
             .limit(1)
         )
         rules = normalize_rules(run_row.rules_json if run_row and isinstance(run_row.rules_json, dict) else None)
+        has_today_observed = (
+            run_row is not None
+            and run_row.day_pt == day
+            and isinstance(run_row.rules_json, dict)
+            and isinstance(run_row.rules_json.get("observed_bases"), dict)
+        )
+        if not has_today_observed:
+            rules["observed_bases"] = await compute_observed_return_bases(db, target_day=day)
 
         if first_row is None:
             if body.stage == "grade_shown" or await _account_played_before_day(db, user_id=uid, day=day):
@@ -1418,8 +1447,8 @@ async def record_guess_return_activity(
                 out_asks_accepted = [body.ask_accepted]
                 sig[f"ask_{body.ask_accepted}"] = True
             eval_res = compute_session_return_forecast(rules, sig)
-            out_pct = int(eval_res["pct"])
-            out_basis = sanitize_basis_text(eval_res["basis"])
+            out_pct = int(eval_res["pct"]) if eval_res.get("pct") is not None else None
+            out_basis = sanitize_basis_text(eval_res.get("basis"), TOO_FEW_PLAYERS_LINE)
             db.add(
                 GuessReturnUserForecast(
                     day_pt=day,
@@ -1466,8 +1495,8 @@ async def record_guess_return_activity(
                 for ask in out_asks_accepted:
                     sig[f"ask_{ask}"] = True
                 eval_res = compute_session_return_forecast(rules, sig)
-                out_pct = int(eval_res["pct"])
-                out_basis = sanitize_basis_text(eval_res["basis"])
+                out_pct = int(eval_res["pct"]) if eval_res.get("pct") is not None else None
+                out_basis = sanitize_basis_text(eval_res.get("basis"), TOO_FEW_PLAYERS_LINE)
                 await db.execute(
                     sa_update(GuessReturnUserForecast)
                     .where(GuessReturnUserForecast.id == first_row.id)
@@ -1502,7 +1531,7 @@ async def record_guess_return_activity(
         return {"recorded": False}
 
     resp: dict = {"recorded": True, "day": day.isoformat(), "stage": body.stage}
-    if out_pct is not None:
+    if out_basis is not None:
         resp["predicted_pct"] = out_pct
         resp["basis"] = out_basis
         resp["self_forecast"] = out_self_forecast

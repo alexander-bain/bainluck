@@ -4088,7 +4088,7 @@ class GuessReturnUserForecast(Base):
     user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    predicted_pct: Mapped[int] = mapped_column(Integer, nullable=False)
+    predicted_pct: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     basis_text: Mapped[str] = mapped_column(String(240), nullable=False)
     signals_json: Mapped[dict] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), nullable=False

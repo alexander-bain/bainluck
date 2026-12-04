@@ -267,6 +267,54 @@ export default function AdminEvalsStrip({
               </tbody>
             </table>
           )}
+          {guessData.return_forecast_grades.observed_bases && (
+            <div className="pt-2 border-t border-surface-border/60" data-testid="admin-return-forecast-bases">
+              <div className="text-[11px] font-semibold text-text-secondary mb-1">
+                28-day observed Door G bases (n ≥ 100 required on site)
+              </div>
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-surface-border text-text-muted">
+                    <th className="py-1 pr-2 text-left font-medium">Basis</th>
+                    <th className="py-1 pr-2 text-right font-medium">Day 1</th>
+                    <th className="py-1 pr-2 text-right font-medium">Returned</th>
+                    <th className="py-1 pr-2 text-right font-medium">Rate</th>
+                    <th className="py-1 text-right font-medium">±Margin</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[
+                    "plain",
+                    "easy_finished",
+                    "all_finished",
+                    "self_yes",
+                    "self_maybe",
+                    "self_no",
+                    "ask_reminder",
+                    "ask_challenge",
+                    "ask_follow",
+                    "ask_account",
+                  ].map((basisKey) => {
+                    const row = guessData.return_forecast_grades?.observed_bases?.[basisKey];
+                    if (!row) return null;
+                    return (
+                      <tr key={basisKey} className="border-b border-surface-border/60 text-text-primary">
+                        <td className="py-1 pr-2 font-mono text-[11px]">{basisKey}</td>
+                        <td className="py-1 pr-2 text-right tabular-nums">{row.n}</td>
+                        <td className="py-1 pr-2 text-right tabular-nums">{row.returned}</td>
+                        <td className="py-1 pr-2 text-right tabular-nums">
+                          {row.pct !== null ? `${row.pct}%` : "<100"}
+                        </td>
+                        <td className="py-1 text-right tabular-nums">
+                          {row.margin_pct !== null ? `±${row.margin_pct}%` : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </section>

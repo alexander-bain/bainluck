@@ -17,17 +17,27 @@ export interface ReturnRuleDelta {
   reason: string;
 }
 
+export interface ObservedReturnBasis {
+  key: string;
+  n: number;
+  returned: number;
+  pct: number | null;
+  margin_pct: number | null;
+  sentence: string | null;
+}
+
 export interface ReturnForecastRules {
   base_pct: number;
   base_basis: string;
   deltas: Record<string, ReturnRuleDelta>;
+  observed_bases?: Record<string, ObservedReturnBasis>;
 }
 
 export interface ReturnForecastResponse {
   mode: "session" | "account";
   stage?: ReturnForecastStage;
   day: string;
-  base_pct: number;
+  base_pct: number | null;
   basis: string;
   rules: ReturnForecastRules;
   self_forecast?: ReturnSelfForecast | null;
@@ -55,21 +65,28 @@ export interface SessionReturnSignals {
 }
 
 export interface EvaluatedReturnForecast {
-  pct: number;
+  pct: number | null;
   basis: string;
+  basis_key?: string | null;
+  observed_n?: number;
+  observed_returned?: number;
 }
 
-const ORDERED_SIGNAL_KEYS = [
-  "easy_finished",
-  "all_finished",
-  "self_yes",
-  "self_maybe",
-  "self_no",
-  "ask_challenge",
-  "ask_follow",
-  "ask_reminder",
-  "ask_account",
-] as const;
+export const RETURN_FORECAST_REAL_MIN_N = 100;
+export const TOO_FEW_PLAYERS_LINE =
+  "Too few players so far to say. Come back tomorrow and you are one of the first we count.";
+
+const OBSERVED_BASIS_SPECS: ReadonlyArray<{ key: string; phrase: string }> = [
+  { key: "self_yes", phrase: "who said yes to coming back on their first day" },
+  { key: "self_maybe", phrase: "who said maybe to coming back on their first day" },
+  { key: "self_no", phrase: "who said no to coming back on their first day" },
+  { key: "ask_reminder", phrase: "who turned on a reminder on their first day" },
+  { key: "ask_challenge", phrase: "who sent a challenge on their first day" },
+  { key: "ask_follow", phrase: "who followed something on their first day" },
+  { key: "ask_account", phrase: "who made an account on their first day" },
+  { key: "all_finished", phrase: "who finished all fifteen on their first day" },
+  { key: "easy_finished", phrase: "who finished Easy on their first day" },
+];
 
 const SELF_VALUES: readonly ReturnSelfForecast[] = ["yes", "maybe", "no"];
 const ASK_VALUES: readonly ReturnAskKind[] = ["challenge", "follow", "reminder", "account"];
@@ -122,9 +139,9 @@ export function defaultReturnForecastConfig(day: string): ReturnForecastResponse
     mode: "session",
     stage: "first_session",
     day,
-    base_pct: DEFAULT_RULES.base_pct,
-    basis: DEFAULT_RULES.base_basis,
-    rules: DEFAULT_RULES,
+    base_pct: null,
+    basis: TOO_FEW_PLAYERS_LINE,
+    rules: { ...DEFAULT_RULES, observed_bases: {} },
     yesterday: null,
   };
 }
@@ -133,11 +150,6 @@ export function evaluateReturnForecast(
   config: ReturnForecastResponse,
   signals: SessionReturnSignals,
 ): EvaluatedReturnForecast {
-  const base = Number.isFinite(config.rules?.base_pct)
-    ? config.rules.base_pct
-    : Number.isFinite(config.base_pct)
-      ? config.base_pct
-      : DEFAULT_RULES.base_pct;
   const rules = config.rules ?? DEFAULT_RULES;
   const activeFlags: Record<string, boolean> = {
     easy_finished: Boolean(signals.easy_finished),
@@ -163,28 +175,52 @@ export function evaluateReturnForecast(
     }
   }
 
-  let pct = base;
-  const activeReasons: string[] = [];
-
-  for (const key of ORDERED_SIGNAL_KEYS) {
-    if (!activeFlags[key]) continue;
-    const rule = rules.deltas?.[key] ?? DEFAULT_RULES.deltas[key];
-    if (!rule) continue;
-    pct += rule.delta;
-    activeReasons.push(sanitizeReturnBasis(rule.reason, DEFAULT_RULES.base_basis));
+  const observed = rules.observed_bases ?? {};
+  for (const spec of OBSERVED_BASIS_SPECS) {
+    if (!activeFlags[spec.key]) continue;
+    const entry = observed[spec.key];
+    if (entry && entry.n >= RETURN_FORECAST_REAL_MIN_N && typeof entry.pct === "number" && Number.isFinite(entry.pct)) {
+      const sentence = sanitizeReturnBasis(
+        entry.sentence ?? `Of ${entry.n} players ${spec.phrase}, ${entry.returned} came back the next day.`,
+        TOO_FEW_PLAYERS_LINE,
+      );
+      return {
+        pct: clampPct(entry.pct, 0, 100),
+        basis: sentence,
+        basis_key: spec.key,
+        observed_n: entry.n,
+        observed_returned: entry.returned,
+      };
+    }
   }
 
-  const baseReason = sanitizeReturnBasis(rules.base_basis || config.basis);
-  const basis = activeReasons.length > 0 ? sanitizeReturnBasis(activeReasons.join(" "), baseReason) : baseReason;
+  const plain = observed.plain;
+  if (plain && plain.n >= RETURN_FORECAST_REAL_MIN_N && typeof plain.pct === "number" && Number.isFinite(plain.pct)) {
+    const sentence = sanitizeReturnBasis(
+      plain.sentence ?? `Of ${plain.n} players on their first day, ${plain.returned} came back the next day.`,
+      TOO_FEW_PLAYERS_LINE,
+    );
+    return {
+      pct: clampPct(plain.pct, 0, 100),
+      basis: sentence,
+      basis_key: "plain",
+      observed_n: plain.n,
+      observed_returned: plain.returned,
+    };
+  }
+
   return {
-    pct: clampPct(pct, 5, 95),
-    basis,
+    pct: null,
+    basis: TOO_FEW_PLAYERS_LINE,
+    basis_key: null,
+    observed_n: plain?.n ?? 0,
+    observed_returned: plain?.returned ?? 0,
   };
 }
 
 interface StoredLocalForecast {
   firstDay: string;
-  pct: number;
+  pct: number | null;
   gradedDay: string | null;
   selfForecast?: ReturnSelfForecast | null;
   asksAccepted?: ReturnAskKind[];
@@ -223,10 +259,10 @@ function readStoredForecast(): StoredLocalForecast | null {
       : typeof parsed.day === "string"
         ? parsed.day
         : null;
-  if (!firstDay || typeof parsed.pct !== "number") return null;
+  if (!firstDay || (parsed.pct !== null && typeof parsed.pct !== "number")) return null;
   return {
     firstDay,
-    pct: clampPct(parsed.pct, 1, 99),
+    pct: typeof parsed.pct === "number" ? clampPct(parsed.pct, 0, 100) : null,
     gradedDay: typeof parsed.gradedDay === "string" ? parsed.gradedDay : null,
     selfForecast: normalizeSelfForecast(parsed.selfForecast),
     asksAccepted: normalizeAsksAccepted(parsed.asksAccepted),
@@ -259,10 +295,15 @@ export function hasEarlierGuessGameInBrowser(currentDay: string): boolean {
   return false;
 }
 
-export function resolveLocalReturnStage(currentDay: string, currentPct: number): LocalReturnResolution {
+function normalizeStoredPct(value: number | null): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? clampPct(value, 0, 100) : null;
+}
+
+export function resolveLocalReturnStage(currentDay: string, currentPct: number | null): LocalReturnResolution {
   if (typeof window === "undefined" || !window.localStorage) {
     return { stage: "first_session", line: null };
   }
+  const normalizedPct = normalizeStoredPct(currentPct);
   try {
     const prev = readStoredForecast();
     if (!prev) {
@@ -271,7 +312,7 @@ export function resolveLocalReturnStage(currentDay: string, currentPct: number):
           LOCAL_STORE_NAME,
           JSON.stringify({
             firstDay: currentDay,
-            pct: clampPct(currentPct, 5, 95),
+            pct: normalizedPct,
             gradedDay: currentDay,
           } satisfies StoredLocalForecast),
         );
@@ -281,7 +322,7 @@ export function resolveLocalReturnStage(currentDay: string, currentPct: number):
         LOCAL_STORE_NAME,
         JSON.stringify({
           firstDay: currentDay,
-          pct: clampPct(currentPct, 5, 95),
+          pct: normalizedPct,
           gradedDay: null,
         } satisfies StoredLocalForecast),
       );
@@ -295,7 +336,7 @@ export function resolveLocalReturnStage(currentDay: string, currentPct: number):
         LOCAL_STORE_NAME,
         JSON.stringify({
           firstDay: currentDay,
-          pct: clampPct(currentPct, 5, 95),
+          pct: normalizedPct,
           gradedDay: null,
           selfForecast: prev.selfForecast ?? null,
           asksAccepted: prev.asksAccepted ?? [],
@@ -316,6 +357,9 @@ export function resolveLocalReturnStage(currentDay: string, currentPct: number):
           asksAccepted: prev.asksAccepted ?? [],
         } satisfies StoredLocalForecast),
       );
+      if (prev.pct === null) {
+        return { stage: "done", line: null };
+      }
       return {
         stage: "first_return",
         line: buildLocalSettlementLine(prev.pct, returned),
@@ -327,8 +371,9 @@ export function resolveLocalReturnStage(currentDay: string, currentPct: number):
   }
 }
 
-export function updateFirstSessionReturnPct(currentDay: string, currentPct: number): void {
+export function updateFirstSessionReturnPct(currentDay: string, currentPct: number | null): void {
   if (typeof window === "undefined" || !window.localStorage) return;
+  const normalizedPct = normalizeStoredPct(currentPct);
   try {
     const prev = readStoredForecast();
     if (!prev || prev.gradedDay !== null || prev.firstDay !== currentDay) return;
@@ -336,7 +381,7 @@ export function updateFirstSessionReturnPct(currentDay: string, currentPct: numb
       LOCAL_STORE_NAME,
       JSON.stringify({
         firstDay: currentDay,
-        pct: clampPct(currentPct, 5, 95),
+        pct: normalizedPct,
         gradedDay: null,
         selfForecast: prev.selfForecast ?? null,
         asksAccepted: prev.asksAccepted ?? [],
@@ -377,7 +422,7 @@ export function saveFirstSessionSelfForecast(currentDay: string, selfForecast: R
       LOCAL_STORE_NAME,
       JSON.stringify({
         firstDay: currentDay,
-        pct: prev?.pct ?? DEFAULT_RULES.base_pct,
+        pct: prev ? prev.pct : null,
         gradedDay: null,
         selfForecast,
         asksAccepted: prev?.asksAccepted ?? [],
@@ -399,7 +444,7 @@ export function saveFirstSessionAskAccepted(currentDay: string, ask: ReturnAskKi
       LOCAL_STORE_NAME,
       JSON.stringify({
         firstDay: currentDay,
-        pct: prev?.pct ?? DEFAULT_RULES.base_pct,
+        pct: prev ? prev.pct : null,
         gradedDay: null,
         selfForecast: prev?.selfForecast ?? null,
         asksAccepted: nextAsks,
@@ -429,7 +474,7 @@ export async function fetchReturnForecast(fallbackDay: string): Promise<ReturnFo
     const res = await fetch(`${API_URL}/api/guess/return-forecast`, { headers });
     if (!res.ok) return defaultReturnForecastConfig(fallbackDay);
     const data = (await res.json()) as Partial<ReturnForecastResponse>;
-    if (typeof data.base_pct !== "number" || typeof data.basis !== "string" || !data.rules) {
+    if ((data.base_pct !== null && typeof data.base_pct !== "number") || typeof data.basis !== "string" || !data.rules) {
       return defaultReturnForecastConfig(fallbackDay);
     }
     const stage: ReturnForecastStage =
@@ -438,8 +483,8 @@ export async function fetchReturnForecast(fallbackDay: string): Promise<ReturnFo
       mode: data.mode === "account" ? "account" : "session",
       stage,
       day: typeof data.day === "string" ? data.day : fallbackDay,
-      base_pct: clampPct(data.base_pct, 5, 95),
-      basis: sanitizeReturnBasis(data.basis),
+      base_pct: typeof data.base_pct === "number" ? clampPct(data.base_pct, 0, 100) : null,
+      basis: sanitizeReturnBasis(data.basis, TOO_FEW_PLAYERS_LINE),
       rules: data.rules,
       self_forecast: normalizeSelfForecast(data.self_forecast),
       asks_accepted: normalizeAsksAccepted(data.asks_accepted),
@@ -484,10 +529,16 @@ export async function recordReturnForecastSelection(
   }
   if (!handledByAccount) {
     if (input.self_forecast) {
-      await sendAnonymousGuessReturnFunnelStep(dayPt, `back_tomorrow_${input.self_forecast}`);
+      await sendAnonymousGuessReturnFunnelStep(`back_${input.self_forecast}`);
     }
     if (input.ask_accepted) {
-      await sendAnonymousGuessReturnFunnelStep(dayPt, `ask_accepted_${input.ask_accepted}`);
+      const factMap: Record<ReturnAskKind, "invite_sent" | "first_follow" | "reminder_yes" | "account_yes"> = {
+        challenge: "invite_sent",
+        follow: "first_follow",
+        reminder: "reminder_yes",
+        account: "account_yes",
+      };
+      await sendAnonymousGuessReturnFunnelStep(factMap[input.ask_accepted]);
     }
   }
 }

@@ -51,7 +51,7 @@ def upgrade() -> None:
             sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=False,
         ),
-        sa.Column("predicted_pct", sa.Integer(), nullable=False),
+        sa.Column("predicted_pct", sa.Integer(), nullable=True),
         sa.Column("basis_text", sa.String(length=240), nullable=False),
         sa.Column("signals_json", json_type, nullable=False),
         sa.Column("self_forecast", sa.String(length=16), nullable=True),

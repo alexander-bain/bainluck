@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
@@ -45,8 +46,75 @@ MAX_RETURN_FORECAST_COST_USD_PER_DAY = 0.50
 RETURN_FORECAST_MAX_OUTPUT_TOKENS = 400
 RETURN_FORECAST_RETENTION_DAYS = 60
 RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD = 20
+RETURN_FORECAST_REAL_MIN_N = 100
+RETURN_FORECAST_OBSERVED_WINDOW_DAYS = 28
 RETURN_FORECAST_MIN_SIGNAL_SIDE = 5
 DEFAULT_PLAIN_RATE_PCT = 25
+TOO_FEW_PLAYERS_LINE = (
+    "Too few players so far to say. Come back tomorrow and you are one of the first we count."
+)
+
+OBSERVED_BASIS_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "self_yes",
+        "d1_back_yes",
+        "back_after_back_yes",
+        "who said yes to coming back on their first day",
+    ),
+    (
+        "self_maybe",
+        "d1_back_maybe",
+        "back_after_back_maybe",
+        "who said maybe to coming back on their first day",
+    ),
+    (
+        "self_no",
+        "d1_back_no",
+        "back_after_back_no",
+        "who said no to coming back on their first day",
+    ),
+    (
+        "ask_reminder",
+        "d1_reminder_yes",
+        "back_after_reminder_yes",
+        "who turned on a reminder on their first day",
+    ),
+    (
+        "ask_challenge",
+        "d1_invite_sent",
+        "back_after_invite_sent",
+        "who sent a challenge on their first day",
+    ),
+    (
+        "ask_follow",
+        "d1_first_follow",
+        "back_after_first_follow",
+        "who followed something on their first day",
+    ),
+    (
+        "ask_account",
+        "d1_account_yes",
+        "back_after_account_yes",
+        "who made an account on their first day",
+    ),
+    (
+        "all_finished",
+        "d1_all_fifteen_finished",
+        "back_after_all_fifteen_finished",
+        "who finished all fifteen on their first day",
+    ),
+    (
+        "easy_finished",
+        "d1_easy_finished",
+        "back_after_easy_finished",
+        "who finished Easy on their first day",
+    ),
+)
+
+_ALL_OBSERVED_BASIS_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("plain", "arrived", "opened_next_day", "on their first day"),
+    *OBSERVED_BASIS_SPECS,
+)
 
 _FORBIDDEN_COHORT_RE = re.compile(r"\bcohorts?\b", re.IGNORECASE)
 
@@ -110,9 +178,127 @@ def build_settlement_line(predicted_pct: int, returned: bool) -> str:
     return f"We said {pct}%. You sat that one out."
 
 
+def _format_observed_basis_entry(
+    *,
+    key: str,
+    phrase: str,
+    n: int,
+    returned: int,
+) -> dict[str, Any]:
+    safe_n = max(0, int(n))
+    safe_ret = max(0, min(safe_n, int(returned))) if safe_n > 0 else 0
+    if safe_n > 0:
+        p = safe_ret / safe_n
+        margin_pct = int(round(196.0 * math.sqrt(max(0.0, p * (1.0 - p)) / safe_n)))
+    else:
+        margin_pct = None
+    if safe_n >= RETURN_FORECAST_REAL_MIN_N:
+        pct: Optional[int] = max(0, min(100, int(round((100.0 * safe_ret) / safe_n))))
+        sentence: Optional[str] = (
+            f"Of {safe_n} players {phrase}, {safe_ret} came back the next day."
+        )
+    else:
+        pct = None
+        sentence = None
+    return {
+        "key": key,
+        "n": safe_n,
+        "returned": safe_ret,
+        "pct": pct,
+        "margin_pct": margin_pct,
+        "sentence": sentence,
+    }
+
+
+def empty_observed_bases() -> dict[str, dict[str, Any]]:
+    return {
+        key: _format_observed_basis_entry(key=key, phrase=phrase, n=0, returned=0)
+        for key, _, _, phrase in _ALL_OBSERVED_BASIS_SPECS
+    }
+
+
+def normalize_observed_bases(raw: Any) -> dict[str, dict[str, Any]]:
+    bases = empty_observed_bases()
+    if not isinstance(raw, Mapping):
+        return bases
+    for key, _, _, phrase in _ALL_OBSERVED_BASIS_SPECS:
+        item = raw.get(key)
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            n = int(item.get("n", 0) or 0)
+            returned = int(item.get("returned", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        bases[key] = _format_observed_basis_entry(
+            key=key,
+            phrase=phrase,
+            n=n,
+            returned=returned,
+        )
+    return bases
+
+
+async def compute_observed_return_bases(
+    db: AsyncSession,
+    *,
+    target_day: date,
+    window_days: int = RETURN_FORECAST_OBSERVED_WINDOW_DAYS,
+) -> dict[str, dict[str, Any]]:
+    """Aggregate 28-day Door G first-day counts and next-day returns into basis entries."""
+    bases = empty_observed_bases()
+    d1_start = target_day - timedelta(days=window_days)
+    d1_end = target_day - timedelta(days=1)
+    if d1_end < d1_start:
+        return bases
+    ret_start = d1_start + timedelta(days=1)
+    ret_end = target_day
+
+    d1_totals: dict[str, int] = {}
+    ret_totals: dict[str, int] = {}
+    try:
+        async with db.begin_nested():
+            d1_rows = (
+                await db.execute(
+                    text(
+                        "SELECT step, SUM(count) AS total FROM funnel_step_counters "
+                        "WHERE door = 'G' AND day_pt >= :d1_start AND day_pt <= :d1_end "
+                        "GROUP BY step"
+                    ),
+                    {"d1_start": d1_start, "d1_end": d1_end},
+                )
+            ).all()
+            ret_rows = (
+                await db.execute(
+                    text(
+                        "SELECT step, SUM(count) AS total FROM funnel_step_counters "
+                        "WHERE door = 'G' AND day_pt >= :ret_start AND day_pt <= :ret_end "
+                        "GROUP BY step"
+                    ),
+                    {"ret_start": ret_start, "ret_end": ret_end},
+                )
+            ).all()
+        for step_name, total in d1_rows:
+            d1_totals[str(step_name)] = int(total or 0)
+        for step_name, total in ret_rows:
+            ret_totals[str(step_name)] = int(total or 0)
+    except (OperationalError, ProgrammingError):
+        return bases
+
+    for key, d1_step, back_step, phrase in _ALL_OBSERVED_BASIS_SPECS:
+        bases[key] = _format_observed_basis_entry(
+            key=key,
+            phrase=phrase,
+            n=d1_totals.get(d1_step, 0),
+            returned=ret_totals.get(back_step, 0),
+        )
+    return bases
+
+
 def normalize_rules(raw: Optional[Mapping[str, Any]]) -> dict[str, Any]:
-    """Normalize numeric forecast weights; always use our owned fixed sentences."""
+    """Normalize numeric forecast weights + observed bases; always use our owned fixed sentences."""
     rules = copy.deepcopy(DEFAULT_SESSION_RULES)
+    rules["observed_bases"] = empty_observed_bases()
     if not isinstance(raw, Mapping):
         return rules
     rules["base_pct"] = clamp_pct(raw.get("base_pct"), low=5, high=85, default=DEFAULT_SESSION_RULES["base_pct"])
@@ -128,6 +314,8 @@ def normalize_rules(raw: Optional[Mapping[str, Any]]) -> dict[str, Any]:
             except (TypeError, ValueError):
                 d_val = spec["delta"]
             spec["delta"] = max(-20, min(25, d_val))
+    if "observed_bases" in raw:
+        rules["observed_bases"] = normalize_observed_bases(raw.get("observed_bases"))
     return rules
 
 
@@ -135,7 +323,7 @@ def compute_session_return_forecast(
     rules: Optional[Mapping[str, Any]],
     signals: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Compute a first-session return forecast + plain basis from stored rules and session flags."""
+    """Compute a first-session return forecast from observed 28d bases (>=100 threshold)."""
     norm = normalize_rules(rules)
     sig = signals or {}
     active_flags: dict[str, bool] = {key: bool(sig.get(key)) for key in TRACKED_FORECAST_SIGNALS}
@@ -149,19 +337,37 @@ def compute_session_return_forecast(
             if isinstance(ask, str) and ask in ASK_ACCEPTED_VALUES:
                 active_flags[f"ask_{ask}"] = True
 
-    pct = int(norm["base_pct"])
-    reasons: list[str] = []
-    for key in TRACKED_FORECAST_SIGNALS:
-        if active_flags.get(key):
-            spec = norm["deltas"][key]
-            pct += int(spec["delta"])
-            reasons.append(sanitize_basis_text(spec["reason"], norm["base_basis"]))
-    pct = clamp_pct(pct, low=5, high=95, default=norm["base_pct"])
-    basis = sanitize_basis_text(
-        " ".join(reasons) if reasons else norm["base_basis"],
-        norm["base_basis"],
-    )
-    return {"pct": pct, "basis": basis}
+    observed_bases = normalize_observed_bases(norm.get("observed_bases"))
+    for key, _, _, _ in OBSERVED_BASIS_SPECS:
+        if not active_flags.get(key):
+            continue
+        entry = observed_bases.get(key)
+        if entry and entry.get("n", 0) >= RETURN_FORECAST_REAL_MIN_N and entry.get("pct") is not None:
+            return {
+                "pct": int(entry["pct"]),
+                "basis": str(entry["sentence"]),
+                "basis_key": key,
+                "observed_n": int(entry["n"]),
+                "observed_returned": int(entry["returned"]),
+            }
+
+    plain = observed_bases["plain"]
+    if plain.get("n", 0) >= RETURN_FORECAST_REAL_MIN_N and plain.get("pct") is not None:
+        return {
+            "pct": int(plain["pct"]),
+            "basis": str(plain["sentence"]),
+            "basis_key": "plain",
+            "observed_n": int(plain["n"]),
+            "observed_returned": int(plain["returned"]),
+        }
+
+    return {
+        "pct": None,
+        "basis": TOO_FEW_PLAYERS_LINE,
+        "basis_key": None,
+        "observed_n": int(plain.get("n", 0)),
+        "observed_returned": int(plain.get("returned", 0)),
+    }
 
 
 def compute_brier_scores(
@@ -214,7 +420,8 @@ def _build_nightly_prompt(
     daily_ratings_7d: int,
     signal_outcomes_14d: Mapping[str, Any],
     morning_grades_14d: Sequence[Mapping[str, Any]],
-    funnel_step_totals_14d: Sequence[Mapping[str, Any]],
+    funnel_step_totals_14d: Optional[Sequence[Mapping[str, Any]]] = None,
+    observed_bases_28d: Optional[Mapping[str, Any]] = None,
 ) -> list[dict[str, str]]:
     """Build aggregate-only prompt expecting JSON NUMBERS ONLY (all UI prose is ours)."""
     system_prompt = (
@@ -243,6 +450,8 @@ def _build_nightly_prompt(
     }
     if funnel_step_totals_14d:
         user_payload["funnel_step_totals_14d"] = list(funnel_step_totals_14d)
+    if observed_bases_28d:
+        user_payload["observed_bases_28d"] = dict(observed_bases_28d)
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps(user_payload, separators=(",", ":"))},
@@ -435,8 +644,9 @@ async def run_nightly_return_forecast(
     total_settled_14d, signal_outcomes_14d, morning_grades_14d, funnel_step_totals_14d = (
         await _gather_14d_training_aggregates(db, target_day=target_day)
     )
+    observed_bases_28d = await compute_observed_return_bases(db, target_day=target_day)
 
-    rules = normalize_rules(None)
+    rules = normalize_rules({"observed_bases": observed_bases_28d})
     model_name = resolve_model(RETURN_FORECAST_TASK_NAME, today=now.date())
     prompt_tokens = 0
     completion_tokens = 0
@@ -458,6 +668,7 @@ async def run_nightly_return_forecast(
             signal_outcomes_14d=signal_outcomes_14d,
             morning_grades_14d=morning_grades_14d,
             funnel_step_totals_14d=funnel_step_totals_14d,
+            observed_bases_28d=observed_bases_28d,
         )
         try:
             chat_res = complete_chat_detailed(
@@ -482,7 +693,9 @@ async def run_nightly_return_forecast(
             raw_content = getattr(getattr(choices[0], "message", None), "content", "") if choices else ""
             parsed = _extract_json_dict(raw_content)
             if parsed is not None:
-                rules = normalize_rules(parsed)
+                parsed_with_observed = dict(parsed)
+                parsed_with_observed["observed_bases"] = observed_bases_28d
+                rules = normalize_rules(parsed_with_observed)
                 status = "model_ready"
             else:
                 status = "fallback_parse_error"
@@ -611,6 +824,7 @@ async def run_morning_return_forecast_grade(
     score_rows = [
         (int(f_row.predicted_pct), plain_rate_pct, bool(f_row.returned_next_day))
         for f_row in forecasts
+        if f_row.predicted_pct is not None
     ]
     model_brier, plain_brier, model_beats = compute_brier_scores(score_rows)
 

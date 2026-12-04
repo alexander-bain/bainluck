@@ -16,6 +16,7 @@ import {
   inferWebFunnelDoor,
   recordFirstFollowOnce,
   recordFunnelStep,
+  recordGuessFirstDayFact,
   type WebFunnelDoor,
 } from "@/lib/funnelCount";
 
@@ -210,5 +211,45 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
       root?.unmount();
     });
     host.remove();
+  });
+
+  it("emits d1_* on day 1 and back_after_* on day D+1 with strictly 6 closed fields", async () => {
+    const day1 = new Date("2026-12-03T20:00:00Z");
+    const day2 = new Date("2026-12-04T20:00:00Z");
+    checkAndRecordFunnelReturn("G", day1);
+    expect(recordFunnelStep("G", "all_fifteen_finished", { now: day1 })).toBe(true);
+    expect(recordGuessFirstDayFact("back_yes", { now: day1 })).toBe(true);
+    await flushFunnelCounts();
+
+    const fetchMock = global.fetch as jest.Mock;
+    const day1Items = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)).items as Record<
+      string,
+      unknown
+    >[];
+    expect(day1Items.map((i) => i.step)).toEqual([
+      "all_fifteen_finished",
+      "d1_all_fifteen_finished",
+      "d1_back_yes",
+    ]);
+    for (const item of day1Items) {
+      expect(Object.keys(item).sort()).toEqual(["app_version", "campaign", "count", "day_pt", "door", "step"]);
+    }
+
+    fetchMock.mockClear();
+    checkAndRecordFunnelReturn("G", day2);
+    await flushFunnelCounts();
+    const day2Items = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)).items as Record<
+      string,
+      unknown
+    >[];
+    expect(day2Items.map((i) => i.step)).toEqual([
+      "opened_next_day",
+      "back_after_all_fifteen_finished",
+      "back_after_back_yes",
+      "opened_within_week",
+    ]);
+    for (const item of day2Items) {
+      expect(Object.keys(item).sort()).toEqual(["app_version", "campaign", "count", "day_pt", "door", "step"]);
+    }
   });
 });
