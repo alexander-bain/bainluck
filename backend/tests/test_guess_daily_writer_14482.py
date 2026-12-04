@@ -1438,3 +1438,267 @@ async def test_writer_prompt_requests_five_plus_two_spares_and_records_tokens_ap
     assert isinstance(metrics["second_look_cost_usd"], float) and metrics["second_look_cost_usd"] > 0
     assert abs((metrics["writer_cost_usd"] + metrics["second_look_cost_usd"]) - metrics["estimated_cost_usd"]) < 1e-5
     assert any("guess_daily_writer_tokens" in rec.getMessage() and "writer_total_tokens=1025" in rec.getMessage() and "second_look_total_tokens=225" in rec.getMessage() for rec in caplog.records)
+
+
+def test_server_places_leader_and_versus_winner_regardless_of_written_order():
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    stamp = (now - timedelta(hours=1)).isoformat()
+    base = 920000
+    details: dict[int, dict] = {
+        base + 1: _detail_for(base + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="S1"),
+        base + 2: _detail_for(base + 2, [("Yes", 0.26), ("No", 0.74)], stamp=stamp, name="S2"),
+        base + 3: _detail_for(base + 3, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="S3"),
+        base + 4: _detail_for(base + 4, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="V1a"),
+        base + 5: _detail_for(base + 5, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="V1b"),
+        base + 6: _detail_for(base + 6, [("Yes", 0.78), ("No", 0.22)], stamp=stamp, name="V2a"),
+        base + 7: _detail_for(base + 7, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="V2b"),
+    }
+    easy_cards = [
+        {"id": "e_s1", "kind": "side", "topic": "Sports", "emoji": "A", "extras": ["X", "Y"], "prompt": "S1", "short": "S1", "context": "C", "source": {"market_id": base + 1, "outcome_name": "Yes"}},
+        {
+            "id": "e_v1",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "B",
+            "prompt": "V1",
+            "short": "V1",
+            "context": "C",
+            "options": [
+                {"market_id": base + 4, "outcome_name": "Yes", "label": "WinFirst", "short": "Win", "emoji": "W"},
+                {"market_id": base + 5, "outcome_name": "Yes", "label": "LoseSecond", "short": "Lose", "emoji": "L"},
+            ],
+        },
+        {"id": "e_s2", "kind": "side", "topic": "Odd stuff", "emoji": "C", "extras": ["X", "Y"], "prompt": "S2", "short": "S2", "context": "C", "source": {"market_id": base + 2, "outcome_name": "Yes"}},
+        {
+            "id": "e_v2",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "D",
+            "prompt": "V2",
+            "short": "V2",
+            "context": "C",
+            "options": [
+                {"market_id": base + 6, "outcome_name": "Yes", "label": "WinFirst2", "short": "Win2", "emoji": "W"},
+                {"market_id": base + 7, "outcome_name": "Yes", "label": "LoseSecond2", "short": "Lose2", "emoji": "L"},
+            ],
+        },
+        {"id": "e_s3", "kind": "side", "topic": "Stars", "emoji": "E", "extras": ["X", "Y"], "prompt": "S3", "short": "S3", "context": "C", "source": {"market_id": base + 3, "outcome_name": "Yes"}},
+    ]
+
+    topics = ("Sports", "Stars", "Odd stuff")
+    leader_cards = []
+    for i in range(5):
+        mid = base + 20 + i
+        details[mid] = _detail_for(
+            mid,
+            [("Fav", 0.46), ("Runner", 0.24), ("Third", 0.16), ("Fourth", 0.08)],
+            stamp=stamp,
+            name=f"Leader {i}",
+        )
+        # Writer lists the highest outcome at index 0 in ALL five leader cards.
+        leader_cards.append(
+            {
+                "id": f"m_l{i}",
+                "kind": "leader",
+                "topic": topics[i % 3],
+                "emoji": "🏆",
+                "prompt": f"Who leads race {i}?",
+                "short": f"Leader race {i}",
+                "context": "Weekly snapshot.",
+                "market_id": mid,
+                "options": [
+                    {"outcome_name": "Fav", "label": "Fav", "short": "Fav", "emoji": "1"},
+                    {"outcome_name": "Runner", "label": "Runner", "short": "Runner", "emoji": "2"},
+                    {"outcome_name": "Third", "label": "Third", "short": "Third", "emoji": "3"},
+                    {"outcome_name": "Fourth", "label": "Fourth", "short": "Fourth", "emoji": "4"},
+                ],
+            }
+        )
+
+    hard_cards = []
+    for i in range(5):
+        mid = base + 40 + i
+        details[mid] = _detail_for(mid, [("Yes", 0.70 if i % 2 else 0.30), ("No", 0.30 if i % 2 else 0.70)], stamp=stamp, name=f"H{i}")
+        hard_cards.append(
+            {
+                "id": f"h{i}",
+                "kind": "chance",
+                "topic": topics[(i + 1) % 3],
+                "emoji": "🎲",
+                "extras": ["X", "Y"],
+                "prompt": f"Hard {i}",
+                "short": f"Hard {i}",
+                "context": "Hard context.",
+                "source": {"market_id": mid, "outcome_name": "Yes"},
+                "roastHigh": "{n} said {g}% on race. High.",
+                "roastLow": "{n} said {g}% on race. Low.",
+            }
+        )
+
+    schedule_day = {
+        "steps": [
+            {"name": "Easy", "how": "Easy"},
+            {"name": "Medium", "how": "Medium"},
+            {"name": "Hard", "how": "Hard"},
+        ],
+        "topics": list(topics),
+        "step_cards": {"easy": easy_cards, "medium": leader_cards, "hard": hard_cards},
+        "spares": {"easy": [], "medium": [], "hard": []},
+    }
+    pack, provenance = gd_mod.build_daily_pack(date(2026, 12, 5), schedule_day, details, now)
+    built_versus = [c for c in pack["cards"][:5] if c["kind"] == "versus"]
+    assert {gd_mod.full_guess(c) for c in built_versus} == {0, 1}
+    built_leaders = pack["cards"][5:10]
+    leader_positions = [gd_mod.full_guess(c) for c in built_leaders]
+    assert set(leader_positions[:4]) == {0, 1, 2, 3}
+    assert any(pos != 0 for pos in leader_positions)
+    for lcard in built_leaders:
+        cid = lcard["id"]
+        card_prov = [p for p in provenance if p["card_id"] == cid]
+        assert [p["percent"] for p in card_prov] == [o["percent"] for o in lcard["options"]]
+
+
+@pytest.mark.asyncio
+async def test_writer_loop_tries_pack_builder_after_each_call_and_retries_named_step():
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    stamp = (now - timedelta(hours=1)).isoformat()
+    base = 930000
+    details = _market_details_for_sample(now, base_mid=base)
+    sample = _sample_written_cards(base_mid=base)
+    # 5 low-percent `four` markets clustered <= 10% (only slot 0 fits each -> step 'medium' cannot build!)
+    clustered_fours = []
+    cands = []
+    topics = ("Sports", "Stars", "Odd stuff")
+    for idx in range(5):
+        mid = base + 100 + idx
+        details[mid] = _detail_for(mid, [("Yes", 0.06), ("No", 0.94)], stamp=stamp, name=f"Clustered low {idx}")
+        cands.append({"id": mid, "t": topics[idx % 3], "q": f"Clustered low {idx}", "end": None, "o": [["Yes", 6], ["No", 94]]})
+        clustered_fours.append(
+            {
+                "kind": "four",
+                "topic": topics[idx % 3],
+                "emoji": "🎯",
+                "extras": ["📊", "⚡"],
+                "prompt": f"Clustered market {idx} finishes top four",
+                "short": f"Clustered market {idx}",
+                "context": "Low chance milestone.",
+                "source": {"market_id": mid, "outcome_name": "Yes"},
+            }
+        )
+    for c in sample:
+        for mid in (
+            ([c["source"]["market_id"]] if isinstance(c.get("source"), dict) else [])
+            + ([c["market_id"]] if "market_id" in c else [])
+            + [o["market_id"] for o in (c.get("options") or []) if isinstance(o, dict) and "market_id" in o]
+        ):
+            d = details[mid]
+            cands.append(
+                {
+                    "id": mid,
+                    "t": topics[mid % 3],
+                    "q": d["name"],
+                    "end": None,
+                    "o": [[o["name"], round(float(o["probability"]) * 100)] for o in d["outcomes"]],
+                }
+            )
+
+    easy_batch = sample[:5]
+    good_medium_batch = sample[5:10]
+    hard_batch = sample[10:15]
+    seen_payloads: list[dict] = []
+
+    def _msg_create(**kwargs):
+        payload = json.loads(kwargs["messages"][-1]["content"])
+        seen_payloads.append(payload)
+        step = payload["step"]
+        if len(seen_payloads) == 2 and step == "medium":
+            batch = clustered_fours
+        elif step == "easy":
+            batch = easy_batch
+        elif step == "medium":
+            batch = good_medium_batch
+        else:
+            batch = hard_batch
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=json.dumps({"cards": batch}))],
+            usage=SimpleNamespace(input_tokens=500, output_tokens=700),
+        )
+
+    writer_client = SimpleNamespace(messages=SimpleNamespace(create=_msg_create))
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=date(2026, 12, 6),
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=writer_client,
+        second_look_enabled=False,
+        max_calls=5,
+        today=date(2026, 12, 5),
+    )
+    assert day_entry is not None
+    # Call 1=easy, Call 2=medium (5 clustered fives fail pack invariants after Call 3=hard),
+    # so Call 4 MUST be routed directly back to `medium` with the builder's plain reason!
+    assert [p["step"] for p in seen_payloads[:4]] == ["easy", "medium", "hard", "medium"]
+    retry_reasons = seen_payloads[3]["previous_rejection_reasons"]
+    assert any("step 'medium'" in k and "spread 'four' card answers" in k for k in retry_reasons)
+
+    # Also verify: once all steps have built a valid 5-card pack, hitting max_tokens on a spare call keeps the night BUILT.
+    seen_cap_calls = 0
+
+    def _cap_create(**kwargs):
+        nonlocal seen_cap_calls
+        seen_cap_calls += 1
+        payload = json.loads(kwargs["messages"][-1]["content"])
+        step = payload["step"]
+        batch = easy_batch if step == "easy" else (good_medium_batch if step == "medium" else hard_batch)
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=json.dumps({"cards": batch}))],
+            usage=SimpleNamespace(input_tokens=600, output_tokens=600),
+        )
+
+    cap_client = SimpleNamespace(messages=SimpleNamespace(create=_cap_create))
+    day_cap, metrics_cap = await write_guess_daily_day(
+        target_day=date(2026, 12, 6),
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=cap_client,
+        second_look_enabled=False,
+        max_calls=5,
+        max_tokens=3600,  # 3 calls * 1200 = 3600 -> packs built cleanly at call 3 before spare call!
+        today=date(2026, 12, 5),
+    )
+    assert day_cap is not None
+    assert seen_cap_calls == 3
+    assert metrics_cap["stopped_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_failed_night_reports_not_measured_instead_of_zero_and_one(monkeypatch):
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+    writer_client = _fake_openai_client([cards[0]], p_tok=100, c_tok=120)
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=date(2026, 12, 6),
+        candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=writer_client,
+        second_look_enabled=False,
+        max_calls=1,
+        today=date(2026, 12, 5),
+    )
+    assert day_entry is None
+    assert metrics["our_cards_count"] == "not measured"
+    assert metrics["plain_restatement_share"] == "not measured"
+
+    monkeypatch.setattr("app.services.llm_models.resolve_model", lambda *args, **kwargs: "gpt-4o-mini")
+    monkeypatch.setattr("app.services.llm._get_client", lambda: None)
+    task_res = await guess_tasks.run_write_guess_daily_cards(now_utc=now)
+    assert task_res["terminal"] == "failed"
+    assert task_res["our_cards_count"] == "not measured"
+    assert task_res["plain_restatement_share"] == "not measured"
