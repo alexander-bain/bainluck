@@ -19,6 +19,8 @@ describe("#14562 Item 2 & stale banner on /grade/label", () => {
     expect(labelPageSrc).toContain("lastCheckFeedback");
     expect(labelPageSrc).toContain("Hidden test cards:");
     expect(labelPageSrc).toContain("in a row");
+    expect(labelPageSrc).toContain("Last card: {lastCheckFeedback.line}");
+    expect(labelPageSrc).toContain("gap-x-3 gap-y-1");
     expect(labelPageSrc).not.toContain("Check score");
     expect(labelPageSrc).not.toContain("expected_answer before");
   });

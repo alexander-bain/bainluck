@@ -674,6 +674,10 @@ class User(Base):
     access_level: Mapped[str] = mapped_column(
         String(16), nullable=False, default="reader", server_default="reader"
     )
+    # #14562 (604: A): optional owner-set category restriction list for a helper account.
+    label_allowed_categories: Mapped[Optional[list[str]]] = mapped_column(
+        JSONB, nullable=True
+    )
 
     # Relationships
     favorites: Mapped[list["UserFavorite"]] = relationship(back_populates="user")

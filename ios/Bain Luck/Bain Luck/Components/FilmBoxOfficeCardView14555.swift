@@ -6,6 +6,7 @@ import SwiftUI
 /// or `DS.textOnAccent` (nothing fainter).
 struct FilmBoxOfficeCardView14555: View {
     let films: [FilmBoxOfficeCardData14555]
+    var showsChromeCard: Bool = true
     var onLike: (() -> Void)?
     var onShare: (() -> Void)?
 
@@ -15,10 +16,12 @@ struct FilmBoxOfficeCardView14555: View {
 
     init(
         data: FilmBoxOfficeCardData14555,
+        showsChromeCard: Bool = true,
         onLike: (() -> Void)? = nil,
         onShare: (() -> Void)? = nil
     ) {
         self.films = [data]
+        self.showsChromeCard = showsChromeCard
         self.onLike = onLike
         self.onShare = onShare
         self._selectedIndex = State(initialValue: 0)
@@ -27,10 +30,12 @@ struct FilmBoxOfficeCardView14555: View {
     init(
         films: [FilmBoxOfficeCardData14555],
         initialSelectedIndex: Int = 0,
+        showsChromeCard: Bool = true,
         onLike: (() -> Void)? = nil,
         onShare: (() -> Void)? = nil
     ) {
         self.films = films
+        self.showsChromeCard = showsChromeCard
         self.onLike = onLike
         self.onShare = onShare
         let clamped = films.isEmpty ? 0 : max(0, min(films.count - 1, initialSelectedIndex))
@@ -51,34 +56,48 @@ struct FilmBoxOfficeCardView14555: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let content = VStack(alignment: .leading, spacing: 14) {
             if films.count > 1 {
                 filmSwitcherRow
             }
 
-            // Stack all films so the tallest film sets the intrinsic height; switching pills never jumps layout.
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(films.enumerated()), id: \.element.id) { index, film in
-                    let isActive = index == activeIndex
-                    filmBody(for: film)
-                        .opacity(isActive ? 1 : 0)
-                        .allowsHitTesting(isActive)
-                        .accessibilityHidden(!isActive)
+            if showsChromeCard {
+                // Stack all films so standalone Way B pill switching keeps one fixed height.
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(films.enumerated()), id: \.element.id) { index, film in
+                        let isActive = index == activeIndex
+                        filmBody(for: film)
+                            .opacity(isActive ? 1 : 0)
+                            .allowsHitTesting(isActive)
+                            .accessibilityHidden(!isActive)
+                    }
                 }
+            } else if films.indices.contains(activeIndex) {
+                // Size tightly to the active film inside DiscoverRoundupCardView so
+                // a taller sibling film never creates a blank band above the footer.
+                filmBody(for: films[activeIndex])
             }
 
-            Divider()
-                .overlay(DS.border)
-            footerRow
+            if showsChromeCard {
+                Divider()
+                    .overlay(DS.border)
+                footerRow
+            }
         }
-        .padding(16)
-        .background(DS.cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(DS.border, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.06), radius: 10, x: 0, y: 4)
+
+        if showsChromeCard {
+            content
+                .padding(16)
+                .background(DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 20))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.06), radius: 10, x: 0, y: 4)
+        } else {
+            content
+        }
     }
 
     // MARK: - Subviews
@@ -216,6 +235,7 @@ struct FilmBoxOfficeCardView14555: View {
             .font(.subheadline.weight(.bold))
             .foregroundStyle(DS.textOnAccent)
             .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(DS.blueReadable, in: Capsule())

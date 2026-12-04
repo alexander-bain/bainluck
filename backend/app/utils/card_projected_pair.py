@@ -894,6 +894,11 @@ async def read_card_projected_pairs_bounded(
         if preloaded_snapshots_by_event is not None
         else {}
     )
+    preloaded_lines_since = (
+        _rl._utcnow() - _rl.PROJECTION_LINES_BOUND
+        if preloaded_snapshots_by_event is not None
+        else None
+    )
     for batch_idx, batch in enumerate(batches):
         if batch_idx == 0:
             batch_timeout_ms = int(timeout_ms)
@@ -916,6 +921,12 @@ async def read_card_projected_pairs_bounded(
             or (
                 bool(preloaded_snapshots_by_event[eid])
                 and _rl.card_in_scope(card.get("stored_status"), card.get("sport_key"))
+                and bool(
+                    _rl.books_needing_lines(
+                        {eid: preloaded_snapshots_by_event[eid]},
+                        since=preloaded_lines_since,
+                    )
+                )
             )
             for eid, card in batch_wanted.items()
         )

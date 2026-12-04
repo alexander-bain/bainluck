@@ -245,6 +245,166 @@ final class FilmBoxOfficeCard14555Tests: XCTestCase {
         )
     }
 
+    func testServedBoxOfficeCardDecodesDisplayLabelsThroughDiscoverRoundupCardView() throws {
+        let json = """
+        {
+          "kicker": "Opening weekend",
+          "tag": "Entertainment",
+          "footer": "See all opening weekends",
+          "order": "sequence",
+          "presentation": "rows",
+          "rows": [
+            {
+              "market_id": 81001,
+              "outcome_id": 91004,
+              "label": "Sleepers · 4m–5m",
+              "probability": 0.31,
+              "rendered_percent": 31,
+              "box_office_card": {
+                "market_id": 81001,
+                "film_title": "Sleepers",
+                "short_pill_title": "Sleepers",
+                "weekend_number": 1,
+                "weekend_label": "Opening weekend",
+                "kicker": "Opening weekend",
+                "region_subtitle": "US & Canada",
+                "weekend_dates": "Dec 12–14",
+                "resolution_date": "2026-12-15",
+                "most_likely_range_label": "4m–5m",
+                "most_likely_display_label": "$4M–$5M",
+                "most_likely_percent": 31,
+                "ranges": [
+                  { "outcome_id": 91001, "label": "<2m", "display_label": "Under $2M", "probability": 0.0, "rendered_percent": 0, "is_leader": false },
+                  { "outcome_id": 91002, "label": "2m–3m", "display_label": "$2M–$3M", "probability": 0.14, "rendered_percent": 14, "is_leader": false },
+                  { "outcome_id": 91003, "label": "3m–4m", "display_label": "$3M–$4M", "probability": 0.26, "rendered_percent": 26, "is_leader": false },
+                  { "outcome_id": 91004, "label": "4m–5m", "display_label": "$4M–$5M", "probability": 0.31, "rendered_percent": 31, "is_leader": true },
+                  { "outcome_id": 91005, "label": "5m–6m", "display_label": "$5M–$6M", "probability": 0.19, "rendered_percent": 19, "is_leader": false },
+                  { "outcome_id": 91006, "label": "6m–7m", "display_label": "$6M–$7M", "probability": 0.10, "rendered_percent": 10, "is_leader": false },
+                  { "outcome_id": 91007, "label": "7m+", "display_label": "$7M+", "probability": 0.0, "rendered_percent": 0, "is_leader": false }
+                ]
+              }
+            },
+            {
+              "market_id": 81002,
+              "outcome_id": 92002,
+              "label": "Dust · $10M–$12M",
+              "probability": 0.44,
+              "rendered_percent": 44,
+              "box_office_card": {
+                "market_id": 81002,
+                "film_title": "Dust",
+                "short_pill_title": "Dust",
+                "weekend_number": null,
+                "weekend_label": null,
+                "kicker": "Weekend box office",
+                "region_subtitle": "US & Canada",
+                "weekend_dates": null,
+                "resolution_date": "2026-12-15",
+                "most_likely_range_label": "10m-12m",
+                "most_likely_display_label": "$10M–$12M",
+                "most_likely_percent": 44,
+                "ranges": [
+                  { "outcome_id": 92001, "label": "<10m", "display_label": "Under $10M", "probability": 0.22, "rendered_percent": 22, "is_leader": false },
+                  { "outcome_id": 92002, "label": "10m-12m", "display_label": "$10M–$12M", "probability": 0.44, "rendered_percent": 44, "is_leader": true },
+                  { "outcome_id": 92003, "label": "12m+", "display_label": "$12M+", "probability": 0.34, "rendered_percent": 34, "is_leader": false }
+                ]
+              }
+            },
+            {
+              "market_id": 81003,
+              "outcome_id": 93001,
+              "label": "Harbor · 25m+",
+              "probability": 0.52,
+              "rendered_percent": 52,
+              "box_office_card": {
+                "market_id": 81003,
+                "film_title": "Harbor",
+                "short_pill_title": "Harbor",
+                "weekend_number": 3,
+                "weekend_label": "3rd weekend",
+                "kicker": "Weekend box office",
+                "region_subtitle": "US & Canada",
+                "weekend_dates": "Dec 12–14",
+                "resolution_date": "2026-12-15",
+                "most_likely_range_label": "25m+",
+                "most_likely_display_label": "$25M+",
+                "most_likely_percent": 52,
+                "ranges": [
+                  { "outcome_id": 93001, "label": "<20m", "display_label": "Under $20M", "probability": 0.16, "rendered_percent": 16, "is_leader": false },
+                  { "outcome_id": 93002, "label": "20m-25m", "display_label": "$20M–$25M", "probability": 0.32, "rendered_percent": 32, "is_leader": false },
+                  { "outcome_id": 93003, "label": "25m+", "display_label": "$25M+", "probability": 0.52, "rendered_percent": 52, "is_leader": true }
+                ]
+              }
+            }
+          ]
+        }
+        """
+
+        let contract = try JSONDecoder().decode(FeedRoundupContract.self, from: Data(json.utf8))
+        let model = try XCTUnwrap(
+            DiscoverRoundupCardModel.build(
+                title: "Weekend Box Office",
+                contract: contract
+            )
+        )
+        XCTAssertEqual(model.boxOfficeFilms14555.count, 3)
+
+        let film0 = model.boxOfficeFilms14555[0]
+        XCTAssertEqual(film0.mostLikelyRangeLabel, "$4M–$5M")
+        XCTAssertEqual(film0.ranges.first?.label, "Under $2M")
+        XCTAssertEqual(film0.ranges.last?.label, "$7M+")
+
+        // Unknown weekend_number stays honest ("Weekend box office"), never fabricating "Opening weekend".
+        let film1 = model.boxOfficeFilms14555[1]
+        XCTAssertEqual(film1.truthKicker, "Weekend box office")
+        XCTAssertFalse(film1.weekendDetailLine.contains("1st"))
+        XCTAssertEqual(film1.mostLikelyRangeLabel, "$10M–$12M")
+
+        let ref = try XCTUnwrap(
+            FeedThemeCollectionRef(
+                slug: "roundup-opening-weekend-slate",
+                name: "Box Office",
+                revision: 1,
+                collectionCount: 3
+            )
+        )
+
+        let defaultImg = try renderCanvas390Light(typeSize: .large, height: 540) {
+            DiscoverRoundupCardView(model: model, collectionRef: ref, onOpenCollection: { _ in })
+        }
+        let defaultText = try recognizeText(in: defaultImg)
+        XCTAssertTrue(defaultText.contains("Sleepers"), "Expected film title: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("$4M") && defaultText.contains("$5M"), "Expected dollar sign most_likely_display_label: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("Under $2M"), "Expected left end display_label with $: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("$7M+"), "Expected right end display_label with $: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("31% chance"), "Expected 31% chance pill: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("<1%"), "Expected <1% for zero tail columns: \(defaultText)")
+        XCTAssertFalse(defaultText.contains(" 0%"), "Must never print 0% for open zero ranges: \(defaultText)")
+        XCTAssertFalse(defaultText.contains("..."), "Served card must not truncate: \(defaultText)")
+
+        let largestImg = try renderCanvas390Light(typeSize: .xxxLarge, height: 740) {
+            DiscoverRoundupCardView(model: model, collectionRef: ref, onOpenCollection: { _ in })
+        }
+        let largestText = try recognizeText(in: largestImg)
+        XCTAssertTrue(largestText.contains("$4M") && largestText.contains("$5M"), "Expected dollar sign summary at xxxLarge: \(largestText)")
+        XCTAssertTrue(largestText.contains("Under $2M"), "Expected Under $2M at xxxLarge: \(largestText)")
+        XCTAssertTrue(largestText.contains("$7M+"), "Expected $7M+ at xxxLarge: \(largestText)")
+        XCTAssertFalse(largestText.contains("..."), "No ellipsis at xxxLarge: \(largestText)")
+
+        let env = ProcessInfo.processInfo.environment
+        if let outDir = env["RENDER_14555_SERVED_DIR"] ?? env["TEST_RUNNER_RENDER_14555_SERVED_DIR"],
+           !outDir.isEmpty {
+            let dir = URL(fileURLWithPath: outDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try XCTUnwrap(defaultImg.pngData()).write(
+                to: dir.appendingPathComponent("14555-served-light-default-390.png")
+            )
+            try XCTUnwrap(largestImg.pngData()).write(
+                to: dir.appendingPathComponent("14555-served-light-largest-390.png")
+            )
+        }
+    }
+
     func testRenders14555BuiltCardPicturesWhenRequested() throws {
         let env = ProcessInfo.processInfo.environment
         guard let outDir = env["RENDER_14555_BUILD_DIR"] ?? env["TEST_RUNNER_RENDER_14555_BUILD_DIR"],

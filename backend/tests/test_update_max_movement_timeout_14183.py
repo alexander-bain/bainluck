@@ -43,6 +43,8 @@ class _TimeoutRecordingSession:
             return SimpleNamespace(scalar_one=lambda: datetime(2001, 10, 15, 18, 0, tzinfo=timezone.utc))
         if sql.startswith("/* movement prepare:"):
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+        if "WHERE id > :unbank_cursor" in sql:
+            return SimpleNamespace(rowcount=1, scalars=lambda: SimpleNamespace(all=lambda: [0, 0, 1]), all=lambda: [])
         return SimpleNamespace(rowcount=1, scalars=lambda: SimpleNamespace(all=lambda: []), all=lambda: [])
 
     async def commit(self):
@@ -68,6 +70,9 @@ def _run_with_session(monkeypatch, session: _TimeoutRecordingSession, *, heavy: 
     import app.tasks.base as base_mod
     import app.tasks.futures_movers_warm as warm_mod
     import app.tasks.redis_state as redis_state_mod
+
+    monkeypatch.setattr(tasks_mod, "_load_unbank_cursor", lambda: 0)
+    monkeypatch.setattr(tasks_mod, "_save_unbank_cursor", lambda _c: True)
 
     recorded: dict[str, list] = {"started": [], "success": [], "incomplete": [], "failure": []}
 
@@ -123,6 +128,7 @@ def test_a9_timeout_rolls_back_alone_keeps_a8_banks_and_marks_partial(monkeypatc
     assert last_commit < rollback_idx, events
     assert "jsonb_object_agg" in events[last_commit - 1], events
     assert "fm_cand" in events[rollback_idx - 1], events
+    assert [p["unbank_page_size"] for s, p in session.calls if "fm_cand" in s] == [500, 125, 30]
     assert session.warm_snapshots == [events], session.warm_snapshots
 
     verdict = verdict_for("update_max_movement", result)
@@ -157,7 +163,7 @@ def test_a3_timeout_defers_cleanly_without_premature_warm(monkeypatch):
 
 
 def test_a9_sql_uses_slice_batch_and_skip_locked(monkeypatch):
-    from app.tasks import MOVEMENT_UNBANK_BATCH, MOVEMENT_UNBANK_SLICES
+    from app.tasks import MOVEMENT_UNBANK_BATCH, MOVEMENT_UNBANK_PAGE_SIZE
     from app.utils.task_verdict import COMPLETE, verdict_for
 
     session = _TimeoutRecordingSession()
@@ -166,12 +172,15 @@ def test_a9_sql_uses_slice_batch_and_skip_locked(monkeypatch):
     a9_calls = [(sql, params) for sql, params in session.calls if "fm_cand" in sql]
     assert len(a9_calls) == 1, a9_calls
     sql, params = a9_calls[0]
-    assert "fm_cand.id % :unbank_slices = :unbank_slice" in sql
+    assert "WHERE id > :unbank_cursor" in sql
+    assert "ORDER BY id ASC LIMIT :unbank_page_size" in sql
+    assert "fm_cand.id % :unbank_slices" not in sql
     assert "LIMIT :unbank_batch" in sql
     assert "FOR NO KEY UPDATE OF fm_cand SKIP LOCKED" in sql
-    assert params["unbank_slices"] == MOVEMENT_UNBANK_SLICES
-    assert params["unbank_batch"] == MOVEMENT_UNBANK_BATCH
-    assert 0 <= params["unbank_slice"] < MOVEMENT_UNBANK_SLICES
+    expected_page_size = min(MOVEMENT_UNBANK_PAGE_SIZE, MOVEMENT_UNBANK_BATCH)
+    assert params["unbank_page_size"] == expected_page_size
+    assert params["unbank_batch"] == expected_page_size
+    assert params["unbank_cursor"] >= 0
 
     assert result["terminal"] == "complete", result
     verdict = verdict_for("update_max_movement", result)

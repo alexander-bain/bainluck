@@ -1065,3 +1065,120 @@ def test_worker_ready_enqueues_sports_day_prewarm_only_on_discover_base_lane(mon
     finally:
         released_evt.set()
     assert finished_evt.wait(2)
+
+
+def test_run_sports_day_boot_prewarm_uses_25s_deadline(monkeypatch):
+    import app.tasks as tasks_mod
+    import app.tasks.precompute_category_pages as pcp
+
+    seen_deadlines: list[float] = []
+
+    async def _fake_prewarm(*, deadline_s: float):
+        seen_deadlines.append(deadline_s)
+        return {"outcome": "ok", "terminal": "complete", "warmed": 8, "failed": 0}
+
+    monkeypatch.setattr(pcp, "_prewarm_sports_day_upcoming", _fake_prewarm)
+    tasks_mod._run_sports_day_boot_prewarm()
+    assert seen_deadlines == [25.0]
+
+
+@pytest.mark.asyncio
+async def test_card_projected_pair_skips_db_savepoint_when_preloaded_has_recent_lines(monkeypatch):
+    from app.utils import card_projected_pair as cpp
+    from app.utils import recent_line_readings as rl
+
+    now = datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(rl, "_utcnow", lambda: now)
+    monkeypatch.setattr(cpp, "card_projection_cache_enabled", lambda: False)
+
+    class _NoSavepointDB:
+        def __init__(self):
+            self.savepoints = 0
+
+        def begin_nested(self):
+            self.savepoints += 1
+            raise AssertionError("savepoint should not open when preloaded snapshots satisfy lines")
+
+    preloaded = {
+        42: [
+            SimpleNamespace(
+                id=1,
+                event_id=42,
+                bookmaker="draftkings",
+                home_spread=-3.5,
+                over_under=224.5,
+                projected_home_score=113.8,
+                projected_away_score=110.2,
+                captured_at=now - timedelta(minutes=5),
+                valid_until=None,
+            )
+        ]
+    }
+    cards = [
+        {
+            "id": 42,
+            "stored_status": "scheduled",
+            "served_status": "scheduled",
+            "commence_time": now + timedelta(hours=2),
+            "sport_key": "basketball_nba",
+            "live_boundary_at": now + timedelta(hours=2),
+            "period": None,
+            "state_changed_at": None,
+        }
+    ]
+    db = _NoSavepointDB()
+    out = await cpp.read_card_projected_pairs_bounded(
+        db,
+        cards,
+        timeout_ms=1500,
+        preloaded_snapshots_by_event=preloaded,
+    )
+    assert db.savepoints == 0
+    assert 42 in out
+
+
+@pytest.mark.asyncio
+async def test_unified_game_read_uses_4_chunks_at_80_plus_ids(monkeypatch):
+    from app.utils import unified_game_read as ugr
+
+    chunk_sizes: list[int] = []
+
+    class _FakeSessionCtx:
+        def __init__(self, *, bind=None, expire_on_commit=False):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    async def _fake_fetch(session, chunk_ids, _query_fn, *, single_event=False):
+        chunk_sizes.append(len(chunk_ids))
+        return []
+
+    monkeypatch.setattr(ugr, "AsyncSession", _FakeSessionCtx)
+    monkeypatch.setattr(ugr, "_fetch_odds_snapshots", _fake_fetch)
+    monkeypatch.setattr(ugr, "parallel_pool_headroom_ok", lambda _e, **_kw: True)
+    monkeypatch.setattr(ugr._CachedOddsSnapshot, "from_orm", staticmethod(lambda r: r))
+
+    ids = list(range(1, 85))
+    fake_engine = SimpleNamespace(pool=SimpleNamespace(size=lambda: 15, checkedout=lambda: 1))
+    await ugr._fetch_odds_snapshots_parallel(object(), ids, lambda *a: None, async_engine=fake_engine)
+    assert len(chunk_sizes) == 4
+    assert sum(chunk_sizes) == 84
+
+    # Also test _prefetch_page_odds 4-chunk branch at >= 80 db misses.
+    chunk_sizes.clear()
+    prefetched, _hits, _keys = await ugr._prefetch_page_odds(
+        async_engine=fake_engine,
+        ev_list=[SimpleNamespace(id=i) for i in ids],
+        initial_page_ids=ids,
+        clock_now=datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc),
+        bind_token=1,
+        use_odds_cache=False,
+        default_query_fn=lambda *a: None,
+    )
+    assert len(chunk_sizes) == 4
+    assert sum(chunk_sizes) == 84
+    assert len(prefetched) == 84

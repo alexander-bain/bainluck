@@ -1,6 +1,163 @@
 import Foundation
 import SwiftUI
 
+// MARK: - Served Payload Contract (#14581 / #14555)
+
+nonisolated struct ServedBoxOfficeRange14555: Decodable, Equatable, Sendable {
+    let outcomeId: Int?
+    let label: String
+    let displayLabel: String?
+    let probability: Double?
+    let renderedPercent: Int?
+    let isLeader: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case outcomeId
+        case outcomeIdSnake = "outcome_id"
+        case label
+        case displayLabel
+        case displayLabelSnake = "display_label"
+        case probability
+        case renderedPercent
+        case renderedPercentSnake = "rendered_percent"
+        case isLeader
+        case isLeaderSnake = "is_leader"
+    }
+
+    init(
+        outcomeId: Int? = nil,
+        label: String,
+        displayLabel: String? = nil,
+        probability: Double? = nil,
+        renderedPercent: Int? = nil,
+        isLeader: Bool? = nil
+    ) {
+        self.outcomeId = outcomeId
+        self.label = label
+        self.displayLabel = displayLabel
+        self.probability = probability
+        self.renderedPercent = renderedPercent
+        self.isLeader = isLeader
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        outcomeId = (try? c.decodeIfPresent(Int.self, forKey: .outcomeId))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .outcomeIdSnake))
+        label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
+        displayLabel = (try? c.decodeIfPresent(String.self, forKey: .displayLabel))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .displayLabelSnake))
+        probability = try? c.decodeIfPresent(Double.self, forKey: .probability)
+        renderedPercent = (try? c.decodeIfPresent(Int.self, forKey: .renderedPercent))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .renderedPercentSnake))
+        isLeader = (try? c.decodeIfPresent(Bool.self, forKey: .isLeader))
+            ?? (try? c.decodeIfPresent(Bool.self, forKey: .isLeaderSnake))
+    }
+}
+
+nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
+    let marketId: Int?
+    let filmTitle: String
+    let shortPillTitle: String?
+    let weekendNumber: Int?
+    let weekendLabel: String?
+    let kicker: String?
+    let regionSubtitle: String?
+    let weekendDates: String?
+    let resolutionDate: String?
+    let mostLikelyRangeLabel: String
+    let mostLikelyDisplayLabel: String?
+    let mostLikelyPercent: Int?
+    let ranges: [ServedBoxOfficeRange14555]
+
+    private enum CodingKeys: String, CodingKey {
+        case marketId
+        case marketIdSnake = "market_id"
+        case filmTitle
+        case filmTitleSnake = "film_title"
+        case shortPillTitle
+        case shortPillTitleSnake = "short_pill_title"
+        case weekendNumber
+        case weekendNumberSnake = "weekend_number"
+        case weekendLabel
+        case weekendLabelSnake = "weekend_label"
+        case kicker
+        case regionSubtitle
+        case regionSubtitleSnake = "region_subtitle"
+        case weekendDates
+        case weekendDatesSnake = "weekend_dates"
+        case resolutionDate
+        case resolutionDateSnake = "resolution_date"
+        case mostLikelyRangeLabel
+        case mostLikelyRangeLabelSnake = "most_likely_range_label"
+        case mostLikelyDisplayLabel
+        case mostLikelyDisplayLabelSnake = "most_likely_display_label"
+        case mostLikelyPercent
+        case mostLikelyPercentSnake = "most_likely_percent"
+        case ranges
+    }
+
+    init(
+        marketId: Int? = nil,
+        filmTitle: String,
+        shortPillTitle: String? = nil,
+        weekendNumber: Int? = nil,
+        weekendLabel: String? = nil,
+        kicker: String? = nil,
+        regionSubtitle: String? = nil,
+        weekendDates: String? = nil,
+        resolutionDate: String? = nil,
+        mostLikelyRangeLabel: String,
+        mostLikelyDisplayLabel: String? = nil,
+        mostLikelyPercent: Int? = nil,
+        ranges: [ServedBoxOfficeRange14555]
+    ) {
+        self.marketId = marketId
+        self.filmTitle = filmTitle
+        self.shortPillTitle = shortPillTitle
+        self.weekendNumber = weekendNumber
+        self.weekendLabel = weekendLabel
+        self.kicker = kicker
+        self.regionSubtitle = regionSubtitle
+        self.weekendDates = weekendDates
+        self.resolutionDate = resolutionDate
+        self.mostLikelyRangeLabel = mostLikelyRangeLabel
+        self.mostLikelyDisplayLabel = mostLikelyDisplayLabel
+        self.mostLikelyPercent = mostLikelyPercent
+        self.ranges = ranges
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        marketId = (try? c.decodeIfPresent(Int.self, forKey: .marketId))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .marketIdSnake))
+        filmTitle = (try? c.decodeIfPresent(String.self, forKey: .filmTitle))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .filmTitleSnake))
+            ?? ""
+        shortPillTitle = (try? c.decodeIfPresent(String.self, forKey: .shortPillTitle))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .shortPillTitleSnake))
+        weekendNumber = (try? c.decodeIfPresent(Int.self, forKey: .weekendNumber))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .weekendNumberSnake))
+        weekendLabel = (try? c.decodeIfPresent(String.self, forKey: .weekendLabel))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .weekendLabelSnake))
+        kicker = try? c.decodeIfPresent(String.self, forKey: .kicker)
+        regionSubtitle = (try? c.decodeIfPresent(String.self, forKey: .regionSubtitle))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .regionSubtitleSnake))
+        weekendDates = (try? c.decodeIfPresent(String.self, forKey: .weekendDates))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .weekendDatesSnake))
+        resolutionDate = (try? c.decodeIfPresent(String.self, forKey: .resolutionDate))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .resolutionDateSnake))
+        mostLikelyRangeLabel = (try? c.decodeIfPresent(String.self, forKey: .mostLikelyRangeLabel))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .mostLikelyRangeLabelSnake))
+            ?? ""
+        mostLikelyDisplayLabel = (try? c.decodeIfPresent(String.self, forKey: .mostLikelyDisplayLabel))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .mostLikelyDisplayLabelSnake))
+        mostLikelyPercent = (try? c.decodeIfPresent(Int.self, forKey: .mostLikelyPercent))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .mostLikelyPercentSnake))
+        ranges = (try? c.decodeIfPresent([ServedBoxOfficeRange14555].self, forKey: .ranges)) ?? []
+    }
+}
+
 // MARK: - Opening Weekend / Box Office Range Columns Model (#14555 / Ruling 603)
 
 nonisolated struct FilmBoxOfficeRange14555: Identifiable, Equatable, Sendable {
@@ -61,6 +218,8 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
     let mostLikelyRangeLabel: String
     let mostLikelyPercent: Int
     let isOpenMarket: Bool
+    let kickerOverride: String?
+    let weekendDetailOverride: String?
     let ranges: [FilmBoxOfficeRange14555]
 
     init(
@@ -76,6 +235,8 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
         mostLikelyRangeLabel: String,
         mostLikelyPercent: Int,
         isOpenMarket: Bool = true,
+        kickerOverride: String? = nil,
+        weekendDetailOverride: String? = nil,
         ranges: [FilmBoxOfficeRange14555]
     ) {
         self.id = id
@@ -90,11 +251,16 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
         self.mostLikelyRangeLabel = mostLikelyRangeLabel
         self.mostLikelyPercent = mostLikelyPercent
         self.isOpenMarket = isOpenMarket
+        self.kickerOverride = kickerOverride
+        self.weekendDetailOverride = weekendDetailOverride
         self.ranges = ranges
     }
 
     var truthKicker: String {
-        FilmBoxOfficeCard14555.kickerText(weekendNumber: weekendNumber)
+        if let kickerOverride, !kickerOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return kickerOverride
+        }
+        return FilmBoxOfficeCard14555.kickerText(weekendNumber: weekendNumber)
     }
 
     var badgeText: String {
@@ -102,7 +268,10 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
     }
 
     var weekendDetailLine: String {
-        "\(FilmBoxOfficeCard14555.ordinalWeekendLabel(weekendNumber)) · \(regionSubtitle)"
+        if let weekendDetailOverride, !weekendDetailOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return weekendDetailOverride
+        }
+        return "\(FilmBoxOfficeCard14555.ordinalWeekendLabel(weekendNumber)) · \(regionSubtitle)"
     }
 }
 
@@ -145,6 +314,93 @@ nonisolated enum FilmBoxOfficeCard14555 {
         case 3: return "3rd weekend"
         default: return "\(safe)th weekend"
         }
+    }
+
+    /// Converts Atlas's #14581 served `box_office_card` payload into Drawing 1 UI data,
+    /// preferring server-formatted `display_label` and `most_likely_display_label`.
+    static func fromServed(
+        _ served: ServedBoxOfficeCard14555,
+        categoryTag: String = "ENTERTAINMENT",
+        paletteIndex: Int = 0
+    ) -> FilmBoxOfficeCardData14555? {
+        let title = served.filmTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !served.ranges.isEmpty else { return nil }
+
+        let convertedRanges: [FilmBoxOfficeRange14555] = served.ranges.enumerated().compactMap { idx, r in
+            let formatted = nonEmpty(r.displayLabel) ?? nonEmpty(r.label)
+            guard let label = formatted else { return nil }
+            let pct: Int = {
+                if let rp = r.renderedPercent { return rp }
+                if let p = r.probability, p.isFinite {
+                    return Int((min(1.0, max(0.0, p)) * 100.0).rounded())
+                }
+                return 0
+            }()
+            let rid = r.outcomeId.map { "outcome-\($0)" } ?? "\(idx)-\(label)"
+            return FilmBoxOfficeRange14555(
+                id: rid,
+                label: label,
+                percent: pct,
+                isLeader: r.isLeader == true
+            )
+        }
+        guard !convertedRanges.isEmpty else { return nil }
+
+        let leaderIdx = leaderIndex(in: convertedRanges) ?? 0
+        let resolvedSummaryRange = nonEmpty(served.mostLikelyDisplayLabel)
+            ?? nonEmpty(served.mostLikelyRangeLabel)
+            ?? convertedRanges[leaderIdx].label
+        let resolvedSummaryPercent = served.mostLikelyPercent ?? convertedRanges[leaderIdx].percent
+
+        let region = nonEmpty(served.regionSubtitle) ?? "US & Canada"
+        let resolvedKicker = nonEmpty(served.kicker)
+            ?? served.weekendNumber.map { kickerText(weekendNumber: $0) }
+            ?? "Weekend box office"
+        let isOpening = resolvedKicker.localizedCaseInsensitiveContains("Opening")
+            || (served.weekendNumber ?? 2) <= 1
+        let summaryHeading = isOpening ? "Most likely opening total" : "Most likely weekend total"
+
+        let weekendPrefix: String = {
+            if let label = nonEmpty(served.weekendLabel) { return label }
+            if let num = served.weekendNumber { return ordinalWeekendLabel(num) }
+            if let dates = nonEmpty(served.weekendDates) { return dates }
+            return resolvedKicker
+        }()
+        let detailLine = nonEmpty(served.weekendDates).map {
+            served.weekendLabel != nil || served.weekendNumber != nil
+                ? "\(weekendPrefix) · \($0) · \(region)"
+                : "\($0) · \(region)"
+        } ?? "\(weekendPrefix) · \(region)"
+
+        let palettes: [FilmPosterPalette14555] = [.amberCrimson, .crimsonGold, .slateIndigo]
+        let palette = palettes[abs(paletteIndex) % palettes.count]
+        let pill = nonEmpty(served.shortPillTitle) ?? title
+        let marketKey = served.marketId.map { "served-box-office-\($0)" } ?? "served-box-office-\(title.lowercased())"
+
+        return FilmBoxOfficeCardData14555(
+            id: marketKey,
+            filmTitle: title,
+            shortPillTitle: pill,
+            weekendNumber: served.weekendNumber ?? (isOpening ? 1 : 2),
+            regionSubtitle: region,
+            categoryTag: nonEmpty(categoryTag) ?? "ENTERTAINMENT",
+            posterMonogram: KitInitials366B.initials(for: title, subjectKind: "film"),
+            posterPalette: palette,
+            summaryHeading: summaryHeading,
+            mostLikelyRangeLabel: resolvedSummaryRange,
+            mostLikelyPercent: resolvedSummaryPercent,
+            isOpenMarket: true,
+            kickerOverride: resolvedKicker,
+            weekendDetailOverride: detailLine,
+            ranges: convertedRanges
+        )
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     /// Resolves which column index is the leader (explicit `isLeader` first,

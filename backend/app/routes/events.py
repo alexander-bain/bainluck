@@ -4274,24 +4274,46 @@ def _interior_outcome_hits_last(markets: list, low: list[tuple[str, str]]) -> li
     ]
 
 
+def _anchors_contender_jump(
+    market,
+    expanded: list[tuple[str, str | None]],
+) -> bool:
+    """#14522: a traded name match anchors `_traded_contenders_before_thin_names`
+    only when it is contested (`not _search_board_is_decided`) or headline-grade
+    (`market_tier in (1, 2)`).
+
+    A decided tier-5 name match (`112810` at 0.6% on `q=judge`) does not hold
+    a live traded contender (`24014885`) beneath thin name matches, while a
+    headline-grade traded name match (`109477` at 4%, tier 2 on `q=altman`)
+    keeps name matches ahead of outcome-only boards.
+    """
+    if not _query_name_match(market, expanded):
+        return False
+    if _market_volume(market) < MIN_CONTENDER_VOLUME:
+        return False
+    if not _search_board_is_decided(market):
+        return True
+    return getattr(market, "market_tier", None) in (1, 2)
+
+
 def _traded_contenders_before_thin_names(
     ordered: list,
     expanded: list[tuple[str, str | None]],
 ) -> list:
-    """#10230: each traded contender market moves to just ahead of the first
-    trailing thin name match (after every traded name match).
+    """#10230 / #14522: each traded contender market moves to just ahead of the
+    first trailing thin name match (after every anchoring traded name match).
 
     "Thin" is volume below `MIN_CONTENDER_VOLUME`, the floor the contender itself
     must clear, so one bar is applied to both sides: a market people trade where
     the reader's words are a real option beats a market that only carries the
-    words in its name and that nobody trades. Only those two classes swap. Traded
-    name matches keep every slot they had — even when `#8726`
-    (`_decided_boards_last`) has ordered a thin contested name match ahead of
-    a traded decided name match (`#14522` / `altman`, where placing contenders at
-    a leading thin row would vault every outcome-only contender above the traded
-    name match), and every other pair keeps the order it came in with. With no
-    contender, or no trailing thin name match after the last traded name match,
-    the list comes back unchanged.
+    words in its name and that nobody trades. Only those two classes swap.
+    Anchoring traded name matches (contested or tier 1–2, per
+    `_anchors_contender_jump`) keep every slot they had — so a traded decided
+    tier-2 board (`altman` `109477` at 4%) keeps every outcome-only contender
+    behind it, while a traded decided tier-5 board (`judge` `112810` at 0.6%)
+    no longer pins a traded contender underneath thin name matches. With no
+    contender, or no trailing thin name match after the last anchoring name
+    match, the list comes back unchanged.
     """
     contenders = [
         m for m in ordered
@@ -4303,8 +4325,7 @@ def _traded_contenders_before_thin_names(
         (
             i
             for i, m in enumerate(ordered)
-            if _query_name_match(m, expanded)
-            and _market_volume(m) >= MIN_CONTENDER_VOLUME
+            if _anchors_contender_jump(m, expanded)
         ),
         default=-1,
     )
@@ -4328,20 +4349,19 @@ def _traded_contenders_before_thin_names(
 
 
 def _window_cut_contender_armed(page, window_rows, window_size, expanded) -> bool:
-    """#10230 r2: should the headline lane also read traded contenders below tier 1?
+    """#10230 r2 / #14522: should the headline lane also read traded contenders below tier 1?
 
     Only when the SQL window came back FULL (so its cut can have dropped one), a
-    trailing thin name match (after the last traded name match) is in view (so
-    there is a row for a contender to beat without jumping a traded name
-    match), and the window holds no traded contender already (r1's reranker has
-    it then).
+    trailing thin name match (after the last anchoring traded name match) is in
+    view (so there is a row for a contender to beat without jumping an
+    anchoring name match), and the window holds no traded contender already
+    (r1's reranker has it then).
     """
     last_traded_name_at = max(
         (
             i
             for i, m in enumerate(page)
-            if _query_name_match(m, expanded)
-            and _market_volume(m) >= MIN_CONTENDER_VOLUME
+            if _anchors_contender_jump(m, expanded)
         ),
         default=-1,
     )
