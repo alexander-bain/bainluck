@@ -424,11 +424,11 @@ describe("#12090 desktop and phone Browse retain hubs without collection entries
     expect(panel![1]).toContain("overflow-y-auto");
   });
 
-  test("shut, neither nav renders a collection link — Discover, Sports and My Stuff stay where they were", () => {
+  test("shut, neither nav renders a collection link — Discover, Sports, Play and My Stuff stay where they were", () => {
     forceOpen.value = false;
     for (const html of [renderToStaticMarkup(<DesktopNav />), renderToStaticMarkup(<BottomNav />)]) {
       expect(hrefsIn(html).filter((h) => h.startsWith("/collections/"))).toEqual([]);
-      expect(hrefsIn(html)).toEqual(["/", "/sports", "/my-stuff"]);
+      expect(hrefsIn(html)).toEqual(["/", "/sports", "/guess", "/my-stuff"]);
       expect(html).toContain('aria-expanded="false"');
       expect(html).not.toContain("aria-controls");
     }

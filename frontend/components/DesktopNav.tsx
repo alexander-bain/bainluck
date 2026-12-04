@@ -67,6 +67,11 @@ export default function DesktopNav() {
       isActive: pathname === "/sports",
     },
     {
+      label: "Play",
+      href: "/guess",
+      isActive: pathname === "/guess" || Boolean(pathname?.startsWith("/guess/")),
+    },
+    {
       label: "My Stuff",
       href: "/my-stuff",
       isActive: pathname === "/my-stuff" || pathname === "/preferences" || pathname === "/onboarding",
@@ -75,7 +80,7 @@ export default function DesktopNav() {
 
   return (
     <nav className="hidden md:flex items-center gap-1 shrink-0" aria-label="Main navigation">
-      {tabs.slice(0, 2).map((tab) => (
+      {tabs.slice(0, 3).map((tab) => (
         <Link
           key={tab.href}
           href={tab.href}
@@ -88,7 +93,7 @@ export default function DesktopNav() {
               });
             }
           }}
-          className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+          className={`px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
             tab.isActive
               ? "text-accent-brand bg-accent-brand/10"
               : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated"
@@ -106,7 +111,7 @@ export default function DesktopNav() {
           onMouseEnter={() => setBrowseOpen(true)}
           aria-expanded={browseOpen}
           aria-controls={browseOpen ? "desktop-browse-panel" : undefined}
-          className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-1 ${
+          className={`px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-1 ${
             isBrowseActive
               ? "text-accent-brand bg-accent-brand/10"
               : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated"
@@ -149,7 +154,7 @@ export default function DesktopNav() {
         )}
       </div>
 
-      {tabs.slice(2).map((tab) => (
+      {tabs.slice(3).map((tab) => (
         <Link
           key={tab.href}
           href={tab.href}
@@ -162,7 +167,7 @@ export default function DesktopNav() {
               });
             }
           }}
-          className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+          className={`px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
             tab.isActive
               ? "text-accent-brand bg-accent-brand/10"
               : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated"

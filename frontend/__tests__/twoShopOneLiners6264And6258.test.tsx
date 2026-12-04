@@ -114,7 +114,7 @@ const ANALYTICS_HOOKS = {
  * be manufactured by the stripping.
  */
 
-describe("#6264 — /privacy does not glue a word to the end of an emphasis", () => {
+describe("#6264 / Decision 630 — /privacy always-on measurements spacing and host-free copy", () => {
   function renderPrivacy(): string {
     let markup = "";
     jest.isolateModules(() => {
@@ -128,81 +128,14 @@ describe("#6264 — /privacy does not glue a word to the end of an emphasis", ()
     return markup;
   }
 
-  /**
-   * The ONE bullet under test.
-   *
-   * 🔴 The privacy page carries two near-identical sentences, in adjacent
-   * bullets, and only one was broken:
-   *
-   *   :291  Speed Insights  `<em>not</em> covered` — space on the same line, fine
-   *   :301  Web Analytics   `<em>not</em>\ncovered` — the newline JSX deletes
-   *
-   * The first version of this file asserted over the whole page, so the healthy
-   * Speed Insights bullet satisfied every claim about the broken Web Analytics
-   * one — M2, which deleted the `<em>` from :301 entirely, survived green on
-   * :291's surviving tag. Scoped to the bullet, neither mutant can hide behind
-   * its neighbour.
-   */
-  /**
-   * Keyed on the `<strong>` heading, NOT on the vendor's name in prose.
-   *
-   * `split("<li")[0]` is everything BEFORE the first bullet, and the Analytics
-   * section up there says "See Vercel Speed Insights and Vercel Web Analytics
-   * in the third-party list below" — so a `.find` on the bare vendor name
-   * returns the preamble, which contains neither sentence. The vacuity row
-   * below caught it; the marker is what fixes it.
-   */
-  function bulletFor(markup: string, vendor: string): string {
-    return (
-      markup
-        .split("<li")
-        .find((chunk) => chunk.includes(`<strong>${vendor}</strong>`)) ?? ""
+  it("renders the two host-free measurements with clean spacing and zero emphasis glue", () => {
+    const markup = renderPrivacy();
+    expect(markup).not.toContain("notcovered");
+    expect(markup).not.toMatch(/\bVercel\b/i);
+    expect(markup).toContain("Two measurements that run for everyone");
+    expect(markup.replace(/\s+/g, " ")).toContain(
+      "Our web host measures how fast each page loaded and counts visits by page, country and kind of device. Neither sets a cookie, reads anything from your browser or can recognize you on your next visit.",
     );
-  }
-
-  function webAnalyticsBullet(markup: string): string {
-    return bulletFor(markup, "Vercel Web Analytics");
-  }
-
-  /** The sentence as it stands in the markup once the emphasis is closed. */
-  const JOINED = "it runs on every visit and is <em>not</em>covered by the analytics choice";
-  const SPACED = "it runs on every visit and is <em>not</em> covered by the analytics choice";
-
-  it("finds the Web Analytics bullet, and finds it apart from its twin", () => {
-    // Without this, every assertion below passes vacuously on "".
-    const bullet = webAnalyticsBullet(renderPrivacy());
-    expect(bullet).not.toBe("");
-    expect(bullet).toContain("a declined visit is still counted");
-    // The neighbouring Speed Insights bullet must NOT be in this slice, or the
-    // scoping bought nothing.
-    expect(bullet).not.toContain("Speed Insights");
-  });
-
-  it("reads 'is not covered', not 'is notcovered'", () => {
-    const bullet = webAnalyticsBullet(renderPrivacy());
-
-    // The photographed defect, in the exact form the renderer produced it on
-    // master. Both directions: the glued form is gone AND the spaced form is
-    // there, so deleting the sentence does not pass.
-    expect(bullet).not.toContain(JOINED);
-    expect(bullet).toContain(SPACED);
-  });
-
-  it("the emphasis survives — the fix is a space, not a deleted tag", () => {
-    // Deleting `<em>` would satisfy `not.toContain(JOINED)` above and lose the
-    // emphasis that carries the sentence's meaning: it is *not* covered.
-    // `SPACED` already embeds the tag, so this is belt-and-braces on the tag
-    // existing at all in the bullet.
-    expect(webAnalyticsBullet(renderPrivacy())).toContain("<em>not</em>");
-  });
-
-  it("the healthy twin bullet is untouched", () => {
-    // Speed Insights says the same thing one bullet up and was always correct.
-    // A repair that reflowed the whole list, or "fixed" both, would show here.
-    const speedInsights = bulletFor(renderPrivacy(), "Vercel Speed Insights");
-    expect(speedInsights).not.toBe("");
-    expect(speedInsights).toContain(SPACED);
-    expect(speedInsights).not.toContain(JOINED);
   });
 });
 
