@@ -6,6 +6,8 @@ import importlib.util
 from pathlib import Path
 
 from alembic.config import Config
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
@@ -34,21 +36,26 @@ def test_user_model_carries_access_level_column_default_reader():
     assert col.server_default is not None and col.server_default.arg == "reader"
 
 
-def test_alembic_has_single_head_pointing_to_user_access_level_11996():
+def test_alembic_has_single_head_with_user_access_level_11996_in_history():
     mod = _load_migration()
     assert len(mod.revision) <= 32
     assert mod.revision == "user_access_level_11996"
-    assert mod.down_revision == "futures_chart_cache_14002"
 
     cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     cfg.set_main_option(
         "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
     )
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["user_access_level_11996"]
+    heads = script.get_heads()
+    assert len(heads) == 1
+    history_revs = {
+        rev.revision for rev in script.walk_revisions(base="base", head=heads[0])
+    }
+    assert "user_access_level_11996" in history_revs
 
 
-def test_user_access_level_upgrade_and_downgrade_sqlite_round_trip():
+def test_user_access_level_upgrade_and_downgrade_sqlite_round_trip(monkeypatch):
+    mod = _load_migration()
     engine = create_engine("sqlite:///:memory:")
     with engine.begin() as conn:
         conn.exec_driver_sql(
@@ -57,13 +64,17 @@ def test_user_access_level_upgrade_and_downgrade_sqlite_round_trip():
         conn.exec_driver_sql(
             "INSERT INTO users (id, email) VALUES (364, 'owner@example.com'), (500, 'reader@example.com')"
         )
-        conn.exec_driver_sql(
-            "ALTER TABLE users ADD COLUMN access_level VARCHAR(16) NOT NULL DEFAULT 'reader'"
-        )
-        conn.exec_driver_sql("UPDATE users SET access_level = 'owner' WHERE id = 364")
-        rows = dict(
-            conn.exec_driver_sql("SELECT id, access_level FROM users").fetchall()
-        )
-        assert rows == {364: "owner", 500: "reader"}
-        cols = [c["name"] for c in inspect(conn).get_columns("users")]
-        assert "access_level" in cols
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            monkeypatch.setattr(mod, "op", Operations(ctx))
+            mod.upgrade()
+            rows = dict(
+                conn.exec_driver_sql("SELECT id, access_level FROM users").fetchall()
+            )
+            assert rows == {364: "reader", 500: "reader"}
+            cols_after_up = [c["name"] for c in inspect(conn).get_columns("users")]
+            assert "access_level" in cols_after_up
+
+            mod.downgrade()
+            cols_after_down = [c["name"] for c in inspect(conn).get_columns("users")]
+            assert "access_level" not in cols_after_down

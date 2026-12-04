@@ -24,7 +24,6 @@ def upgrade() -> None:
             server_default="reader",
         ),
     )
-    op.execute("UPDATE users SET access_level = 'owner' WHERE id = 364")
 
 
 def downgrade() -> None:
