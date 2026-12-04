@@ -89,7 +89,9 @@
  */
 
 import { minimalDom } from "./helpers/minimalDom";
-import React, { act } from "react";
+import React from "react";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 /** The three GA4 hooks every page calls before any conditional return. */
 const ANALYTICS_HOOKS = {
@@ -157,7 +159,8 @@ function registerPreferencesMocks(interests: Record<string, number>) {
       href: string;
       children: React.ReactNode;
       [k: string]: unknown;
-    }) => React.createElement("a", { href, ...rest }, children),
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+    }) => require("react").createElement("a", { href, ...rest }, children),
   }));
   jest.doMock("@/components/AuthProvider", () => ({
     useAuthContext: () => ({
@@ -281,10 +284,11 @@ async function renderExpandedPreferences(interests: Record<string, number>): Pro
   let rendered = "";
   let host!: DomNode;
   let root!: { unmount: () => void; render: (el: React.ReactElement) => void };
+  let ReactLocal!: typeof React;
   jest.isolateModules(() => {
     registerPreferencesMocks(interests);
     /* eslint-disable @typescript-eslint/no-var-requires */
-    const ReactLocal = require("react");
+    ReactLocal = require("react");
     const { createRoot } = require("react-dom/client");
     const Page = require("@/app/preferences/page").default;
     /* eslint-enable @typescript-eslint/no-var-requires */
@@ -294,12 +298,12 @@ async function renderExpandedPreferences(interests: Record<string, number>): Pro
       }
     ).createElement("div");
     root = createRoot(host as unknown as Element);
-    act(() => {
+    ReactLocal.act(() => {
       root.render(ReactLocal.createElement(Page));
     });
   });
 
-  await act(async () => {
+  await ReactLocal.act(async () => {
     await Promise.resolve();
     await Promise.resolve();
   });
@@ -315,11 +319,11 @@ async function renderExpandedPreferences(interests: Record<string, number>): Pro
   const onClick = propsKey
     ? (toggleBtn[propsKey] as { onClick?: () => void }).onClick
     : undefined;
-  await act(async () => {
+  await ReactLocal.act(async () => {
     onClick?.();
   });
   rendered = domVisibleText(host);
-  await act(async () => {
+  await ReactLocal.act(async () => {
     root.unmount();
   });
   return rendered;

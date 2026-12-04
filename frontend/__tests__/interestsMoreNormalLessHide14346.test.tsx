@@ -5,6 +5,8 @@
 import { minimalDom } from "./helpers/minimalDom";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import { mergeInterests } from "@/lib/categoryInterests";
 import {
   INTEREST_LEVELS,
@@ -128,7 +130,8 @@ describe("#14346 More / Normal / Less / Hide contracts", () => {
           href: string;
           children: React.ReactNode;
           [k: string]: unknown;
-        }) => React.createElement("a", { href, ...rest }, children),
+          // eslint-disable-next-line @typescript-eslint/no-var-requires
+        }) => require("react").createElement("a", { href, ...rest }, children),
       }));
       jest.doMock("@/components/AuthProvider", () => ({
         useAuthContext: () => ({
