@@ -2048,6 +2048,10 @@ _SEARCH_TERM_SYNONYMS: dict[str, str] = {
     "grammy": "grammys",
     "oscars": "oscar",
     "tonys": "tony",
+    # #14522: plural `elections` missed singular "Presidential Election Winner 2028"
+    # in `_build_expanded_ilike` / `_query_name_match`; one-directional because
+    # "election" already substring-matches "elections".
+    "elections": "election",
     # LAT-P036/#1761: the English stemmer is ASYMMETRIC across this pair, so the
     # highest-volume market on the platform was unreachable by its obvious query.
     # Measured on production 2026-08-11:
@@ -4485,6 +4489,21 @@ def _rerank_search_futures(
     # #8689 r2: "US job openings" is not a name match for `us open` in any sense
     # a reader means, so it yields to the rows that hold the query tightly.
     name_matches = _scattered_terms_last(name_matches, low)
+    # #14522: for a topic query (e.g. `weather`), keep the topic's own markets
+    # (sorted by volume) ahead of non-topic literal name matches (`Weather Delay` props).
+    topic_cat = _topic_category_for_query(expanded)
+    if topic_cat is not None and name_matches:
+        topic_rows = [
+            m
+            for m in name_matches
+            if (getattr(m, "llm_sport_category", None) or "").strip().lower() == topic_cat
+        ]
+        other_name_rows = [
+            m
+            for m in name_matches
+            if (getattr(m, "llm_sport_category", None) or "").strip().lower() != topic_cat
+        ]
+        name_matches = topic_rows + other_name_rows
     # #10230: a name match nobody trades yields to a traded market where the typed
     # words are a real contender. Production 2026-10-02, `judge`: nine county-judge
     # races (volume NULL or $4k) and an $8k impeachment question filled the
@@ -4539,11 +4558,88 @@ def _rerank_search_futures(
     return _live_twin_first(ordered)
 
 
+_SEARCH_TOPIC_CATEGORY_QUERIES: dict[str, str] = {
+    "weather": "weather",
+}
+
+
+def _topic_category_for_query(expanded: list[tuple[str, str | None]]) -> str | None:
+    """#14522: canonical `llm_sport_category` when the query names a bare topic."""
+    if len(expanded) != 1:
+        return None
+    return _SEARCH_TOPIC_CATEGORY_QUERIES.get(expanded[0][0].strip().lower())
+
+
+def _topic_category_futures_arms(expanded: list[tuple[str, str | None]]) -> list:
+    """#14522: indexed `llm_sport_category` UNION arm for bare topic queries."""
+    cat = _topic_category_for_query(expanded)
+    if cat is None:
+        return []
+    return [FuturesMarket.llm_sport_category == cat]
+
+
+def _query_topic_match(market, expanded: list[tuple[str, str | None]]) -> bool:
+    """#14522: True when ``market`` belongs to the bare topic named by the query."""
+    cat = _topic_category_for_query(expanded)
+    if cat is None:
+        return False
+    return (getattr(market, "llm_sport_category", None) or "").strip().lower() == cat
+
+
+def _filter_headline_contenders_against_subject_page(
+    page: list,
+    contenders: list,
+    expanded: list[tuple[str, str | None]],
+) -> list:
+    """#14522: do not hoist an unanchored cross-category outcome-only market ahead
+    of standalone Tier 1-2 subject/topic markets already answering the query.
+
+    Example: `q=rain` has standalone Tier 2 weather markets ("Where will it rain
+    on Dec 3, 2026?", `cat=weather`); a Grammy album market (`cat=entertainment`,
+    outcome "the color of rain") must not jump into slot 0 over them. Sports
+    club/player contender promotions (`Alcaraz`, `Cubs`, `Red Sox`) keep running
+    because their pages either hold game/match props (`event_id != None` / tier>=3)
+    or same-category / team-anchored contenders.
+    """
+    if not contenders:
+        return contenders
+    standalone_subjects = [
+        m
+        for m in page
+        if _query_name_match(m, expanded)
+        and getattr(m, "event_id", None) is None
+        and getattr(m, "market_tier", None) in (1, 2)
+    ]
+    if not standalone_subjects:
+        return contenders
+    subject_cats = {
+        (getattr(m, "llm_sport_category", None) or "").strip().lower()
+        for m in standalone_subjects
+        if (getattr(m, "llm_sport_category", None) or "").strip()
+    }
+    if not subject_cats:
+        return contenders
+    kept = []
+    for contender in contenders:
+        contender_cat = (
+            getattr(contender, "llm_sport_category", None) or ""
+        ).strip().lower()
+        has_team_anchor = any(
+            getattr(o, "team_id", None) is not None
+            for o in (getattr(contender, "outcomes", None) or ())
+        )
+        if has_team_anchor or contender_cat in subject_cats:
+            kept.append(contender)
+    return kept
+
+
 def _query_name_match(market, expanded: list[tuple[str, str | None]]) -> bool:
-    """True if the market NAME or its reader display title contains every query
-    term (or its expansion) — i.e. the market is ABOUT the query."""
-    return _text_names_every_term(market.name, expanded) or _text_names_every_term(
-        futures_reader_name(market), expanded
+    """True if the market NAME, its reader display title, or its topic matches
+    the query — i.e. the market is ABOUT the query."""
+    return (
+        _text_names_every_term(market.name, expanded)
+        or _text_names_every_term(futures_reader_name(market), expanded)
+        or _query_topic_match(market, expanded)
     )
 
 
@@ -12273,6 +12369,11 @@ async def search_events(
     _futures_reader_override_arms = _reader_name_override_futures_arms(expanded)
     _futures_where_or.extend(_futures_reader_override_arms)
 
+    # #14522: indexed topic arm (`llm_sport_category == 'weather'`) for bare
+    # topic queries like `weather` so weather markets enter the UNION cleanly.
+    _futures_topic_arms = _topic_category_futures_arms(expanded)
+    _futures_where_or.extend(_futures_topic_arms)
+
     # #10024: a team-plus-competition query (`dodgers world series`) splits across
     # the market name and one outcome. NOT a `_futures_where_or` arm: it is read
     # only when the tier<=1 window comes back short (`_fetch_futures_window`), and
@@ -12356,6 +12457,7 @@ async def search_events(
         + list(_futures_alias_arms)
         + list(_futures_nickname_arms)
         + list(_futures_reader_override_arms)
+        + list(_futures_topic_arms)
     )
 
     # #993 Slice-Speed: rank by the NAME vector only. The old vector appended a
@@ -12498,6 +12600,8 @@ async def search_events(
     # so this appends nothing and the compiled SQL is byte-identical on the
     # no-alias path — the same no-cost property the recall arms already have.
     _futures_tier_whens = [(futures_name_match, 0)]
+    if _futures_topic_arms:
+        _futures_tier_whens.insert(0, (or_(*_futures_topic_arms), -0.5))
     if _futures_reader_override_arms:
         _futures_tier_whens.append((or_(*_futures_reader_override_arms), 0))
     # #9340: a bare round query's own markets sit ABOVE the name matches (tier
@@ -14902,7 +15006,11 @@ async def search_events(
             futures_markets,
             # #8417: one slot, contenders by volume — a frozen twin must not
             # take it from the same question's live row.
-            _live_twin_first(_headline_rows),
+            # #14522: cross-category outcome-only rows never jump standalone
+            # Tier 1-2 subject markets already answering the query.
+            _filter_headline_contenders_against_subject_page(
+                futures_markets, _live_twin_first(_headline_rows), expanded
+            ),
             dedup_key=_normalize_futures_dedup_key,
         )
         if _headline_promoted:
@@ -17336,6 +17444,8 @@ async def typeahead_search(
         ta_expanded, allow_prefix=True
     )
     ta_futures_where.extend(_ta_reader_override_arms)
+    _ta_topic_arms = _topic_category_futures_arms(ta_expanded)
+    ta_futures_where.extend(_ta_topic_arms)
 
     # LAT-P007: UNION, not OR — the LAT-P006 treatment, same reasoning, same
     # measurement rail. A top-level OR blocks the hash-semi-join transformation,
@@ -17529,9 +17639,15 @@ async def typeahead_search(
         if _ta_reader_override_arms
         else []
     )
+    _ta_topic_order = (
+        [case((or_(*_ta_topic_arms), 0), else_=1).asc()]
+        if _ta_topic_arms
+        else []
+    )
     _ta_futures_order = (
         # #9340: the same postseason-in-progress key /search orders by.
         *_ta_futures_postseason_order,
+        *_ta_topic_order,
         *_ta_reader_override_order,
         *_ta_futures_relevance_order_keys,
         FuturesMarket.market_tier.asc().nulls_last(),
@@ -17842,7 +17958,9 @@ async def typeahead_search(
             )
         ta_futures_ranked, _ta_headline_promoted = promote_headline_contenders(
             ta_futures_ranked,
-            _live_twin_first(_ta_headline_rows),  # #8417, as on /search
+            _filter_headline_contenders_against_subject_page(
+                ta_futures_ranked[:5], _live_twin_first(_ta_headline_rows), ta_expanded
+            ),  # #8417, #14522, as on /search
             dedup_key=_normalize_futures_dedup_key,
         )
         # Read off the FRONT of the returned list, which is that function's
