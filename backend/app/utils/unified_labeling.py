@@ -13,7 +13,8 @@ Reuses the existing ``ranking_grades`` table without new schema or auth changes:
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from typing import Any, Mapping
 
 from app.utils.label_batch_mixing import (
     compute_peer_agreement,
@@ -1287,6 +1288,30 @@ def list_batches_payload(
     return out
 
 
+def _parse_graded_at(raw: Any) -> tuple[float, str]:
+    text = str(raw or "").strip()
+    if not text:
+        return (float("-inf"), "")
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return (dt.timestamp(), text)
+    except ValueError:
+        return (float("-inf"), text)
+
+
+_ANSWER_REVIEW_PRIORITY: dict[str, int] = {
+    "drop": 0,
+    "fix": 1,
+    "false": 2,
+    "cant_tell": 3,
+    "b": 4,
+    "tie": 5,
+    "a": 6,
+    "keep": 7,
+    "true": 8,
+}
+
+
 def summarize_batch_rows(
     batch_id: str,
     rows: list[dict[str, Any]],
@@ -1316,11 +1341,19 @@ def summarize_batch_rows(
                 "grader": g,
                 "expert": bool(r.get("expert")),
                 "answers": {},
+                "last_answered_at": None,
+                "_last_key": (float("-inf"), ""),
             },
         )
         # Most recent latest_grades entry sets expert flag and answer.
         bucket["expert"] = bool(r.get("expert"))
         bucket["answers"][r["item_key"]] = r["grade"]
+        raw_ts = str(r.get("graded_at") or "").strip() or None
+        if raw_ts is not None:
+            ts_key = _parse_graded_at(raw_ts)
+            if ts_key > bucket["_last_key"]:
+                bucket["_last_key"] = ts_key
+                bucket["last_answered_at"] = raw_ts
 
     labeler_rows: list[dict[str, Any]] = []
     for g, bucket in sorted(by_labeler.items(), key=lambda kv: (-len(kv[1]["answers"]), kv[0].lower())):
@@ -1332,6 +1365,7 @@ def summarize_batch_rows(
                 "expert": bucket["expert"],
                 "pool": "expert_gold" if bucket["expert"] else "helper_separate",
                 "done_count": len(bucket["answers"]),
+                "last_answered_at": bucket["last_answered_at"],
                 "peer_overlap_items": peer["peer_overlap_items"],
                 "peer_matched_items": peer["peer_matched_items"],
                 "peer_agreement_rate": peer["peer_agreement_rate"],
@@ -1384,4 +1418,151 @@ def summarize_batch_rows(
         "labelers": visible_labeler_rows,
         "expert_labeler_count": sum(1 for row in labeler_rows if row["expert"]),
         "helper_labeler_count": sum(1 for row in labeler_rows if not row["expert"]),
+    }
+
+
+def _answer_sort_key(entry: Mapping[str, Any]) -> tuple[int, float, str]:
+    ans = str(entry.get("answer") or "").strip().lower()
+    prio = _ANSWER_REVIEW_PRIORITY.get(ans, 99)
+    ts_val, _ = _parse_graded_at(entry.get("graded_at"))
+    neg_ts = -ts_val if ts_val != float("-inf") else 0.0
+    name = str(entry.get("display_name") or entry.get("grader") or "").lower()
+    return (prio, neg_ts, name)
+
+
+def _card_sort_key(card_row: Mapping[str, Any]) -> tuple[int, int, int]:
+    is_check_rank = 1 if card_row.get("is_check") else 0
+    answers = card_row.get("answers") or ()
+    if answers:
+        best_prio = min(_ANSWER_REVIEW_PRIORITY.get(str(a.get("answer") or "").lower(), 99) for a in answers)
+    else:
+        best_prio = 999
+    return (is_check_rank, best_prio, int(card_row.get("position") or 0))
+
+
+def build_owner_label_results(
+    rows_by_batch: Mapping[str, list[dict[str, Any]]],
+    *,
+    user_labels: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Assemble owner-only per-helper summaries and per-card answers across all 3 label sets (#14559)."""
+    labels_map = dict(user_labels or {})
+    batches_out: list[dict[str, Any]] = []
+    helper_index: dict[str, dict[str, Any]] = {}
+
+    for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
+        raw_rows = list(rows_by_batch.get(batch_id) or [])
+        summary = summarize_batch_rows(batch_id, raw_rows, include_all_labelers=True)
+        mixed = get_mixed_batch_items(batch_id)
+        mixed_by_key = {item["item_key"]: item for item in mixed}
+
+        enriched_labelers: list[dict[str, Any]] = []
+        for lrow in summary["labelers"]:
+            grader_key = str(lrow["grader"])
+            display = labels_map.get(grader_key) or grader_key
+            enriched = {
+                **lrow,
+                "display_name": display,
+                "total_items": summary["total_items"],
+            }
+            enriched_labelers.append(enriched)
+
+            h_entry = helper_index.setdefault(
+                grader_key,
+                {
+                    "grader": grader_key,
+                    "display_name": display,
+                    "expert": bool(lrow["expert"]),
+                    "pool": lrow["pool"],
+                    "last_answered_at": lrow.get("last_answered_at"),
+                    "sets": [],
+                },
+            )
+            if lrow.get("last_answered_at"):
+                cur_best = _parse_graded_at(h_entry.get("last_answered_at"))
+                cand_ts = _parse_graded_at(lrow.get("last_answered_at"))
+                if cand_ts > cur_best:
+                    h_entry["last_answered_at"] = lrow.get("last_answered_at")
+            h_entry["sets"].append(
+                {
+                    "batch_id": batch_id,
+                    "title": spec["title"],
+                    "short_label": spec["short_label"],
+                    "total_items": summary["total_items"],
+                    **enriched,
+                }
+            )
+
+        answers_by_item: dict[str, list[dict[str, Any]]] = {}
+        for r in raw_rows:
+            item_key = str(r.get("item_key") or "")
+            if item_key not in mixed_by_key:
+                continue
+            grader_key = str(r.get("grader") or "").strip()
+            if not grader_key:
+                continue
+            answers_by_item.setdefault(item_key, []).append(
+                {
+                    "grader": grader_key,
+                    "display_name": labels_map.get(grader_key) or grader_key,
+                    "expert": bool(r.get("expert")),
+                    "answer": str(r.get("grade") or ""),
+                    "note": str(r.get("note") or ""),
+                    "graded_at": r.get("graded_at"),
+                }
+            )
+
+        cards_out: list[dict[str, Any]] = []
+        for item in mixed:
+            check_kind = item.get("check_kind")
+            is_check = check_kind in ("planted", "known_clean")
+            item_answers = sorted(
+                answers_by_item.get(item["item_key"], ()),
+                key=_answer_sort_key,
+            )
+            cards_out.append(
+                {
+                    "item_key": item["item_key"],
+                    "position": item["position"],
+                    "kind": item["kind"],
+                    "prompt": item["prompt"],
+                    "card": item["card"],
+                    "is_check": is_check,
+                    "check_kind": check_kind,
+                    "expected_answer": item.get("expected_answer") if is_check else None,
+                    "answers": item_answers,
+                }
+            )
+
+        cards_out.sort(key=_card_sort_key)
+        check_count = sum(1 for c in cards_out if c["is_check"])
+        batches_out.append(
+            {
+                "batch_id": batch_id,
+                "surface": spec["surface"],
+                "question_kind": spec["question_kind"],
+                "title": spec["title"],
+                "short_label": spec["short_label"],
+                "total_items": summary["total_items"],
+                "real_count": summary["total_items"] - check_count,
+                "check_count": check_count,
+                "labelers": enriched_labelers,
+                "cards": cards_out,
+            }
+        )
+
+    helpers_out = sorted(
+        helper_index.values(),
+        key=lambda h: (
+            1 if h["expert"] else 0,
+            -_parse_graded_at(h.get("last_answered_at"))[0]
+            if h.get("last_answered_at")
+            else float("inf"),
+            str(h.get("display_name") or "").lower(),
+        ),
+    )
+
+    return {
+        "helpers": helpers_out,
+        "batches": batches_out,
     }

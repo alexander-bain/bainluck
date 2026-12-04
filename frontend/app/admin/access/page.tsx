@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { type AdminAccessLevel } from "@/lib/adminAccountSession";
@@ -123,13 +124,21 @@ export default function AdminAccessLevelsPage() {
             Signed in as owner ({currentEmail || "owner"}). New accounts default to reader; changes are logged with actor, time, previous level, and new level.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadAccounts()}
-          className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-surface-elevated"
-        >
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/grade/label/results"
+            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-accent-brand hover:bg-surface-elevated"
+          >
+            Helper labeling results
+          </Link>
+          <button
+            type="button"
+            onClick={() => void loadAccounts()}
+            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-surface-elevated"
+          >
+            Refresh
+          </button>
+        </div>
       </div>
 
       {statusMessage && (

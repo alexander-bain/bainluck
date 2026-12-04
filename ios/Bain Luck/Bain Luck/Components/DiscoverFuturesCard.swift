@@ -475,7 +475,29 @@ struct NativeFuturesDiscoverCard: View {
                         typeSize: dynamicTypeSize,
                         hasSourceMark: hasAnyRowMark
                     )
+                    let pricedRowCount = orderedRows.filter { row in
+                        let idx = row.originalIndex
+                        let hasRendered = percents.indices.contains(idx) && percents[idx] != nil
+                        return row.outcome.probability != nil || hasRendered
+                    }.count
+                    let showsColumnHeading = MarketChanceLabel14518.showsOutcomeColumnHeading(
+                        pricedOutcomeCount: pricedRowCount,
+                        isResolved: data.status == "resolved"
+                    )
                     VStack(spacing: 7) {
+                        if showsColumnHeading {
+                            HStack(spacing: FuturesOutcomeRowColumns.interColumnSpacing) {
+                                Spacer(minLength: 0)
+                                Text(MarketChanceLabel14518.outcomeColumnHeading)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .lineLimit(1)
+                                    .accessibilityAddTraits(.isHeader)
+                                if hasAnyRowMark && !dynamicTypeSize.isAccessibilitySize && !isNarrowTwoColumn {
+                                    Color.clear.frame(width: 22, height: 1)
+                                }
+                            }
+                        }
                         ForEach(orderedRows, id: \.outcome.id) { row in
                             let idx = row.originalIndex
                             outcomeRow(

@@ -1343,6 +1343,23 @@ struct FuturesAtlasHeadlineCard192A: View {
             }
 
             VStack(spacing: 6) {
+                let pricedHeadlineCount = headlineRows.filter {
+                    if case .chance = $0.displayValue { return true }
+                    return false
+                }.count
+                if MarketChanceLabel14518.showsOutcomeColumnHeading(
+                    pricedOutcomeCount: pricedHeadlineCount,
+                    isResolved: header.isResolved
+                ) {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Text(MarketChanceLabel14518.outcomeColumnHeading)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                }
                 ForEach(Array(headlineRows.enumerated()), id: \.element.id) { idx, row in
                     contenderHeadlineRow(row, index: idx)
                     if idx < headlineRows.count - 1 {

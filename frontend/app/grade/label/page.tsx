@@ -285,6 +285,7 @@ function UnifiedLabelSession() {
     : normalizeLabelerName(nameInput);
   const showAdminFooterLinks =
     !isAccountLabeler || accessLevel === "admin" || accessLevel === "owner";
+  const showOwnerResultsLink = accessLevel === "owner";
   const selectedBatchMeta = batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const alreadyDidExamples = Boolean(
     selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id],
@@ -292,7 +293,7 @@ function UnifiedLabelSession() {
 
   if (loading && stage === "intro" && batches.length === 0) {
     return (
-      <Shell showAdminFooterLinks={showAdminFooterLinks}>
+      <Shell showAdminFooterLinks={showAdminFooterLinks} showOwnerResultsLink={showOwnerResultsLink}>
         <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
       </Shell>
     );
@@ -300,7 +301,7 @@ function UnifiedLabelSession() {
 
   if (stage === "intro") {
     return (
-      <Shell showAdminFooterLinks={showAdminFooterLinks}>
+      <Shell showAdminFooterLinks={showAdminFooterLinks} showOwnerResultsLink={showOwnerResultsLink}>
         <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Quick Phone Labeling
@@ -696,13 +697,25 @@ function ChoiceButton({
 function Shell({
   children,
   showAdminFooterLinks = false,
+  showOwnerResultsLink = false,
 }: {
   children: React.ReactNode;
   showAdminFooterLinks?: boolean;
+  showOwnerResultsLink?: boolean;
 }) {
   return (
     <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-24">
       <div className="mx-auto max-w-md">
+        {showOwnerResultsLink && (
+          <div className="mb-3 flex justify-end">
+            <Link
+              href="/grade/label/results"
+              className="text-xs font-medium text-accent-brand hover:underline"
+            >
+              Helper results
+            </Link>
+          </div>
+        )}
         {children}
         {showAdminFooterLinks && (
           <p className="mt-6 text-center text-xs text-text-muted">
