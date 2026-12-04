@@ -21026,8 +21026,8 @@ async def get_sports_day_feed(
     from app.utils.sports_day_feed import (
         build_sports_day_candidate_query,
         decode_cached_sports_day_payload,
+        publish_sports_day_items,
         resolve_sports_day_window,
-        sort_and_dedupe_sports_day_items,
         sports_day_cache_key,
         sports_day_ttl_seconds,
     )
@@ -21118,9 +21118,7 @@ async def get_sports_day_feed(
             )
             if window.day_kind in ("past", "today") and scored_items:
                 await _attach_feed_venue_settlement(db, scored_items, now)
-            for card in scored_items:
-                _publish_feed_item(card)
-            scored_items = sort_and_dedupe_sports_day_items(scored_items)
+            scored_items = publish_sports_day_items(scored_items, _publish_feed_item)
 
         payload: dict[str, Any] = {
             "day": window.day_iso,
@@ -21135,7 +21133,7 @@ async def get_sports_day_feed(
 
         if shared_redis is not None:
             try:
-                encoded = _json_module.dumps(payload, default=str)
+                encoded = dumps_feed_cache(payload)
                 _rc.schedule_background(
                     _rc.bounded_redis_call(
                         lambda: shared_redis.setex(cache_key, ttl_s, encoded)

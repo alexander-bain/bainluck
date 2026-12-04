@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import json
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, or_, select
@@ -232,6 +232,16 @@ def sort_and_dedupe_sports_day_items(
         return (-score_num, commence, eid)
 
     return sorted(unique, key=_sort_key)
+
+
+def publish_sports_day_items(
+    items: list[dict[str, Any]],
+    publish_fn: Callable[[dict[str, Any]], Any],
+) -> list[dict[str, Any]]:
+    """Run the shared card publish boundary then dedupe and rank biggest-first."""
+    for card in items:
+        publish_fn(card)
+    return sort_and_dedupe_sports_day_items(items)
 
 
 def decode_cached_sports_day_payload(raw: Any) -> Optional[dict[str, Any]]:
