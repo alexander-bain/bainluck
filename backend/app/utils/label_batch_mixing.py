@@ -172,6 +172,72 @@ def score_labeler_checks(
     }
 
 
+def compute_check_score(checks: Mapping[str, Any]) -> dict[str, Any]:
+    """Return running check-accuracy score (rewards accuracy on checks, never volume)."""
+    planted_seen = int(checks.get("planted_seen") or 0)
+    planted_caught = int(checks.get("planted_caught") or 0)
+    known_clean_seen = int(checks.get("known_clean_seen") or 0)
+    false_alarms = int(checks.get("false_alarms") or 0)
+    checks_total = planted_seen + known_clean_seen
+    checks_correct = planted_caught + max(0, known_clean_seen - false_alarms)
+    accuracy_pct = round((checks_correct * 100) / checks_total) if checks_total else None
+    return {
+        "checks_correct": checks_correct,
+        "checks_total": checks_total,
+        "accuracy_pct": accuracy_pct,
+    }
+
+
+def evaluate_single_check_answer(
+    item: Mapping[str, Any],
+    answer: str,
+) -> dict[str, Any]:
+    """Grade one already-submitted answer against a hidden check card (#14562 Item 2).
+
+    Only call AFTER the helper's answer has been committed so future check cards
+    never leak before they are answered.
+    """
+    kind = str(item.get("check_kind") or "").strip().lower()
+    if kind not in ("planted", "known_clean"):
+        return {"is_check": False}
+
+    ans = str(answer or "").strip().lower()
+    expected = str(item.get("expected_answer") or "").strip().lower()
+    explanation = str(item.get("check_explanation") or "").strip()
+    label_word = expected.capitalize() if expected else "Fix"
+
+    if kind == "planted":
+        caught_set = {
+            str(a).strip().lower()
+            for a in (item.get("accepted_catch_answers") or (() if not expected else (expected,)))
+        }
+        caught = ans in caught_set
+        line = (
+            f"Check caught — good eye. {explanation}".strip()
+            if caught
+            else f"Check missed — expected {label_word}. {explanation}".strip()
+        )
+    else:
+        alarm_set = {
+            str(a).strip().lower()
+            for a in (item.get("false_alarm_answers") or ())
+        }
+        caught = ans not in alarm_set
+        line = (
+            f"Clean check right — {explanation}".strip()
+            if caught
+            else f"Clean check missed — expected {label_word}. {explanation}".strip()
+        )
+
+    return {
+        "is_check": True,
+        "check_kind": kind,
+        "caught": caught,
+        "expected_answer": expected or None,
+        "line": line,
+    }
+
+
 def is_signed_in_grader(grader: str | None) -> bool:
     """Return True iff `grader` uses the signed-in account key ``user:<positive int>``."""
     cleaned = str(grader or "").strip()

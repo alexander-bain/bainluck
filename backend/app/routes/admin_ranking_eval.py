@@ -69,7 +69,9 @@ from app.utils.daily_label_set import (
     MAX_DAILY_SLATE_AGE_HOURS,
     STALE_SLATE_REFUSAL_MESSAGE,
     build_daily_triage_spec,
+    compute_daily_completion_streak,
     daily_triage_batch_id,
+    feed_candidate_to_triage_card,
     parse_daily_triage_date,
     read_users_label_allowed_categories,
     slate_age_ok,
@@ -81,11 +83,14 @@ from app.utils.unified_labeling import (
     SURFACE_LABEL_TRIAGE,
     SURFACE_TO_DB_MAP,
     build_batch_payload,
+    compute_check_score,
     decode_label_grade,
+    evaluate_single_check_answer,
     get_batch_spec,
     build_owner_label_results,
     get_mixed_batch_items,
     list_batches_payload,
+    score_labeler_checks,
     summarize_batch_rows,
 )
 
@@ -3179,12 +3184,137 @@ async def _prior_triage_answered_keys(
     return {str(k) for k in rows if k}
 
 
+async def _load_owner_kept_triage_cards(db: AsyncSession) -> list[dict[str, Any]]:
+    """Load real cards recently marked Keep by the owner for known-clean checks."""
+    keep_grade = SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["keep"]
+    kept_keys_rows = (
+        await db.execute(
+            select(RankingGrade.item_key)
+            .where(
+                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                RankingGrade.expert.is_(True),
+                RankingGrade.grade == keep_grade,
+            )
+            .order_by(RankingGrade.graded_at.desc())
+            .limit(120)
+        )
+    ).scalars().all()
+    wanted_keys: list[str] = []
+    seen_keys: set[str] = set()
+    for raw_k in kept_keys_rows:
+        k = str(raw_k or "").strip()
+        if k and k not in seen_keys:
+            seen_keys.add(k)
+            wanted_keys.append(k)
+    if not wanted_keys:
+        return []
+
+    try:
+        slate_rows = (
+            await db.execute(
+                select(RankingSlateSnapshot)
+                .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
+                .order_by(RankingSlateSnapshot.captured_at.desc())
+                .limit(7)
+            )
+        ).scalars().all()
+    except (OperationalError, DBAPIError) as err:
+        if _is_missing_slate_table_error(err):
+            return []
+        raise HTTPException(
+            status_code=503,
+            detail="Database error reading Discover slate",
+        ) from err
+
+    cand_by_key: dict[str, dict[str, Any]] = {}
+    for row in slate_rows:
+        slate = slate_row_dict(row)
+        for cand in slate.get("candidates") or ():
+            if not isinstance(cand, dict):
+                continue
+            ckey = str(cand.get("item_key") or "").strip()
+            if ckey in seen_keys and ckey not in cand_by_key:
+                card_item = feed_candidate_to_triage_card(cand)
+                if card_item is not None:
+                    cand_by_key[ckey] = card_item
+    return [cand_by_key[k] for k in wanted_keys if k in cand_by_key]
+
+
+async def _compute_helper_daily_streak(
+    db: AsyncSession,
+    clean_grader: str,
+    *,
+    allowed_categories: list[str] | None = None,
+    owner_kept_cards: list[dict[str, Any]] | None = None,
+) -> int:
+    """Count consecutive Pacific calendar days where `clean_grader` finished their set."""
+    if not clean_grader:
+        return 0
+    rows = (
+        await db.execute(
+            select(RankingGrade.slate_id, RankingGrade.item_key).where(
+                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                RankingGrade.grader == clean_grader,
+            )
+        )
+    ).all()
+    answered_by_day: dict[str, set[str]] = {}
+    for slate_id, item_key in rows:
+        day_str = parse_daily_triage_date(str(slate_id or ""))
+        if day_str is not None and item_key:
+            answered_by_day.setdefault(day_str, set()).add(str(item_key))
+    if not answered_by_day:
+        return 0
+
+    kept_cards = (
+        owner_kept_cards
+        if owner_kept_cards is not None
+        else await _load_owner_kept_triage_cards(db)
+    )
+    today_day = today_daily_date_str()
+    completed_days: list[str] = []
+    # Check most recent days first until we break streak.
+    for day_str in sorted(answered_by_day.keys(), reverse=True):
+        slate, _ = await _load_discover_slate_for_day(
+            db, day_str, allow_fallback_within_48h=False, enforce_freshness=False
+        )
+        if slate is None:
+            continue
+        batch_id = daily_triage_batch_id(day_str)
+        prior_done = {
+            ikey
+            for other_day, ikeys in answered_by_day.items()
+            if other_day < day_str
+            for ikey in ikeys
+        }
+        day_spec = build_daily_triage_spec(
+            slate,
+            day_str=day_str,
+            today_str=today_day,
+            grader=clean_grader,
+            allowed_categories=allowed_categories,
+            prior_answered_keys=prior_done,
+            owner_kept_cards=kept_cards,
+        )
+        day_items = get_mixed_batch_items(
+            batch_id,
+            spec_override=day_spec,
+            allowed_categories=allowed_categories,
+        )
+        expected_keys = {item["item_key"] for item in day_items}
+        if expected_keys and expected_keys.issubset(answered_by_day[day_str]):
+            completed_days.append(day_str)
+
+    return compute_daily_completion_streak(completed_days, today_str=today_day)
+
+
 async def _resolve_label_batch_spec(
     db: AsyncSession,
     batch_id: str,
     *,
     clean_grader: str,
     allowed_categories: list[str] | None,
+    owner_kept_cards: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
     static_spec = get_batch_spec(batch_id)
@@ -3206,12 +3336,19 @@ async def _resolve_label_batch_spec(
     prior_done = await _prior_triage_answered_keys(
         db, clean_grader, current_batch_id=batch_id
     )
+    kept_cards = (
+        owner_kept_cards
+        if owner_kept_cards is not None
+        else await _load_owner_kept_triage_cards(db)
+    )
     daily_spec = build_daily_triage_spec(
         slate,
         day_str=day_str,
         today_str=today_daily_date_str(),
+        grader=clean_grader,
         allowed_categories=allowed_categories,
         prior_answered_keys=prior_done,
+        owner_kept_cards=kept_cards,
     )
     return daily_spec, daily_spec
 
@@ -3258,6 +3395,7 @@ async def list_unified_label_batches(
             if surface_str == SURFACE_LABEL_TRIAGE:
                 all_triage_rows.append((slate_str, item_str))
 
+    owner_kept_cards = await _load_owner_kept_triage_cards(db)
     daily_spec: dict[str, Any] | None = None
     today_day = today_daily_date_str()
     slate, refused_stale = await _load_discover_slate_for_day(
@@ -3278,13 +3416,27 @@ async def list_unified_label_batches(
             slate,
             day_str=actual_day,
             today_str=today_day,
+            grader=clean_grader,
             allowed_categories=allowed_categories,
             prior_answered_keys=prior_triage_done,
+            owner_kept_cards=owner_kept_cards,
         )
+
+    daily_streak = (
+        await _compute_helper_daily_streak(
+            db,
+            clean_grader,
+            allowed_categories=allowed_categories,
+            owner_kept_cards=owner_kept_cards,
+        )
+        if clean_grader
+        else 0
+    )
 
     return {
         "grader": clean_grader or None,
         "allowed_categories": allowed_categories,
+        "daily_streak": daily_streak,
         "daily_status_message": STALE_SLATE_REFUSAL_MESSAGE if refused_stale else None,
         "batches": list_batches_payload(
             completed,
@@ -3307,14 +3459,17 @@ async def get_unified_label_batch(
     _check_admin_secret(secret, request=request, min_level="labeler")
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
+    owner_kept_cards = await _load_owner_kept_triage_cards(db)
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         batch_id,
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
+        owner_kept_cards=owner_kept_cards,
     )
 
     completed_keys: set[str] = set()
+    answered_map: dict[str, str] = {}
     if clean_grader:
         rows = (
             await db.execute(
@@ -3325,15 +3480,43 @@ async def get_unified_label_batch(
                 )
             )
         ).scalars().all()
+        decoded = latest_grades(rows)
         completed_keys = {str(r.item_key) for r in rows}
+        answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in decoded}
 
-    return build_batch_payload(
+    payload = build_batch_payload(
         batch_id,
         completed_keys=completed_keys,
         include_completed=include_completed is True,
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
+    mixed = get_mixed_batch_items(
+        batch_id,
+        spec_override=spec_override,
+        allowed_categories=allowed_categories,
+    )
+    # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
+    answered_check_specs = {
+        item["item_key"]: item
+        for item in mixed
+        if item.get("check_kind") in ("planted", "known_clean")
+        and item["item_key"] in completed_keys
+    }
+    payload["check_score"] = compute_check_score(
+        score_labeler_checks(answered_map, answered_check_specs)
+    )
+    payload["daily_streak"] = (
+        await _compute_helper_daily_streak(
+            db,
+            clean_grader,
+            allowed_categories=allowed_categories,
+            owner_kept_cards=owner_kept_cards,
+        )
+        if clean_grader
+        else 0
+    )
+    return payload
 
 
 @router.post("/label/answers")
@@ -3350,11 +3533,13 @@ async def post_unified_label_answer(
         raise HTTPException(status_code=422, detail="grader needs a name")
 
     allowed_categories = await _caller_allowed_categories(db, request)
+    owner_kept_cards = await _load_owner_kept_triage_cards(db)
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         body.batch_id,
         clean_grader=grader,
         allowed_categories=allowed_categories,
+        owner_kept_cards=owner_kept_cards,
     )
 
     answer = body.answer.strip().lower()
@@ -3395,6 +3580,35 @@ async def post_unified_label_answer(
         )
     )
     await db.commit()
+
+    check_feedback = evaluate_single_check_answer(item, answer)
+    grader_rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == surface,
+                RankingGrade.slate_id == body.batch_id,
+                RankingGrade.grader == grader,
+            )
+        )
+    ).scalars().all()
+    decoded_rows = latest_grades(grader_rows)
+    answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in decoded_rows}
+    answered_keys = set(answered_map)
+    answered_check_specs = {
+        chk["item_key"]: chk
+        for chk in mixed
+        if chk.get("check_kind") in ("planted", "known_clean")
+        and chk["item_key"] in answered_keys
+    }
+    running_score = compute_check_score(
+        score_labeler_checks(answered_map, answered_check_specs)
+    )
+    daily_streak = await _compute_helper_daily_streak(
+        db,
+        grader,
+        allowed_categories=allowed_categories,
+        owner_kept_cards=owner_kept_cards,
+    )
     return {
         "status": "ok",
         "batch_id": body.batch_id,
@@ -3404,6 +3618,9 @@ async def post_unified_label_answer(
         "answer": answer,
         "grader": grader,
         "expert": is_expert,
+        "check_feedback": check_feedback,
+        "check_score": running_score,
+        "daily_streak": daily_streak,
     }
 
 
@@ -3421,11 +3638,13 @@ async def get_unified_label_summary(
     _check_admin_secret(secret, request=request, min_level="labeler")
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
+    owner_kept_cards = await _load_owner_kept_triage_cards(db)
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         batch_id,
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
+        owner_kept_cards=owner_kept_cards,
     )
 
     acct_level = account_access_level(request)
@@ -3439,7 +3658,7 @@ async def get_unified_label_summary(
         )
     ).scalars().all()
     decoded = latest_grades(rows)
-    return summarize_batch_rows(
+    out = summarize_batch_rows(
         batch_id,
         decoded,
         grader=clean_grader or None,
@@ -3447,6 +3666,17 @@ async def get_unified_label_summary(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
+    out["daily_streak"] = (
+        await _compute_helper_daily_streak(
+            db,
+            clean_grader,
+            allowed_categories=allowed_categories,
+            owner_kept_cards=owner_kept_cards,
+        )
+        if clean_grader
+        else 0
+    )
+    return out
 
 
 async def _build_daily_owner_result_specs(
@@ -3468,6 +3698,18 @@ async def _build_daily_owner_result_specs(
     if today_slate is not None and today_id not in daily_rows_by_id:
         daily_rows_by_id[today_id] = []
 
+    owner_kept_cards = await _load_owner_kept_triage_cards(db)
+    grader_uids: list[int] = sorted(
+        {
+            int(str(r.grader).removeprefix("user:"))
+            for batch_rows in daily_rows_by_id.values()
+            for r in batch_rows
+            if str(r.grader or "").startswith("user:")
+            and str(r.grader).removeprefix("user:").isdigit()
+        }
+    )
+    cats_by_uid = await read_users_label_allowed_categories(db, grader_uids) if grader_uids else {}
+
     daily_specs: dict[str, dict[str, Any]] = {}
     daily_decoded: dict[str, list[Any]] = {}
     all_checks_by_key = {
@@ -3487,20 +3729,58 @@ async def _build_daily_owner_result_specs(
             )
         if slate is None and not batch_rows:
             continue
-        spec = build_daily_triage_spec(slate, day_str=day_str, today_str=today_day)
-        # Ensure any extra category-limited real cards or checks answered on this day appear cleanly.
+        spec = build_daily_triage_spec(
+            slate,
+            day_str=day_str,
+            today_str=today_day,
+            owner_kept_cards=owner_kept_cards,
+        )
+        # Ensure any extra category-limited real cards or per-helper checks answered on this day appear cleanly.
         decoded = latest_grades(batch_rows)
         daily_decoded[bid] = decoded
         answered_keys = {str(entry.get("item_key") or "") for entry in decoded}
         known_real = {item["item_key"] for item in spec["real_items"]}
         if slate is not None and answered_keys - known_real:
-            full_spec = build_daily_triage_spec(slate, day_str=day_str, real_limit=500)
+            full_spec = build_daily_triage_spec(
+                slate, day_str=day_str, real_limit=500, owner_kept_cards=owner_kept_cards
+            )
             for item in full_spec["real_items"]:
                 if item["item_key"] in answered_keys and item["item_key"] not in known_real:
                     spec["real_items"].append(item)
                     known_real.add(item["item_key"])
+        # Drop un-answered synthetic grader=None checks once helpers/graders have recorded rows on this day.
+        if answered_keys:
+            spec["planted_items"] = [
+                chk for chk in spec["planted_items"] if chk["item_key"] in answered_keys
+            ]
+            spec["known_clean_items"] = [
+                chk for chk in spec["known_clean_items"] if chk["item_key"] in answered_keys
+            ]
         known_planted = {item["item_key"] for item in spec["planted_items"]}
         known_clean = {item["item_key"] for item in spec["known_clean_items"]}
+
+        distinct_graders = sorted({str(entry.get("grader") or "") for entry in decoded if entry.get("grader")})
+        for g in distinct_graders:
+            g_cats = None
+            if g.startswith("user:") and g.removeprefix("user:").isdigit():
+                g_cats = cats_by_uid.get(int(g.removeprefix("user:")))
+            g_spec = build_daily_triage_spec(
+                slate,
+                day_str=day_str,
+                today_str=today_day,
+                grader=g,
+                allowed_categories=g_cats,
+                owner_kept_cards=owner_kept_cards,
+            )
+            for chk in g_spec.get("planted_items") or ():
+                if chk["item_key"] in answered_keys and chk["item_key"] not in known_planted:
+                    spec["planted_items"].append(dict(chk))
+                    known_planted.add(chk["item_key"])
+            for chk in g_spec.get("known_clean_items") or ():
+                if chk["item_key"] in answered_keys and chk["item_key"] not in known_clean:
+                    spec["known_clean_items"].append(dict(chk))
+                    known_clean.add(chk["item_key"])
+
         for chk_key in answered_keys:
             chk = all_checks_by_key.get(chk_key)
             if chk is None:

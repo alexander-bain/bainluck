@@ -8,10 +8,12 @@ never repeats a card a helper already answered, and mixes 2 planted-mistake and
 
 from __future__ import annotations
 
+import copy
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import re
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from app.utils.label_batch_mixing import mix_batch_items
@@ -916,13 +918,162 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
     return None
 
 
+def _deterministic_check_rank(day_str: str, grader: str | None, item_key: str) -> str:
+    seed = f"dynchk:{day_str}:{(grader or '').strip().lower()}:{item_key}"
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()
+
+
+def _opaque_daily_item_key(day_str: str, salt: str, orig_key: str) -> str:
+    """Return an opaque deterministic key with zero check/mutation leaks."""
+    digest = hashlib.sha256(f"{day_str}:{salt}:{orig_key}".encode("utf-8")).hexdigest()[:12]
+    return f"triage:{day_str}:{digest}"
+
+
+def plant_cut_headline_mistake(
+    card_item: Mapping[str, Any],
+    *,
+    day_str: str,
+) -> dict[str, Any] | None:
+    """Create a synthetic Fix check by cutting a real card's headline short mid-thought."""
+    src_card = card_item.get("card")
+    if not isinstance(src_card, Mapping):
+        return None
+    headline = str(src_card.get("headline") or "").strip()
+    orig_key = str(card_item.get("item_key") or "").strip()
+    if not orig_key:
+        return None
+    words = headline.split()
+    if len(words) >= 4:
+        cut_count = max(2, min(len(words) - 2, len(words) // 2))
+        truncated = " ".join(words[:cut_count]).rstrip(",.;:!?")
+    elif len(headline) >= 16:
+        truncated = headline[: max(10, len(headline) // 2)].rstrip(",.;:!? ")
+    else:
+        title_words = str(src_card.get("title") or "").split()
+        if len(title_words) < 4:
+            return None
+        cut_count = max(2, len(title_words) // 2)
+        truncated = " ".join(title_words[:cut_count]).rstrip(",.;:!?")
+
+    clone = copy.deepcopy(dict(card_item))
+    clone["item_key"] = _opaque_daily_item_key(day_str, "h", orig_key)
+    clone["card"]["headline"] = truncated
+    clone["card"]["what_to_check"] = ["Check if the headline finishes its sentence cleanly."]
+    clone["expected_answer"] = "fix"
+    clone["accepted_catch_answers"] = ("fix", "drop")
+    clone["check_explanation"] = (
+        f"Planted mistake: headline cuts off mid-sentence ({truncated!r})."
+    )
+    return clone
+
+
+def plant_number_disagrees_mistake(
+    card_item: Mapping[str, Any],
+    *,
+    day_str: str,
+) -> dict[str, Any] | None:
+    """Create a synthetic Fix check whose headline percentage disagrees with row 0."""
+    src_card = card_item.get("card")
+    if not isinstance(src_card, Mapping):
+        return None
+    preview_rows = src_card.get("preview_rows")
+    orig_key = str(card_item.get("item_key") or "").strip()
+    if not orig_key or not isinstance(preview_rows, Sequence) or not preview_rows:
+        return None
+    row0 = preview_rows[0]
+    if not isinstance(row0, Mapping):
+        return None
+    raw_pct = row0.get("percent")
+    if not isinstance(raw_pct, int) or isinstance(raw_pct, bool):
+        return None
+    row_label = str(row0.get("label") or "").strip()
+    if not row_label:
+        return None
+
+    wrong_pct = 100 - raw_pct
+    if abs(wrong_pct - raw_pct) < 30:
+        wrong_pct = 88 if raw_pct < 60 else 14
+
+    clone = copy.deepcopy(dict(card_item))
+    clone["item_key"] = _opaque_daily_item_key(day_str, "n", orig_key)
+    clone["card"]["headline"] = f"{row_label} leads at {wrong_pct}%"
+    clone["card"]["what_to_check"] = [
+        "Check whether the headline percentage agrees with the row below."
+    ]
+    clone["expected_answer"] = "fix"
+    clone["accepted_catch_answers"] = ("fix", "drop")
+    clone["check_explanation"] = (
+        f"Planted mistake: headline states {wrong_pct}% while the row shows {raw_pct}%."
+    )
+    return clone
+
+
+def make_owner_kept_clean_check(
+    card_item: Mapping[str, Any],
+    *,
+    day_str: str,
+) -> dict[str, Any]:
+    """Turn an owner-Kept real card into a known-clean check card."""
+    orig_key = str(card_item.get("item_key") or "").strip()
+    clone = copy.deepcopy(dict(card_item))
+    clone["item_key"] = _opaque_daily_item_key(day_str, "k", orig_key)
+    clone["expected_answer"] = "keep"
+    clone["false_alarm_answers"] = ("fix", "drop")
+    clone["check_explanation"] = "Known clean: previously kept by the owner."
+    return clone
+
+
+def _cycle_static_check(
+    chk: Mapping[str, Any],
+    *,
+    day_str: str,
+    prior_done: set[str],
+) -> dict[str, Any]:
+    """Return an unused static check or an opaque day-keyed copy so checks never exhaust."""
+    raw_key = str(chk["item_key"])
+    if raw_key not in prior_done:
+        return copy.deepcopy(dict(chk))
+    copy_item = copy.deepcopy(dict(chk))
+    copy_item["item_key"] = _opaque_daily_item_key(day_str, "s", raw_key)
+    return copy_item
+
+
+def compute_daily_completion_streak(
+    completed_days: Iterable[str],
+    *,
+    today_str: str | None = None,
+) -> int:
+    """Count consecutive Pacific calendar days ending today (or yesterday if today is unfinished)."""
+    done_dates: set[date] = set()
+    for raw in completed_days:
+        try:
+            done_dates.add(date.fromisoformat(str(raw).strip()))
+        except ValueError:
+            continue
+    if not done_dates:
+        return 0
+    anchor_str = today_str or today_daily_date_str()
+    try:
+        today_dt = date.fromisoformat(anchor_str)
+    except ValueError:
+        return 0
+    cursor = today_dt if today_dt in done_dates else (today_dt - timedelta(days=1))
+    streak = 0
+    while cursor in done_dates:
+        streak += 1
+        cursor -= timedelta(days=1)
+    return streak
+
+
 def build_daily_triage_spec(
     slate: Mapping[str, Any] | None,
     *,
     day_str: str,
     today_str: str | None = None,
+    grader: str | None = None,
     allowed_categories: Iterable[str] | None = None,
     prior_answered_keys: Iterable[str] | None = None,
+    owner_kept_cards: Sequence[Mapping[str, Any]] | None = None,
     real_limit: int = DEFAULT_DAILY_REAL_LIMIT,
     planted_limit: int = DEFAULT_DAILY_PLANTED_LIMIT,
     clean_limit: int = DEFAULT_DAILY_CLEAN_LIMIT,
@@ -942,10 +1093,11 @@ def build_daily_triage_spec(
     }
     ordered_keys = [str(k) for k in (slate_map.get("served_order") or ()) if str(k)]
     seen_order: set[str] = set()
+    all_eligible_cards: list[dict[str, Any]] = []
     real_items: list[dict[str, Any]] = []
 
     for key in ordered_keys:
-        if key in seen_order or key in prior_done:
+        if key in seen_order:
             continue
         seen_order.add(key)
         cand = by_key.get(key)
@@ -956,29 +1108,93 @@ def build_daily_triage_spec(
             continue
         if not item_matches_allowed_categories(card_item, allowed):
             continue
-        real_items.append(card_item)
-        if len(real_items) >= real_limit:
-            break
+        all_eligible_cards.append(card_item)
+        if key not in prior_done and len(real_items) < real_limit:
+            real_items.append(card_item)
+
+    used_source_keys = {str(item["item_key"]) for item in real_items}
+    spare_cards = [
+        c for c in all_eligible_cards if str(c["item_key"]) not in used_source_keys
+    ]
+    donor_pool = sorted(
+        spare_cards if len(spare_cards) >= planted_limit else all_eligible_cards,
+        key=lambda item: _deterministic_check_rank(day_str, grader, str(item["item_key"])),
+    )
 
     planted_items: list[dict[str, Any]] = []
-    for chk in DAILY_TRIAGE_PLANTED_CHECKS:
-        if chk["item_key"] in prior_done:
-            continue
-        if not item_matches_allowed_categories(chk, allowed):
-            continue
-        planted_items.append(dict(chk))
+    planted_src_keys: set[str] = set()
+    makers = (plant_cut_headline_mistake, plant_number_disagrees_mistake)
+    for maker_idx, maker in enumerate(makers):
         if len(planted_items) >= planted_limit:
             break
+        for card_item in donor_pool:
+            src_key = str(card_item["item_key"])
+            if src_key in planted_src_keys:
+                continue
+            mutated = maker(card_item, day_str=day_str)
+            if mutated is None:
+                continue
+            if mutated["item_key"] in prior_done:
+                continue
+            planted_items.append(mutated)
+            planted_src_keys.add(src_key)
+            used_source_keys.add(src_key)
+            break
+    if len(planted_items) < planted_limit:
+        # Fallback: try either mistake maker over donor pool before static checks
+        for card_item in donor_pool:
+            if len(planted_items) >= planted_limit:
+                break
+            src_key = str(card_item["item_key"])
+            if src_key in planted_src_keys:
+                continue
+            for maker in makers:
+                mutated = maker(card_item, day_str=day_str)
+                if mutated is not None and mutated["item_key"] not in prior_done:
+                    planted_items.append(mutated)
+                    planted_src_keys.add(src_key)
+                    used_source_keys.add(src_key)
+                    break
+    if len(planted_items) < planted_limit:
+        eligible_static_planted = [
+            chk for chk in DAILY_TRIAGE_PLANTED_CHECKS if item_matches_allowed_categories(chk, allowed)
+        ]
+        # Prefer unused static checks first, then deterministic day-cycled copies so checks never exhaust.
+        for chk in sorted(eligible_static_planted, key=lambda c: c["item_key"] in prior_done):
+            if len(planted_items) >= planted_limit:
+                break
+            cycled = _cycle_static_check(chk, day_str=day_str, prior_done=prior_done)
+            if cycled["item_key"] not in {x["item_key"] for x in planted_items}:
+                planted_items.append(cycled)
 
     clean_items: list[dict[str, Any]] = []
-    for chk in DAILY_TRIAGE_CLEAN_CHECKS:
-        if chk["item_key"] in prior_done:
-            continue
-        if not item_matches_allowed_categories(chk, allowed):
-            continue
-        clean_items.append(dict(chk))
+    eligible_kept = sorted(
+        (
+            c
+            for c in (owner_kept_cards or ())
+            if item_matches_allowed_categories(c, allowed)
+            and str(c.get("item_key") or "") not in used_source_keys
+        ),
+        key=lambda item: _deterministic_check_rank(day_str, grader, str(item["item_key"])),
+    )
+    for kept in eligible_kept:
         if len(clean_items) >= clean_limit:
             break
+        clean_chk = make_owner_kept_clean_check(kept, day_str=day_str)
+        if clean_chk["item_key"] not in prior_done:
+            clean_items.append(clean_chk)
+            used_source_keys.add(str(kept["item_key"]))
+
+    if len(clean_items) < clean_limit:
+        eligible_static_clean = [
+            chk for chk in DAILY_TRIAGE_CLEAN_CHECKS if item_matches_allowed_categories(chk, allowed)
+        ]
+        for chk in sorted(eligible_static_clean, key=lambda c: c["item_key"] in prior_done):
+            if len(clean_items) >= clean_limit:
+                break
+            cycled = _cycle_static_check(chk, day_str=day_str, prior_done=prior_done)
+            if cycled["item_key"] not in {x["item_key"] for x in clean_items}:
+                clean_items.append(cycled)
 
     title_prefix = "Today's Discover cards" if is_today else "Discover cards"
     return {

@@ -21,7 +21,9 @@ from app.utils.daily_label_set import (
     mix_spec_items,
 )
 from app.utils.label_batch_mixing import (
+    compute_check_score,
     compute_peer_agreement,
+    evaluate_single_check_answer as evaluate_single_check_answer,
     is_signed_in_grader,
     score_labeler_checks,
     strip_check_answers,
@@ -1478,6 +1480,7 @@ def summarize_batch_rows(
         "peer_agreement_rate": focus_peer["peer_agreement_rate"],
         "other_labeler_count": focus_peer["other_labeler_count"],
         "check_performance": focus_checks,
+        "check_score": compute_check_score(focus_checks),
         "helper_rows_kept_apart": True,
         "labelers": visible_labeler_rows,
         "expert_labeler_count": sum(1 for row in labeler_rows if row["expert"]),
