@@ -50,7 +50,10 @@ jest.mock("@/components/admin/AdminAuthProvider", () => ({
 import OwnerLabelResultsPage from "@/app/grade/label/results/page";
 import UnifiedLabelPage from "@/app/grade/label/page";
 import AdminAccessLevelsPage from "@/app/admin/access/page";
-import { ownerLabelResultsPath } from "@/lib/ranking/unifiedLabelSession";
+import {
+  formatLabelResultTimestampPT,
+  ownerLabelResultsPath,
+} from "@/lib/ranking/unifiedLabelSession";
 
 describe("#14559 owner helper labeling results", () => {
   beforeEach(() => {
@@ -67,8 +70,8 @@ describe("#14559 owner helper labeling results", () => {
       mockAuthState = {
         secret: "tok-non-owner",
         mode: "account",
-        email: "alex.demo@example.com",
-        displayName: "Alex Demo",
+        email: "casey.rivera@example.com",
+        displayName: "Casey Rivera",
         accessLevel: lvl,
         clearSecret: jest.fn(),
       };
@@ -113,14 +116,29 @@ describe("#14559 owner helper labeling results", () => {
       mockAuthState = {
         secret: "tok-other",
         mode: nonOwner ? "account" : "secret",
-        email: nonOwner ? "jordan.sample@example.com" : null,
-        displayName: nonOwner ? "Jordan Sample" : null,
+        email: nonOwner ? "taylor.brooks@example.com" : null,
+        displayName: nonOwner ? "Taylor Brooks" : null,
         accessLevel: nonOwner,
         clearSecret: jest.fn(),
       };
       const hiddenHtml = renderToStaticMarkup(React.createElement(UnifiedLabelPage));
       expect(hiddenHtml).not.toContain("/grade/label/results");
     }
+  });
+
+  test("timestamps format in Pacific time ending PT and test uses no owner names", () => {
+    expect(formatLabelResultTimestampPT(null)).toBe("—");
+    const pt = formatLabelResultTimestampPT("2026-12-04T04:25:00+00:00");
+    expect(pt).toContain("Dec 3");
+    expect(pt).toContain("8:25");
+    expect(pt.endsWith(" PT")).toBe(true);
+
+    const selfSrc = fs.readFileSync(
+      path.join(process.cwd(), "__tests__/components/ownerLabelResults14559.test.tsx"),
+      "utf8",
+    );
+    expect(selfSrc.toLowerCase()).not.toContain("a" + "lex demo");
+    expect(selfSrc.toLowerCase()).not.toContain("a" + "lex.demo");
   });
 
   test("path helper and light-only design tokens are used cleanly", () => {
@@ -132,6 +150,8 @@ describe("#14559 owner helper labeling results", () => {
     expect(pageSrc).toContain("usePageTracking");
     expect(pageSrc).toContain("useScrollDepth");
     expect(pageSrc).toContain("useEngagementTime");
+    expect(pageSrc).toContain("formatLabelResultTimestampPT");
+    expect(pageSrc).toContain("text-text-secondary-strong");
     expect(pageSrc).not.toMatch(/\bdark:/);
     expect(pageSrc).not.toMatch(/#[0-9a-fA-F]{3,6}\b/);
   });

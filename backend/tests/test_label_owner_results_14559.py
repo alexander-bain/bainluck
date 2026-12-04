@@ -108,15 +108,15 @@ def env_db(monkeypatch):
                 User(
                     id=502,
                     firebase_uid="uid-helper-a",
-                    email="alex.demo@example.com",
-                    display_name="Alex Demo",
+                    email="casey.rivera@example.com",
+                    display_name="Casey Rivera",
                     access_level="labeler",
                 ),
                 User(
                     id=503,
                     firebase_uid="uid-helper-b",
-                    email="jordan.sample@example.com",
-                    display_name="Jordan Sample",
+                    email="taylor.brooks@example.com",
+                    display_name="Taylor Brooks",
                     access_level="labeler",
                 ),
                 User(
@@ -126,7 +126,7 @@ def env_db(monkeypatch):
                     display_name="Reader Demo",
                     access_level="reader",
                 ),
-                # Alex Demo answers in label-triage-v1 (Keep, Fix, Drop + planted caught + 1 known-good clean)
+                # Casey Rivera answers in label-triage-v1 (Keep, Fix, Drop + planted caught + 1 known-good clean)
                 RankingGrade(
                     slate_id="label-triage-v1",
                     surface="label_triage",
@@ -171,7 +171,7 @@ def env_db(monkeypatch):
                     note=None,
                     graded_at=datetime(2026, 12, 4, 4, 25, tzinfo=timezone.utc),
                 ),
-                # Jordan Sample answers in label-triage-v1 (Drop on real_triage[1] and Fix on real_triage[0])
+                # Taylor Brooks answers in label-triage-v1 (Drop on real_triage[1] and Fix on real_triage[0])
                 RankingGrade(
                     slate_id="label-triage-v1",
                     surface="label_triage",
@@ -183,7 +183,7 @@ def env_db(monkeypatch):
                     note="Personal rumor card",
                     graded_at=datetime(2026, 12, 4, 4, 30, tzinfo=timezone.utc),
                 ),
-                # Alex Demo answer in label-claim-v1
+                # Casey Rivera answer in label-claim-v1
                 RankingGrade(
                     slate_id="label-claim-v1",
                     surface="label_claim",
@@ -203,7 +203,7 @@ def env_db(monkeypatch):
         return {
             "tok-owner": {"uid": "uid-owner", "email": "owner@example.com"},
             "tok-admin": {"uid": "uid-admin", "email": "admin@example.com"},
-            "tok-helper-a": {"uid": "uid-helper-a", "email": "alex.demo@example.com"},
+            "tok-helper-a": {"uid": "uid-helper-a", "email": "casey.rivera@example.com"},
             "tok-reader": {"uid": "uid-reader", "email": "reader@example.com"},
         }.get(token)
 
@@ -287,10 +287,10 @@ async def test_owner_sees_helper_metrics_timestamps_and_drop_fix_first_answers(e
         helpers_by_key = {h["grader"]: h for h in body["helpers"]}
         assert set(helpers_by_key) == {"user:502", "user:503"}
 
-        alex = helpers_by_key["user:502"]
-        assert alex["display_name"] == "Alex Demo"
-        assert alex["last_answered_at"].startswith("2026-12-04T04:40:00")
-        triage_set = next(s for s in alex["sets"] if s["batch_id"] == "label-triage-v1")
+        casey = helpers_by_key["user:502"]
+        assert casey["display_name"] == "Casey Rivera"
+        assert casey["last_answered_at"].startswith("2026-12-04T04:40:00")
+        triage_set = next(s for s in casey["sets"] if s["batch_id"] == "label-triage-v1")
         assert triage_set["done_count"] == 4
         assert triage_set["total_items"] == 10
         assert triage_set["planted_caught"] == 1
@@ -307,8 +307,8 @@ async def test_owner_sees_helper_metrics_timestamps_and_drop_fix_first_answers(e
         assert first_real["item_key"] == env_db["real_triage_1"]
         assert first_real["is_check"] is False
         assert [(a["display_name"], a["answer"], a["note"]) for a in first_real["answers"]] == [
-            ("Jordan Sample", "drop", "Personal rumor card"),
-            ("Alex Demo", "fix", "Headline cuts off year"),
+            ("Taylor Brooks", "drop", "Personal rumor card"),
+            ("Casey Rivera", "fix", "Headline cuts off year"),
         ]
 
         # Check card is marked as check only in owner readout.

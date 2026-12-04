@@ -12,21 +12,10 @@ import {
   type OwnerLabelCardRow,
   type OwnerLabelHelperSetRow,
   type OwnerLabelResultsResponse,
+  formatLabelResultTimestampPT,
   ownerLabelResultsPath,
 } from "@/lib/ranking/unifiedLabelSession";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
-
-function formatTimestamp(iso: string | null): string {
-  if (!iso) return "—";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
 
 function formatAnswerLabel(raw: string): string {
   switch (raw.toLowerCase()) {
@@ -97,7 +86,7 @@ function SetMetricCells({ setRow }: { setRow: OwnerLabelHelperSetRow | undefined
   if (!setRow) {
     return (
       <>
-        <td className="px-3 py-2 text-text-muted">0</td>
+        <td className="px-3 py-2 text-text-secondary-strong">0</td>
         <td className="px-3 py-2 text-text-muted">—</td>
         <td className="px-3 py-2 text-text-muted">—</td>
         <td className="px-3 py-2 text-text-muted">—</td>
@@ -109,6 +98,7 @@ function SetMetricCells({ setRow }: { setRow: OwnerLabelHelperSetRow | undefined
     setRow.peer_agreement_rate == null
       ? "—"
       : `${Math.round(setRow.peer_agreement_rate * 100)}%`;
+  const lastAnswer = formatLabelResultTimestampPT(setRow.last_answered_at);
   return (
     <>
       <td className="px-3 py-2 font-medium text-text-primary">
@@ -120,9 +110,19 @@ function SetMetricCells({ setRow }: { setRow: OwnerLabelHelperSetRow | undefined
       <td className="px-3 py-2 text-text-primary">
         {setRow.false_alarms} / {setRow.known_clean_seen}
       </td>
-      <td className="px-3 py-2 text-text-primary">{pct}</td>
-      <td className="px-3 py-2 text-text-secondary">
-        {formatTimestamp(setRow.last_answered_at)}
+      <td
+        className={`px-3 py-2 ${
+          pct === "—" ? "text-text-muted" : "text-text-primary"
+        }`}
+      >
+        {pct}
+      </td>
+      <td
+        className={`px-3 py-2 ${
+          lastAnswer === "—" ? "text-text-muted" : "text-text-secondary-strong"
+        }`}
+      >
+        {lastAnswer}
       </td>
     </>
   );
@@ -203,13 +203,13 @@ function OwnerLabelResultsView() {
     <div className="mx-auto max-w-5xl space-y-6 px-4 py-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+          <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Owner Review · Labeling Quality
           </p>
           <h1 className="mt-0.5 text-xl font-semibold text-text-primary">
             Helper Labeling Results
           </h1>
-          <p className="mt-1 text-xs text-text-secondary">
+          <p className="mt-1 text-xs text-text-secondary-strong">
             Signed in as owner ({email || "owner"}). Saved answers across all three labeling sets, with Drop and Fix rows first.
           </p>
         </div>
@@ -229,7 +229,7 @@ function OwnerLabelResultsView() {
           <button
             type="button"
             onClick={() => void loadResults()}
-            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-surface-elevated"
+            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-text-secondary-strong hover:bg-surface-elevated"
           >
             Refresh
           </button>
@@ -251,7 +251,7 @@ function OwnerLabelResultsView() {
         </h2>
         <div className="overflow-x-auto rounded-xl border border-surface-border bg-surface-card">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-surface-border bg-surface-elevated text-text-secondary">
+            <thead className="border-b border-surface-border bg-surface-elevated text-text-secondary-strong">
               <tr>
                 <th className="px-3 py-2 font-semibold">Helper</th>
                 <th className="px-3 py-2 font-semibold">Set</th>
@@ -265,13 +265,13 @@ function OwnerLabelResultsView() {
             <tbody className="divide-y divide-surface-border">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-4 text-text-muted">
+                  <td colSpan={7} className="px-3 py-4 text-text-secondary-strong">
                     Loading helper results...
                   </td>
                 </tr>
               ) : !data || data.helpers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-4 text-text-muted">
+                  <td colSpan={7} className="px-3 py-4 text-text-secondary-strong">
                     No saved answers from helpers yet.
                   </td>
                 </tr>
@@ -288,16 +288,16 @@ function OwnerLabelResultsView() {
                             <div className="flex items-center gap-1.5">
                               <span>{helper.display_name}</span>
                               {helper.expert && (
-                                <span className="rounded border border-surface-border bg-surface-elevated px-1.5 py-0.5 text-[10px] font-medium text-text-secondary">
+                                <span className="rounded border border-surface-border bg-surface-elevated px-1.5 py-0.5 text-[10px] font-medium text-text-secondary-strong">
                                   Owner
                                 </span>
                               )}
                             </div>
                           ) : (
-                            <span className="text-text-muted">↳</span>
+                            <span className="text-text-secondary-strong">↳</span>
                           )}
                         </td>
-                        <td className="px-3 py-2 text-text-secondary">
+                        <td className="px-3 py-2 text-text-secondary-strong">
                           {batch.short_label}
                         </td>
                         <SetMetricCells setRow={setRow} />
@@ -324,14 +324,14 @@ function OwnerLabelResultsView() {
               {data.batches.map((b) => {
                 const active = b.batch_id === activeBatch.batch_id;
                 return (
-                  <button
+                      <button
                     key={b.batch_id}
                     type="button"
                     onClick={() => setSelectedBatchId(b.batch_id)}
                     className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
                       active
                         ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
-                        : "border-surface-border bg-surface-card text-text-secondary hover:bg-surface-elevated"
+                        : "border-surface-border bg-surface-card text-text-secondary-strong hover:bg-surface-elevated"
                     }`}
                   >
                     {b.short_label} ({b.total_items})
@@ -351,10 +351,10 @@ function OwnerLabelResultsView() {
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary-strong">
                         <span>Card #{cardRow.position}</span>
                         {cardRow.is_check && (
-                          <span className="rounded border border-surface-border bg-surface-elevated px-2 py-0.5 font-medium text-text-secondary">
+                          <span className="rounded border border-surface-border bg-surface-elevated px-2 py-0.5 font-medium text-text-secondary-strong">
                             {cardRow.check_kind === "planted"
                               ? "Check card · Planted mistake"
                               : "Check card · Known good"}
@@ -365,7 +365,7 @@ function OwnerLabelResultsView() {
                         {cardHeadline(cardRow)}
                       </h3>
                       {ctxLine && (
-                        <p className="mt-0.5 text-xs text-text-secondary">
+                        <p className="mt-0.5 text-xs text-text-secondary-strong">
                           {ctxLine}
                         </p>
                       )}
@@ -373,34 +373,41 @@ function OwnerLabelResultsView() {
                   </div>
 
                   {cardRow.answers.length === 0 ? (
-                    <p className="mt-2.5 text-xs text-text-muted">
+                    <p className="mt-2.5 text-xs text-text-secondary-strong">
                       No saved answers on this card yet.
                     </p>
                   ) : (
                     <ul className="mt-3 space-y-1.5 border-t border-surface-border pt-2.5">
-                      {cardRow.answers.map((ans) => (
-                        <li
-                          key={`${cardRow.item_key}:${ans.grader}`}
-                          className="flex flex-wrap items-baseline gap-2 text-xs"
-                        >
-                          <span
-                            className={`rounded border px-2 py-0.5 font-semibold ${answerBadgeClass(ans.answer)}`}
+                      {cardRow.answers.map((ans) => {
+                        const ansTime = formatLabelResultTimestampPT(ans.graded_at);
+                        return (
+                          <li
+                            key={`${cardRow.item_key}:${ans.grader}`}
+                            className="flex flex-wrap items-baseline gap-2 text-xs"
                           >
-                            {formatAnswerLabel(ans.answer)}
-                          </span>
-                          <span className="font-medium text-text-primary">
-                            {ans.display_name}
-                          </span>
-                          {ans.note && (
-                            <span className="text-text-secondary">
-                              — {ans.note}
+                            <span
+                              className={`rounded border px-2 py-0.5 font-semibold ${answerBadgeClass(ans.answer)}`}
+                            >
+                              {formatAnswerLabel(ans.answer)}
                             </span>
-                          )}
-                          <span className="ml-auto text-text-muted">
-                            {formatTimestamp(ans.graded_at)}
-                          </span>
-                        </li>
-                      ))}
+                            <span className="font-medium text-text-primary">
+                              {ans.display_name}
+                            </span>
+                            {ans.note && (
+                              <span className="text-text-secondary-strong">
+                                — {ans.note}
+                              </span>
+                            )}
+                            <span
+                              className={`ml-auto ${
+                                ansTime === "—" ? "text-text-muted" : "text-text-secondary-strong"
+                              }`}
+                            >
+                              {ansTime}
+                            </span>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>

@@ -242,6 +242,20 @@ export function ownerLabelResultsPath(): string {
   return "/api/admin/ranking/label/results";
 }
 
+export function formatLabelResultTimestampPT(iso: string | null): string {
+  if (!iso) return "—";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(dt);
+  return `${formatted} PT`;
+}
+
 export function labelRequestInit(grader: string | null): RequestInit | undefined {
   return grader ? { headers: { "X-Grader-Name": encodeURIComponent(grader) } } : undefined;
 }
