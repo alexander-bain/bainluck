@@ -1013,3 +1013,15 @@ def test_writer_prompt_names_all_required_schema_fields():
         sys_txt = msgs[0]["content"]
         for req_key in ('"kind"', '"topic"', '"prompt"', '"short"', '"context"', '"emoji"'):
             assert req_key in sys_txt, f"missing {req_key} in {step_key} prompt"
+
+
+def test_writer_token_ceiling_matches_ruling_600a():
+    from app.utils.guess_daily_writer import (
+        MAX_WRITER_CALLS_PER_NIGHT,
+        MAX_WRITER_COST_USD_PER_NIGHT,
+        MAX_WRITER_TOKENS_PER_NIGHT,
+    )
+
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 36_000
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 0.25
+    assert MAX_WRITER_CALLS_PER_NIGHT == 4
