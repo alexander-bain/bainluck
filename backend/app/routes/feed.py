@@ -295,6 +295,7 @@ from app.utils.feed_cache import (
     feed_response_cache_key,
     feed_response_cache_ttl,
     feed_response_cache_ttls,
+    get_user_feed_prefs_revision,
     strip_live_and_started_items_for_last_good,
     inert_principal_share_enabled,
     live_stale_ceiling_seconds,
@@ -395,6 +396,7 @@ from app.utils.personalization import (
     compute_event_multiplier,
     compute_futures_multiplier,
     compute_sport_affinity_multiplier,
+    filter_hidden_sport_items,
     followed_sport_categories,
     followed_team_ids_from_ctx,
     is_new_discover_reader,
@@ -2619,6 +2621,17 @@ def apply_discover_display_chain(
     # a tournament card in this pool already blends is the same question twice.
     items = _drop_futures_blended_into_tournaments(items)
 
+    # #14346 (Decision 548: A): Hide removes hidden sports from Discover BEFORE
+    # ranking, while followed/local/alma-mater teams and pinned cards remain
+    # visible. Legacy "Nah" (0.0) stays rank-only (#1927).
+    hidden_sport_filtered_count = 0
+    if surface_profile.surface == "discover" and ctx is not None:
+        items, hidden_sport_filtered_count = filter_hidden_sport_items(
+            items,
+            ctx=ctx,
+            sport_identity_fn=_keyed_item_sport_identity,
+        )
+
     # === RANK ===
     # Sort by surface-shared score descending, then by recency as tiebreaker.
     # Discover uses `_rank_key` unmodified so Stage 1 frozen weights cannot drift.
@@ -3232,6 +3245,7 @@ def apply_discover_display_chain(
 
     return items, {
         "surface": surface_profile.surface,
+        "hidden_sport_filtered_count": hidden_sport_filtered_count,
         "reviewed_filtered_count": reviewed_filtered_count,
         "ladder_refused": ladder_refused_count,
         # None = the pass never ran (a non-Discover surface); a zero `seated`
@@ -5395,11 +5409,22 @@ async def get_feed(
             machinery=_machinery_cache_mode,
             fun_admission=_fun_admission_enabled,
         )
+        _shared_redis = None
+        try:
+            _shared_redis = await _rc.get_shared_async_redis()
+        except Exception:
+            _shared_redis = None
+        _user_prefs_rev = (
+            await get_user_feed_prefs_revision(feed_user.id, redis=_shared_redis)
+            if feed_user is not None and _shared_redis is not None
+            else None
+        )
         # LAT-P001: shared key builder — the pre-warm beat writes through the
         # SAME function, so a warmed key can never drift from the read key.
         _cache_key = feed_response_cache_key(
             user_id=feed_user.id if feed_user else None,
             session_id=feed_session_id,
+            prefs_rev=_user_prefs_rev,
             **_cache_shape,
         )
         if _prewarm_rebuild:
@@ -5410,7 +5435,8 @@ async def get_feed(
             # if that defaulting changes later.
             request.scope[FEED_PREWARM_KEY_SCOPE_KEY] = _cache_key
         try:
-            _shared_redis = await _rc.get_shared_async_redis()
+            if _shared_redis is None:
+                _shared_redis = await _rc.get_shared_async_redis()
             # LAT-P001: the pre-warm beat must actually BUILD. Going through the
             # normal read would short-circuit on the 300s :stale mirror and return
             # without rebuilding — the warmer would re-publish the same ageing
@@ -7900,6 +7926,23 @@ async def get_feed(
             payload["my_teams_only"] = True
             if my_team_names:
                 payload["matched_teams"] = my_team_names
+
+        _hidden_sports_filtered_count = int(
+            _chain_meta.get("hidden_sport_filtered_count") or 0
+        )
+        if (
+            _hidden_sports_filtered_count > 0
+            and not my_teams_only
+            and not sport
+            and not category
+            and not tags
+        ):
+            payload["hidden_sports_filtered_count"] = _hidden_sports_filtered_count
+            if total < limit:
+                payload["hidden_sports_notice"] = (
+                    "Some sports are hidden on Discover. Unhide any sport in "
+                    "Preferences \u2192 Your Interests to see more here."
+                )
 
         # Include personalization metadata if authenticated
         if ctx.is_authenticated:

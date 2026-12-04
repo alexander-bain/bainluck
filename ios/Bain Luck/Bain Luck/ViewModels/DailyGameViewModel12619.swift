@@ -1,6 +1,26 @@
 import Combine
 import Foundation
 
+/// Testable wrapper over `AnonymousFunnelCounts608A` so Slice 1 unit tests can assert exact
+/// funnel emission counts without relying on global `UserDefaults` deduplication.
+nonisolated struct DailyGameFunnelRecorder12619: Sendable {
+    let recordFirstCardAnswered: @Sendable () -> Void
+    let recordEasyFinished: @Sendable () -> Void
+    let recordAllFifteenFinished: @Sendable () -> Void
+    let recordInviteSent: @Sendable () -> Void
+    let recordReminderChoice: @Sendable (Bool) -> Void
+    let recordAccountChoice: @Sendable (Bool) -> Void
+
+    static let live = DailyGameFunnelRecorder12619(
+        recordFirstCardAnswered: { AnonymousFunnelCounts608A.shared.recordFirstCardAnswered() },
+        recordEasyFinished: { AnonymousFunnelCounts608A.shared.recordEasyFinished() },
+        recordAllFifteenFinished: { AnonymousFunnelCounts608A.shared.recordAllFifteenFinished() },
+        recordInviteSent: { AnonymousFunnelCounts608A.shared.recordInviteSent() },
+        recordReminderChoice: { AnonymousFunnelCounts608A.shared.recordReminderChoice(accepted: $0) },
+        recordAccountChoice: { AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: $0) }
+    )
+}
+
 /// Playable state machine for the iPhone daily game (`#12619` PR 1).
 ///
 /// Drives:
@@ -42,19 +62,25 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var secondsRemaining: Int = DailyGameScoring12619.cardTimeLimitSeconds
     @Published private(set) var isPlayedToday: Bool = false
     @Published var draftGuess: Int?
+    @Published private(set) var backTomorrowChoice: DailyGameBackTomorrowChoice12619?
+    @Published private(set) var postResultAsk: DailyGamePostResultAsk12619 = .challenge
+    @Published private(set) var isPracticeReplay: Bool = false
 
     private let loader: @Sendable () async throws -> DailyGameEdition12619
     private let tracker: DailyGameReturnPing12619
+    private let funnel: DailyGameFunnelRecorder12619
     private let runClockLoop: Bool
     private var clockTask: Task<Void, Never>?
 
     init(
         loader: (@Sendable () async throws -> DailyGameEdition12619)? = nil,
         tracker: DailyGameReturnPing12619 = .shared,
+        funnel: DailyGameFunnelRecorder12619 = .live,
         runClockLoop: Bool = true
     ) {
         self.loader = loader ?? { try await APIClient.shared.fetchDailyGameToday12619() }
         self.tracker = tracker
+        self.funnel = funnel
         self.runClockLoop = runClockLoop
     }
 
@@ -93,6 +119,36 @@ final class DailyGameViewModel12619: ObservableObject {
     var maxPossiblePoints: Int {
         guard let pack else { return 0 }
         return pack.cards.reduce(0) { $0 + DailyGameScoring12619.fullPoints($1) }
+    }
+
+    /// Server-only return forecast percentage (`633`). Remains `nil` (slot hidden) until
+    /// `GET /api/guess/today` supplies a valid `0...100` integer; never computed or defaulted on-device.
+    var returnForecastPercent: Int? {
+        guard let pct = edition?.returnForecastPercent, (0...100).contains(pct) else {
+            return nil
+        }
+        return pct
+    }
+
+    /// Up to three distinct followable subjects drawn from the pack's `follow_targets`.
+    var followBridgeTargets: [DailyGameFollowTarget12619] {
+        guard let pack else { return [] }
+        var seenMarketIds = Set<Int>()
+        var collected: [DailyGameFollowTarget12619] = []
+        for card in pack.cards {
+            for target in card.followTargets {
+                guard target.marketId > 0,
+                      !target.short.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      seenMarketIds.insert(target.marketId).inserted else {
+                    continue
+                }
+                collected.append(target)
+                if collected.count == 3 {
+                    return collected
+                }
+            }
+        }
+        return collected
     }
 
     var topicSummaries: [TopicSummary] {
@@ -150,6 +206,7 @@ final class DailyGameViewModel12619: ObservableObject {
     func load(restoreSavedCompletion: Bool = true) async {
         stopClock()
         phase = .loading
+        isPracticeReplay = false
         do {
             let loaded = try await loader()
             edition = loaded
@@ -161,10 +218,14 @@ final class DailyGameViewModel12619: ObservableObject {
                 timedOutIndices = Set(saved.timedOutIndices)
                 currentIndex = max(0, loaded.pack.cards.count - 1)
                 isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
+                backTomorrowChoice = nil
+                postResultAsk = .challenge
                 phase = .finished
                 return
             }
             isPlayedToday = tracker.isPlayedToday(dayPT: dayPT)
+            backTomorrowChoice = nil
+            postResultAsk = .challenge
             answers = []
             timedOutIndices = []
             currentIndex = 0
@@ -186,13 +247,19 @@ final class DailyGameViewModel12619: ObservableObject {
         startAtIndex: Int = 0,
         answers prefilled: [Int?] = [],
         phase overridePhase: Phase? = nil,
-        secondsRemaining overrideSeconds: Int? = nil
+        secondsRemaining overrideSeconds: Int? = nil,
+        backTomorrowChoice overrideBackTomorrowChoice: DailyGameBackTomorrowChoice12619? = nil,
+        postResultAsk overridePostResultAsk: DailyGamePostResultAsk12619 = .challenge,
+        isPracticeReplay overrideIsPracticeReplay: Bool = false
     ) {
         stopClock()
         edition = loaded
         answers = prefilled
         currentIndex = min(max(0, startAtIndex), max(0, loaded.pack.cards.count - 1))
         isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
+        backTomorrowChoice = overrideBackTomorrowChoice
+        postResultAsk = overridePostResultAsk
+        isPracticeReplay = overrideIsPracticeReplay
         if let overridePhase {
             phase = overridePhase
             secondsRemaining = overrideSeconds ?? DailyGameScoring12619.cardTimeLimitSeconds
@@ -247,6 +314,8 @@ final class DailyGameViewModel12619: ObservableObject {
                     timedOutIndices: Array(timedOutIndices).sorted()
                 )
             )
+            backTomorrowChoice = nil
+            postResultAsk = .challenge
             phase = .finished
             return
         }
@@ -263,6 +332,8 @@ final class DailyGameViewModel12619: ObservableObject {
         guard case .stepComplete(let completedStep) = phase, let pack else { return }
         let nextIndex = (completedStep + 1) * perStepCount
         if nextIndex >= pack.cards.count {
+            backTomorrowChoice = nil
+            postResultAsk = .challenge
             phase = .finished
         } else {
             currentIndex = nextIndex
@@ -270,10 +341,46 @@ final class DailyGameViewModel12619: ObservableObject {
         }
     }
 
+    func selectBackTomorrow(_ choice: DailyGameBackTomorrowChoice12619) {
+        guard phase == .finished else { return }
+        backTomorrowChoice = choice
+    }
+
+    /// `633` post-result single-ask progression:
+    /// Challenge -> Follow bridge (when targets exist) -> Tomorrow reminder -> Account (when signed out) -> Done.
+    func advancePostResultAsk(isSignedIn: Bool) {
+        guard phase == .finished else { return }
+        switch postResultAsk {
+        case .challenge:
+            postResultAsk = followBridgeTargets.isEmpty ? .reminder : .follows
+        case .follows:
+            postResultAsk = .reminder
+        case .reminder:
+            postResultAsk = isSignedIn ? .done : .account
+        case .account, .done:
+            postResultAsk = .done
+        }
+    }
+
+    func recordChallengeInviteSent() {
+        funnel.recordInviteSent()
+    }
+
+    func recordReminderOutcome(accepted: Bool) {
+        funnel.recordReminderChoice(accepted)
+    }
+
+    func recordAccountOutcome(accepted: Bool) {
+        funnel.recordAccountChoice(accepted)
+    }
+
     func restartLocallyForPractice() {
         guard let pack else { return }
         stopClock()
+        isPracticeReplay = true
         isPlayedToday = tracker.isPlayedToday(dayPT: pack.id)
+        backTomorrowChoice = nil
+        postResultAsk = .challenge
         answers = []
         timedOutIndices = []
         currentIndex = 0
@@ -304,9 +411,21 @@ final class DailyGameViewModel12619: ObservableObject {
         }
 
         let completedCount = answers.count
+        let wasPlayedTodayBeforeCommit = isPlayedToday
+        let isFirstDayPlaythrough = !isPracticeReplay && tracker.loadLocalCompletion(for: pack.id) == nil
+
+        if completedCount == 1 && isFirstDayPlaythrough {
+            funnel.recordFirstCardAnswered()
+        }
         if DailyGameScoring12619.hasPlayedToday(completedCardCount: completedCount) {
             isPlayedToday = true
             _ = tracker.recordPlayedToday(dayPT: pack.id)
+            if isFirstDayPlaythrough && !wasPlayedTodayBeforeCommit {
+                funnel.recordEasyFinished()
+            }
+        }
+        if completedCount == pack.cards.count && isFirstDayPlaythrough {
+            funnel.recordAllFifteenFinished()
         }
 
         let pts = DailyGameScoring12619.pointsFor(card, guess: guess)

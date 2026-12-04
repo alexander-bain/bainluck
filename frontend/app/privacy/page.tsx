@@ -32,10 +32,7 @@ export default function PrivacyPage() {
             detailed kind of measuring is on only if you say yes, and you can
             switch it off.
           </li>
-          <li>
-            Delete your account whenever you like, and everything in it goes
-            too.
-          </li>
+          <li>Delete your account whenever you like.</li>
           <li>We never sell information about you.</li>
         </ul>
       </section>
@@ -73,12 +70,11 @@ export default function PrivacyPage() {
           name you typed for a board in your browser&apos;s storage, or in the
           app&apos;s storage on an iPhone. The topics you picked for Discover
           are kept there too. So is the first-day guess about whether you will
-          be back tomorrow. So are your answer to &quot;Back tomorrow?&quot;
-          and which first-day prompts you accepted. So are a few small notes that
-          stop us counting you twice: the first day you opened Bain Luck, and
-          which steps you have already been counted for. These notes stay on your
-          device and are never sent to us. Clearing the site&apos;s data, or
-          deleting the app, removes them.
+          be back tomorrow. So are a few small notes that stop us counting you
+          twice: the first day you opened Bain Luck, and which steps you have
+          already been counted for. These notes stay on your device and are
+          never sent to us. Clearing the site&apos;s data, or deleting the app,
+          removes them.
         </p>
         <div className="space-y-3">
           <h3 className="text-base font-semibold text-text-primary">
@@ -109,8 +105,7 @@ export default function PrivacyPage() {
               </strong>{" "}
               To stop one person rating a card a hundred times, we keep a
               scrambled marker made from your network address and a secret that
-              changes every day. It cannot be turned back into your address, and
-              it is gone within 26 hours.
+              changes every day. It is gone within 26 hours.
             </li>
             <li>
               <strong className="font-semibold text-text-primary">
@@ -201,9 +196,7 @@ export default function PrivacyPage() {
             right. It comes from how often first-day players have come back
             before and how far you got in today&apos;s game. Until then the
             number is kept on your device. If you are signed in we also keep it
-            with your account, so we can check how good our guesses are. We keep
-            your answer to &quot;Back tomorrow?&quot; and which first-day
-            prompts you accepted alongside it.
+            with your account, so we can check how good our guesses are.
           </li>
           <li>
             <strong className="font-semibold text-text-primary">
@@ -415,7 +408,9 @@ export default function PrivacyPage() {
           <p className="text-base text-text-primary leading-relaxed">
             The numbers themselves come from public sources we read: prediction
             markets and sportsbooks. Pictures and film details come from Pexels
-            and TMDB. None of these receive anything about you.
+            and TMDB. We send none of them anything about you. Your browser loads
+            some pictures straight from Pexels and TMDB, as it would on any
+            website.
           </p>
         </div>
 

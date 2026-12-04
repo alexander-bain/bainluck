@@ -12,6 +12,7 @@ import {
   type AdminEvalRowView,
   type AdminLatencyStatsInput,
   type EvalRowStatus,
+  type FunnelSummaryInput,
   type GuessEvalSummaryInput,
 } from "@/lib/evals/programRows";
 import { loadReviewerResults } from "@/lib/evals/reviewerResults";
@@ -316,6 +317,99 @@ export function AdminLatencySampleSection({ secret }: { secret: string }) {
               </div>
             </div>
           ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const FUNNEL_DOOR_LABEL: Record<string, string> = {
+  G: "Door G (/guess)",
+  S: "Door S (App Cold Open)",
+  E: "Door E (Shared Link)",
+};
+
+const FUNNEL_STEP_LABEL: Record<string, string> = {
+  arrived: "Arrived",
+  first_card_answered: "First card",
+  easy_finished: "Easy done",
+  all_fifteen_finished: "All 15 done",
+  market_tap_through: "Market tap",
+  first_follow: "First follow",
+  reminder_yes: "Reminder yes",
+  reminder_no: "Reminder no",
+  account_yes: "Account yes",
+  account_no: "Account no",
+  invite_sent: "Invite sent",
+  opened_next_day: "Next day",
+  opened_within_week: "Within week",
+};
+
+/** Anonymous daily new-person funnel counts grouped by door (#14566, 608: A). */
+export function AdminFunnelSummarySection({ secret }: { secret: string }) {
+  const { data, error, isLoading } = useSWR<FunnelSummaryInput>(
+    ["admin-funnel-summary", secret],
+    () => adminFetchJSON<FunnelSummaryInput>("/api/admin/funnel-summary?days=7", secret),
+    { refreshInterval: 300000, shouldRetryOnError: false }
+  );
+
+  const steps = data?.steps ?? [];
+  const doors = data?.doors ?? [];
+
+  return (
+    <section
+      id="new-person-funnel"
+      data-testid="admin-funnel-summary"
+      className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-2"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold text-text-primary">
+          New-Person Funnel (7d, Anonymous Step Counts)
+        </h3>
+        <span className="text-micro text-text-muted">
+          608: A aggregate counters only · zero user, device, session, card, or IP storage
+        </span>
+      </div>
+      {isLoading && <p className="text-xs text-text-secondary">loading</p>}
+      {Boolean(error) && !isLoading && (
+        <p className="text-xs text-accent-danger">could not be read</p>
+      )}
+      {!isLoading && !error && data && !data.available && (
+        <p className="text-xs text-text-secondary">
+          Funnel counter table pending migration ({data.error ?? "table_missing"}).
+        </p>
+      )}
+      {!isLoading && !error && data?.available && doors.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-surface-border text-text-muted">
+                <th className="text-left py-2 pr-3 font-medium whitespace-nowrap">Step</th>
+                {doors.map((d) => (
+                  <th key={d.door} className="text-right py-2 px-3 font-medium whitespace-nowrap">
+                    {FUNNEL_DOOR_LABEL[d.door] ?? `Door ${d.door}`}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {steps.map((step) => (
+                <tr key={step} className="border-b border-surface-border/60">
+                  <td className="py-1.5 pr-3 font-medium text-text-primary whitespace-nowrap">
+                    {FUNNEL_STEP_LABEL[step] ?? step}
+                  </td>
+                  {doors.map((d) => (
+                    <td
+                      key={`${d.door}-${step}`}
+                      className="py-1.5 px-3 text-right tabular-nums text-text-secondary"
+                    >
+                      {(d.totals[step] ?? 0).toLocaleString()}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </section>

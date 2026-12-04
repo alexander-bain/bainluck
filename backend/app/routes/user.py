@@ -345,7 +345,11 @@ def _compress_sport_affinities(backend_affinities: dict[str, float]) -> dict[str
     for backend_key, weight in backend_affinities.items():
         category = SPORT_KEY_TO_CATEGORY.get(backend_key)
         if category:
-            compressed[category] = max(compressed.get(category, 0.0), weight)
+            compressed[category] = (
+                weight
+                if category not in compressed
+                else max(compressed[category], weight)
+            )
         # Skip unknown keys in compressed view
     return compressed
 
@@ -746,6 +750,10 @@ async def submit_onboarding(
                 detail="One or more selected teams no longer exist. Please remove and re-add them.",
             )
         raise
+
+    from app.utils.feed_cache import bump_user_feed_prefs_revision
+
+    await bump_user_feed_prefs_revision(user.id)
 
     logger.info(
         f"Onboarding completed for user={user.id}: "
@@ -1521,6 +1529,10 @@ async def update_sport_affinities(
         db.add(prefs)
 
     await db.flush()
+
+    from app.utils.feed_cache import bump_user_feed_prefs_revision
+
+    await bump_user_feed_prefs_revision(user.id)
 
     logger.info(f"Updated sport affinities for user={user.id}: {len(expanded)} keys")
     return {"status": "updated"}

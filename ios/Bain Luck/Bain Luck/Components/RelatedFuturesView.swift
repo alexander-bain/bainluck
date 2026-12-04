@@ -239,7 +239,7 @@ func isEliminated(_ f: RelatedFuture) -> Bool {
 
 func settledProbabilityText(_ f: RelatedFuture) -> String {
     if isClinched(f) { return "✓" }
-    if isEliminated(f) { return "<1%" }
+    if isEliminated(f) { return belowOnePercent }
     return formatProbabilityOrDash(f.probability)
 }
 

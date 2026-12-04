@@ -73,6 +73,7 @@ enum FuturesAtlasPresentation11666 {
             isUp: Bool?,
             asOfText: String? = nil
         )
+        case probabilityBound(String)
         case noRecentProbability(lastRecordedText: String?)
         case won
         case lost
@@ -81,7 +82,7 @@ enum FuturesAtlasPresentation11666 {
 
         var primaryLabel: String {
             switch self {
-            case .chance(_, let formattedText, _, _, _, _):
+            case .chance(_, let formattedText, _, _, _, _), .probabilityBound(let formattedText):
                 return formattedText
             case .noRecentProbability:
                 return EventAtlasStates11666.noRecentPrice
@@ -557,6 +558,9 @@ enum FuturesAtlasPresentation11666 {
             if isResolved {
                 return .resultUnconfirmed(lastRecordedText: nil)
             }
+            if let bound = outcome.openProbabilityBound(marketStatus: market.status) {
+                return .probabilityBound(bound)
+            }
             return .noRecentProbability(lastRecordedText: nil)
         }
     }
@@ -841,7 +845,7 @@ enum FuturesAtlasPresentation11666 {
             ?? futuresDetailHeroOutcome(market)
         let effectiveProbability: Double?
         switch presentation.header.primaryDisplay {
-        case .noRecentProbability, .out:
+        case .noRecentProbability, .out, .probabilityBound:
             effectiveProbability = nil
         default:
             effectiveProbability = selectedOutcome?.probability
@@ -1528,6 +1532,11 @@ struct FuturesAtlasHeadlineCard192A: View {
             Text(row.displayValue.primaryLabel)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(DS.textSecondary)
+        case .probabilityBound(let bound):
+            Text(bound)
+                .font(.callout.weight(.bold).monospacedDigit())
+                .foregroundStyle(color)
+                .accessibilityLabel(spokenProbabilityText(bound))
         }
     }
 }
@@ -1814,7 +1823,7 @@ struct FuturesAtlasHeaderCardView11666: View {
 
     private var primaryValueFont: Font {
         switch header.primaryDisplay {
-        case .chance:
+        case .chance, .probabilityBound:
             return .system(size: 38, weight: .black, design: .rounded)
         case .won, .lost:
             return .title.weight(.bold)
@@ -1825,7 +1834,7 @@ struct FuturesAtlasHeaderCardView11666: View {
 
     private var primaryValueColor: Color {
         switch header.primaryDisplay {
-        case .chance:
+        case .chance, .probabilityBound:
             return DS.textPrimary
         case .won:
             return DS.emerald
@@ -2151,7 +2160,7 @@ struct FuturesAtlasBodyCardView11666: View {
             return DS.emerald
         case .lost, .out, .noRecentProbability, .resultUnconfirmed:
             return DS.textSecondary
-        case .chance:
+        case .chance, .probabilityBound:
             return isLeading ? DS.emerald : DS.textPrimary
         }
     }

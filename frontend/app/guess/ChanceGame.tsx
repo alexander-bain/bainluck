@@ -128,6 +128,7 @@ import {
 } from "@/lib/guess/returnForecast";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
+import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
 
 import CardFace, { tintFor } from "./CardFace";
 import CardReveal, { type RevealSlot } from "./CardReveal";
@@ -910,6 +911,11 @@ export default function ChanceGame({
     };
   }, [pack.id, isLegacyPack]);
 
+  useEffect(() => {
+    recordFunnelStep("G", "arrived");
+    checkAndRecordFunnelReturn("G");
+  }, [pack.id]);
+
   const doneCardsCount = game.here[0]?.guesses.filter((g) => g !== null).length ?? 0;
   const liveReturnForecast = useMemo(
     () =>
@@ -1313,6 +1319,9 @@ export default function ChanceGame({
     const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
     if (game.turn === game.here.length - 1) {
+      if (game.index === 0) {
+        recordFunnelStep("G", "first_card_answered");
+      }
       trackGuessStepCardAnswer({
         guess_day: pack.id,
         card_index: game.index + 1,
@@ -1361,6 +1370,9 @@ export default function ChanceGame({
 
   const next = useCallback(
     (rating: number) => {
+      if (game.index + 1 === pack.perRound) {
+        recordFunnelStep("G", "easy_finished", { flushImmediately: true });
+      }
       setGame((g) => {
         const here = g.here.map((p, i) => (i === 0 && rating > 0 ? { ...p, ratings: p.ratings.map((v, c) => (c === g.index ? rating : v)) } : p));
         if ((g.index + 1) % pack.perRound === 0) return { ...g, here, phase: "round" };
@@ -1368,7 +1380,7 @@ export default function ChanceGame({
       });
       window.scrollTo(0, 0);
     },
-    [pack.perRound],
+    [game.index, pack.perRound],
   );
 
   const roundStart = Math.floor(game.index / pack.perRound) * pack.perRound;
@@ -1382,6 +1394,7 @@ export default function ChanceGame({
       const scorePoints = primary ? totalPoints(pack, primary) : 0;
       const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
       justFinishedRef.current = true;
+      recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
       trackGuessGameFinish({
         guess_day: pack.id,
         total_cards: total,
@@ -1687,14 +1700,29 @@ export default function ChanceGame({
   const hashPart = shareablePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
     ? `#${encodeGroup(pack, shareablePeople)}`
     : "";
-  const url =
-    typeof window === "undefined"
-      ? ""
-      : !isLegacyPack && groupCode && game.phase === "results"
-        ? `${window.location.origin}/guess?group=${encodeURIComponent(groupCode)}&day=${encodeURIComponent(pack.id)}`
-        : !isLegacyPack && groupCode
-          ? `${window.location.origin}/guess?group=${encodeURIComponent(groupCode)}&day=${encodeURIComponent(pack.id)}${hashPart}`
-          : `${window.location.origin}/guess${hashPart}`;
+  const finishedNamedPlayer =
+    game.phase === "results"
+      ? game.here.find((p) => {
+          const cleaned = cleanDraftName(p.name);
+          return cleaned.length > 0 && cleaned.toLowerCase() !== "you";
+        }) ?? null
+      : null;
+  const url = (() => {
+    if (typeof window === "undefined") return "";
+    const params = new URLSearchParams();
+    if (!isLegacyPack && groupCode) {
+      params.set("group", groupCode);
+      params.set("day", pack.id);
+    }
+    if (finishedNamedPlayer) {
+      params.set("n", cleanDraftName(finishedNamedPlayer.name));
+      params.set("s", String(totalPoints(pack, finishedNamedPlayer)));
+    }
+    const qs = params.toString();
+    const querySuffix = qs ? `?${qs}` : "";
+    const fragment = !isLegacyPack && groupCode && game.phase === "results" ? "" : hashPart;
+    return `${window.location.origin}/guess${querySuffix}${fragment}`;
+  })();
 
   const boardAdminModeration = useMemo<BoardAdminModerationProps | undefined>(
     () =>
@@ -2237,6 +2265,7 @@ export default function ChanceGame({
                 testId="step-share-panel"
                 onShared={(method) => {
                   acceptReturnAsk("challenge");
+                  recordFunnelStep("G", "invite_sent", { flushImmediately: true });
                   trackGuessLinkShare({
                     guess_day: pack.id,
                     share_method: method,
@@ -2304,6 +2333,10 @@ export default function ChanceGame({
     return { name: entry.name, values: history.map((h) => (h[at] ?? 0) * 100), color: colorOf(entry), dashed: entry.from === "house" };
   });
   const topPoints = Math.max(20, ...pointSeries.map((s) => s.values[s.values.length - 1]));
+
+  const challengeScore = me
+    ? totalPoints(pack, me)
+    : game.here.reduce((best, p) => Math.max(best, totalPoints(pack, p)), 0);
 
   const message = shareMessage(
     game.here.map((p) => ({ name: p.name, points: totalPoints(pack, p) })),
@@ -2437,9 +2470,11 @@ export default function ChanceGame({
           <section className={PANEL} data-testid="return-forecast-card">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-sm font-black text-text-primary">Chance you&apos;re back tomorrow</span>
-              <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
-                {liveReturnForecast.pct}%
-              </span>
+              {liveReturnForecast.pct !== null && (
+                <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
+                  {liveReturnForecast.pct}%
+                </span>
+              )}
             </div>
             <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
               {liveReturnForecast.basis}
@@ -2483,42 +2518,10 @@ export default function ChanceGame({
           </section>
         )}
 
-        <StepTable
-          pack={pack}
-          rows={stepRows}
-          shown={pack.steps.length}
-          adminModeration={boardAdminModeration}
-        />
-
-        {!isLegacyPack && (
-          <PublicBoardPanel
-            pack={pack}
-            isToday={isToday}
-            board={publicBoard}
-            loading={publicBoardLoading}
-            error={publicBoardError}
-            myEntryIds={myEntryIds}
-            primaryEntryId={primaryEntryId}
-            herePlayerCount={game.here.length}
-            onPageChange={(nextPage) => setPublicPage(nextPage)}
-            onRetry={() => setPublicRefreshTick((t) => t + 1)}
-            adminModeration={boardAdminModeration}
-          />
-        )}
-
-        {!isLegacyPack && adminToken && (
-          <AdminHiddenPanel
-            isToday={isToday}
-            dayLabel={dayLabel}
-            entries={hiddenEntries}
-            busyId={unhideBusyId}
-            error={moderationError}
-            onUnhide={(entryId) => void handleUnhideEntry(entryId)}
-          />
-        )}
-
         <section className={PANEL} data-testid="share">
-          <div className="text-sm font-black text-text-primary">{solo ? "You set the bar. Send it." : "Send it on."}</div>
+          <div className="text-sm font-black text-text-primary">
+            Which friend could beat {challengeScore}? 🤔
+          </div>
           <p className="mt-1 text-sm text-text-secondary">
             {isLegacyPack
               ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
@@ -2567,6 +2570,7 @@ export default function ChanceGame({
             testId="share-panel"
             onShared={(method) => {
               acceptReturnAsk("challenge");
+              recordFunnelStep("G", "invite_sent", { flushImmediately: true });
               trackGuessLinkShare({
                 guess_day: pack.id,
                 share_method: method,
@@ -2577,6 +2581,40 @@ export default function ChanceGame({
             }}
           />
         </section>
+
+        <StepTable
+          pack={pack}
+          rows={stepRows}
+          shown={pack.steps.length}
+          adminModeration={boardAdminModeration}
+        />
+
+        {!isLegacyPack && (
+          <PublicBoardPanel
+            pack={pack}
+            isToday={isToday}
+            board={publicBoard}
+            loading={publicBoardLoading}
+            error={publicBoardError}
+            myEntryIds={myEntryIds}
+            primaryEntryId={primaryEntryId}
+            herePlayerCount={game.here.length}
+            onPageChange={(nextPage) => setPublicPage(nextPage)}
+            onRetry={() => setPublicRefreshTick((t) => t + 1)}
+            adminModeration={boardAdminModeration}
+          />
+        )}
+
+        {!isLegacyPack && adminToken && (
+          <AdminHiddenPanel
+            isToday={isToday}
+            dayLabel={dayLabel}
+            entries={hiddenEntries}
+            busyId={unhideBusyId}
+            error={moderationError}
+            onUnhide={(entryId) => void handleUnhideEntry(entryId)}
+          />
+        )}
 
         {auth && !auth.isLoading && !auth.isAuthenticated && !pitchDismissed && (
           <AccountPitchCard

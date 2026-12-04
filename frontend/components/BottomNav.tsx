@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAnalyticsContext } from "@/components/Analytics";
 import BainLuckMark from "@/components/BainLuckMark";
+import { GUESS_STORAGE_CHANGED_EVENT, hasPlayedTodayGame } from "@/lib/guess/storage";
 
 const browsePages: { label: string; href: string; emoji?: string; brandMark?: boolean }[] = [
   { label: "MMA", href: "/hub/mma", emoji: "🥊" },
@@ -23,6 +24,7 @@ export default function BottomNav() {
   const pathname = usePathname();
   const { track } = useAnalyticsContext();
   const [browseOpen, setBrowseOpen] = useState(false);
+  const [showPlayDot, setShowPlayDot] = useState(false);
   const browseRef = useRef<HTMLDivElement>(null);
   const browseButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -31,6 +33,19 @@ export default function BottomNav() {
   // #10476 — a page change (a followed link, Back) always leaves Browse shut.
   useEffect(() => {
     setBrowseOpen(false);
+  }, [pathname]);
+
+  // Decision 625: A — dot on Play until today's daily game is finished on this device.
+  useEffect(() => {
+    const syncPlayDot = () => setShowPlayDot(!hasPlayedTodayGame());
+    syncPlayDot();
+    if (typeof window === "undefined") return;
+    window.addEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayDot);
+    window.addEventListener("storage", syncPlayDot);
+    return () => {
+      window.removeEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayDot);
+      window.removeEventListener("storage", syncPlayDot);
+    };
   }, [pathname]);
 
   useEffect(() => {
@@ -167,7 +182,16 @@ export default function BottomNav() {
                     : "text-text-muted hover:text-text-secondary"
                 }`}
               >
-                <tab.icon active={tab.isActive} />
+                <span className="relative inline-flex">
+                  <tab.icon active={tab.isActive} />
+                  {tab.href === "/guess" && showPlayDot && (
+                    <span
+                      data-testid="play-unplayed-dot"
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-accent-danger"
+                    />
+                  )}
+                </span>
                 <span className="text-[10px] font-medium tracking-wide">
                   {tab.label}
                 </span>

@@ -39,6 +39,7 @@ import {
 import { parseIds, serializeIds, mergeForMigration } from "@/lib/pinnedIds";
 import { trackPinItem } from "@/lib/analytics/followPin";
 import { notifyAnonymousFirstPin } from "@/lib/accountPitchMoments";
+import { recordFirstFollowOnce } from "@/lib/funnelCount";
 
 export interface UsePinnedIdsResult {
   /** Array of pinned ids for the CURRENT owner (empty while identity resolves) */
@@ -194,6 +195,7 @@ export function usePinnedIds(
       if (pinnedIds.length >= max) return false;
 
       commit((current) => [...current, id]);
+      recordFirstFollowOnce();
       trackPinItem({
         item_type: pinType,
         action: "pin",
