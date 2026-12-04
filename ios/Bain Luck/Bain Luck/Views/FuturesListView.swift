@@ -43,8 +43,15 @@ struct FuturesListView: View {
                         }
                     }
                 } label: {
-                    Label(viewModel.sortOption.label, systemImage: viewModel.sortOption.icon)
-                        .font(.subheadline)
+                    HStack(spacing: 4) {
+                        Image(systemName: viewModel.sortOption.icon)
+                            .accessibilityHidden(true)
+                        Text(viewModel.sortOption.label)
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Sort markets: \(viewModel.sortOption.label)")
+                    .accessibilityHint("Choose how markets are ordered")
                 }
             }
         }
