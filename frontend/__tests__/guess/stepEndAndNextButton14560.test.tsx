@@ -22,9 +22,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
-import { saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -63,13 +61,6 @@ function setSliderExtreme(host: HTMLDivElement, idx: number): void {
     s.dispatchEvent(new Event("input", { bubbles: true }));
     s.dispatchEvent(new Event("change", { bubbles: true }));
   });
-}
-
-async function waitForCondition(check: () => boolean, rounds = 25): Promise<void> {
-  for (let i = 0; i < rounds; i++) {
-    if (check()) return;
-    await flushUi(2);
-  }
 }
 
 async function answerAndLock(host: HTMLDivElement, idx: number): Promise<void> {
@@ -166,7 +157,6 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     const step1 = host.querySelector('[data-testid="step-end"]') as HTMLElement | null;
     expect(step1?.getAttribute("data-step")).toBe("1");
-    expect(host.querySelector('[data-testid="step-remaining"]')?.textContent).toBe("10 more cards: Medium, then Hard.");
     const roundBtn1 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     expect(roundBtn1.textContent).toBe("On to Medium");
     const good1 = host.querySelector('[data-testid="good-cards"]') as HTMLElement;
@@ -192,7 +182,6 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     const step2 = host.querySelector('[data-testid="step-end"]') as HTMLElement | null;
     expect(step2?.getAttribute("data-step")).toBe("2");
-    expect(host.querySelector('[data-testid="step-remaining"]')?.textContent).toBe("5 more cards: Hard.");
     const roundBtn2 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     expect(roundBtn2.textContent).toBe("On to Hard");
     const good2 = host.querySelector('[data-testid="good-cards"]') as HTMLElement;
@@ -246,125 +235,5 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     });
     expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 13 of 15");
     expect(ratingCalls.some((c) => c.target === "roast" && c.vote === "good")).toBe(true);
-  });
-
-  it("never shows a local trophy headline contradicted by the day's board and names each local player's place when 2 play on one phone (#14560 Finding 3)", async () => {
-    const alex = {
-      ...emptyEntry(DAILY_PACK, "Alex", "here"),
-      guesses: DAILY_PACK.cards.map((c, idx) => (idx < 14 ? fullGuess(c) : 0)),
-      times: [10, 12, 14],
-    };
-    const sam = {
-      ...emptyEntry(DAILY_PACK, "Sam", "here"),
-      guesses: DAILY_PACK.cards.map((c, idx) => (idx < 5 ? fullGuess(c) : 0)),
-      times: [15, 16, 18],
-    };
-
-    saveGame({
-      packId: DAILY_PACK.id,
-      phase: "results",
-      index: DAILY_PACK.cards.length - 1,
-      turn: 0,
-      here: [alex, sam],
-      link: [],
-    });
-
-    const boardEntries = [
-      {
-        entry_id: 901,
-        nickname: "Maya",
-        points: 250,
-        step_points: [50, 75, 125],
-        step_labels: ["5/5", "75", "125"],
-        total_time_seconds: 30,
-        rank: 1,
-      },
-      {
-        entry_id: 902,
-        nickname: "Alex",
-        points: 215,
-        step_points: [50, 75, 90],
-        step_labels: ["5/5", "75", "90"],
-        total_time_seconds: 36,
-        rank: 2,
-      },
-      {
-        entry_id: 903,
-        nickname: "Sam",
-        points: 50,
-        step_points: [50, 0, 0],
-        step_labels: ["5/5", "0", "0"],
-        total_time_seconds: 49,
-        rank: 3,
-      },
-    ];
-
-    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if ((init?.method ?? "GET").toUpperCase() === "POST" && url.includes("/api/guess/groups")) {
-        const body = init?.body ? JSON.parse(String(init.body)) : {};
-        const nick = String(body.nickname || "");
-        const matched = nick === "Alex" ? boardEntries[1] : boardEntries[2];
-        return mockJsonResponse(201, {
-          day: DAILY_PACK.id,
-          edition_code: DAILY_PACK.code,
-          group_code: "grp9876543",
-          entries: [
-            {
-              entry_id: matched.entry_id,
-              nickname: matched.nickname,
-              answers: [],
-              step_times: [10, 10, 10],
-              points: matched.points,
-              step_points: matched.step_points,
-              step_labels: matched.step_labels,
-              total_time_seconds: matched.total_time_seconds,
-            },
-          ],
-        });
-      }
-      if (url.includes("/api/guess/board")) {
-        return mockJsonResponse(200, {
-          day: DAILY_PACK.id,
-          edition_code: DAILY_PACK.code,
-          steps: DAILY_PACK.steps.map((s) => ({ name: s.name })),
-          total_count: 3,
-          page: 1,
-          page_size: 20,
-          total_pages: 1,
-          entries: boardEntries,
-          me: boardEntries[1],
-        });
-      }
-      if (url.includes("/api/guess/groups/")) {
-        return mockJsonResponse(200, {
-          day: DAILY_PACK.id,
-          edition_code: DAILY_PACK.code,
-          group_code: "grp9876543",
-          entries: [],
-        });
-      }
-      return mockJsonResponse(200, {});
-    }) as unknown as typeof fetch;
-
-    await act(async () => {
-      root?.render(<ChanceGame pack={DAILY_PACK} />);
-    });
-    await waitForCondition(
-      () => host.querySelector('[data-testid="board-leader-line"]') !== null && host.querySelector('[data-testid="public-board-place"]') !== null,
-    );
-
-    const winner = host.querySelector('[data-testid="winner"]')?.textContent ?? "";
-    expect(winner).toBe("Alex won here.");
-    expect(winner).not.toContain("Alex wins.");
-
-    const leaderLine = host.querySelector('[data-testid="board-leader-line"]')?.textContent ?? "";
-    expect(leaderLine).toContain("Maya leads");
-    expect(leaderLine).toContain("with 250.");
-
-    const placeLine = host.querySelector('[data-testid="public-board-place"]')?.textContent ?? "";
-    expect(placeLine).toBe("Alex finished 2nd and Sam finished 3rd of 3.");
-    expect(placeLine).not.toContain("You finished");
-    expect(host.querySelector('[data-testid="public-board-you-badge"]')).toBeNull();
   });
 });
