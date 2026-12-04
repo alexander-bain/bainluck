@@ -166,11 +166,7 @@ function SignedOutMyStuffView({
             Follow a team or a market and it lands here.
           </h1>
           <p className="text-sm text-text-secondary">
-            Tap the pin on any game or market, or pick sports you follow in{" "}
-            <Link href="/preferences" className="text-accent-brand font-medium hover:underline">
-              Preferences
-            </Link>{" "}
-            — no account needed.
+            Tap the pin on any game or market. No account needed.
           </p>
         </section>
       )}

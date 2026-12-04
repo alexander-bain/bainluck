@@ -2349,6 +2349,19 @@ export default function ChanceGame({
           />
         </section>
 
+        {auth && !auth.isLoading && !auth.isAuthenticated && !pitchDismissed && (
+          <AccountPitchCard
+            moment="first_guess_finish"
+            testId="guess-account-pitch"
+            onSignInGoogle={auth.signInWithGoogle}
+            onSignInApple={auth.signInWithApple}
+            onDismiss={() => {
+              dismissMoment("first_guess_finish");
+              setPitchDismissed(true);
+            }}
+          />
+        )}
+
         <section className={PANEL} data-testid="fun-vote">
           <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>
           <div className="mt-2 grid grid-cols-3 gap-2">
@@ -2482,19 +2495,6 @@ export default function ChanceGame({
             yMax={100}
             yLabel={(v) => `${Math.round(v)}%`}
             roundAt={pack.perRound}
-          />
-        )}
-
-        {auth && !auth.isLoading && !auth.isAuthenticated && !pitchDismissed && (
-          <AccountPitchCard
-            moment="first_guess_finish"
-            testId="guess-account-pitch"
-            onSignInGoogle={auth.signInWithGoogle}
-            onSignInApple={auth.signInWithApple}
-            onDismiss={() => {
-              dismissMoment("first_guess_finish");
-              setPitchDismissed(true);
-            }}
           />
         )}
 

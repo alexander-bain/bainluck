@@ -74,7 +74,7 @@ export default function AccountPitchCard({
         ))}
         <li className="text-text-secondary">{ACCOUNT_PITCH_COMING_LINE}</li>
       </ul>
-      <p className="mt-3 text-xs text-text-secondary">
+      <p className="mt-3 text-sm text-text-primary">
         {ACCOUNT_PITCH_BROWSER_NOTICE}
       </p>
       <div className="mt-4 flex flex-col gap-2.5">

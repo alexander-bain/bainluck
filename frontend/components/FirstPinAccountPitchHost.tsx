@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import AccountPitchCard from "@/components/AccountPitchCard";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import {
@@ -10,12 +11,15 @@ import {
 } from "@/lib/accountPitchMoments";
 
 /**
- * #14536 Moment 1: non-blocking prompt after an anonymous reader pins an event
- * or market for the first time in this browser.
+ * #14536 Moment 1: non-blocking prompt after an anonymous reader's first pin in
+ * this browser. Recorded as shown immediately on open so a tap outside,
+ * navigation away, or "Not now" never re-opens it on later pins.
  */
 export default function FirstPinAccountPitchHost() {
   const auth = useOptionalAuthContext();
+  const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const openedPathRef = useRef<string | null>(null);
 
   const isAuthenticated = auth?.isAuthenticated ?? false;
   const authLoading = auth?.isLoading ?? false;
@@ -27,16 +31,24 @@ export default function FirstPinAccountPitchHost() {
   }, [isAuthenticated]);
 
   useEffect(() => {
+    if (open && pathname !== openedPathRef.current) {
+      setOpen(false);
+    }
+  }, [open, pathname]);
+
+  useEffect(() => {
     const onFirstPin = () => {
       if (isAuthenticated || authLoading) return;
       if (isMomentDismissed("first_pin")) return;
+      dismissMoment("first_pin");
+      openedPathRef.current = pathname;
       setOpen(true);
     };
     window.addEventListener(ACCOUNT_PITCH_FIRST_PIN_EVENT, onFirstPin);
     return () => {
       window.removeEventListener(ACCOUNT_PITCH_FIRST_PIN_EVENT, onFirstPin);
     };
-  }, [isAuthenticated, authLoading]);
+  }, [isAuthenticated, authLoading, pathname]);
 
   if (!open || isAuthenticated || authLoading || !auth) {
     return null;
@@ -44,13 +56,18 @@ export default function FirstPinAccountPitchHost() {
 
   return (
     <div
-      data-testid="first-pin-account-pitch"
-      className="fixed bottom-20 md:bottom-4 inset-x-4 md:inset-x-auto md:right-4 z-[95] flex justify-center pointer-events-none"
+      data-testid="first-pin-backdrop"
+      onClick={() => setOpen(false)}
+      className="fixed inset-0 z-[95] flex items-end justify-center px-4 pb-20 md:pb-4 md:justify-end"
     >
-      <div className="w-full max-w-sm pointer-events-auto shadow-2xl rounded-2xl">
+      <div
+        data-testid="first-pin-account-pitch"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-sm shadow-2xl rounded-2xl"
+      >
         <AccountPitchCard
           moment="first_pin"
-          confirmationText="Saved in this browser."
+          confirmationText="Pinned."
           onSignInGoogle={auth.signInWithGoogle}
           onSignInApple={auth.signInWithApple}
           onDismiss={() => {

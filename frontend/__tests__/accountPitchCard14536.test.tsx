@@ -2,6 +2,8 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+let mockPathname = "/discover";
+
 const mockAuthState = {
   user: null,
   isLoading: false,
@@ -28,6 +30,11 @@ const mockEventsById: Record<number, Record<string, unknown>> = {
     away_win_prob: 0.45,
   },
 };
+
+jest.mock("next/navigation", () => ({
+  usePathname: () => mockPathname,
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }),
+}));
 
 jest.mock("@/lib/firebase", () => ({
   preloadFirebaseAuth: jest.fn(),
@@ -111,6 +118,7 @@ describe("#14536 Website Account Pitch Card (590: A / Call 139)", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    mockPathname = "/discover";
     mockPinnedEventIds = [];
     mockPinnedFuturesIds = [];
     mockAuthState.isAuthenticated = false;
@@ -128,13 +136,13 @@ describe("#14536 Website Account Pitch Card (590: A / Call 139)", () => {
     host.remove();
   });
 
-  it("renders standard bullet order, browser-only notice, no game-record bullet, and Call 139 dismissal", async () => {
+  it("renders standard bullet order, normal-text browser notice, no game-record bullet, and Call 139 dismissal", async () => {
     const onDismiss = jest.fn();
     await act(async () => {
       root?.render(
         <AccountPitchCard
           moment="first_guess_finish"
-          confirmationText="Saved in this browser."
+          confirmationText="Pinned."
           onSignInGoogle={mockAuthState.signInWithGoogle}
           onSignInApple={mockAuthState.signInWithApple}
           onDismiss={onDismiss}
@@ -149,7 +157,12 @@ describe("#14536 Website Account Pitch Card (590: A / Call 139)", () => {
       "Coming: how you do by category, and against friends.",
     ]);
     expect(host.textContent).toContain("Make Bain Luck yours");
-    expect(host.textContent).toContain(ACCOUNT_PITCH_BROWSER_NOTICE);
+    expect(host.textContent).toContain("Pinned.");
+    const notice = [...host.querySelectorAll("p")].find((p) =>
+      p.textContent?.includes(ACCOUNT_PITCH_BROWSER_NOTICE),
+    );
+    expect(notice?.className).toContain("text-sm");
+    expect(notice?.className).toContain("text-text-primary");
     expect(host.textContent).not.toContain("Your game record, kept.");
     expect(host.textContent).not.toContain("7:30 PM ET");
 
@@ -178,7 +191,8 @@ describe("#14536 Website Account Pitch Card (590: A / Call 139)", () => {
     expect(items[1]).toBe("Your teams and markets, one tap away on every device.");
   });
 
-  it("FirstPinAccountPitchHost opens on anonymous first pin and remembers dismissal per moment", async () => {
+  it("FirstPinAccountPitchHost shows once, closes via Not now / outside tap / route change, and stays closed on later pins", async () => {
+    // 1) Close via "Not now · keep in this browser"
     await act(async () => {
       root?.render(<FirstPinAccountPitchHost />);
     });
@@ -189,20 +203,51 @@ describe("#14536 Website Account Pitch Card (590: A / Call 139)", () => {
     });
     const container = host.querySelector('[data-testid="first-pin-account-pitch"]');
     expect(container).not.toBeNull();
-    expect(container?.textContent).toContain("Saved in this browser.");
-    expect(container?.textContent).toContain("Make Bain Luck yours");
+    expect(container?.textContent).toContain("Pinned.");
+    expect(container?.textContent).not.toContain("Saved in this browser.");
+    expect(isMomentDismissed("first_pin")).toBe(true);
 
     const notNow = host.querySelector('[data-testid="account-pitch-not-now"]') as HTMLButtonElement;
     await act(async () => {
       notNow.click();
     });
     expect(host.querySelector('[data-testid="first-pin-account-pitch"]')).toBeNull();
-    expect(isMomentDismissed("first_pin")).toBe(true);
-    expect(isMomentDismissed("my_stuff")).toBe(false);
-
-    // Re-triggering after dismissal stays suppressed for first_pin.
     await act(async () => {
       notifyAnonymousFirstPin("future");
+    });
+    expect(host.querySelector('[data-testid="first-pin-account-pitch"]')).toBeNull();
+
+    // 2) Fresh browser -> open on first pin -> tap outside -> second pin opens nothing
+    localStorage.clear();
+    await act(async () => {
+      notifyAnonymousFirstPin("event");
+    });
+    const backdrop = host.querySelector('[data-testid="first-pin-backdrop"]') as HTMLDivElement;
+    expect(backdrop).not.toBeNull();
+    await act(async () => {
+      backdrop.click();
+    });
+    expect(host.querySelector('[data-testid="first-pin-account-pitch"]')).toBeNull();
+    expect(isMomentDismissed("first_pin")).toBe(true);
+    await act(async () => {
+      notifyAnonymousFirstPin("event");
+    });
+    expect(host.querySelector('[data-testid="first-pin-account-pitch"]')).toBeNull();
+
+    // 3) Fresh browser -> open on /discover -> navigate to /sports -> closes and stays closed on second pin
+    localStorage.clear();
+    await act(async () => {
+      notifyAnonymousFirstPin("event");
+    });
+    expect(host.querySelector('[data-testid="first-pin-account-pitch"]')).not.toBeNull();
+    mockPathname = "/sports";
+    await act(async () => {
+      root?.render(<FirstPinAccountPitchHost />);
+    });
+    expect(host.querySelector('[data-testid="first-pin-account-pitch"]')).toBeNull();
+    expect(isMomentDismissed("first_pin")).toBe(true);
+    await act(async () => {
+      notifyAnonymousFirstPin("event");
     });
     expect(host.querySelector('[data-testid="first-pin-account-pitch"]')).toBeNull();
 
@@ -210,7 +255,7 @@ describe("#14536 Website Account Pitch Card (590: A / Call 139)", () => {
     expect(isMomentDismissed("my_stuff")).toBe(true);
   });
 
-  it("/my-stuff Place 2: shows empty heading, true browser-working helper, and unified card", async () => {
+  it("/my-stuff Place 2: shows empty heading, true standalone helper, and unified card", async () => {
     await act(async () => {
       root?.render(<MyStuffPage />);
     });
@@ -218,9 +263,8 @@ describe("#14536 Website Account Pitch Card (590: A / Call 139)", () => {
 
     expect(host.querySelector('[data-testid="mystuff-signed-out-empty"]')).not.toBeNull();
     expect(host.textContent).toContain("Follow a team or a market and it lands here.");
-    expect(host.textContent).toContain(
-      "Tap the pin on any game or market, or pick sports you follow in Preferences — no account needed.",
-    );
+    expect(host.textContent).toContain("Tap the pin on any game or market. No account needed.");
+    expect(host.textContent).not.toContain("pick sports you follow in Preferences");
     expect(host.textContent).not.toContain("See your teams in one place");
     expect(host.querySelector('[data-testid="mystuff-account-pitch"]')).not.toBeNull();
   });
