@@ -66,6 +66,7 @@ that needs a live row fails a test instead of a request.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
 #: Columns loaded for `FuturesMarket` on the Discover futures candidate query.
@@ -1914,6 +1915,8 @@ def _withheld_ids_row(
 def to_plain(
     markets: Iterable[Any],
     withheld_by_market: dict[int, set[int]] | None = None,
+    *,
+    thin_midpoint_trades: dict[int, float | None] | None = None,
 ) -> dict[str, Any]:
     """Convert hydrated ORM markets into the shareable plain-data artifact.
 
@@ -1948,6 +1951,7 @@ def to_plain(
     # `KeyError` guard keeps covering every name — #7632's column is folded from
     # the market's id rather than from its outcome rows, and a second producer
     # mapping for that one case would be a second place to forget a column.
+    thin_midpoint_trades = thin_midpoint_trades or {}
     producers = {
         "price_polled_at": lambda market, outcomes: _price_polled_at(outcomes),
         "opening_baseline_at": lambda market, outcomes: _opening_baseline_at(
@@ -2004,6 +2008,25 @@ def to_plain(
                 and len(set(opening_stamps)) == 1
             )
             market_row[_MARKET_METADATA_COLUMN_INDEX] = folded_meta
+        outcome_rows = []
+        withheld = (withheld_by_market or {}).get(market.id, ())
+        for outcome in outcomes:
+            values = _row(outcome, OUTCOME_COLUMNS)
+            derived = [outcome_producers[name](outcome) for name in DERIVED_OUTCOME_COLUMNS]
+            if thin_midpoint_trades and outcome.id in thin_midpoint_trades:
+                trade = thin_midpoint_trades[outcome.id] if outcome.id not in withheld else None
+                values[OUTCOME_COLUMNS.index("current_probability")] = (
+                    Decimal(str(trade)) if trade is not None else None
+                )
+                values[OUTCOME_COLUMNS.index("probability_change_24h")] = None
+                values[OUTCOME_COLUMNS.index("opening_probability")] = None
+                derived[DERIVED_OUTCOME_COLUMNS.index("price_observed_epoch")] = None
+                if trade is not None:
+                    # These book bounds judge the discarded midpoint. The
+                    # trade already passed the book's own refutation test.
+                    values[OUTCOME_COLUMNS.index("current_yes_bid")] = None
+                    values[OUTCOME_COLUMNS.index("current_yes_ask")] = None
+            outcome_rows.append(values + derived)
         rows.append(
             [
                 market_row
@@ -2011,14 +2034,7 @@ def to_plain(
                     producers[name](market, outcomes)
                     for name in DERIVED_MARKET_COLUMNS
                 ],
-                [
-                    _row(o, OUTCOME_COLUMNS)
-                    + [
-                        outcome_producers[name](o)
-                        for name in DERIVED_OUTCOME_COLUMNS
-                    ]
-                    for o in outcomes
-                ],
+                outcome_rows,
                 _row(sport, SPORT_COLUMNS) if sport is not None else None,
             ]
         )

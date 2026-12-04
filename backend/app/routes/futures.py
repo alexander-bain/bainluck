@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+from bisect import bisect_right
 from contextvars import ContextVar
 from functools import wraps
 from time import perf_counter
@@ -41,6 +42,7 @@ from app.utils.futures_single_outcome_history import (
     session_is_postgres as _session_is_postgres,
 )
 from app.utils.folded_futures_snapshots import (
+    FoldedSnapshotPoint,
     expand_folded_snapshot_rows as _expand_folded_snapshot_rows,
     fetch_straddling_folded_rows as _fetch_straddling_folded_rows,
 )
@@ -66,6 +68,7 @@ from app.utils.feed_market_quality import (
     FEED_EXCLUSIVE_SUM_MIN,
     FEED_LOCKED_CERTAIN_HIGH,
     FEED_LOCKED_CERTAIN_LOW,
+    FEED_PHANTOM_MIN_SPREAD,
     book_has_a_buyer,
     is_empty_book_midpoint,
 )
@@ -95,6 +98,7 @@ from app.utils.futures_price_screen import (
     _unsupported_head_outcome_ids,
     _unsupported_price_candidates,
     _unsupported_price_verdicts,
+    load_thin_midpoint_trades,
 )
 from app.utils.futures_verified_title import (
     CONTRIBUTOR_SOURCES as VERIFIED_TITLE_SOURCES,
@@ -146,9 +150,11 @@ from app.utils.full_range_live import (
 from app.utils.futures_unsupported_price import (
     MIDPOINT_TRADE_SOURCES,
     WITHHELD_PRICE_FIELDS,
+    is_ungraded_thin_midpoint,
     market_is_proved_exclusive_field,
     row_carries_a_verdict,
     snapshot_price_is_unsupported,
+    thin_midpoint_trade,
 )
 from app.utils.series_card_labels import market_threshold_label, reader_outcome_name
 from app.utils.hook_staleness import hook_names_unpriced_outcome, is_hook_stale
@@ -5013,6 +5019,85 @@ def _support_filter(outcomes, exclusive_field_outcome_ids: set | None = None):
     )
 
 
+_ThinBookWindows = dict[int, list[tuple[datetime, datetime | None]]]
+
+
+def _project_thin_history_reads(market, snapshots: list) -> tuple[list, _ThinBookWindows]:
+    """Use the observed trade for a thin midpoint on an open market (#14516)."""
+    source = getattr(market, "source", None)
+    if source not in MIDPOINT_TRADE_SOURCES or getattr(market, "status", None) not in {"open", "active"}:
+        return snapshots, {}
+    outcomes = {outcome.id: outcome for outcome in market.outcomes}
+    thin_since: dict[int, datetime] = {}
+    thin_windows: _ThinBookWindows = defaultdict(list)
+    replacements: dict[int, FoldedSnapshotPoint | None] = {}
+    for index, row in enumerate(snapshots):
+        outcome = outcomes.get(row.outcome_id)
+        if outcome is None or row.bookmaker != source:
+            continue
+        bid = _as_float(getattr(row, "yes_bid", None))
+        ask = _as_float(getattr(row, "yes_ask", None))
+        if bid is None and ask is None:
+            continue
+        if not is_ungraded_thin_midpoint(
+            row.bookmaker, getattr(outcome, "resolution_source", None),
+            getattr(outcome, "is_winner", None), _as_float(row.probability), bid, ask,
+        ):
+            if (
+                row.outcome_id in thin_since
+                and bid is not None and ask is not None
+                and 0 <= bid <= ask <= 1
+                and round(ask - bid, 10) < FEED_PHANTOM_MIN_SPREAD
+            ):
+                thin_windows[row.outcome_id].append(
+                    (thin_since.pop(row.outcome_id), row.captured_at)
+                )
+            continue
+        thin_since.setdefault(row.outcome_id, row.captured_at)
+        trade = thin_midpoint_trade(bid, ask, _as_float(getattr(row, "last_price", None)))
+        replacements[index] = (
+            FoldedSnapshotPoint(
+                id=getattr(row, "id", 0),
+                outcome_id=row.outcome_id,
+                bookmaker=row.bookmaker,
+                probability=trade,
+                captured_at=row.captured_at,
+                yes_bid=bid,
+                yes_ask=ask,
+                last_price=trade,
+                valid_until=getattr(row, "valid_until", None),
+                reading_count=getattr(row, "reading_count", 1),
+            )
+            if trade is not None else None
+        )
+    if not replacements:
+        return snapshots, {}
+    for oid, since in thin_since.items():
+        thin_windows[oid].append((since, None))
+    projected = []
+    for index, row in enumerate(snapshots):
+        reading = replacements.get(index, row)
+        if reading is not None:
+            projected.append(reading)
+    return projected, thin_windows
+
+
+def _without_unproved_thin_venue_quotes(rows: list, thin_windows: _ThinBookWindows) -> list:
+    """The venue's price series does not attest a trade in a thin book."""
+    if not thin_windows:
+        return rows
+    supported = []
+    for row in rows:
+        windows = thin_windows.get(row.outcome_id, ())
+        position = bisect_right(windows, row.captured_at, key=lambda window: window[0])
+        if position:
+            end = windows[position - 1][1]
+            if end is None or row.captured_at < end:
+                continue
+        supported.append(row)
+    return supported
+
+
 def _drop_unsupported_snapshot_points(
     snapshots: list, outcomes, exclusive_field_outcome_ids: set | None = None
 ) -> list:
@@ -5351,7 +5436,10 @@ def _leg_side_label(side: str, question: str) -> str:
 
 
 async def _withheld_price_outcome_ids(
-    db: AsyncSession, market: FuturesMarket
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    thin_midpoint_trades: dict[int, float | None] | None = None,
 ) -> set[int]:
     """Every outcome of this market whose served probability is refused.
 
@@ -5381,12 +5469,14 @@ async def _withheld_price_outcome_ids(
     ids = _book_refuted_outcome_ids(market)
     ids |= _empty_book_outcome_ids(market)
     ids |= futures_price_screen.zero_bid_outcome_ids(market)
+    trades = thin_midpoint_trades or {}
+    ids.update(oid for oid, price in trades.items() if price is None)
     if _unsupported_price_outcome_ids is _CANONICAL_UNSUPPORTED_PRICE_OUTCOME_IDS:
         ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids)
     else:
         ids |= await _unsupported_price_outcome_ids(db, market)
     if _refuted_midpoint_outcome_ids is _CANONICAL_REFUTED_MIDPOINT_OUTCOME_IDS:
-        ids |= await _refuted_midpoint_outcome_ids(db, market, exclude_ids=ids)
+        ids |= await _refuted_midpoint_outcome_ids(db, market, exclude_ids=ids | trades.keys())
     else:
         ids |= await _refuted_midpoint_outcome_ids(db, market)
     # Read the remaining outcomes rather than the stored rows: the gate is a
@@ -5506,7 +5596,13 @@ async def get_futures_market(
     # #6993 lifted this union into `_withheld_price_outcome_ids` so the group
     # route serves the same refusal. The composition is unchanged; it just has a
     # name now, and a second caller.
-    unsupported_price_ids = await _withheld_price_outcome_ids(db, market)
+    thin_midpoint_trades = await load_thin_midpoint_trades(db, [market])
+    if thin_midpoint_trades:
+        unsupported_price_ids = await _withheld_price_outcome_ids(
+            db, market, thin_midpoint_trades=thin_midpoint_trades
+        )
+    else:
+        unsupported_price_ids = await _withheld_price_outcome_ids(db, market)
 
     # #8011: the one reader surface that heroes a single number, so the one that
     # has to answer "is anybody still observing this board". The fleet stamp is
@@ -5531,6 +5627,7 @@ async def get_futures_market(
         # the card showed. Cached grid only; a miss keeps every leg.
         out_division_labels=(await out_legs_by_market([market])).get(market.id),
         normalize_numbers=representation != REPRESENTATION_VERIFIED_TITLE,
+        thin_midpoint_trades=thin_midpoint_trades,
     )
     if len(bookmakers) > 1 and source_breakdown:
         detail["source_breakdown"] = source_breakdown
@@ -10407,6 +10504,7 @@ async def get_futures_history(
     # the denominator of the book's own overround, and a book's quoted column is
     # what it quoted. Dropping part of it would inflate every outcome that
     # survived — a second error to cover the first.
+    field_rows, thin_windows = _project_thin_history_reads(market, field_rows)
     _history_field_ids = _exclusive_field_outcome_ids([market])
     _supported_field = _drop_unsupported_snapshot_points(
         field_rows, charted_outcomes, _history_field_ids
@@ -10526,6 +10624,7 @@ async def get_futures_history(
         ARCHIVE_LIFETIME_FLOOR if full_range else cutoff,
         _supported_field, _field_outcome_ids,
     )
+    field_venue_rows = _without_unproved_thin_venue_quotes(field_venue_rows, thin_windows)
     # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
     # observation, so it still claims the archive interval it sits in.
     field_venue_unknown: list = []
@@ -10697,6 +10796,9 @@ async def get_futures_history(
             # handed (`charted_outcomes`, unchanged here), never off the rows beside
             # it — the identity #4992 already relies on where `_supported_field` is
             # taken over the whole field and subsetted afterwards.
+            extended_field, extended_thin_windows = _project_thin_history_reads(
+                market, extended_field
+            )
             extended_supported = _drop_unsupported_snapshot_points(
                 extended_field,
                 charted_outcomes,
@@ -10732,6 +10834,9 @@ async def get_futures_history(
             # selection removed above.
             extended_field_venue_rows = venue.in_window(
                 extended_cutoff, extended_supported, _field_outcome_ids
+            )
+            extended_field_venue_rows = _without_unproved_thin_venue_quotes(
+                extended_field_venue_rows, extended_thin_windows
             )
             # THE SAME RULE ON BOTH SIDES OF THE COMPARISON, or the widening is
             # scored against a density the narrow window does not have either.
@@ -11740,6 +11845,7 @@ def _format_market_detail(
     lead_leg: "str | None" = None,
     out_division_labels: "frozenset[str] | None" = None,
     normalize_numbers: bool = True,
+    thin_midpoint_trades: "dict[int, float | None] | None" = None,
 ) -> dict:
     """Format a market for detail view with all outcomes.
 
@@ -12464,12 +12570,16 @@ def _format_market_detail(
         ]
 
     prices_withheld = 0
-    if withheld:
-        for o in outcomes:
-            if o["id"] in withheld:
-                for field in WITHHELD_PRICE_FIELDS:
-                    o[field] = None
+    thin_midpoint_trades = thin_midpoint_trades or {}
+    for o in outcomes:
+        oid = o["id"]
+        if oid in withheld or oid in thin_midpoint_trades:
+            for field in WITHHELD_PRICE_FIELDS:
+                o[field] = None
+            if oid in withheld:
                 prices_withheld += 1
+            elif not o.get("is_out"):
+                o["probability"] = thin_midpoint_trades[oid]
 
     # #5539: a one-winner field whose openings cannot be a distribution never
     # had an opening, and this page is where the reader meets it. `/futures/
@@ -12766,15 +12876,23 @@ def _format_market_detail(
     # Withheld values and unresolved results keep an explicit refusal.
     from app.utils.futures_source_mark import (
         describe_field_normalization, futures_outcome_source_mark,
+        verified_futures_source_mark,
     )
 
     for row in outcomes:
-        row["source_mark"] = futures_outcome_source_mark(
-            market, source_outcomes[row["id"]], row,
-        )
+        oid = row["id"]
+        trade = thin_midpoint_trades.get(oid)
+        if trade is not None and row["probability"] is not None:
+            row["source_mark"] = verified_futures_source_mark(
+                [(market.source, trade)], row["probability"], "single_source",
+            )
+            source_probability = trade
+        else:
+            row["source_mark"] = futures_outcome_source_mark(market, source_outcomes[oid], row)
+            source_probability = source_outcomes[oid].current_probability
         describe_field_normalization(
             row["source_mark"],
-            input_probability=source_outcomes[row["id"]].current_probability,
+            input_probability=source_probability,
             displayed_probability=row["probability"],
         )
     if normalize_numbers:

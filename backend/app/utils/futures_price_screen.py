@@ -17,6 +17,7 @@ from app.utils.feed_market_quality import is_empty_book_midpoint
 from app.utils.futures_unsupported_price import (
     MIDPOINT_TRADE_SOURCES,
     field_names_two_favourites,
+    is_ungraded_thin_midpoint,
     leg_has_no_live_support,
     market_is_proved_exclusive_field,
     midpoint_refuted_by_last_trade,
@@ -29,6 +30,7 @@ from app.utils.futures_unsupported_price import (
     price_is_unsupported,
     price_refuted_by_live_book,
     row_carries_a_verdict,
+    thin_midpoint_trade,
     unsupported_legs_above_the_supported_head,
 )
 from app.utils.kalshi_empty_book import KALSHI_BOOKMAKER
@@ -484,6 +486,44 @@ async def _newest_venue_trade_rows(
     return out
 
 
+async def load_thin_midpoint_trades(
+    db: AsyncSession, markets: Sequence[FuturesMarket]
+) -> dict[int, float | None]:
+    """Read a last trade for each open thin midpoint, batched by venue.
+
+    The dictionary contains only candidates. A candidate with no supported
+    trade has a null value so callers can withhold the midpoint explicitly.
+    The trade column does not date the execution.
+    """
+    candidates: dict[str, dict[int, tuple[float | None, float | None]]] = {}
+    for market in markets:
+        venue = getattr(market, "source", None)
+        if venue not in MIDPOINT_TRADE_SOURCES or getattr(market, "status", None) not in {"open", "active"}:
+            continue
+        for outcome in market.outcomes:
+            bid = _as_float(getattr(outcome, "current_yes_bid", None))
+            ask = _as_float(getattr(outcome, "current_yes_ask", None))
+            if venue == KALSHI_BOOKMAKER and bid == 0:
+                continue  # Ruling 418-A already withholds the no-bid row.
+            if is_ungraded_thin_midpoint(
+                venue, getattr(outcome, "resolution_source", None),
+                getattr(outcome, "is_winner", None),
+                _as_float(getattr(outcome, "current_probability", None)), bid, ask,
+            ):
+                candidates.setdefault(venue, {})[outcome.id] = (bid, ask)
+
+    selected: dict[int, float | None] = {}
+    for venue, books in candidates.items():
+        observations: dict[int, set[float | None]] = {oid: set() for oid in books}
+        for oid, price in await _newest_venue_trade_rows(db, venue, list(books)):
+            book = books.get(oid)
+            if book is not None:
+                observations[oid].add(thin_midpoint_trade(*book, _as_float(price)))
+        for oid, trades in observations.items():
+            selected[oid] = next(iter(trades)) if len(trades) == 1 else None
+    return selected
+
+
 def _closest_trade_by_outcome(candidates: list, rows: list) -> dict:
     """Per leg, the newest-capture trade nearest its served midpoint (#7632 split).
 
@@ -935,6 +975,7 @@ async def withheld_price_outcome_ids_for_markets(
     only_outcome_ids_by_market: dict[int, set[int]] | None = None,
     partial_market_ids_out: set[int] | None = None,
     team_recommendation_refusals: dict[int, set[int]] | None = None,
+    thin_midpoint_trades: dict[int, float | None] | None = None,
 ) -> dict[int, set[int]]:
     """`_withheld_price_outcome_ids` over MANY boards, in a constant query count.
 
@@ -1000,10 +1041,16 @@ async def withheld_price_outcome_ids_for_markets(
     kalshi_ids: list[int] = []
     venue_ids: dict[str, list[int]] = {}
     unreadable: set[int] = set()
+    trades = thin_midpoint_trades or {}
 
     for market in markets:
         try:
             free_ids = free_per_leg_withheld_outcome_ids(market)
+            if trades:
+                free_ids.update(
+                    outcome.id for outcome in market.outcomes
+                    if outcome.id in trades and trades[outcome.id] is None
+                )
             scoped_oids: set[int] | None = None
             if (
                 only_outcome_ids_by_market is not None
@@ -1018,7 +1065,8 @@ async def withheld_price_outcome_ids_for_markets(
                 o for o in _unsupported_price_candidates(market) if o.id not in free_ids
             ]
             raw_midpoint = [
-                o for o in _refuted_midpoint_candidates(market) if o.id not in free_ids
+                o for o in _refuted_midpoint_candidates(market)
+                if o.id not in free_ids and o.id not in trades
             ]
             # Scoped callers already keep proved exclusive fields whole. For
             # the other team fields, read unchecked peers only if they can

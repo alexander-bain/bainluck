@@ -1369,6 +1369,34 @@ def unsupported_legs_above_the_supported_head(
 _DISPLAY_ROUNDING = 0.005
 
 
+def is_ungraded_thin_midpoint(
+    bookmaker: str | None,
+    resolution_source: str | None,
+    is_winner: bool | None,
+    probability: float | None,
+    yes_bid: float | None,
+    yes_ask: float | None,
+) -> bool:
+    """Identify a midpoint that an observed wide book cannot support (#14516)."""
+    return (
+        bookmaker in MIDPOINT_TRADE_SOURCES
+        and is_winner is not True
+        and not row_carries_a_verdict(resolution_source)
+        and is_fabricated_midpoint(probability, yes_bid, yes_ask)
+    )
+
+
+def thin_midpoint_trade(
+    yes_bid: float | None, yes_ask: float | None, last_price: float | None
+) -> float | None:
+    """Return the venue's last trade when the observed book still supports it."""
+    if last_price is None or not 0 < last_price < 1:
+        return None
+    if book_refutes_price(yes_bid, yes_ask, last_price):
+        return None
+    return float(last_price)
+
+
 def needs_trade_disconfirmation(
     source: Optional[str],
     resolution_source: Optional[str],
