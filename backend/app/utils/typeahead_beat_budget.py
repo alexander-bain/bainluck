@@ -2239,7 +2239,11 @@ def free_background_slots(
 #: `background`, 1 fire/day, behind `SEARCH_LOG_RETENTION_ENABLED`, bounded to
 #: `<= 14` days per pass). Census RUN over assembled `beat_schedule`:
 #: `explicit 118 implicit 37 total 155`.
-BACKGROUND_BEAT_COUNT = 155
+#: RE-DERIVED at builder-e/14482-guess-daily-writer-part1 (#14482, 574: A):
+#: 155 -> 156, explicit 118 -> 119, fall-through UNMOVED at 37
+#: (`write-guess-daily-cards`, daily 03:00 UTC = evening PT on `background`,
+#: bounded `<= 4` LLM calls / `<= 24k` tokens / `<= $0.25` per night).
+BACKGROUND_BEAT_COUNT = 156
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

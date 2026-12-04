@@ -1693,6 +1693,22 @@ def _collect_bank_resolution_report(
     return resolved_count, refusals
 
 
+def _is_draft_edition(edition: Optional[GuessDailyEdition]) -> bool:
+    if edition is None or not isinstance(edition.pack_json, Mapping):
+        return False
+    return edition.pack_json.get("status") == "draft"
+
+
+def extract_edition_writer_meta(edition: Optional[GuessDailyEdition]) -> dict[str, Any]:
+    """Return any `_writer_meta` dict stored inside `edition.source_snapshot`."""
+    if edition is None or not isinstance(edition.source_snapshot, Sequence) or isinstance(edition.source_snapshot, (str, bytes)):
+        return {}
+    for item in reversed(edition.source_snapshot):
+        if isinstance(item, Mapping) and item.get("_writer_meta"):
+            return dict(item)
+    return {}
+
+
 async def _recent_frozen_bank_fps(db: AsyncSession, day: date) -> set[str]:
     """Return bank fingerprints from already-frozen editions in the preceding 6 days."""
     window_start = day - timedelta(days=_BANK_NO_REPEAT_WINDOW_DAYS - 1)
@@ -1707,7 +1723,7 @@ async def _recent_frozen_bank_fps(db: AsyncSession, day: date) -> set[str]:
     ).all()
     fps: set[str] = set()
     for pack in rows:
-        if not isinstance(pack, Mapping):
+        if not isinstance(pack, Mapping) or pack.get("status") == "draft":
             continue
         for card in pack.get("cards") or ():
             if not isinstance(card, Mapping):
@@ -1718,6 +1734,83 @@ async def _recent_frozen_bank_fps(db: AsyncSession, day: date) -> set[str]:
     return fps
 
 
+async def stage_written_daily_draft(
+    db: AsyncSession,
+    target_day: date,
+    day_entry: Mapping[str, Any],
+    *,
+    written_at: Optional[datetime] = None,
+    writer_metrics: Optional[Mapping[str, Any]] = None,
+) -> GuessDailyEdition:
+    """Stage tomorrow's evening-written /guess draft in `GuessDailyEdition` (470: A/574: A)."""
+    now = written_at or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    code = edition_code_for_day(target_day)
+    draft_pack = {
+        "status": "draft",
+        "day_pt": target_day.isoformat(),
+        "draft_day_entry": copy.deepcopy(dict(day_entry)),
+        "writer_metrics": dict(writer_metrics or {}),
+        "cards": [],
+    }
+    draft_snap = [
+        {
+            "_writer_meta": True,
+            "status": "draft",
+            "written_at": now.isoformat(),
+        }
+    ]
+    existing = await db.scalar(
+        select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+    )
+    if existing is not None:
+        if not _is_draft_edition(existing):
+            return existing
+        existing.edition_code = code
+        existing.frozen_at = now
+        existing.pack_json = draft_pack
+        existing.source_snapshot = draft_snap
+        await db.commit()
+        return existing
+
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = None
+    dialect_name = bind.dialect.name if bind is not None else ""
+    if dialect_name == "postgresql":
+        stmt = (
+            pg_insert(GuessDailyEdition)
+            .values(
+                day_pt=target_day,
+                edition_code=code,
+                frozen_at=now,
+                pack_json=draft_pack,
+                source_snapshot=draft_snap,
+            )
+            .on_conflict_do_nothing(index_elements=["day_pt"])
+        )
+        await db.execute(stmt)
+        await db.commit()
+    else:
+        db.add(
+            GuessDailyEdition(
+                day_pt=target_day,
+                edition_code=code,
+                frozen_at=now,
+                pack_json=draft_pack,
+                source_snapshot=draft_snap,
+            )
+        )
+        await db.commit()
+    edition = await db.scalar(
+        select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+    )
+    assert edition is not None
+    return edition
+
+
 async def get_or_freeze_daily_edition(
     db: AsyncSession,
     requested_day: Optional[date] = None,
@@ -1726,7 +1819,12 @@ async def get_or_freeze_daily_edition(
     schedule: Optional[Mapping[str, Any]] = None,
     market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
 ) -> GuessDailyEdition:
-    """Return the frozen edition for `requested_day`, freezing today on first read."""
+    """Return the frozen edition for `requested_day`, freezing today on first read.
+
+    Never makes any model call on the reading path (574: A). If an evening-written
+    draft exists for `today`, freezes live morning prices into it; otherwise falls
+    back to the schedule or least-recently-played bank cards (Call 116).
+    """
     now = now_utc or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -1738,7 +1836,7 @@ async def get_or_freeze_daily_edition(
     existing = await db.scalar(
         select(GuessDailyEdition).where(GuessDailyEdition.day_pt == day)
     )
-    if existing is not None:
+    if existing is not None and not _is_draft_edition(existing):
         return existing
 
     if day != today:
@@ -1750,17 +1848,90 @@ async def get_or_freeze_daily_edition(
     existing = await db.scalar(
         select(GuessDailyEdition).where(GuessDailyEdition.day_pt == day)
     )
-    if existing is not None:
+    if existing is not None and not _is_draft_edition(existing):
         return existing
 
     sched = schedule or load_daily_schedule()
     raw_day_entry = (sched.get("days") or {}).get(day.isoformat())
-    is_auto_bank = not isinstance(raw_day_entry, Mapping)
+    has_scheduled_day = isinstance(raw_day_entry, Mapping)
+    fallback_used = False
+    fallback_reason: Optional[str] = None
+    writer_metrics: Optional[dict[str, Any]] = None
+    kept_draft_entry: Optional[dict[str, Any]] = None
+
+    if existing is not None and _is_draft_edition(existing):
+        draft_payload = existing.pack_json
+        raw_draft_entry = draft_payload.get("draft_day_entry")
+        if isinstance(raw_draft_entry, Mapping):
+            kept_draft_entry = copy.deepcopy(dict(raw_draft_entry))
+        raw_wm = draft_payload.get("writer_metrics")
+        writer_metrics = dict(raw_wm) if isinstance(raw_wm, Mapping) else None
+
+    # Call 117: a day the schedule already holds is served as scheduled; keep the
+    # evening draft readable in metadata without replacing the scheduled set.
+    if not has_scheduled_day and kept_draft_entry is not None:
+        market_ids = _schedule_market_ids(kept_draft_entry)
+        resolved_details = (
+            market_details
+            if market_details is not None
+            else await load_site_market_details(db, market_ids)
+        )
+        try:
+            pack, provenance = build_daily_pack(day, kept_draft_entry, resolved_details, now)
+            meta = {
+                "_writer_meta": True,
+                "status": "frozen",
+                "draft_used": True,
+                "fallback_used": False,
+                "writer_metrics": writer_metrics,
+            }
+            existing.edition_code = str(pack["code"])
+            existing.frozen_at = now
+            existing.pack_json = pack
+            existing.source_snapshot = [*provenance, meta]
+            await db.commit()
+            return existing
+        except GuessEditionUnavailableError as draft_exc:
+            repaired = _repair_auto_bank_entry(day, kept_draft_entry, resolved_details, now)
+            if repaired is not None:
+                try:
+                    pack, provenance = build_daily_pack(day, repaired, resolved_details, now)
+                    meta = {
+                        "_writer_meta": True,
+                        "status": "frozen",
+                        "draft_used": True,
+                        "fallback_used": False,
+                        "writer_metrics": writer_metrics,
+                    }
+                    existing.edition_code = str(pack["code"])
+                    existing.frozen_at = now
+                    existing.pack_json = pack
+                    existing.source_snapshot = [*provenance, meta]
+                    await db.commit()
+                    return existing
+                except GuessEditionUnavailableError:
+                    pass
+            fallback_used = True
+            fallback_reason = f"draft_freeze_failed:{draft_exc}"
+            logger.error(
+                "Guess written draft for %s PT failed morning freeze (%s); falling back to bank.",
+                day.isoformat(),
+                draft_exc,
+            )
+
+    is_auto_bank = not has_scheduled_day
     if is_auto_bank:
         extra_recent = await _recent_frozen_bank_fps(db, day)
         day_entry = synthesize_daily_schedule_day(
             day, sched, extra_recent_fps=extra_recent
         )
+        if not fallback_used:
+            fallback_used = True
+            fallback_reason = fallback_reason or "no_written_draft"
+            logger.error(
+                "Guess nightly writer missed %s PT; serving Call 116 bank fallback.",
+                day.isoformat(),
+            )
         if not isinstance(day_entry, Mapping):
             logger.warning(
                 "Guess auto-daily fallback for %s PT: resolved=0/15; bank could not form 5 cards per step.",
@@ -1809,6 +1980,39 @@ async def get_or_freeze_daily_edition(
         else:
             raise
     code = str(pack["code"])
+    snapshot_out: list[dict[str, Any]] = list(provenance)
+    if fallback_used:
+        snapshot_out.append(
+            {
+                "_writer_meta": True,
+                "status": "frozen",
+                "draft_used": False,
+                "fallback_used": True,
+                "fallback_reason": fallback_reason,
+                "writer_metrics": writer_metrics,
+            }
+        )
+    elif has_scheduled_day and kept_draft_entry is not None:
+        snapshot_out.append(
+            {
+                "_writer_meta": True,
+                "status": "frozen",
+                "draft_used": False,
+                "draft_kept": True,
+                "scheduled_precedence": True,
+                "fallback_used": False,
+                "kept_draft_day_entry": kept_draft_entry,
+                "writer_metrics": writer_metrics,
+            }
+        )
+
+    if existing is not None and _is_draft_edition(existing):
+        existing.edition_code = code
+        existing.frozen_at = now
+        existing.pack_json = pack
+        existing.source_snapshot = snapshot_out
+        await db.commit()
+        return existing
 
     try:
         bind = db.get_bind()
@@ -1824,7 +2028,7 @@ async def get_or_freeze_daily_edition(
                 edition_code=code,
                 frozen_at=now,
                 pack_json=pack,
-                source_snapshot=provenance,
+                source_snapshot=snapshot_out,
             )
             .on_conflict_do_nothing(index_elements=["day_pt"])
         )
@@ -1839,7 +2043,7 @@ async def get_or_freeze_daily_edition(
                         edition_code=code,
                         frozen_at=now,
                         pack_json=pack,
-                        source_snapshot=provenance,
+                        source_snapshot=snapshot_out,
                     )
                 )
             await db.commit()

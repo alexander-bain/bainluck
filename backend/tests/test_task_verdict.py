@@ -601,6 +601,9 @@ class TestEnforcementScope:
             "assemble_theme_collections",
             # #12492/#12611: Calibration Sentinel.
             "calibration_sentinel",
+            # #14482 / 574: A: daily /guess nightly writer and morning freeze.
+            "write_guess_daily_cards",
+            "guess_daily_maintenance",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

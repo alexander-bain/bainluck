@@ -1286,9 +1286,11 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # #12031: `enforce-search-log-retention-daily` (`crontab(minute=35, hour=8)`
     # on `background`, 1 fire/day, env-gated, bounded `<= 14` days): census over
     # assembled `beat_schedule`: explicit 118, implicit 37, total 155.
-    assert explicit == 118, f"explicitly-routed background beats moved: {explicit}"
+    # #14482 (574: A): `write-guess-daily-cards` (daily 03:00 UTC on `background`):
+    # explicit 119, implicit 37, total 156.
+    assert explicit == 119, f"explicitly-routed background beats moved: {explicit}"
     assert implicit == 37, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 155
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 156
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.
