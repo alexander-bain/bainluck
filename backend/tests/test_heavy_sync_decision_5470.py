@@ -3856,3 +3856,115 @@ celery_app.conf.beat_schedule = {
     assert "issues: write" in wf
     assert "notify_schedule_hold" in wf
     assert "schedule-hold-notice" in wf
+
+
+def _extract_notify_schedule_hold() -> str:
+    lines = _workflow_code().splitlines()
+    start = next(
+        i for i, ln in enumerate(lines) if ln.strip() == "notify_schedule_hold() {"
+    )
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == " " * 10 + "}")
+    return "\n".join(ln[10:] for ln in lines[start : end + 1])
+
+
+def test_notify_schedule_hold_dedups_by_time_across_80_newer_comments(tmp_path):
+    fn_code = _extract_notify_schedule_hold()
+    assert "graphql" not in fn_code
+    assert "comments(last:" not in fn_code
+    assert "gh api --paginate" in fn_code
+    assert "since=${since_iso}" in fn_code
+
+    repo_dir = tmp_path / "repo"
+    (repo_dir / "scripts").mkdir(parents=True)
+    marker = f"<!-- heavy-schedule-hold:{B[:10]}:{A[:10]} -->"
+    (repo_dir / "scripts" / "heavy_sync_decision.py").write_text(
+        f"print('Heavy sync hold notice {marker}')\n"
+    )
+
+    comments_path = tmp_path / "comments.json"
+    comments_path.write_text("[]")
+    queries_path = tmp_path / "queries.json"
+    queries_path.write_text("[]")
+
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    gh_stub = stub_bin / "gh"
+    gh_stub.write_text(
+        f"""#!{sys.executable}
+import json, sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+args = sys.argv[1:]
+assert args and args[0] == "api", args
+assert "graphql" not in args, f"unexpected graphql lookup: {{args}}"
+comments_file = Path({str(comments_path)!r})
+queries_file = Path({str(queries_path)!r})
+comments = json.loads(comments_file.read_text())
+
+if "-X" in args and args[args.index("-X") + 1] == "POST":
+    body = sys.stdin.read().strip()
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    comments.append({{"body": body, "created_at": now_iso, "kind": "hold_notice"}})
+    comments_file.write_text(json.dumps(comments))
+    sys.exit(0)
+
+assert "--paginate" in args, f"REST comment scan must paginate: {{args}}"
+url = next(a for a in args[1:] if a.startswith("repos/"))
+parsed = urlparse(url)
+qs = parse_qs(parsed.query)
+assert qs.get("per_page") == ["100"], qs
+since_raw = qs["since"][0]
+since_dt = datetime.fromisoformat(since_raw.replace("Z", "+00:00"))
+delta_s = (datetime.now(timezone.utc) - since_dt).total_seconds()
+assert 4 * 3600 - 120 <= delta_s <= 4 * 3600 + 120, delta_s
+
+queries = json.loads(queries_file.read_text())
+queries.append(url)
+queries_file.write_text(json.dumps(queries))
+
+for c in comments:
+    c_dt = datetime.fromisoformat(c["created_at"].replace("Z", "+00:00"))
+    if c_dt >= since_dt:
+        print(c["body"])
+"""
+    )
+    gh_stub.chmod(0o755)
+
+    runner = tmp_path / "run_notify.sh"
+    runner.write_text(
+        "set -uo pipefail\n"
+        f'ANCESTOR=true\nMAIN_LIVE="{A}"\nHEAVY_LIVE="{B}"\n'
+        'GITHUB_REPOSITORY="alexander-bain/bainluck"\nNOW_ISSUE="14274"\n'
+        + fn_code
+        + '\nnotify_schedule_hold "daily cap 12 reached"\n'
+    )
+    env = {**os.environ, "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"}
+
+    # Run 1: empty thread -> posts 1 notice
+    p1 = subprocess.run(["bash", str(runner)], cwd=repo_dir, env=env, capture_output=True, text=True, timeout=30)
+    assert p1.returncode == 0, p1.stderr
+    comments = json.loads(comments_path.read_text())
+    assert [c["kind"] for c in comments] == ["hold_notice"]
+
+    # Seed 80 newer comments after the notice (all inside the last 2 hours)
+    now_utc = datetime.now(timezone.utc)
+    for i in range(80):
+        ts = (now_utc - timedelta(minutes=80 - i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        comments.append({"body": f"lane update #{i}", "created_at": ts, "kind": "noise"})
+    comments_path.write_text(json.dumps(comments))
+
+    # Run 2: 80 newer comments pushed the notice past 30 items, but still within 4h -> posts nothing
+    p2 = subprocess.run(["bash", str(runner)], cwd=repo_dir, env=env, capture_output=True, text=True, timeout=30)
+    assert p2.returncode == 0, p2.stderr
+    comments = json.loads(comments_path.read_text())
+    assert sum(1 for c in comments if c["kind"] == "hold_notice") == 1
+
+    # Age the first notice outside the 4h lookback window -> Run 3 posts a fresh notice
+    comments[0]["created_at"] = (now_utc - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    comments_path.write_text(json.dumps(comments))
+    p3 = subprocess.run(["bash", str(runner)], cwd=repo_dir, env=env, capture_output=True, text=True, timeout=30)
+    assert p3.returncode == 0, p3.stderr
+    comments = json.loads(comments_path.read_text())
+    assert sum(1 for c in comments if c["kind"] == "hold_notice") == 2

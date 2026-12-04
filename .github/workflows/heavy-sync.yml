@@ -275,13 +275,12 @@ jobs:
               issue="$(tr -d '[:space:]' < .github/now-lines-issue.txt)"
             fi
             issue="${issue:-14274}"
-            local owner="${GITHUB_REPOSITORY%%/*}"
-            local repo="${GITHUB_REPOSITORY#*/}"
+            local since_iso
+            since_iso="$(python3 -c "from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(hours=4)).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
             local existing=""
-            existing="$(gh api graphql \
-              -f query='query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){comments(last:30){nodes{body}}}}}' \
-              -f owner="$owner" -f repo="$repo" -F num="$issue" \
-              --jq '.data.repository.issue.comments.nodes[].body' 2>/dev/null || true)"
+            existing="$(gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/issues/${issue}/comments?since=${since_iso}&per_page=100" \
+              --jq '.[].body' 2>/dev/null || true)"
             if printf '%s' "$existing" | grep -qF "$marker"; then
               return 0
             fi
