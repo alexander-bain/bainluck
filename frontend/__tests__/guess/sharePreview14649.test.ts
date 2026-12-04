@@ -1,6 +1,7 @@
 import { generateMetadata } from "@/app/guess/page";
 import {
   buildGuessShareMetadata,
+  cutToHalfSentence,
   DEFAULT_GUESS_TITLE,
   fetchPackForMetadata,
   GUESS_SHARE_ALT,
@@ -32,11 +33,11 @@ function makeSideCard(
   };
 }
 
-function makePack(cards: PackCard[], id = "2026-12-04"): GamePack {
+function makePack(cards: PackCard[], id = "2024-06-15"): GamePack {
   return {
     id,
     code: "d1",
-    asOf: "Dec 4, 2026",
+    asOf: "Jun 15, 2024",
     perRound: 5,
     steps: [
       { name: "Easy", how: "Tap" },
@@ -52,12 +53,11 @@ function makePack(cards: PackCard[], id = "2026-12-04"): GamePack {
 function makeStandard15Pack(): GamePack {
   const cards: PackCard[] = [
     makeSideCard("c1", "Odd stuff", "Brady runs for president"),
-    makeSideCard("c2", "Sports", "Longer than twenty-four characters skipped"),
+    makeSideCard("c2", "Sports", "McIlroy wins the Open"),
     makeSideCard("c3", "Stars", "Hathaway wins an Oscar"),
     makeSideCard("c4", "Odd stuff", "No magnitude 8 earthquake"),
-    makeSideCard("c5", "Sports", "McIlroy wins the Open"),
-    makeSideCard("c6", "Sports", "Oilers win Stanley Cup"),
-    ...Array.from({ length: 4 }, (_, i) => makeSideCard(`s${i}`, "Stars", `Star pick ${i}`)),
+    makeSideCard("c5", "Sports", "Oilers win Stanley Cup"),
+    ...Array.from({ length: 5 }, (_, i) => makeSideCard(`s${i}`, "Stars", `Star pick one ${i}`)),
     ...Array.from({ length: 5 }, (_, i) => ({
       id: `ch${i}`,
       kind: "chance" as const,
@@ -66,7 +66,7 @@ function makeStandard15Pack(): GamePack {
       topic: "Odd stuff",
       emoji: "🌍",
       prompt: `Chance prompt ${i}`,
-      short: `Chance ${i}`,
+      short: `Chance item ${i}`,
       context: "Context.",
       extras: ["🌐", "🔭"],
       answer: 45,
@@ -76,7 +76,7 @@ function makeStandard15Pack(): GamePack {
   return makePack(cards);
 }
 
-describe("#14649 /guess dynamic share words (639: A)", () => {
+describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
   const origFetch = global.fetch;
 
   afterEach(() => {
@@ -84,42 +84,51 @@ describe("#14649 /guess dynamic share words (639: A)", () => {
     jest.restoreAllMocks();
   });
 
-  test("pickPreviewSubjects walks cards in order, skips >24 chars, enforces max 1 sports topic when non-sports exists", () => {
-    const pack = makeStandard15Pack();
+  test("cutToHalfSentence applies 641: C word cut, preposition rule, article rule, and <3 word guard", () => {
+    expect(cutToHalfSentence("Brady runs for president")).toBe("Brady runs for\u2026");
+    expect(cutToHalfSentence("Hathaway wins an Oscar")).toBe("Hathaway wins\u2026");
+    expect(cutToHalfSentence("McIlroy wins the Open")).toBe("McIlroy wins\u2026");
+    expect(cutToHalfSentence("Chiefs win in January")).toBe("Chiefs win in\u2026");
+    expect(cutToHalfSentence("Will a team win")).toBe("Will\u2026");
+    expect(cutToHalfSentence("Bloomberg IPO")).toBeNull();
+    expect(cutToHalfSentence("Yes")).toBeNull();
+  });
+
+  test("pickPreviewSubjects removes 24-char limit, prefers cuttable shorts per topic, and enforces max 1 sports topic", () => {
+    const pack = makePack([
+      makeSideCard("c1", "Odd stuff", "Bloomberg IPO"), // <3 words, skipped in favor of c4
+      makeSideCard("c2", "Sports", "Longer sports headline than twenty four characters"),
+      makeSideCard("c3", "Golf", "Rory wins Open"),
+      makeSideCard("c4", "Odd stuff", "Brady runs for president"),
+      makeSideCard("c5", "Stars", "Hathaway wins an Oscar"),
+    ]);
     const picked = pickPreviewSubjects(pack.cards);
     expect(picked).toEqual({
       subjects: [
         "Brady runs for president",
+        "Longer sports headline than twenty four characters",
         "Hathaway wins an Oscar",
-        "McIlroy wins the Open",
       ],
-      remaining: 12,
+      halfSentences: [
+        "Brady runs for\u2026",
+        "Longer sports\u2026",
+        "Hathaway wins\u2026",
+      ],
+      remaining: 2,
     });
   });
 
-  test("pickPreviewSubjects never picks a second sports topic even if topics differ (e.g. Golf vs Soccer)", () => {
+  test("row 1: plain link or invalid/missing score prints three half-sentences + Guess the chance.", () => {
     const pack = makePack([
-      makeSideCard("c1", "Sports", "Brady MVP pick"),
-      makeSideCard("c2", "Golf", "Rory wins Open"),
-      makeSideCard("c3", "Soccer", "Arsenal wins league"),
-      makeSideCard("c4", "Stars", "Hathaway wins Oscar"),
-      makeSideCard("c5", "Odd stuff", "EU fines TikTok"),
+      makeSideCard("c1", "Odd stuff", "Brady runs for president"),
+      makeSideCard("c2", "Stars", "Hathaway wins an Oscar"),
+      makeSideCard("c3", "Sports", "McIlroy wins the Open"),
+      ...Array.from({ length: 12 }, (_, i) => makeSideCard(`x${i}`, "Odd stuff", `Extra card item ${i}`)),
     ]);
-    const picked = pickPreviewSubjects(pack.cards);
-    expect(picked?.subjects).toEqual([
-      "Brady MVP pick",
-      "Hathaway wins Oscar",
-      "EU fines TikTok",
-    ]);
-    expect(picked?.remaining).toBe(2);
-  });
-
-  test("row 1: plain link or invalid/missing score prints three subjects and N more", () => {
-    const pack = makeStandard15Pack();
     for (const rawScore of [undefined, "", "-1", "16.5", "999", "abc"]) {
       const meta = buildGuessShareMetadata({ pack, rawName: "Sam", rawScore });
       expect(meta.openGraph?.title).toBe(
-        "Guess the chance: Brady runs for president, Hathaway wins an Oscar, McIlroy wins the Open and 12 more",
+        "Brady runs for\u2026 Hathaway wins\u2026 McIlroy wins\u2026 Guess the chance.",
       );
       expect(meta.twitter?.title).toBe(meta.openGraph?.title);
       expect(meta.openGraph?.description).toBe(PLAIN_GUESS_DESCRIPTION);
@@ -133,7 +142,7 @@ describe("#14649 /guess dynamic share words (639: A)", () => {
     expect(meta.openGraph?.title).toBe("Sam scored 165. Can you beat it?");
     expect(meta.twitter?.title).toBe("Sam scored 165. Can you beat it?");
     expect(meta.openGraph?.description).toBe(
-      "Today: Brady runs for president, Hathaway wins an Oscar, McIlroy wins the Open and 12 more. Guess the Chance on Bain Luck. No betting.",
+      "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Guess the Chance on Bain Luck. No betting.",
     );
     expect(meta.twitter?.description).toBe(meta.openGraph?.description);
     expect(meta.openGraph?.images).toEqual([
@@ -149,18 +158,18 @@ describe("#14649 /guess dynamic share words (639: A)", () => {
       expect(meta.openGraph?.title).toBe("Can you beat 165 today?");
       expect(meta.twitter?.title).toBe("Can you beat 165 today?");
       expect(meta.openGraph?.description).toBe(
-        "Today: Brady runs for president, Hathaway wins an Oscar, McIlroy wins the Open and 12 more. Guess the Chance on Bain Luck. No betting.",
+        "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Guess the Chance on Bain Luck. No betting.",
       );
     }
   });
 
   test("row 4: failed or timed-out pack read falls back cleanly with zero errors", async () => {
     global.fetch = jest.fn().mockRejectedValue(new Error("timeout")) as unknown as typeof fetch;
-    const pack = await fetchPackForMetadata("2026-12-03");
+    const pack = await fetchPackForMetadata("2024-06-14");
     expect(pack).toBeNull();
 
     const meta = await generateMetadata({
-      searchParams: Promise.resolve({ n: "Sam", s: "165", day: "2026-12-03" }),
+      searchParams: Promise.resolve({ n: "Sam", s: "165", day: "2024-06-14" }),
     });
     expect(meta.openGraph?.title).toBe(DEFAULT_GUESS_TITLE);
     expect(meta.twitter?.title).toBe(DEFAULT_GUESS_TITLE);
@@ -181,11 +190,11 @@ describe("#14649 /guess dynamic share words (639: A)", () => {
     global.fetch = fetchMock as unknown as typeof fetch;
 
     const meta = await generateMetadata({
-      searchParams: Promise.resolve({ day: "2026-12-03", n: "Sam", s: "165" }),
+      searchParams: Promise.resolve({ day: "2024-06-14", n: "Sam", s: "165" }),
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, opts] = fetchMock.mock.calls[0];
-    expect(String(url)).toContain("/api/guess/today?day=2026-12-03");
+    expect(String(url)).toContain("/api/guess/today?day=2024-06-14");
     expect(opts.next).toEqual({ revalidate: 600 });
     expect(meta.openGraph?.title).toBe("Sam scored 165. Can you beat it?");
   });
@@ -193,7 +202,7 @@ describe("#14649 /guess dynamic share words (639: A)", () => {
   test("guards: never prints percentages or venue names even if pack/name tries to smuggle one", () => {
     const dirtyPack = makePack([
       makeSideCard("c1", "Odd stuff", "Bad 75% claim"),
-      makeSideCard("c2", "Odd stuff", "EU fines TikTok"),
+      makeSideCard("c2", "Odd stuff", "EU fines TikTok soon"),
       makeSideCard("c3", "Stars", "Hathaway wins an Oscar"),
       makeSideCard("c4", "Sports", "McIlroy wins the Open"),
       makeSideCard("c5", "Tech", "Kalshi market test"),

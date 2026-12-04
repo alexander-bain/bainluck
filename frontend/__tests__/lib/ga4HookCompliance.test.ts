@@ -87,6 +87,14 @@ const EXEMPTIONS: Record<string, Exemption> = {
       return fs.existsSync(sibling) && fileHasAllHooks(fs.readFileSync(sibling, "utf8"));
     },
   },
+  "guess/page.tsx": {
+    reason: "Server component (#14649); delegates all three hooks to GuessPageClient.tsx.",
+    validate: (src, absPath) => {
+      if (!/GuessPageClient/.test(src)) return false;
+      const sibling = path.join(path.dirname(absPath), "GuessPageClient.tsx");
+      return fs.existsSync(sibling) && fileHasAllHooks(fs.readFileSync(sibling, "utf8"));
+    },
+  },
 };
 
 function findPageFiles(dir: string): string[] {
