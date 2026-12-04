@@ -23,6 +23,7 @@ import type { FuturesOutcomeHistory } from "@/lib/types";
 import { isSettlementPoint } from "@/lib/chartSettlementPoints";
 import { outcomesByLatestProb } from "@/lib/eventConceptDisplay";
 import { FuturesChart } from "@/components/FuturesChart";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import ChartRangeChips from "@/components/event/ChartRangeChips";
 import {
   availableRanges,
@@ -44,7 +45,7 @@ export default function WinnerEvolutionChart({
 }: WinnerEvolutionChartProps) {
   // Widest window — the winner field has traded since well before kickoff, so the
   // whole run is the story. Top 8 outcomes fetched; the chart draws the top 5.
-  const { data, isLoading } = useSWR(
+  const { data, error, isLoading, mutate } = useSWR(
     ["event-winner-evolution", marketId],
     // #683: `range=full` also reaches recovered archive intervals older than
     // the 8760h window; an older server ignores it and serves exactly 8760h.
@@ -79,6 +80,25 @@ export default function WinnerEvolutionChart({
   // #683: unless a full read says it left older prices out — then the chart's
   // sparse state says that rather than the section vanishing.
   const historyWithheld = servedPartialHistory(data);
+  if (!isLoading && error && !data && !historyWithheld) {
+    return (
+      <section id="evolution" className="bg-surface-card rounded-card shadow-card p-6">
+        <div className="mb-4">
+          <h2 className="text-title-3 font-semibold text-text-primary mb-1">
+            Winner evolution
+          </h2>
+          <p className="text-sm text-text-secondary">
+            How the title picture has moved over the tournament.
+          </p>
+        </div>
+        <FailedReadNotice
+          compact
+          message="Couldn't load."
+          onRetry={() => void mutate()}
+        />
+      </section>
+    );
+  }
   if (!isLoading && !hasHistory && !historyWithheld) return null;
 
   return (
