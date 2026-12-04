@@ -8,10 +8,12 @@ never repeats a card a helper already answered, and mixes 2 planted-mistake and
 
 from __future__ import annotations
 
+import copy
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import re
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from app.utils.label_batch_mixing import mix_batch_items
@@ -309,6 +311,12 @@ def _row(label: str, pct: int) -> dict[str, Any]:
     return {"label": label, "percent": pct}
 
 
+REAL_CARD_WHAT_TO_CHECK_FUTURES = (
+    "Check if title, headline, and printed percentages read cleanly for a casual reader."
+)
+
+
+
 # Planted-mistake and known-clean hidden checks covering every helper category so
 # even single-category accounts receive 2 planted + 2 known-clean checks.
 DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
@@ -320,7 +328,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="2027 Playoffs",
         layout="rows",
         preview_rows=[_row("Oklahoma City", 48), _row("Denver", 24)],
-        what_to_check=["Check if the headline finishes its sentence cleanly."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="fix",
         accepted_catch_answers=("fix", "drop"),
         check_explanation="Planted mistake: sports headline cuts off mid-sentence ('...after').",
@@ -333,7 +341,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 2026",
         layout="binary",
         preview_rows=[_row("Yes", 31), _row("No", 69)],
-        what_to_check=["Check whether off-field relationship gossip belongs on Discover."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="drop",
         accepted_catch_answers=("drop", "fix"),
         check_explanation="Planted mistake: relationship gossip does not belong in Discover sports cards.",
@@ -346,7 +354,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 31, 2026",
         layout="binary",
         preview_rows=[_row("Yes", 61), _row("No", 39)],
-        what_to_check=["Check if the headline finishes cleanly or cuts off mid-thought."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="fix",
         accepted_catch_answers=("fix", "drop"),
         check_explanation="Planted mistake: truncated headline ('...after') needs fixing.",
@@ -359,7 +367,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 2026",
         layout="binary",
         preview_rows=[_row("Yes", 50), _row("No", 50)],
-        what_to_check=["Check whether low-signal filler belongs on Discover."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="drop",
         accepted_catch_answers=("drop", "fix"),
         check_explanation="Planted mistake: social poll filler does not belong in Discover.",
@@ -372,7 +380,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="June 2027",
         layout="binary",
         preview_rows=[_row("Yes", 64), _row("No", 36)],
-        what_to_check=["Check if the headline finishes its sentence or cuts off mid-thought."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="fix",
         accepted_catch_answers=("fix", "drop"),
         check_explanation="Planted mistake: headline cuts off mid-sentence ('...after').",
@@ -385,7 +393,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="2027",
         layout="binary",
         preview_rows=[_row("Yes", 50), _row("No", 50)],
-        what_to_check=["Check whether the question is too vague for readers."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="drop",
         accepted_catch_answers=("drop", "fix"),
         check_explanation="Planted mistake: vague question with no central bank, meeting, or threshold.",
@@ -398,7 +406,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 31, 2026",
         layout="binary",
         preview_rows=[_row("Yes", 29), _row("No", 71)],
-        what_to_check=["Check whether personal relationship gossip belongs in the feed."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="drop",
         accepted_catch_answers=("drop", "fix"),
         check_explanation="Planted mistake: celebrity breakup gossip should be caught for Drop (or Fix).",
@@ -411,7 +419,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="2027 Oscars",
         layout="rows",
         preview_rows=[_row("The Odyssey", 53), _row("Hamnet", 21)],
-        what_to_check=["Check if the headline ends abruptly."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="fix",
         accepted_catch_answers=("fix", "drop"),
         check_explanation="Planted mistake: headline ends mid-sentence ('...after').",
@@ -424,7 +432,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Jan 1, 2028",
         layout="binary",
         preview_rows=[_row("Yes", 56), _row("No", 44)],
-        what_to_check=["Check if the headline truncates awkwardly with an ellipsis."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="fix",
         accepted_catch_answers=("fix", "drop"),
         check_explanation="Planted mistake: truncated ellipsis headline ('MATCH...') needs fixing.",
@@ -437,7 +445,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 2026",
         layout="binary",
         preview_rows=[_row("Yes", 12), _row("No", 88)],
-        what_to_check=["Check whether trivial token chatter belongs on Discover."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="drop",
         accepted_catch_answers=("drop", "fix"),
         check_explanation="Planted mistake: trivial token chatter should be dropped.",
@@ -450,7 +458,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 2026",
         layout="binary",
         preview_rows=[_row("Yes", 34), _row("No", 66)],
-        what_to_check=["Check whether social-media unfollow gossip belongs in Discover."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="drop",
         accepted_catch_answers=("drop", "fix"),
         check_explanation="Planted mistake: social-media unfollow gossip should be dropped.",
@@ -463,7 +471,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 2026",
         layout="rows",
         preview_rows=[_row("AI Researchers", 41), _row("Nvidia CEO", 22)],
-        what_to_check=["Check if the headline completes its sentence."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="fix",
         accepted_catch_answers=("fix", "drop"),
         check_explanation="Planted mistake: headline cuts off mid-thought ('...following').",
@@ -476,7 +484,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 2026",
         layout="binary",
         preview_rows=[_row("Yes", 58), _row("No", 42)],
-        what_to_check=["Check if the weather headline cuts off mid-sentence."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="fix",
         accepted_catch_answers=("fix", "drop"),
         check_explanation="Planted mistake: truncated headline ('...after') needs fixing.",
@@ -489,7 +497,7 @@ DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 2026",
         layout="binary",
         preview_rows=[_row("Yes", 50), _row("No", 50)],
-        what_to_check=["Check whether a weather card without city or date belongs on Discover."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="drop",
         accepted_catch_answers=("drop", "fix"),
         check_explanation="Planted mistake: missing location and timeframe makes card unfit for Discover.",
@@ -508,7 +516,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
             _row("Jeremiah Smith · Heisman", 86),
             _row("Victor Wembanyama · NBA MVP", 51),
         ],
-        what_to_check=["Check if the players, awards, and percentages read clearly."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: crisp sports awards summary with clear names and percentages.",
@@ -521,7 +529,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Jun 2027",
         layout="rows",
         preview_rows=[_row("Colorado Avalanche", 18), _row("Florida Panthers", 15)],
-        what_to_check=["Check if team names and championship probabilities are clear for casual fans."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: plain championship contenders and rounded percentages.",
@@ -534,7 +542,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="2027 Election",
         layout="rows",
         preview_rows=[_row("PSOE", 98), _row("PP", 2)],
-        what_to_check=["Check if the party names, percentage, and election scope are clear."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: clear election title, contenders, and plain percentages.",
@@ -547,7 +555,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Nov 2028",
         layout="binary",
         preview_rows=[_row("Democrats", 56), _row("Republicans", 44)],
-        what_to_check=["Check if the chamber, year, and percentages are crisp for general readers."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: straightforward chamber control market with named date.",
@@ -560,7 +568,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Mar 2027",
         layout="binary",
         preview_rows=[_row("Yes", 62), _row("No", 38)],
-        what_to_check=["Check if the indicator, threshold, and timeframe are clear."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: clear macro threshold with specific period.",
@@ -573,7 +581,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 31, 2027",
         layout="binary",
         preview_rows=[_row("Yes", 27), _row("No", 73)],
-        what_to_check=["Check if the economic question reads clearly as printed."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: concrete economic outlook market with clean probabilities.",
@@ -589,7 +597,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
             _row("Tame Impala headlines Coachella", 99),
             _row("Timothée Chalamet hosts SNL", 98),
         ],
-        what_to_check=["Check if names, headline, and percentages are crisp for readers."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: crisp entertainment roundup with exact names and probabilities.",
@@ -602,7 +610,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 31, 2027",
         layout="binary",
         preview_rows=[_row("Yes", 67), _row("No", 33)],
-        what_to_check=["Check if artist, milestone, and date are complete and clear."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: unambiguous music release market with plain percentages.",
@@ -615,7 +623,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 31, 2026",
         layout="rows",
         preview_rows=[_row("Anthropic", 44), _row("OpenAI", 37), _row("Google DeepMind", 19)],
-        what_to_check=["Check if labs, benchmark, and probabilities read clearly."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: clear tech benchmark market with plain contenders.",
@@ -628,7 +636,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 31, 2027",
         layout="binary",
         preview_rows=[_row("Yes", 68), _row("No", 32)],
-        what_to_check=["Check if the aerospace milestone and date are clear."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: specific space milestone with clean binary odds.",
@@ -641,7 +649,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="2027 Championship",
         layout="rows",
         preview_rows=[_row("Gukesh Dommaraju", 55), _row("Fabiano Caruana", 23)],
-        what_to_check=["Check if players, event, and probabilities read clearly."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: crisp championship card with plain names and percentages.",
@@ -654,7 +662,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 2026",
         layout="rows",
         preview_rows=[_row("Slop", 46), _row("Brain rot", 28)],
-        what_to_check=["Check if the cultural award and contenders read cleanly."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: engaging cultural market with clean percentages.",
@@ -667,7 +675,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Dec 15, 2026",
         layout="binary",
         preview_rows=[_row("Yes", 61), _row("No", 39)],
-        what_to_check=["Check if city, threshold, and date are explicitly stated."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: exact city, temperature threshold, and calendar date.",
@@ -680,7 +688,7 @@ DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
         date_line="Nov 30, 2027",
         layout="binary",
         preview_rows=[_row("Yes", 54), _row("No", 46)],
-        what_to_check=["Check if seasonal weather question and date read cleanly."],
+        what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
         expected_answer="keep",
         false_alarm_answers=("fix", "drop"),
         check_explanation="Known clean: standard seasonal climate outlook with clear probabilities.",
@@ -821,9 +829,7 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
             date_line=_short_date_line(data.get("resolution_date")),
             layout=layout,
             preview_rows=preview_rows,
-            what_to_check=[
-                "Check if title, headline, and printed percentages read cleanly for a casual reader."
-            ],
+            what_to_check=[REAL_CARD_WHAT_TO_CHECK_FUTURES],
             source=sources,
         )
 
@@ -916,13 +922,188 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
     return None
 
 
+def _deterministic_check_rank(day_str: str, grader: str | None, item_key: str) -> str:
+    seed = f"dynchk:{day_str}:{(grader or '').strip().lower()}:{item_key}"
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()
+
+
+def _opaque_daily_item_key(day_str: str, salt: str, orig_key: str) -> str:
+    """Return an opaque deterministic key with zero check/mutation leaks."""
+    digest = hashlib.sha256(f"{day_str}:{salt}:{orig_key}".encode("utf-8")).hexdigest()[:12]
+    return f"triage:{day_str}:{digest}"
+
+
+def plant_cut_headline_mistake(
+    card_item: Mapping[str, Any],
+    *,
+    day_str: str,
+) -> dict[str, Any] | None:
+    """Create a synthetic Fix check by cutting a real card's headline short mid-thought."""
+    src_card = card_item.get("card")
+    if not isinstance(src_card, Mapping):
+        return None
+    headline = str(src_card.get("headline") or "").strip()
+    orig_key = str(card_item.get("item_key") or "").strip()
+    if not orig_key:
+        return None
+    words = headline.split()
+    if len(words) >= 4:
+        cut_count = max(2, min(len(words) - 2, len(words) // 2))
+        truncated = " ".join(words[:cut_count]).rstrip(",.;:!?")
+    elif len(headline) >= 16:
+        truncated = headline[: max(10, len(headline) // 2)].rstrip(",.;:!? ")
+    else:
+        title_words = str(src_card.get("title") or "").split()
+        if len(title_words) < 4:
+            return None
+        cut_count = max(2, len(title_words) // 2)
+        truncated = " ".join(title_words[:cut_count]).rstrip(",.;:!?")
+
+    clone = copy.deepcopy(dict(card_item))
+    clone["item_key"] = _opaque_daily_item_key(day_str, "h", orig_key)
+    clone["card"]["headline"] = truncated
+    clone["expected_answer"] = "fix"
+    clone["accepted_catch_answers"] = ("fix", "drop")
+    clone["check_explanation"] = (
+        f"The headline cuts off mid-sentence ({truncated!r})."
+    )
+    return clone
+
+
+def plant_number_disagrees_mistake(
+    card_item: Mapping[str, Any],
+    *,
+    day_str: str,
+) -> dict[str, Any] | None:
+    """Create a synthetic Fix check by altering a headline percentage to disagree with row 0.
+
+    Keeps the original headline verbatim and skips any card whose headline does
+    not already state row 0's percentage.
+    """
+    src_card = card_item.get("card")
+    if not isinstance(src_card, Mapping):
+        return None
+    headline = str(src_card.get("headline") or "").strip()
+    preview_rows = src_card.get("preview_rows")
+    orig_key = str(card_item.get("item_key") or "").strip()
+    if not orig_key or not headline or not isinstance(preview_rows, Sequence) or not preview_rows:
+        return None
+    row0 = preview_rows[0]
+    if not isinstance(row0, Mapping):
+        return None
+    raw_pct = row0.get("percent")
+    if not isinstance(raw_pct, int) or isinstance(raw_pct, bool):
+        return None
+
+    wrong_pct = 100 - raw_pct
+    if abs(wrong_pct - raw_pct) < 30:
+        wrong_pct = 88 if raw_pct < 60 else 14
+
+    pct_pattern = re.compile(
+        rf"(?<!\d){re.escape(str(raw_pct))}(?=\s*(?:%|percent\b))",
+        re.IGNORECASE,
+    )
+    mutated_headline, matches = pct_pattern.subn(str(wrong_pct), headline, count=1)
+    if matches == 0 or mutated_headline == headline:
+        return None
+
+    clone = copy.deepcopy(dict(card_item))
+    clone["item_key"] = _opaque_daily_item_key(day_str, "n", orig_key)
+    clone["card"]["headline"] = mutated_headline
+    clone["expected_answer"] = "fix"
+    clone["accepted_catch_answers"] = ("fix", "drop")
+    clone["check_explanation"] = (
+        f"The headline says {wrong_pct}%, while the row below shows {raw_pct}%."
+    )
+    return clone
+
+
+def make_owner_kept_clean_check(
+    card_item: Mapping[str, Any],
+    *,
+    day_str: str,
+) -> dict[str, Any]:
+    """Turn an owner-Kept real card into a known-clean check card."""
+    orig_key = str(card_item.get("item_key") or "").strip()
+    clone = copy.deepcopy(dict(card_item))
+    clone["item_key"] = _opaque_daily_item_key(day_str, "k", orig_key)
+    clone["expected_answer"] = "keep"
+    clone["false_alarm_answers"] = ("fix", "drop")
+    clone["check_explanation"] = ""
+    return clone
+
+
+def _cycle_static_check(
+    chk: Mapping[str, Any],
+    *,
+    day_str: str,
+    prior_done: set[str],
+) -> dict[str, Any]:
+    """Return an unused static check or an opaque day-keyed copy so checks never exhaust."""
+    raw_key = str(chk["item_key"])
+    if raw_key not in prior_done:
+        return copy.deepcopy(dict(chk))
+    copy_item = copy.deepcopy(dict(chk))
+    copy_item["item_key"] = _opaque_daily_item_key(day_str, "s", raw_key)
+    return copy_item
+
+
+def compute_daily_completion_streak(
+    completed_days: Iterable[str],
+    *,
+    today_str: str | None = None,
+    offered_days: Iterable[str] | None = None,
+) -> int:
+    """Count consecutive finished sets across days a set was offered (gaps without a set never break)."""
+    done_dates: set[date] = set()
+    for raw in completed_days:
+        try:
+            done_dates.add(date.fromisoformat(str(raw).strip()))
+        except ValueError:
+            continue
+    if not done_dates:
+        return 0
+    anchor_str = today_str or today_daily_date_str()
+    try:
+        today_dt = date.fromisoformat(anchor_str)
+    except ValueError:
+        return 0
+
+    if offered_days is not None:
+        offered_set: set[date] = set(done_dates)
+        for raw in offered_days:
+            try:
+                offered_set.add(date.fromisoformat(str(raw).strip()))
+            except ValueError:
+                continue
+        ordered = sorted((d for d in offered_set if d <= today_dt), reverse=True)
+        streak = 0
+        for day_dt in ordered:
+            if day_dt == today_dt and day_dt not in done_dates:
+                continue
+            if day_dt in done_dates:
+                streak += 1
+            else:
+                break
+        return streak
+
+    cursor = today_dt if today_dt in done_dates else (today_dt - timedelta(days=1))
+    streak = 0
+    while cursor in done_dates:
+        streak += 1
+        cursor -= timedelta(days=1)
+    return streak
+
+
 def build_daily_triage_spec(
     slate: Mapping[str, Any] | None,
     *,
     day_str: str,
     today_str: str | None = None,
+    grader: str | None = None,
     allowed_categories: Iterable[str] | None = None,
     prior_answered_keys: Iterable[str] | None = None,
+    owner_kept_cards: Sequence[Mapping[str, Any]] | None = None,
     real_limit: int = DEFAULT_DAILY_REAL_LIMIT,
     planted_limit: int = DEFAULT_DAILY_PLANTED_LIMIT,
     clean_limit: int = DEFAULT_DAILY_CLEAN_LIMIT,
@@ -942,10 +1123,11 @@ def build_daily_triage_spec(
     }
     ordered_keys = [str(k) for k in (slate_map.get("served_order") or ()) if str(k)]
     seen_order: set[str] = set()
+    all_eligible_cards: list[dict[str, Any]] = []
     real_items: list[dict[str, Any]] = []
 
     for key in ordered_keys:
-        if key in seen_order or key in prior_done:
+        if key in seen_order:
             continue
         seen_order.add(key)
         cand = by_key.get(key)
@@ -956,29 +1138,93 @@ def build_daily_triage_spec(
             continue
         if not item_matches_allowed_categories(card_item, allowed):
             continue
-        real_items.append(card_item)
-        if len(real_items) >= real_limit:
-            break
+        all_eligible_cards.append(card_item)
+        if key not in prior_done and len(real_items) < real_limit:
+            real_items.append(card_item)
+
+    used_source_keys = {str(item["item_key"]) for item in real_items}
+    spare_cards = [
+        c for c in all_eligible_cards if str(c["item_key"]) not in used_source_keys
+    ]
+    donor_pool = sorted(
+        spare_cards if len(spare_cards) >= planted_limit else all_eligible_cards,
+        key=lambda item: _deterministic_check_rank(day_str, grader, str(item["item_key"])),
+    )
 
     planted_items: list[dict[str, Any]] = []
-    for chk in DAILY_TRIAGE_PLANTED_CHECKS:
-        if chk["item_key"] in prior_done:
-            continue
-        if not item_matches_allowed_categories(chk, allowed):
-            continue
-        planted_items.append(dict(chk))
+    planted_src_keys: set[str] = set()
+    makers = (plant_cut_headline_mistake, plant_number_disagrees_mistake)
+    for maker_idx, maker in enumerate(makers):
         if len(planted_items) >= planted_limit:
             break
+        for card_item in donor_pool:
+            src_key = str(card_item["item_key"])
+            if src_key in planted_src_keys:
+                continue
+            mutated = maker(card_item, day_str=day_str)
+            if mutated is None:
+                continue
+            if mutated["item_key"] in prior_done:
+                continue
+            planted_items.append(mutated)
+            planted_src_keys.add(src_key)
+            used_source_keys.add(src_key)
+            break
+    if len(planted_items) < planted_limit:
+        # Fallback: try either mistake maker over donor pool before static checks
+        for card_item in donor_pool:
+            if len(planted_items) >= planted_limit:
+                break
+            src_key = str(card_item["item_key"])
+            if src_key in planted_src_keys:
+                continue
+            for maker in makers:
+                mutated = maker(card_item, day_str=day_str)
+                if mutated is not None and mutated["item_key"] not in prior_done:
+                    planted_items.append(mutated)
+                    planted_src_keys.add(src_key)
+                    used_source_keys.add(src_key)
+                    break
+    if len(planted_items) < planted_limit:
+        eligible_static_planted = [
+            chk for chk in DAILY_TRIAGE_PLANTED_CHECKS if item_matches_allowed_categories(chk, allowed)
+        ]
+        # Prefer unused static checks first, then deterministic day-cycled copies so checks never exhaust.
+        for chk in sorted(eligible_static_planted, key=lambda c: c["item_key"] in prior_done):
+            if len(planted_items) >= planted_limit:
+                break
+            cycled = _cycle_static_check(chk, day_str=day_str, prior_done=prior_done)
+            if cycled["item_key"] not in {x["item_key"] for x in planted_items}:
+                planted_items.append(cycled)
 
     clean_items: list[dict[str, Any]] = []
-    for chk in DAILY_TRIAGE_CLEAN_CHECKS:
-        if chk["item_key"] in prior_done:
-            continue
-        if not item_matches_allowed_categories(chk, allowed):
-            continue
-        clean_items.append(dict(chk))
+    eligible_kept = sorted(
+        (
+            c
+            for c in (owner_kept_cards or ())
+            if item_matches_allowed_categories(c, allowed)
+            and str(c.get("item_key") or "") not in used_source_keys
+        ),
+        key=lambda item: _deterministic_check_rank(day_str, grader, str(item["item_key"])),
+    )
+    for kept in eligible_kept:
         if len(clean_items) >= clean_limit:
             break
+        clean_chk = make_owner_kept_clean_check(kept, day_str=day_str)
+        if clean_chk["item_key"] not in prior_done:
+            clean_items.append(clean_chk)
+            used_source_keys.add(str(kept["item_key"]))
+
+    if len(clean_items) < clean_limit:
+        eligible_static_clean = [
+            chk for chk in DAILY_TRIAGE_CLEAN_CHECKS if item_matches_allowed_categories(chk, allowed)
+        ]
+        for chk in sorted(eligible_static_clean, key=lambda c: c["item_key"] in prior_done):
+            if len(clean_items) >= clean_limit:
+                break
+            cycled = _cycle_static_check(chk, day_str=day_str, prior_done=prior_done)
+            if cycled["item_key"] not in {x["item_key"] for x in clean_items}:
+                clean_items.append(cycled)
 
     title_prefix = "Today's Discover cards" if is_today else "Discover cards"
     return {

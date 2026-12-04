@@ -97,8 +97,38 @@ export interface UnifiedBatchSummaryOption {
   completed_count: number;
 }
 
+export interface CheckScoreSummary {
+  checks_correct: number;
+  checks_total: number;
+  accuracy_pct: number | null;
+}
+
+export interface AnswerCheckFeedback {
+  is_check: boolean;
+  check_kind?: "planted" | "known_clean" | null;
+  caught?: boolean;
+  expected_answer?: string | null;
+  line?: string;
+}
+
+export interface UnifiedLabelAnswerResponse {
+  status: string;
+  batch_id: string;
+  surface: string;
+  item_key: string;
+  position: number;
+  answer: string;
+  grader: string;
+  expert: boolean;
+  check_feedback?: AnswerCheckFeedback;
+  check_score?: CheckScoreSummary;
+  daily_streak?: number;
+}
+
 export interface UnifiedBatchListResponse {
   grader: string | null;
+  daily_status_message?: string | null;
+  daily_streak?: number;
   batches: UnifiedBatchSummaryOption[];
 }
 
@@ -114,6 +144,8 @@ export interface UnifiedBatchDetailResponse {
   examples: UnifiedLabelExample[];
   total_items: number;
   already_completed: number;
+  check_score?: CheckScoreSummary;
+  daily_streak?: number;
   items: UnifiedLabelItem[];
 }
 
@@ -157,6 +189,8 @@ export interface UnifiedLabelSummaryResponse {
   peer_agreement_rate: number | null;
   other_labeler_count: number;
   check_performance: CheckPerformance;
+  check_score?: CheckScoreSummary;
+  daily_streak?: number;
   helper_rows_kept_apart: boolean;
   labelers?: LabelerSummaryRow[];
   expert_labeler_count: number;
