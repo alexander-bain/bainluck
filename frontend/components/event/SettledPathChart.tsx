@@ -15,8 +15,9 @@
 import { useMemo, useState } from "react";
 import useSWR from "swr";
 import { fetchFuturesHistory } from "@/lib/api";
+import { fetchGolfTournamentHistoryWithFallback } from "@/lib/golfTournamentTimeline";
 import { historyRangeOption, servedPartialHistory } from "@/lib/historyRange";
-import type { FuturesOutcomeHistory } from "@/lib/types";
+import type { FuturesHistoryResponse, FuturesOutcomeHistory } from "@/lib/types";
 import { isSettlementPoint, splitSettlementPoints } from "@/lib/chartSettlementPoints";
 import { FuturesChart } from "@/components/FuturesChart";
 import ChartRangeChips from "@/components/event/ChartRangeChips";
@@ -28,8 +29,10 @@ import {
 import { golfRoundMarkers } from "@/lib/golfRounds";
 
 interface SettledPathChartProps {
-  marketId: number;
+  marketId?: number | null;
   domain?: string;
+  /** Golf tournament slug — reads blended timeline first (#13426) with single-market fallback. */
+  golfSlug?: string | null;
   /** L2-135: tournament start/end — golf's settled path gets R1..R4 markers. */
   startDate?: string | null;
   endDate?: string | null;
@@ -54,19 +57,45 @@ function lastProbOf(o: FuturesOutcomeHistory): number {
 export default function SettledPathChart({
   marketId,
   domain,
+  golfSlug,
   startDate,
   endDate,
   championName,
 }: SettledPathChartProps) {
+  const useGolfBlended = domain === "golf" && !!golfSlug;
   // Widest window — a settled event's path spans the whole run. #232: pass the
   // champion name so /history resolves the winner's line to 1.0 even when the
   // charted source (odds_api winner fields) never graded is_winner and fizzled.
   const { data, isLoading } = useSWR(
-    ["event-settled-path", marketId, championName],
+    useGolfBlended
+      ? ["event-settled-path-golf", golfSlug, marketId ?? null, championName]
+      : marketId != null
+        ? ["event-settled-path", marketId, championName]
+        : null,
     // #683: `range=full` also reaches recovered archive intervals older than
     // the 8760h window; an older server ignores it and serves exactly 8760h.
-    () => fetchFuturesHistory(marketId, 8760, undefined, 8, championName ?? undefined, historyRangeOption("full")),
-    { revalidateOnFocus: false },
+    () => {
+      const fetchFallback = (): Promise<FuturesHistoryResponse> =>
+        marketId != null
+          ? fetchFuturesHistory(marketId, 8760, undefined, 8, championName ?? undefined, historyRangeOption("full"))
+          : Promise.resolve({
+              market_id: 0,
+              market_name: "",
+              hours: 8760,
+              outcomes: [],
+            });
+      if (useGolfBlended && golfSlug) {
+        return fetchGolfTournamentHistoryWithFallback({
+          slug: golfSlug,
+          top: 20,
+          hours: 168,
+          range: "full",
+          fallback: fetchFallback,
+        });
+      }
+      return fetchFallback();
+    },
+    { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false },
   );
 
   const [range, setRange] = useState<ChartRangeKey>("all");

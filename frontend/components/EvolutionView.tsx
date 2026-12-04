@@ -5,6 +5,10 @@ import useSWR from "swr";
 import { FuturesChart } from "@/components/FuturesChart";
 import { EvolutionLeaderboard } from "@/components/EvolutionLeaderboard";
 import { fetchFuturesHistory, fetchMultiMarketHistory, fetchFuturesMarket } from "@/lib/api";
+import {
+  fetchGolfTournamentHistoryWithFallback,
+  UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+} from "@/lib/golfTournamentTimeline";
 import { fieldIsOneQuestion } from "@/lib/combinedLinePolicy";
 import { historyRangeDataAttributes, historyRangeOption, servedPartialHistory } from "@/lib/historyRange";
 import { PartialHistoryCaption } from "@/components/PartialHistoryCaption";
@@ -98,6 +102,10 @@ interface EvolutionViewProps {
   tournamentStart?: string | null;
   /** Tournament end date (ISO) */
   tournamentEnd?: string | null;
+  /** Golf tournament slug — uses blended `/probability-timeline` on Win stage (#13426). */
+  golfTournamentSlug?: string | null;
+  /** Settled golf tournaments preserve timelines older than 24h (#13963). */
+  golfTournamentSettled?: boolean;
 }
 
 export function EvolutionView({
@@ -111,6 +119,8 @@ export function EvolutionView({
   entityLabel = "Players",
   tournamentStart,
   tournamentEnd,
+  golfTournamentSlug,
+  golfTournamentSettled = false,
 }: EvolutionViewProps) {
   // Tournament mode: enabled once the event has started, useful during the
   // event when the 7-day view becomes cluttered. Replaces "7d" in the picker.
@@ -215,21 +225,58 @@ export function EvolutionView({
 
   const fullRange = historyRangeOption(timeRange);
 
+  const [blendedFailedSlug, setBlendedFailedSlug] = useState<string | null>(null);
+  const [failedCacheKey, setFailedCacheKey] = useState<string | null>(null);
+
+  const blendedStopped =
+    !!golfTournamentSlug && blendedFailedSlug === golfTournamentSlug;
+  const useGolfBlended =
+    !!golfTournamentSlug &&
+    !blendedStopped &&
+    (!positionOptions || selectedPosition === "win");
+
   // Use multi-market aggregation when multiple source market IDs are available.
   // Cache key includes all IDs so switching positions invalidates correctly.
-  const cacheKey = activeMarketIds.length > 1
-    ? `futures-evolution-multi-${activeMarketIds.join(",")}-${fetchKey}`
-    : `futures-evolution-${activeMarketId}-${fetchKey}`;
+  const cacheKey = useGolfBlended
+    ? `golf-tournament-evolution-${golfTournamentSlug}-${activeMarketIds.join(",")}-${fetchKey}`
+    : activeMarketIds.length > 1
+      ? `futures-evolution-multi-${activeMarketIds.join(",")}-${fetchKey}`
+      : `futures-evolution-${activeMarketId}-${fetchKey}`;
 
   const { data: historyData, error, isLoading } = useSWR(
     cacheKey,
-    () => activeMarketIds.length > 1
-      ? fetchMultiMarketHistory(activeMarketIds, fetchHours, 50, fullRange)
-      : fetchFuturesHistory(activeMarketId, fetchHours, undefined, 50, undefined, fullRange),
-    { refreshInterval: 60_000, keepPreviousData: true }
+    () => {
+      const fetchFallback = () =>
+        activeMarketIds.length > 1
+          ? fetchMultiMarketHistory(activeMarketIds, fetchHours, 50, fullRange)
+          : fetchFuturesHistory(activeMarketId, fetchHours, undefined, 50, undefined, fullRange);
+      if (useGolfBlended && golfTournamentSlug) {
+        return fetchGolfTournamentHistoryWithFallback({
+          slug: golfTournamentSlug,
+          top: 20,
+          hours: 168,
+          range: "full",
+          maxAgeMs: golfTournamentSettled ? undefined : UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+          onBlendedError: () => setBlendedFailedSlug(golfTournamentSlug),
+          fallback: fetchFallback,
+        });
+      }
+      return fetchFallback();
+    },
+    {
+      refreshInterval: failedCacheKey === cacheKey ? 0 : 60_000,
+      keepPreviousData: true,
+      shouldRetryOnError: false,
+      revalidateOnFocus: !useGolfBlended,
+      revalidateOnReconnect: !useGolfBlended,
+      onError: () => setFailedCacheKey(cacheKey),
+    }
   );
 
-  const checkCurrentPrices = requireCurrentPrices && activeMarketIds.length === 1;
+  const checkCurrentPrices =
+    requireCurrentPrices &&
+    activeMarketIds.length === 1 &&
+    !historyData?.blended_tournament_timeline;
   const { data: currentMarket, error: currentError, isLoading: currentLoading } = useSWR(
     checkCurrentPrices ? ["futures-market", activeMarketId] : null,
     () => fetchFuturesMarket(activeMarketId),

@@ -110,6 +110,10 @@ export default function EventConceptPage() {
     return (latest: Parameters<typeof awardsRefreshInterval>[0]) => awardsRefreshInterval(latest, openedAt, Date.now(), decodedKey);
   }, [domain, decodedKey]);
   const [awardsHistoryOpen, setAwardsHistoryOpen] = useState(false);
+  const [golfRaceDrawable, setGolfRaceDrawable] = useState(false);
+  useEffect(() => {
+    setGolfRaceDrawable(false);
+  }, [decodedKey]);
 
   // GA4 hooks — before any conditional return (MANDATORY).
   usePageTracking({ pageType: "event_concept", pageTitle: `Event ${decodedKey}` });
@@ -343,11 +347,15 @@ export default function EventConceptPage() {
   const isSettled = event.status === "settled";
   const isLive = event.status === "live";
   const hasWinnerField = primary.kind === "winner_field" && competitors.length > 0;
+  const golfSlug = event.domain === "golf" ? (event.slug || slug) : null;
   // #8372: the live/upcoming race chart mounts only when it can draw a line. The
   // Presidents Cup opened on an empty "Race to the title" card whose only content
   // was "history isn't available"; the leaderboard below already carries the
   // numbers, so the page leads with it instead. Its nav pill follows the section.
+  // #13426: golf tournaments also try `/api/golf/tournaments/{slug}/probability-timeline`
+  // even when per-competitor concept history is absent, hiding cleanly if both lack data.
   const showRace = hasWinnerField && !isSettled && raceChartHasHistory(competitors);
+  const mountRace = hasWinnerField && !isSettled && (showRace || !!golfSlug);
   // L2-130: soccer tournaments (World Cup) are winner-field concepts whose CHILDREN
   // are team duels from the events plane. They open with a container hero (the live
   // /next match), NOT the RaceToTitleChart (the winner-field competitors carry no
@@ -393,7 +401,7 @@ export default function EventConceptPage() {
   // Section nav — only the sections that will actually render.
   const nav: { id: string; label: string }[] = [];
   if (soccerHero) nav.push({ id: "headliner", label: "Now" });
-  else if (showRace && evolutionId)
+  else if ((showRace && evolutionId) || (mountRace && golfRaceDrawable))
     nav.push({ id: "race", label: "Race" });
   // L2-175 Item 3c: only surface the head-to-head pill when the section will
   // actually render (TwoSidedTimeline needs ≥2 competitors), and label it to MATCH
@@ -424,7 +432,7 @@ export default function EventConceptPage() {
   if (hasPropsScript && propChildren.length > 0)
     nav.push({ id: "other-markets", label: "Other markets" });
   if (hasScoringRecords) nav.push({ id: "scoring-records", label: "Scoring" });
-  if (isSettled && evolutionId) nav.push({ id: "path", label: "Path" });
+  if (isSettled && (evolutionId || golfSlug)) nav.push({ id: "path", label: "Path" });
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-12">
@@ -511,19 +519,23 @@ export default function EventConceptPage() {
         <SoccerContainerHero matchups={fightChildren} sport={event.domain} />
       ) : hasWinnerField ? (
         isSettled ? (
-          evolutionId ? (
+          evolutionId || golfSlug ? (
             <SettledPathChart
               marketId={evolutionId}
               domain={event.domain}
+              golfSlug={golfSlug}
               startDate={event.start_date}
               endDate={event.end_date}
               championName={settledChampion(competitors)?.name ?? null}
             />
           ) : null
-        ) : showRace ? (
+        ) : mountRace ? (
           <RaceToTitleChart
             competitors={competitors}
             domain={event.domain}
+            golfSlug={golfSlug}
+            hideWhenEmpty={!!golfSlug && !showRace}
+            onHasHistoryChange={golfSlug ? setGolfRaceDrawable : undefined}
             startDate={event.start_date}
             endDate={event.end_date}
           />

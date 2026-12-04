@@ -2059,6 +2059,43 @@ export async function fetchGolfTournament(slug: string): Promise<GolfTournamentD
 }
 
 /**
+ * Fetch blended, field-normalized probability history for a golf tournament (#13426 / #13930).
+ * Defaults to a single 20s attempt so a slow cold build falls back cleanly rather than
+ * spinning through apiFetch's multi-attempt retry loop.
+ */
+export async function fetchGolfTournamentProbabilityTimeline(
+  slug: string,
+  options?: {
+    top?: number;
+    hours?: number;
+    range?: "full";
+    fresh?: boolean;
+    timeoutMs?: number;
+    maxRetries?: number;
+    signal?: AbortSignal;
+  }
+): Promise<ProbabilityTimelineResponse> {
+  const params = new URLSearchParams();
+  if (options?.top !== undefined) params.set("top", String(options.top));
+  if (options?.hours !== undefined) {
+    const clampedHours = Math.min(2160, Math.max(1, Math.round(options.hours)));
+    params.set("hours", String(clampedHours));
+  }
+  if (options?.range === "full") params.set("range", "full");
+  if (options?.fresh) params.set("fresh", "true");
+  const qs = params.toString();
+  return apiFetch<ProbabilityTimelineResponse>(
+    `/api/golf/tournaments/${encodeURIComponent(slug)}/probability-timeline${qs ? `?${qs}` : ""}`,
+    {
+      timeoutMs: options?.timeoutMs ?? 20_000,
+      maxRetries: options?.maxRetries ?? 0,
+      ...(options?.fresh ? { cache: "no-store" as const } : {}),
+      signal: options?.signal,
+    }
+  );
+}
+
+/**
  * Fetch live golf leaderboard from DataGolf
  */
 export async function fetchGolfLeaderboard(tour: string = "pga"): Promise<GolfLeaderboardResponse> {
