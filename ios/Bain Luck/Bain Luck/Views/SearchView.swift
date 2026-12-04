@@ -1342,61 +1342,24 @@ struct SearchView: View {
                 }
             }
 
-            // #3124: the server already grouped these. Ten sibling rows for
-            // "US Open" — the same two questions, twice each, once per source —
-            // were ten rows because the phone decoded `futures` and threw
-            // `futures_families` away. Families draw first, as one answer each,
-            // and their markets come OUT of the flat list below so nothing is
-            // drawn twice. Backend is the composition source of truth; the phone
-            // only decides what to show, exactly as `/search` does on the web.
+            // #3124 / #14657: backend groups repeating markets into `futures_families`
+            // and excludes them from `flatFutures`. Draw one compact navigable row per
+            // family that opens to its members (`family.headline` + `family.members`)
+            // rather than expanding every member row inline on Search.
             let families = results.futuresFamilies ?? []
             let flatFutures = SearchGrouping.flatFutures(results.futures, families: families)
 
-            ForEach(Array(families.enumerated()), id: \.element.id) { famIdx, family in
+            if !families.isEmpty {
                 Section {
-                    searchNavRow(
-                        route: .futuresDetail(id: family.headline.id),
-                        analyticsType: "futures",
-                        position: famIdx
-                    ) {
-                        searchFamilyRow(family.headline, prominent: true)
-                    }
-                    .macKeyboardRow(.futuresDetail(id: family.headline.id), in: keyboardSelection)
-                    .macResultMenu(.futuresDetail(id: family.headline.id))
-                    ForEach(Array(family.members.enumerated()), id: \.element.id) { memIdx, member in
-                        searchNavRow(
-                            route: .futuresDetail(id: member.id),
-                            analyticsType: "futures",
-                            position: memIdx + 1
-                        ) {
-                            searchFamilyRow(member, prominent: false)
+                    ForEach(families) { family in
+                        NavigationLink {
+                            SearchFuturesFamilyDetailView14657(family: family) { market, isHeadline in
+                                searchFamilyRow(market, prominent: isHeadline)
+                            }
+                        } label: {
+                            SearchFuturesFamilySummaryRow14657(family: family)
                         }
-                        .macKeyboardRow(.futuresDetail(id: member.id), in: keyboardSelection)
-                        .macResultMenu(.futuresDetail(id: member.id))
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        Label(family.label, systemImage: "square.stack.3d.up.fill")
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .textCase(nil)
-                        // Counts the rows this section DRAWS, like every other
-                        // header here — never `memberCount`, which counts members
-                        // the payload does not carry.
-                        Text("\(family.members.count + 1)")
-                            .font(.caption2)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.secondary.opacity(0.12))
-                            .clipShape(Capsule())
-                    }
-                } footer: {
-                    if let more = SearchGrouping.moreBelowLabel(family) {
-                        Text(more)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("search-family-\(family.familyKey)")
                     }
                 }
             }
@@ -1994,3 +1957,84 @@ private struct MacSearchResultMenu: ViewModifier {
     }
 }
 #endif
+
+/// Compact Search row representing an entire `SearchFuturesFamily` without
+/// listing every member inline (#14657).
+struct SearchFuturesFamilySummaryRow14657: View {
+    let family: SearchFuturesFamily
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var memberCount: Int { max(family.memberCount ?? 0, family.members.count + 1) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(family.label)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(memberCount) markets")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(family.label)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Text("\(memberCount) markets")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            Text(family.headline.name)
+                .font(.caption)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Detail list opened from a collapsed `SearchFuturesFamily` row (#14657),
+/// listing the headline market followed by all returned member markets.
+struct SearchFuturesFamilyDetailView14657<RowContent: View>: View {
+    let family: SearchFuturesFamily
+    let rowContent: (SearchFuturesMarket, Bool) -> RowContent
+
+    private var allMarkets: [(market: SearchFuturesMarket, isHeadline: Bool)] {
+        [(family.headline, true)] + family.members.map { ($0, false) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(allMarkets, id: \.market.id) { item in
+                    NavigationLink(value: Route.futuresDetail(id: item.market.id)) {
+                        rowContent(item.market, item.isHeadline)
+                    }
+                }
+            } header: {
+                Text("\(allMarkets.count) markets")
+            } footer: {
+                if let more = SearchGrouping.moreBelowLabel(family) {
+                    Text(more)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .navigationTitle(family.label)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}
