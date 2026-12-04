@@ -1299,6 +1299,8 @@ async def test_pool_filter_blocks_dec3_eight_refusal_shapes_before_model():
     )
 
     # 7. Valid Fed market whose canonical outcomes must be copied verbatim (rejects "25 bps increase")
+    # Also includes a past listing `commence_time` alongside a post-target-day `resolution_date`
+    # matching Polymarket/Kalshi futures where `commence_time` is listing/open time, not game kickoff.
     fed_detail = _detail_for(
         57574250,
         [("Raise 25 bps", 0.06), ("Hold steady", 0.72), ("Cut 25 bps", 0.18), ("Cut 50+ bps", 0.04)],
@@ -1306,6 +1308,7 @@ async def test_pool_filter_blocks_dec3_eight_refusal_shapes_before_model():
         name="Fed December decision",
         resolution_date="2026-12-20T20:00:00+00:00",
     )
+    fed_detail["commence_time"] = "2026-11-28T16:35:30+00:00"
 
     details = {
         71257165: margin_closed,

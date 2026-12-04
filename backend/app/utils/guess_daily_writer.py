@@ -991,12 +991,24 @@ def filter_candidate_pool_for_day(
             continue
         if not _detail_is_open(detail, ref_utc) or not _detail_is_open(detail, day_end_utc):
             continue
+        has_future_resolution = False
+        for rkey in ("end_date", "resolution_date"):
+            rdt = _parse_utc_datetime(detail.get(rkey))
+            if rdt is not None and rdt > day_end_utc:
+                has_future_resolution = True
+                break
         blocked_by_commence = False
-        for key in ("commence_time", "event_commence_time", "game_start_time", "start_time"):
+        for key in ("event_commence_time", "game_start_time"):
             dt = _parse_utc_datetime(detail.get(key))
             if dt is not None and dt <= day_end_utc:
                 blocked_by_commence = True
                 break
+        if not blocked_by_commence and not has_future_resolution:
+            for key in ("commence_time", "start_time"):
+                dt = _parse_utc_datetime(detail.get(key))
+                if dt is not None and dt <= day_end_utc:
+                    blocked_by_commence = True
+                    break
         if blocked_by_commence:
             continue
 
