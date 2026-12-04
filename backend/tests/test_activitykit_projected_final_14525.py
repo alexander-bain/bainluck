@@ -18,12 +18,12 @@ from app.utils.activitykit_projection import project_activitykit_snapshot
 from app.utils.card_projected_pair import card_projected_pair
 
 
-SENT = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
+SENT = datetime(2026, 10, 5, 12, 0, tzinfo=timezone.utc)
 COMMENCE_PAST = SENT - timedelta(hours=1)
 COMMENCE_FUTURE = SENT + timedelta(hours=2)
-COMMENCE_LIVE_START = datetime(2026, 12, 4, 2, 0, tzinfo=timezone.utc)
-EARLIEST_CONFIRMED = datetime(2026, 12, 4, 2, 18, tzinfo=timezone.utc)
-LATEST_CAPTURED = datetime(2026, 12, 4, 2, 55, tzinfo=timezone.utc)
+COMMENCE_LIVE_START = datetime(2026, 10, 5, 11, 0, tzinfo=timezone.utc)
+EARLIEST_CONFIRMED = datetime(2026, 10, 5, 11, 18, tzinfo=timezone.utc)
+LATEST_CAPTURED = datetime(2026, 10, 5, 11, 55, tzinfo=timezone.utc)
 
 
 def _detail(**changes):
