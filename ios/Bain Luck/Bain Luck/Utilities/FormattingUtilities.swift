@@ -1,5 +1,7 @@
 import Foundation
 
+let belowOnePercent = "<1%"
+
 /// `renderedPercent` overrides the INTEGER, not the rule.
 ///
 /// UX-P114: a card printing two sides of one question decides both percents
@@ -11,7 +13,7 @@ import Foundation
 /// claim about the value rather than about which arithmetic produced the integer.
 func formatProbability(_ value: Double, renderedPercent: Int? = nil) -> String {
     let pct = value * 100
-    if pct < 1 || (renderedPercent == 0 && value > 0) { return "<1%" }
+    if pct < 1 || (renderedPercent == 0 && value > 0) { return belowOnePercent }
     if pct > 99 { return ">99%" }
     if let renderedPercent { return "\(renderedPercent)%" }
     return "\(Int(pct.rounded()))%"

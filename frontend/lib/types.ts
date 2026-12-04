@@ -955,6 +955,8 @@ export interface SettlementDisplay {
 
 export interface FuturesOutcome {
   rendered_percent?: number | null;
+  /** A display-only bound, without a current probability. */
+  probability_bound?: string;
   /** Venue-graded elimination on an otherwise open field. */
   is_out?: boolean;
   id: number;

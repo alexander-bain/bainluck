@@ -129,6 +129,28 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
         )
     }
 
+    func testIndependentOneCentBoundListsTheRowWithoutAChartProbability() throws {
+        var dallas = makeOutcomeDict(id: 2, name: "Dallas", probability: nil)
+        dallas["probability_bound"] = "<1%"
+        let market = makeMarket(
+            id: 73978873,
+            name: "Where will it rain on Dec 4, 2026?",
+            status: "open",
+            mutuallyExclusive: false,
+            outcomes: [
+                makeOutcomeDict(id: 1, name: "Atlanta", probability: 0.015),
+                dallas,
+                makeOutcomeDict(id: 3, name: "Tampa", probability: nil),
+            ]
+        )
+        let page = FuturesAtlasPresentation11666.build(market: market, now: referenceNow)
+        let row = try XCTUnwrap(page.body.listedRows.first { $0.name == "Dallas" })
+        XCTAssertEqual(row.displayValue.primaryLabel, "<1%")
+        XCTAssertNil(row.displayValue.rawProbabilityValue)
+        XCTAssertEqual(FuturesAtlasPresentation11666.withheldCurrentOutcomeIds(presentation: page), Set([2, 3]))
+        XCTAssertEqual(page.body.foldedNames, ["Tampa"])
+    }
+
     // MARK: - 1. Multi-Outcome Mutually-Exclusive Field (108629 — Closest Governor Race)
 
     func testMutuallyExclusiveFieldBuildsTopThreeLeadersAndFullFieldSheet() {
