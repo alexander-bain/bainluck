@@ -293,7 +293,7 @@ const SITES: Site[] = [
     site: "app/my-stuff · nothing on for your teams",
     file: "app/my-stuff/page.tsx",
     emptyState: "my-stuff-no-teams",
-    states: "This page follows the teams you have saved.",
+    states: "This page shows the teams you follow.",
     retired: "Check back when your teams are playing",
   },
   {
@@ -365,7 +365,7 @@ describe("UX-P220 · the retired copy is copy the rules actually reject", () => 
 /* ════════════ the extractor, proven against CERT-558's own mutation ════════ */
 
 describe("renderableText — non-vacuity, both directions", () => {
-  const SENTENCE = "This page follows the teams you have saved.";
+  const SENTENCE = "This page shows the teams you follow.";
 
   it("captures a sentence that is a JSX text child", () => {
     expect(renderableText(`const A = () => <p>${SENTENCE}</p>;`)).toContain(SENTENCE);

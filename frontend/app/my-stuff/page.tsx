@@ -163,7 +163,7 @@ function SignedOutMyStuffView({
       ) : (
         <section className="py-4 space-y-2" data-testid="mystuff-signed-out-empty">
           <h1 className="text-xl font-bold text-text-primary">
-            Follow a team or a market and it lands here.
+            Pin a game or a market and it lands here.
           </h1>
           <p className="text-sm text-text-secondary">
             Tap the pin on any game or market. No account needed.
@@ -630,7 +630,7 @@ function MyTeamsFeed({ principal }: { principal: string }) {
               </p>
               {/* Ruling 142: state what the page follows, not when it refills. */}
               <p className="text-xs text-text-muted">
-                This page follows the teams you have saved.
+                This page shows the teams you follow.
               </p>
             </div>
           ) : (

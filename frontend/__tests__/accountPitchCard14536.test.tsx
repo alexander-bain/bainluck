@@ -262,7 +262,7 @@ describe("#14536 Website Account Pitch Card (590: A / Call 139)", () => {
     await flushUi();
 
     expect(host.querySelector('[data-testid="mystuff-signed-out-empty"]')).not.toBeNull();
-    expect(host.textContent).toContain("Follow a team or a market and it lands here.");
+    expect(host.textContent).toContain("Pin a game or a market and it lands here.");
     expect(host.textContent).toContain("Tap the pin on any game or market. No account needed.");
     expect(host.textContent).not.toContain("pick sports you follow in Preferences");
     expect(host.textContent).not.toContain("See your teams in one place");
