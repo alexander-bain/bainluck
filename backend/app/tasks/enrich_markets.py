@@ -6,24 +6,37 @@ Runs nightly to enrich FuturesMarket rows with:
 2. hook_description — LLM-generated 1-sentence hook explaining why the market is interesting
 """
 
-import os
-import logging
 import asyncio
-import re
+import hashlib
 import json
+import logging
+import os
+import re
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
-from sqlalchemy import DateTime, Integer, String, bindparam, case, column as sa_column, select, table as sa_table, update, func
+from sqlalchemy import (
+    DateTime,
+    Integer,
+    String,
+    bindparam,
+    case,
+    column as sa_column,
+    func,
+    or_,
+    select,
+    table as sa_table,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.services.llm_models import resolve_model
 from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat, complete_chat_detailed
 from app.tasks.base import get_task_session
-from app.utils.discover_image_policy import is_blocked_pexels_photo
+from app.utils.discover_image_policy import BLOCKED_PEXELS_PHOTO_IDS, is_blocked_pexels_photo
 from app.utils.futures_market_snapshot import reader_change_24h  # #10248
 from app.utils.image_dimensions import delivered_dimensions
 from app.utils.cu_event_facts import (
@@ -504,49 +517,167 @@ def _category_words(category: str | None) -> str:
 
 
 #: #14624 (extending #10326): Pexels holds no photographs of real athletes or
-#: teams — sports futures and head-to-head games alike must ask Pexels for the
-#: venue or equipment (court, ball, stadium, ring, trophy), never people or
-#: player/team names. Kept aliased as `_GAME_SPORT_QUERIES` for existing callers.
-_SPORT_VENUE_EQUIPMENT_QUERIES = {
-    "football": "american football stadium field",
-    "soccer": "soccer stadium pitch",
-    "basketball": "basketball court hoop",
-    "baseball": "baseball stadium field",
-    "hockey": "ice hockey rink puck",
-    "tennis": "tennis court ball",
-    "golf": "golf course green",
-    "mma": "mma octagon arena",
-    "boxing": "boxing ring gloves",
-    "esports": "esports arena stage",
-    "cricket": "cricket stadium pitch",
-    "racing": "motorsport racetrack",
-    "f1": "formula racing circuit",
-    "nascar": "motorsport racetrack",
-    "rugby": "rugby pitch ball",
-    "volleyball": "volleyball court net",
-    "table_tennis": "table tennis paddle table",
-    "sports": "sports stadium trophy",
-    "sport": "sports stadium trophy",
+#: teams — sports futures and head-to-head games alike must ask Pexels for a
+#: venue or equipment phrase (court, ball, stadium, ring, trophy), never people
+#: or player/team names. Multiple phrases per sport prevent every market in a
+#: sport from collapsing onto one photo.
+_SPORT_VENUE_EQUIPMENT_QUERIES: dict[str, tuple[str, ...]] = {
+    "football": (
+        "american football stadium field",
+        "football turf yard lines",
+        "football helmet ball",
+        "football stadium lights",
+    ),
+    "soccer": (
+        "soccer stadium pitch",
+        "soccer ball grass net",
+        "soccer corner flag field",
+        "empty football stadium seats",
+    ),
+    "basketball": (
+        "basketball court hoop",
+        "basketball hardwood floor ball",
+        "basketball arena backboard",
+        "basketball net rim",
+    ),
+    "baseball": (
+        "baseball stadium field",
+        "baseball diamond mound",
+        "baseball bat ball glove",
+        "empty baseball ballpark",
+    ),
+    "hockey": (
+        "ice hockey rink puck",
+        "ice hockey arena ice",
+        "hockey stick puck net",
+        "ice rink boards",
+    ),
+    "tennis": (
+        "tennis court ball",
+        "clay tennis court net",
+        "tennis racket ball court",
+        "tennis stadium trophy",
+    ),
+    "golf": (
+        "golf course green",
+        "golf ball tee fairway",
+        "golf flagstick putting green",
+        "golf clubs course",
+    ),
+    "mma": (
+        "mma octagon arena",
+        "martial arts cage mat",
+        "fighting gloves ring",
+        "combat sports arena lights",
+    ),
+    "boxing": (
+        "boxing ring gloves",
+        "boxing arena ropes",
+        "boxing punching bag gym",
+        "championship belt ring",
+    ),
+    "esports": (
+        "esports arena stage",
+        "gaming tournament stage lights",
+        "esports monitors stadium",
+        "gaming trophy stage",
+    ),
+    "cricket": (
+        "cricket stadium pitch",
+        "cricket ball bat stumps",
+        "cricket oval grass field",
+        "cricket wicket turf",
+    ),
+    "racing": (
+        "motorsport racetrack",
+        "race track asphalt curves",
+        "checkered flag racetrack",
+        "motorsport pit lane",
+    ),
+    "f1": (
+        "formula racing circuit",
+        "grand prix racetrack asphalt",
+        "racing track grandstand",
+        "checkered flag circuit",
+    ),
+    "nascar": (
+        "motorsport racetrack",
+        "oval speedway track",
+        "racing grandstands asphalt",
+        "checkered flag speedway",
+    ),
+    "rugby": (
+        "rugby pitch ball",
+        "rugby stadium grass posts",
+        "rugby ball turf field",
+        "rugby goalposts stadium",
+    ),
+    "volleyball": (
+        "volleyball court net",
+        "volleyball ball hardwood court",
+        "indoor volleyball arena",
+        "volleyball net sidelines",
+    ),
+    "table_tennis": (
+        "table tennis paddle table",
+        "ping pong ball net table",
+        "table tennis racket court",
+        "table tennis arena",
+    ),
+    "sports": (
+        "sports stadium trophy",
+        "empty sports arena lights",
+        "championship trophy cup",
+        "sports stadium seats",
+    ),
+    "sport": (
+        "sports stadium trophy",
+        "empty sports arena lights",
+        "championship trophy cup",
+        "sports stadium seats",
+    ),
 }
-_GAME_SPORT_QUERIES = _SPORT_VENUE_EQUIPMENT_QUERIES
 _HEAD_TO_HEAD = re.compile(r"\s(?:vs\.?|v\.?|@)\s", re.IGNORECASE)
 
 
+def _stable_slot(seed: str, count: int) -> int:
+    """Return a deterministic index in ``[0, count)`` from ``seed``."""
+    if count <= 1:
+        return 0
+    digest = hashlib.sha256(seed.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") % count
+
+
+def _needs_image_enrichment_clause(image_url_col: Any) -> Any:
+    """Match rows missing ``image_url`` OR still storing a refused Pexels photo (#14624)."""
+    refused_clauses = [
+        image_url_col.like(f"%/photos/{pid}/%")
+        for pid in sorted(BLOCKED_PEXELS_PHOTO_IDS)
+    ]
+    return or_(image_url_col.is_(None), *refused_clauses)
+
+
 def _image_query_candidates(
-    name: str, category: str | None, *, linked_to_game: bool = False
+    name: str,
+    category: str | None,
+    *,
+    linked_to_game: bool = False,
+    market_id: int | None = None,
 ) -> list[str]:
     """The Pexels queries to try for this market, best first (#4962, #10326, #14624).
 
     Any sports market in ``_SPORT_VENUE_EQUIPMENT_QUERIES`` (game or future)
-    asks Pexels only for its venue/equipment phrase so neither team nicknames
-    nor unlinked sports futures (e.g. ``2027 Women's Australian Open Winner``)
-    pull people stock photos. Non-sports categories keep the ``#4962``
-    category-qualified query first with bare name fallback.
+    asks Pexels only for a deterministic venue/equipment phrase selected by
+    ``market_id`` so neither team nicknames nor unlinked sports futures pull
+    people stock photos, and different markets in the same sport spread across
+    phrases. Non-sports categories keep the ``#4962`` category-qualified query
+    first with bare name fallback.
     """
     _ = (linked_to_game, _HEAD_TO_HEAD)  # signature / regex kept compatible
-    sport_query = _SPORT_VENUE_EQUIPMENT_QUERIES.get((category or "").strip().lower())
-    if sport_query:
-        return [sport_query]
+    phrases = _SPORT_VENUE_EQUIPMENT_QUERIES.get((category or "").strip().lower())
+    if phrases:
+        idx = _stable_slot(f"sport-query:{int(market_id)}", len(phrases)) if market_id is not None else 0
+        return [phrases[idx]]
     base = _extract_image_keywords(name, category)
     if not base.strip():
         return []
@@ -560,13 +691,14 @@ def _image_query_candidates(
     return [f"{base} {' '.join(missing)}", base]
 
 
-async def _fetch_pexels_image(query: str) -> tuple[str, int, int] | None:
-    """Fetch best image from Pexels. Gets 5 candidates and picks the highest resolution landscape.
+async def _fetch_pexels_image(
+    query: str, *, market_id: int | None = None
+) -> tuple[str, int, int] | None:
+    """Fetch landscape candidates from Pexels, skip refused photos, and pick deterministically.
 
-    Returns (url, source_width, source_height). The source dimensions are the
-    chosen photo's own, already present in the search response — they cost no
-    extra request and are what lets us record the delivered raster's true size
-    (see app/utils/image_dimensions.py).
+    Requests 15 candidates so repeated markets in one sport do not collapse
+    onto one photo: when ``market_id`` is provided, picks a deterministic slot
+    from the top landscape-scored pool; otherwise picks the top-scored candidate.
     """
     if not PEXELS_API_KEY:
         return None
@@ -576,7 +708,7 @@ async def _fetch_pexels_image(query: str) -> tuple[str, int, int] | None:
                 "https://api.pexels.com/v1/search",
                 params={
                     "query": query,
-                    "per_page": 5,
+                    "per_page": 15,
                     "orientation": "landscape",
                     "size": "medium",
                 },
@@ -590,35 +722,46 @@ async def _fetch_pexels_image(query: str) -> tuple[str, int, int] | None:
             if not photos:
                 return None
 
-            # Score candidates: prefer wider images (better for cards),
-            # reject tiny images, prefer photos with alt text (better indexed)
-            best = None
-            best_score = -1
-            allowed_photos: list[dict[str, Any]] = []
+            scored_pool: list[tuple[float, dict[str, Any], str]] = []
+            allowed_photos: list[tuple[dict[str, Any], str]] = []
             for photo in photos:
                 src = photo.get("src") or {}
                 candidate_url = src.get("large") or src.get("medium")
-                if is_blocked_pexels_photo(candidate_url) or is_blocked_pexels_photo(photo.get("url")):
+                if (
+                    not candidate_url
+                    or is_blocked_pexels_photo(candidate_url)
+                    or is_blocked_pexels_photo(photo.get("url"))
+                ):
                     continue
-                allowed_photos.append(photo)
+                allowed_photos.append((photo, candidate_url))
                 w = photo.get("width", 0)
                 h = photo.get("height", 0)
                 if w < 400 or h < 250:
                     continue
                 ratio = w / max(h, 1)
-                score = w
+                score = float(w)
                 if 1.3 <= ratio <= 2.0:
-                    score += 200
+                    score += 200.0
                 if photo.get("alt"):
-                    score += 100
-                if score > best_score:
-                    best_score = score
-                    best = photo
+                    score += 100.0
+                scored_pool.append((score, photo, candidate_url))
 
-            if not best:
-                if not allowed_photos:
-                    return None
-                best = allowed_photos[0]
+            if scored_pool:
+                scored_pool.sort(
+                    key=lambda row: (-row[0], int(row[1].get("id") or 0), row[2])
+                )
+                pool = [row[1] for row in scored_pool[:10]]
+            elif allowed_photos:
+                pool = [row[0] for row in allowed_photos[:10]]
+            else:
+                return None
+
+            idx = (
+                _stable_slot(f"pexels-pick:{int(market_id)}:{query}", len(pool))
+                if market_id is not None
+                else 0
+            )
+            best = pool[idx]
 
             url = best["src"].get("large", best["src"]["medium"])
             if not url or is_blocked_pexels_photo(url):
@@ -630,7 +773,7 @@ async def _fetch_pexels_image(query: str) -> tuple[str, int, int] | None:
 
 
 async def enrich_market_images(limit: int = 50):
-    """Fetch images from Pexels for markets missing image_url."""
+    """Fetch images from Pexels for markets missing image_url or holding a refused photo."""
     from app.models.models import FuturesMarket
 
     if not PEXELS_API_KEY:
@@ -656,7 +799,7 @@ async def enrich_market_images(limit: int = 50):
                 FuturesMarket.event_id,
             )
             .where(
-                FuturesMarket.image_url.is_(None),
+                _needs_image_enrichment_clause(FuturesMarket.image_url),
                 FuturesMarket.status == "open",
             )
             .order_by(FuturesMarket.volume_24h.desc().nullslast())
@@ -673,7 +816,10 @@ async def enrich_market_images(limit: int = 50):
 
         for market_id, name, category, event_id in markets:
             candidates = _image_query_candidates(
-                name, category, linked_to_game=event_id is not None
+                name,
+                category,
+                linked_to_game=event_id is not None,
+                market_id=market_id,
             )
             if not candidates:
                 continue
@@ -686,7 +832,7 @@ async def enrich_market_images(limit: int = 50):
             for query in candidates:
                 if request_budget <= 0:
                     break
-                picked = await _fetch_pexels_image(query)
+                picked = await _fetch_pexels_image(query, market_id=market_id)
                 request_budget -= 1
                 stats["requests"] += 1
                 if picked:

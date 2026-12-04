@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import copy
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 import pytest
@@ -319,3 +322,267 @@ async def test_sports_pexels_queries_ask_place_or_equipment_and_skip_refused_pho
     assert picked is not None
     assert "41012782" not in picked[0]
     assert "209977" in picked[0]
+
+
+@pytest.mark.asyncio
+async def test_twelve_markets_in_one_sport_get_varied_and_deterministic_photos(
+    monkeypatch,
+) -> None:
+    """12 markets in one sport spread across queries/photos and stay stable run-to-run."""
+    monkeypatch.setattr(enrich_markets, "PEXELS_API_KEY", "test-key")
+    asked_pages: list[int] = []
+
+    def _photos_for_query(query: str) -> list[dict]:
+        tag = abs(hash(query)) % 1000
+        return [
+            {
+                "id": 900000 + tag * 100 + idx,
+                "width": 1200 + idx * 10,
+                "height": 800,
+                "alt": f"{query} option {idx}",
+                "url": f"https://www.pexels.com/photo/{900000 + tag * 100 + idx}/",
+                "src": {
+                    "large": (
+                        f"https://images.pexels.com/photos/{900000 + tag * 100 + idx}/"
+                        f"pexels-photo-{900000 + tag * 100 + idx}.jpeg?h=650&w=940"
+                    ),
+                    "medium": (
+                        f"https://images.pexels.com/photos/{900000 + tag * 100 + idx}/"
+                        f"pexels-photo-{900000 + tag * 100 + idx}.jpeg?h=350"
+                    ),
+                },
+            }
+            for idx in range(15)
+        ]
+
+    class _FakeResp:
+        status_code = 200
+
+        def __init__(self, query: str):
+            self._query = query
+
+        def json(self):
+            return {"photos": _photos_for_query(self._query)}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, _url, params=None, **_kw):
+            asked_pages.append(int((params or {}).get("per_page") or 0))
+            return _FakeResp(str((params or {}).get("query") or ""))
+
+    monkeypatch.setattr(enrich_markets.httpx, "AsyncClient", _FakeClient)
+
+    market_ids = [72081001 + i for i in range(12)]
+    first_run: dict[int, tuple[str, str]] = {}
+    second_run: dict[int, tuple[str, str]] = {}
+
+    for mid in market_ids:
+        (query,) = enrich_markets._image_query_candidates(
+            f"Tennis Market {mid}", "tennis", market_id=mid
+        )
+        picked = await enrich_markets._fetch_pexels_image(query, market_id=mid)
+        assert picked is not None
+        first_run[mid] = (query, picked[0])
+
+    for mid in market_ids:
+        (query,) = enrich_markets._image_query_candidates(
+            f"Tennis Market {mid}", "tennis", market_id=mid
+        )
+        picked = await enrich_markets._fetch_pexels_image(query, market_id=mid)
+        assert picked is not None
+        second_run[mid] = (query, picked[0])
+
+    assert all(p == 15 for p in asked_pages)
+    assert first_run == second_run
+    distinct_urls = {url for (_q, url) in first_run.values()}
+    distinct_queries = {q for (q, _u) in first_run.values()}
+    assert len(distinct_queries) >= 2
+    assert len(distinct_urls) >= 6
+
+
+@pytest.mark.asyncio
+async def test_enrich_market_images_replaces_stored_refused_photo_on_ordinary_run(
+    monkeypatch,
+) -> None:
+    """Scheduled enrich_market_images treats stored refused photos as missing and replaces them."""
+    engine = create_engine("sqlite:///:memory:")
+    FuturesMarket.__table__.create(engine)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    sync_db = SessionLocal()
+
+    sync_db.add_all(
+        [
+            FuturesMarket(
+                id=101,
+                external_id="m-null",
+                name="2027 French Open Winner",
+                status="open",
+                source="polymarket",
+                llm_sport_category="tennis",
+                volume_24h=9000.0,
+                image_url=None,
+            ),
+            FuturesMarket(
+                id=72081893,
+                external_id="m-refused",
+                name="2027 Women’s Australian Open Winner",
+                status="open",
+                source="polymarket",
+                llm_sport_category="tennis",
+                volume_24h=8500.0,
+                image_url=REFUSED_SLAM_URL,
+            ),
+            FuturesMarket(
+                id=72081895,
+                external_id="m-safe",
+                name="2027 Men's Australian Open Winner",
+                status="open",
+                source="polymarket",
+                llm_sport_category="tennis",
+                volume_24h=8000.0,
+                image_url=SAFE_MENS_SLAM_URL,
+            ),
+        ]
+    )
+    sync_db.commit()
+
+    monkeypatch.setattr(enrich_markets, "PEXELS_API_KEY", "test-key")
+
+    async def _no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(enrich_markets.asyncio, "sleep", _no_sleep)
+
+    @contextlib.asynccontextmanager
+    async def _task_session():
+        yield _AsyncSessionAdapter(sync_db)
+
+    monkeypatch.setattr(enrich_markets, "get_task_session", _task_session)
+    monkeypatch.setattr(
+        enrich_markets,
+        "delivered_dimensions",
+        lambda _url, w, h: (w, h),
+    )
+
+    replacement_by_id = {
+        101: "https://images.pexels.com/photos/209977/pexels-photo-209977.jpeg?h=650&w=940",
+        72081893: "https://images.pexels.com/photos/1432039/pexels-photo-1432039.jpeg?h=650&w=940",
+    }
+
+    async def _fake_fetch(_query, *, market_id=None):
+        return replacement_by_id[int(market_id)], 940, 650
+
+    monkeypatch.setattr(enrich_markets, "_fetch_pexels_image", _fake_fetch)
+
+    try:
+        stats = await enrich_markets.enrich_market_images(limit=10)
+        assert stats["found"] == 2
+        sync_db.expire_all()
+        m_null = sync_db.get(FuturesMarket, 101)
+        m_refused = sync_db.get(FuturesMarket, 72081893)
+        m_safe = sync_db.get(FuturesMarket, 72081895)
+        assert m_null is not None and m_null.image_url == replacement_by_id[101]
+        assert m_refused is not None and m_refused.image_url == replacement_by_id[72081893]
+        assert m_safe is not None and m_safe.image_url == SAFE_MENS_SLAM_URL
+    finally:
+        sync_db.close()
+
+
+_RAW_MARKET_IMAGE_URL_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "backend/app/routes/admin.py",
+        "backend/app/routes/admin_judgments.py",
+        "backend/app/utils/discover_image_policy.py",
+    }
+)
+_SAFE_IMAGE_FILTERS: frozenset[str] = frozenset(
+    {
+        "filter_refused_image_url",
+        "resolve_discover_market_image",
+        "is_blocked_pexels_photo",
+        "bool",
+    }
+)
+
+
+def _find_unfiltered_market_image_url_reads(source: str, rel_path: str) -> list[tuple[str, int]]:
+    """Return ``[(rel_path, lineno), ...]`` for raw row ``.image_url`` reads lacking a filter."""
+    if rel_path in _RAW_MARKET_IMAGE_URL_ALLOWLIST:
+        return []
+    tree = ast.parse(source, filename=rel_path)
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+
+    def _call_name(call: ast.Call) -> str | None:
+        if isinstance(call.func, ast.Name):
+            return call.func.id
+        if isinstance(call.func, ast.Attribute):
+            return call.func.attr
+        return None
+
+    def _is_filtered(node: ast.AST) -> bool:
+        cur: ast.AST | None = node
+        while cur is not None:
+            parent = parents.get(cur)
+            if isinstance(parent, ast.Call):
+                cname = _call_name(parent)
+                if cname in _SAFE_IMAGE_FILTERS:
+                    return True
+            if isinstance(parent, (ast.If, ast.IfExp)) and parent.test is cur:
+                return True
+            if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not) and parent.operand is cur:
+                return True
+            cur = parent
+        return False
+
+    violations: list[tuple[str, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "image_url":
+            # Skip ORM column metadata like `FuturesMarket.image_url` / `defer(FuturesMarket.image_url)`.
+            if isinstance(node.value, ast.Name) and node.value.id[:1].isupper():
+                continue
+            # Skip assignments to `.image_url` (writing a model field, not serving it).
+            if isinstance(getattr(node, "ctx", None), ast.Store):
+                continue
+            if not _is_filtered(node):
+                violations.append((rel_path, node.lineno))
+    return violations
+
+
+def test_no_raw_market_image_url_escapes_routes_or_utils_without_filter() -> None:
+    """Structural guard (#14624): no route or util emits raw row `.image_url` unfiltered."""
+    backend_root = Path(__file__).resolve().parents[1]
+    repo_root = backend_root.parent
+    violations: list[tuple[str, int]] = []
+    for sub in ("app/routes", "app/utils"):
+        for py_path in sorted((backend_root / sub).rglob("*.py")):
+            rel_path = py_path.relative_to(repo_root).as_posix()
+            violations.extend(
+                _find_unfiltered_market_image_url_reads(
+                    py_path.read_text(encoding="utf-8"), rel_path
+                )
+            )
+    assert violations == [], f"Unfiltered `.image_url` reads found: {violations}"
+
+    # Self-check: a synthetic 10th call site reading `market.image_url` raw fails this guard.
+    assert _find_unfiltered_market_image_url_reads(
+        'def serialize(market):\n    return {"image_url": market.image_url}\n',
+        "backend/app/routes/example_tenth_route.py",
+    ) == [("backend/app/routes/example_tenth_route.py", 2)]
+    assert (
+        _find_unfiltered_market_image_url_reads(
+            'def serialize(market):\n    return {"image_url": filter_refused_image_url(market.image_url)}\n',
+            "backend/app/routes/example_tenth_route.py",
+        )
+        == []
+    )

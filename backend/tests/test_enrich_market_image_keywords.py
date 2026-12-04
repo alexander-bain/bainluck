@@ -20,7 +20,7 @@ specimen among them — are not revisited by that task and are not repaired here
 import pytest
 
 from app.tasks.enrich_markets import (
-    _GAME_SPORT_QUERIES,
+    _SPORT_VENUE_EQUIPMENT_QUERIES,
     _extract_image_keywords,
     _image_query_candidates,
 )
@@ -205,9 +205,10 @@ class TestEveryCandidateListIsUsable:
         assert all(c.strip() for c in candidates)
         assert len(set(candidates)) == len(candidates)
         cat_token = (category or "").strip().lower()
-        if candidates and cat_token in _GAME_SPORT_QUERIES:
+        if candidates and cat_token in _SPORT_VENUE_EQUIPMENT_QUERIES:
             # #14624: sports markets (games and futures) ask only for venue/equipment.
-            assert candidates == [_GAME_SPORT_QUERIES[cat_token]]
+            assert len(candidates) == 1
+            assert candidates[0] in _SPORT_VENUE_EQUIPMENT_QUERIES[cat_token]
         elif candidates:
             # The last candidate is always exactly what this task asked for
             # before the qualifier existed — that is what makes it a fallback.

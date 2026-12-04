@@ -73,7 +73,7 @@ def rig(monkeypatch):
 
         asked: list[str] = []
 
-        async def _fetch(query):
+        async def _fetch(query, **_kwargs):
             asked.append(query)
             return answer(query)
 

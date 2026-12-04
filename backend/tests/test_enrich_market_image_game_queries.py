@@ -16,13 +16,13 @@ import contextlib
 import pytest
 
 from app.tasks import enrich_markets
-from app.tasks.enrich_markets import _GAME_SPORT_QUERIES, _image_query_candidates
+from app.tasks.enrich_markets import _SPORT_VENUE_EQUIPMENT_QUERIES, _image_query_candidates
 
 
 class TestAGameAsksForItsSport:
     def test_the_filed_specimen_asks_for_american_football_not_lions(self):
         assert _image_query_candidates("Packers vs. Lions", "football") == [
-            "american football stadium field"
+            _SPORT_VENUE_EQUIPMENT_QUERIES["football"][0]
         ], "this is the #10326 specimen, which came back a lioness"
 
     @pytest.mark.parametrize(
@@ -66,12 +66,12 @@ class TestAGameAsksForItsSport:
     )
     def test_every_listed_sport_asks_its_own_measured_phrase(self, category, name):
         assert _image_query_candidates(name, category) == [
-            _GAME_SPORT_QUERIES[category]
+            _SPORT_VENUE_EQUIPMENT_QUERIES[category][0]
         ]
 
     def test_the_category_token_is_matched_case_and_space_insensitively(self):
         assert _image_query_candidates("Packers vs. Lions", " Football ") == [
-            "american football stadium field"
+            _SPORT_VENUE_EQUIPMENT_QUERIES["football"][0]
         ]
 
 
@@ -159,7 +159,7 @@ def asked(monkeypatch):
 
         monkeypatch.setattr(enrich_markets, "get_task_session", _session)
 
-        async def _fetch(query):
+        async def _fetch(query, **_kwargs):
             queries.append(query)
             return None
 
@@ -175,7 +175,8 @@ async def test_the_pass_reads_event_id_as_the_game_signal(asked):
 
     await enrich_markets.enrich_market_images(limit=10)
 
-    assert queries == ["american football stadium field"]
+    assert len(queries) == 1
+    assert queries[0] in _SPORT_VENUE_EQUIPMENT_QUERIES["football"]
 
 
 @pytest.mark.asyncio
@@ -187,7 +188,8 @@ async def test_a_game_that_finds_nothing_falls_back_to_no_picture_not_the_team_n
 
     stats = await enrich_markets.enrich_market_images(limit=10)
 
-    assert queries == ["american football stadium field"]
+    assert len(queries) == 1
+    assert queries[0] in _SPORT_VENUE_EQUIPMENT_QUERIES["football"]
     assert stats["requests"] == 1 and stats["found"] == 0
 
 
