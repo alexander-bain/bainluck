@@ -49,46 +49,70 @@ final class DailyGameBetCheck632Tests: XCTestCase {
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
     }
 
+    private func makeIsolatedTracker() -> DailyGameReturnPing12619 {
+        let suiteName = "DailyGameBetCheck632.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+    }
+
     // MARK: - Unit Tests
 
-    func testBetCheckOnlyAppliesToCard1RevealAndResetsOnPractice() throws {
+    func testBetCheckOnlyAppliesOncePerDeviceOnFreshInstallCard1Reveal() throws {
         let edition = try makeEdition()
-        let vm = DailyGameViewModel12619(runClockLoop: false)
-        vm.seedForTesting(edition, startAtIndex: 0, phase: .playingCard)
+        let tracker = makeIsolatedTracker()
+        XCTAssertFalse(tracker.hasAnsweredBetCheck)
 
-        XCTAssertFalse(vm.requiresBetCheckOnCurrentReveal)
-        vm.selectBetCheck(.yes)
-        XCTAssertNil(vm.betCheckChoice)
+        // Fresh install: Day 1 Card 1 reveal shows the 632 check and waits for an answer before advancing.
+        let day1VM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        day1VM.seedForTesting(edition, startAtIndex: 0, phase: .playingCard)
 
-        // Commit Card 1 -> Card 1 reveal requires the 632 check.
-        vm.selectTapOption(0)
-        vm.lockInCurrentAnswer()
-        XCTAssertTrue(vm.requiresBetCheckOnCurrentReveal)
-        XCTAssertNil(vm.betCheckChoice)
+        XCTAssertFalse(day1VM.showsBetCheckOnCurrentReveal)
+        day1VM.selectBetCheck(.yes)
+        XCTAssertNil(day1VM.betCheckChoice)
 
-        vm.selectBetCheck(.yes)
-        XCTAssertEqual(vm.betCheckChoice, .yes)
+        day1VM.selectTapOption(0)
+        day1VM.lockInCurrentAnswer()
+        XCTAssertTrue(day1VM.showsBetCheckOnCurrentReveal)
+        XCTAssertFalse(day1VM.canAdvanceCurrentReveal)
+        XCTAssertNil(day1VM.betCheckChoice)
+
+        day1VM.selectBetCheck(.yes)
+        XCTAssertEqual(day1VM.betCheckChoice, .yes)
+        XCTAssertTrue(day1VM.showsBetCheckOnCurrentReveal)
+        XCTAssertTrue(day1VM.canAdvanceCurrentReveal)
+        XCTAssertTrue(tracker.hasAnsweredBetCheck)
         XCTAssertEqual(
             DailyGameCopy12619.betCheckReply(.yes),
             "Nope. Nothing to bet, nothing to buy."
         )
-
-        vm.selectBetCheck(.no)
-        XCTAssertEqual(vm.betCheckChoice, .no)
         XCTAssertEqual(
             DailyGameCopy12619.betCheckReply(.no),
             "Right. Nothing to bet, nothing to buy."
         )
 
-        // Card 2 reveal does not require the 632 check.
-        vm.advanceAfterReveal()
-        vm.selectTapOption(1)
-        vm.lockInCurrentAnswer()
-        XCTAssertFalse(vm.requiresBetCheckOnCurrentReveal)
+        // Card 2 reveal on Day 1 never shows the 632 check and advances immediately.
+        day1VM.advanceAfterReveal()
+        day1VM.selectTapOption(1)
+        day1VM.lockInCurrentAnswer()
+        XCTAssertFalse(day1VM.showsBetCheckOnCurrentReveal)
+        XCTAssertTrue(day1VM.canAdvanceCurrentReveal)
 
-        // Practice replay resets betCheckChoice.
-        vm.restartLocallyForPractice()
-        XCTAssertNil(vm.betCheckChoice)
+        // Practice replay after answering: Card 1 reveal omits the prompt and Next card is ready at once.
+        day1VM.restartLocallyForPractice()
+        XCTAssertNil(day1VM.betCheckChoice)
+        day1VM.selectTapOption(0)
+        day1VM.lockInCurrentAnswer()
+        XCTAssertFalse(day1VM.showsBetCheckOnCurrentReveal)
+        XCTAssertTrue(day1VM.canAdvanceCurrentReveal)
+
+        // Day 2 / new session on the same device: Card 1 reveal shows NO prompt and Next card is present at once.
+        let day2VM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        day2VM.seedForTesting(edition, startAtIndex: 0, phase: .playingCard)
+        day2VM.selectTapOption(0)
+        day2VM.lockInCurrentAnswer()
+        XCTAssertFalse(day2VM.showsBetCheckOnCurrentReveal)
+        XCTAssertTrue(day2VM.canAdvanceCurrentReveal)
     }
 
     func testCopyExcludesDisallowedFillerAndArrowAndKeepsSwitchOff() throws {
@@ -202,15 +226,16 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             coinTapIndex: 0
         )
 
-        // 1: Prompt state (Card 1 reveal + Yes/No question, no Next card CTA yet)
+        // 1: Prompt state (fresh device Card 1 reveal + Yes/No question, no Next card CTA yet)
         do {
-            let vm = DailyGameViewModel12619(runClockLoop: false)
+            let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(
                 edition,
                 startAtIndex: 0,
                 answers: [0],
                 phase: .revealedCard(card1Reveal),
-                betCheckChoice: nil
+                betCheckChoice: nil,
+                betCheckCompletedOnDevice: false
             )
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
             let img = h.snapshot()
@@ -225,7 +250,7 @@ final class DailyGameBetCheck632Tests: XCTestCase {
 
         // 2: Answered Yes -> "Nope. Nothing to bet, nothing to buy." + "Next card"
         do {
-            let vm = DailyGameViewModel12619(runClockLoop: false)
+            let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(
                 edition,
                 startAtIndex: 0,
@@ -245,7 +270,7 @@ final class DailyGameBetCheck632Tests: XCTestCase {
 
         // 3: Answered No -> "Right. Nothing to bet, nothing to buy." + "Next card"
         do {
-            let vm = DailyGameViewModel12619(runClockLoop: false)
+            let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(
                 edition,
                 startAtIndex: 0,
@@ -262,15 +287,36 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             h.tearDown()
         }
 
-        // 4: AX5 Largest text layout/reachability check (no OCR assertions on largest size).
+        // 4: Second day after answering once on this device -> NO prompt, "Next card" appears at once.
         do {
-            let vm = DailyGameViewModel12619(runClockLoop: false)
+            let tracker = makeIsolatedTracker()
+            tracker.recordBetCheckAnswered()
+            let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
             vm.seedForTesting(
                 edition,
                 startAtIndex: 0,
                 answers: [0],
                 phase: .revealedCard(card1Reveal),
                 betCheckChoice: nil
+            )
+            let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
+            let img = h.snapshot()
+            let joined = try ocrStrings(img).joined(separator: " | ")
+            XCTAssertFalse(joined.contains("can you bet"), "Repeat day must omit 632 prompt: \(joined)")
+            XCTAssertTrue(joined.contains("Next card"), "Repeat day must render Next card immediately: \(joined)")
+            h.tearDown()
+        }
+
+        // 5: AX5 Largest text layout/reachability check (no OCR assertions on largest size).
+        do {
+            let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
+            vm.seedForTesting(
+                edition,
+                startAtIndex: 0,
+                answers: [0],
+                phase: .revealedCard(card1Reveal),
+                betCheckChoice: nil,
+                betCheckCompletedOnDevice: false
             )
             let h = mountHarness(
                 NavigationStack { DailyGameView12619(vm: vm) },

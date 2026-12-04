@@ -603,11 +603,11 @@ struct DailyGameView12619: View {
                     .foregroundStyle(DS.textSecondaryReadable)
             }
 
-            if reveal.cardIndex == 0 {
+            if vm.showsBetCheckOnCurrentReveal {
                 betCheckCard(choice: vm.betCheckChoice)
             }
 
-            if reveal.cardIndex > 0 || vm.betCheckChoice != nil {
+            if vm.canAdvanceCurrentReveal {
                 Button {
                     vm.advanceAfterReveal()
                 } label: {
