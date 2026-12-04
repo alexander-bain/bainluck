@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Bain_Luck
 
@@ -162,6 +163,71 @@ final class APinnedItemShowsInMyStuffOutsideTheTeamFeed10011Tests: XCTestCase {
         XCTAssertEqual(card.topOutcomes?.first?.name, "Yankees")
         XCTAssertEqual(card.winner, "Yankees")
         XCTAssertTrue(FeedLifecycle.futuresIsSettled(card, now: Date(timeIntervalSince1970: 0)))
+    }
+
+    func testSportsAndMyStuffShowTheSameFiveTitleRows13500() throws {
+        let rows = #"""
+        {"id": 1, "name": "San Francisco 49ers", "probability": 0.20, "rendered_percent": 20},
+        {"id": 2, "name": "Buffalo Bills", "probability": 0.16, "rendered_percent": 16},
+        {"id": 3, "name": "Chicago Bears", "probability": 0.09, "rendered_percent": 9},
+        {"id": 4, "name": "Kansas City Chiefs", "probability": 0.08, "rendered_percent": 8},
+        {"id": 5, "name": "Cincinnati Bengals", "probability": 0.07, "rendered_percent": 7}
+        """#
+        let detail = try decode(FuturesMarketDetail.self, #"""
+        {"id": 86832, "name": "NFL Super Bowl Winner", "status": "open",
+         "preview_outcome_limit": 5,
+         "outcomes": [{"id": 6, "name": "Denver", "probability": 0.04}, \#(rows)]}
+        """#)
+        let sports = try decode(FeedFuturesData.self, #"""
+        {"id": 86832, "name": "NFL Super Bowl Winner", "status": "open",
+         "preview_outcome_limit": 5, "top_outcomes": [\#(rows)], "outcome_count": 6}
+        """#)
+        let pin = SavedPin(type: "future", value: detail.id)
+        let state = MyStuffPinnedSlotState14337.resolve(
+            pin: pin,
+            feed: [],
+            content: [pin: .market(FeedFuturesData(savedPinDetail: detail))]
+        )
+        guard case .market(let saved) = state else {
+            return XCTFail("The pinned slot should use the market detail")
+        }
+        XCTAssertTrue(MyStuffPinnedSlotLayout14337.usesExpandedMarketPreview(for: pin))
+        XCTAssertFalse(MyStuffPinnedSlotLayout14337.usesExpandedMarketPreview(for: market))
+        let sportsRows = FuturesCardView(futures: sports).displayedOutcomes.rows
+        let savedRows = FuturesCardView(futures: saved).displayedOutcomes.rows
+        XCTAssertEqual(sportsRows.map(\.id), [1, 2, 3, 4, 5])
+        XCTAssertEqual(savedRows.map(\.id), sportsRows.map(\.id))
+        XCTAssertEqual(savedRows.compactMap(\.renderedPercent), [20, 16, 9, 8, 7])
+        XCTAssertEqual(savedRows.map(\.probability), sportsRows.map(\.probability))
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "bainluck.tests.13500.\(UUID())"))
+        let pinManager = PinManager(defaults: defaults)
+        var savedWithSources = saved
+        savedWithSources.sourceMark = try decode(SourceMark.self, #"""
+        {"state":"blend","sources":[
+            {"key":"kalshi","name":"Kalshi","probability":0.20},
+            {"key":"polymarket","name":"Polymarket","probability":0.20}
+        ]}
+        """#)
+        for size in DynamicTypeSize.allCases {
+            let titleCard = UIHostingController(
+                rootView: FuturesCardView(futures: savedWithSources)
+                    .environmentObject(pinManager)
+                    .environment(\.dynamicTypeSize, size)
+            )
+            let cardHeight = titleCard.sizeThatFits(in: CGSize(width: 334, height: 2_000)).height
+            let reserved = MyStuffPinnedSlotLayout14337.slotHeight(for: pin, dynamicTypeSize: size)
+            XCTAssertGreaterThan(cardHeight, 0)
+            XCTAssertLessThanOrEqual(cardHeight + 16, reserved, "Five rows must fit at \(size)")
+            XCTAssertEqual(
+                MyStuffPinnedSlotLayout14337.slotHeight(for: market, dynamicTypeSize: size),
+                MyStuffPinnedSlotLayout14337.slotHeight(for: "future", dynamicTypeSize: size)
+            )
+        }
+
+        var compact = sports
+        compact.previewOutcomeLimit = nil
+        XCTAssertEqual(FuturesCardView(futures: compact).displayedOutcomes.rows.count, 3)
     }
 
     // MARK: - Hydration

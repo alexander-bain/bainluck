@@ -1,3 +1,5 @@
+> **Superseded for lane merges by decision 582: A (Dec 3, 2026) and Call 118 (#12538):** lanes no longer claim the integrator lock before merging a pull request; this ruling still describes the lock the DNPL hold uses.
+
 # RULING 008 — Lock validity is the owner pid being alive
 
 date: 2026-08-09

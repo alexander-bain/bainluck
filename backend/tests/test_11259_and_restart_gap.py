@@ -294,6 +294,10 @@ async def test_restart_hydrates_groupings_and_standing_roundups_via_single_mget(
         "app.utils.roundup_containers.ROUNDUP_PRODUCERS",
         {p_mach.slug: p_mach, p_standing.slug: p_standing},
     )
+    monkeypatch.setattr(
+        "app.utils.roundup_containers.ensure_optional_roundup_candidates",
+        lambda: None,
+    )
 
     fake_session = MagicMock(spec=AsyncSession)
     fake_session.rollback = AsyncMock()

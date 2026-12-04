@@ -1045,6 +1045,11 @@ nonisolated struct FeedFuturesData: Decodable, Identifiable, Sendable {
     /// `var` so Discover can print an admitted market preview over a copy
     /// (#10090, `DiscoverMarketPreview`); the committed card store is never written.
     var topOutcomes: [FeedFuturesOutcome]?
+    var previewOutcomeLimit: Int? = nil
+
+    static func previewRowLimit(_ limit: Int?) -> Int {
+        min(5, max(3, limit ?? 3))
+    }
     /// #10090 — the divisor `topOutcomes` was printed on (`_feed_display_scale`).
     /// A venue preview is a raw price, so it is overlaid only when this is
     /// exactly 1; absent (an older payload) overlays nothing.

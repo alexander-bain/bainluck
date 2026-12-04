@@ -449,10 +449,70 @@ final class FollowManager295A: ObservableObject {
     @MainActor
     private func notifyFollowAction(didAddFollow: Bool) {
         let target = checklistStore ?? (defaults === UserDefaults.standard ? FirstRunChecklistStore364A.shared : nil)
+        let followCount = nonFirstRunSetFollowCount14488
         target?.syncFollowCount(
-            subjects.count,
-            markFollowCompleted: didAddFollow && !subjects.isEmpty
+            followCount,
+            markFollowCompleted: didAddFollow && followCount > 0
         )
+    }
+
+    static let firstRunSetSlugPrefix14488 = "set:"
+
+    /// Count of followed subjects excluding first-run Discover set picks (which are already counted
+    /// in `FirstRunChecklistState364A.selectedSetSlugs`), preventing double-counting in `"N followed"`.
+    var nonFirstRunSetFollowCount14488: Int {
+        subjects.filter { !($0.kind == .subject && $0.slug.hasPrefix(Self.firstRunSetSlugPrefix14488)) }.count
+    }
+
+    private func isFirstRunSetSubject14488(
+        _ subject: FollowedSubject295A,
+        matching candidate: FollowedSubject295A
+    ) -> Bool {
+        subject.kind == .subject
+            && subject.slug.hasPrefix(Self.firstRunSetSlugPrefix14488)
+            && (subject.id == candidate.id
+                || subject.slug.caseInsensitiveCompare(candidate.slug) == .orderedSame)
+    }
+
+    /// Reconciles first-run Discover set picks (`#14488`) into `FollowManager295A.subjects` so every
+    /// chosen set or topic appears on My Stuff's first screen alongside followed teams, while
+    /// preserving all team, league, and other subject follows.
+    @MainActor
+    func syncFirstRunSelectedSets14488(
+        _ selectedSlugs: Set<String>,
+        from availableSets: [FirstRunSetChoice364A]
+    ) {
+        var changed = false
+        for choice in availableSets {
+            let candidate = choice.followedSubject295A
+            if selectedSlugs.contains(choice.slug) {
+                if let idx = subjects.firstIndex(where: { isFirstRunSetSubject14488($0, matching: candidate) }) {
+                    if subjects[idx].marketId != candidate.marketId
+                        || subjects[idx].logoUrl != candidate.logoUrl
+                        || subjects[idx].affinityCategory != candidate.affinityCategory {
+                        subjects[idx].marketId = candidate.marketId
+                        subjects[idx].logoUrl = candidate.logoUrl
+                        subjects[idx].affinityCategory = candidate.affinityCategory
+                        changed = true
+                    }
+                } else {
+                    var added = candidate
+                    added.followedAt = Date()
+                    subjects.append(added)
+                    changed = true
+                }
+            } else {
+                let before = subjects.count
+                subjects.removeAll { isFirstRunSetSubject14488($0, matching: candidate) }
+                if subjects.count != before {
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            save()
+            userActionRevision &+= 1
+        }
     }
 
     private func loadLocallyUnfollowedTeamIds() -> Set<Int> {

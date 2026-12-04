@@ -1373,6 +1373,7 @@ def _publish_derived_siblings_from_parent(
     request_scope: Any,
     duration_s: float,
     artifact_age_s: float | None,
+    killed_slugs: frozenset[str] | None = None,
 ) -> None:
     """Derive and publish ``limit=20`` sibling shapes from a freshly built ``limit=50`` parent (#13445 Option 2)."""
     spec = _PREWARM_DERIVED_SIBLINGS_VAR.get()
@@ -1515,10 +1516,14 @@ def _publish_derived_siblings_from_parent(
                 include_events=bool(child_cache_shape.get("include_events", True)),
                 include_futures=bool(child_cache_shape.get("include_futures", True)),
             ):
+                _child_pub_kwargs: dict[str, Any] = {}
+                if killed_slugs is not None:
+                    _child_pub_kwargs["killed_slugs"] = killed_slugs
                 mach_res = _publish_machinery_feed_from_prewarm_base(
                     rc,
                     mach_base=child_mach_base,
                     label=child_label,
+                    **_child_pub_kwargs,
                 )
                 if isinstance(mach_res, dict) and mach_res.get("outcome") == "ok":
                     if mach_res.get("page_base_key"):
@@ -1532,6 +1537,7 @@ def _publish_derived_siblings_from_parent(
                 if pending_mach is not None:
                     pending_mach[child_label] = {
                         "mach_base": child_mach_base,
+                        "killed_slugs": killed_slugs,
                         "force_retry": bool(
                             isinstance(mach_res, dict) and mach_res.get("incomplete")
                         ),
@@ -1798,6 +1804,12 @@ async def _prewarm_feed_shape(
             session_kwargs["statement_timeout_ms"] = max(1000, int(deadline_s * 1000))
     except (TypeError, ValueError):
         pass
+    _shape_killed_slugs: frozenset[str] | None = None
+    _is_machinery_shape = bool(
+        shape.get("mode") is None
+        and shape.get("include_events")
+        and shape.get("include_futures")
+    )
     try:
         async with get_task_session(**session_kwargs) as db:
             payload = await asyncio.wait_for(
@@ -1837,6 +1849,12 @@ async def _prewarm_feed_shape(
                 ),
                 timeout=deadline_s,
             )
+            if _is_machinery_shape:
+                from app.utils.machinery_proposal_feedback import _query_killed_machinery_grouping_slugs
+
+                killed_set, killed_ok = await _query_killed_machinery_grouping_slugs(db)
+                if killed_ok:
+                    _shape_killed_slugs = killed_set
     except asyncio.TimeoutError:
         logger.error(
             "Feed pre-warm TIMEOUT for %s after %.1fs — the request path will "
@@ -2110,10 +2128,19 @@ async def _prewarm_feed_shape(
             and shape.get("include_futures")
         ):
             try:
+                _pub_kwargs: dict[str, Any] = {}
+                if _shape_killed_slugs is not None:
+                    from app.utils.machinery_proposal_feedback import (
+                        store_killed_machinery_grouping_slugs_sync,
+                    )
+
+                    store_killed_machinery_grouping_slugs_sync(rc, _shape_killed_slugs)
+                    _pub_kwargs["killed_slugs"] = _shape_killed_slugs
                 _mach_pub_res = _publish_machinery_feed_from_prewarm_base(
                     rc,
                     mach_base=_mach_base_ctx,
                     label=label,
+                    **_pub_kwargs,
                 )
             except Exception:
                 logger.warning(
@@ -2132,6 +2159,7 @@ async def _prewarm_feed_shape(
                 if _pending_sink is not None:
                     _pending_sink[label] = {
                         "mach_base": _mach_base_ctx,
+                        "killed_slugs": _shape_killed_slugs,
                         "force_retry": (
                             not isinstance(_mach_pub_res, dict)
                             or _mach_pub_res.get("outcome") != "ok"
@@ -2247,6 +2275,7 @@ async def _prewarm_feed_shape(
             request_scope=request.scope,
             duration_s=duration_s,
             artifact_age_s=_artifact_age_s,
+            killed_slugs=_shape_killed_slugs,
         )
     except Exception as exc:
         _spec = _PREWARM_DERIVED_SIBLINGS_VAR.get()
@@ -2406,6 +2435,8 @@ async def _prewarm_discover_feed_responses():
     # #12529: Warm public machinery groupings BEFORE the feed-shape loop so the
     # very first `discover` and `discover_native` builds splice warm Redis copies
     # in pure Python (<5 ms) instead of hitting `incomplete` on a cold pass.
+    # #14353: Each machinery-capable `_prewarm_feed_shape` refreshes killed slugs from
+    # Postgres on its own DB session and passes `killed_slugs=` directly to the publish.
     machinery_public_result = await _prewarm_machinery_roundups(
         deadline_s=15.0, stage="public", rc=rc
     )
@@ -2718,22 +2749,29 @@ def _live_machinery_slugs(rc) -> set[str]:
     return out
 
 
-def _load_machinery_snapshots(rc, producers) -> dict[str, dict | None]:
-    """Read and parse all public machinery Redis snapshots once per pass (#13445)."""
+def _load_machinery_snapshots(
+    rc,
+    producers,
+    *,
+    extra_keys: tuple[str, ...] = (),
+) -> tuple[dict[str, dict | None], dict[str, Any]]:
+    """Read and parse all public machinery Redis snapshots (+ optional extra keys) in one mget (#13445)."""
     from app.utils.roundup_containers import _redis_cache_key
 
     snap_cache = _PREWARM_MACHINERY_SNAPSHOT_CACHE_VAR.get()
-    cache_key = (id(rc), tuple(p.slug for p in producers))
+    cache_key = (id(rc), tuple(p.slug for p in producers), tuple(extra_keys))
     if snap_cache is not None and cache_key in snap_cache:
         return snap_cache[cache_key]
 
-    keys = [_redis_cache_key(p.slug) for p in producers]
+    prod_keys = [_redis_cache_key(p.slug) for p in producers]
+    keys = [*prod_keys, *extra_keys]
     raws = _redis_mget_safe(rc, keys)
     if raws is None:
         raws = [rc.get(k) if hasattr(rc, "get") else None for k in keys]
 
+    n_prods = len(producers)
     parsed_by_slug: dict[str, dict | None] = {}
-    for prod, raw in zip(producers, raws):
+    for prod, raw in zip(producers, raws[:n_prods]):
         if not raw:
             parsed_by_slug[prod.slug] = None
             continue
@@ -2749,9 +2787,11 @@ def _load_machinery_snapshots(rc, producers) -> dict[str, dict | None]:
             continue
         parsed_by_slug[prod.slug] = parsed if isinstance(parsed, dict) else None
 
+    extras_raw = {k: v for k, v in zip(extra_keys, raws[n_prods:])}
+    result = (parsed_by_slug, extras_raw)
     if snap_cache is not None:
-        snap_cache[cache_key] = parsed_by_slug
-    return parsed_by_slug
+        snap_cache[cache_key] = result
+    return result
 
 
 def _publish_machinery_feed_from_prewarm_base(
@@ -2759,6 +2799,7 @@ def _publish_machinery_feed_from_prewarm_base(
     *,
     mach_base: dict,
     label: str,
+    killed_slugs: frozenset[str] | set[str] | None = None,
 ) -> dict:
     """Splice cached machinery groupings onto a freshly built Discover base via sync Redis (#12288).
 
@@ -2772,6 +2813,11 @@ def _publish_machinery_feed_from_prewarm_base(
 
     from app.routes.containers import containers_read_enabled
     from app.utils.container_machinery import container_machinery_enabled
+    from app.utils.machinery_proposal_feedback import (
+        MACHINERY_KILLED_SLUGS_KEY,
+        machinery_feed_item_has_percentage_title,
+        parse_killed_machinery_grouping_slugs_raw,
+    )
     from app.utils.roundup_containers import (
         ROUNDUP_MACHINERY_NON_LIVE_STALE_TTL_S,
         ROUNDUP_PRODUCERS,
@@ -2786,32 +2832,54 @@ def _publish_machinery_feed_from_prewarm_base(
         return {"outcome": "disabled"}
 
     ensure_optional_roundup_candidates()
-    producers = [
+    candidate_machinery = [
         p
         for p in ROUNDUP_PRODUCERS.values()
         if _is_machinery_producer_slug(p.slug)
         and (p.enabled is None or p.enabled())
-        and getattr(p, "stage", "public") == "public"
     ]
-    if not producers:
+    if not candidate_machinery:
         return {"outcome": "empty"}
 
-    parsed_by_slug = _load_machinery_snapshots(rc, producers)
+    extra_keys = () if killed_slugs is not None else (MACHINERY_KILLED_SLUGS_KEY,)
+    parsed_by_slug, extras_raw = _load_machinery_snapshots(
+        rc,
+        candidate_machinery,
+        extra_keys=extra_keys,
+    )
+    resolved_killed = (
+        frozenset(str(s) for s in killed_slugs if s)
+        if killed_slugs is not None
+        else parse_killed_machinery_grouping_slugs_raw(extras_raw.get(MACHINERY_KILLED_SLUGS_KEY))
+    )
+    all_machinery = [p for p in candidate_machinery if p.slug not in resolved_killed]
+    producers = [
+        p for p in all_machinery if getattr(p, "stage", "public") != "preview"
+    ]
+    preview_producers = [
+        p for p in all_machinery if getattr(p, "stage", "public") == "preview"
+    ]
+    if not producers and not preview_producers:
+        return {"outcome": "empty"}
     produced: list[dict] = []
     clean_empty_slugs: list[str] = []
     clean_empty_reasons: dict[str, str] = {}
     absent_slugs: list[str] = []
     oldest_live_built_at: float | None = None
     now_ts = _time.time()
-    for prod in producers:
+
+    def _collect_snapshot(prod, *, best_effort: bool) -> None:
+        nonlocal oldest_live_built_at
         parsed = parsed_by_slug.get(prod.slug)
         if not isinstance(parsed, dict):
-            absent_slugs.append(prod.slug)
-            continue
+            if not best_effort:
+                absent_slugs.append(prod.slug)
+            return
         built_at = parsed.get("built_at")
         if not isinstance(built_at, (int, float)):
-            absent_slugs.append(prod.slug)
-            continue
+            if not best_effort:
+                absent_slugs.append(prod.slug)
+            return
         raw_stale_ttl = parsed.get("stale_ttl_s")
         stored_stale_ttl = (
             float(raw_stale_ttl) if isinstance(raw_stale_ttl, (int, float)) else None
@@ -2822,19 +2890,21 @@ def _publish_machinery_feed_from_prewarm_base(
                 stored_stale_ttl or ROUNDUP_MACHINERY_NON_LIVE_STALE_TTL_S
             )
             if age_s >= lifetime_s:
-                # #13183: a clean-empty marker older than its lifetime is treated as absent.
-                absent_slugs.append(prod.slug)
-                continue
+                if not best_effort:
+                    # #13183: a clean-empty marker older than its lifetime is treated as absent.
+                    absent_slugs.append(prod.slug)
+                return
             clean_empty_slugs.append(prod.slug)
             clean_empty_reasons[prod.slug] = str(
                 parsed.get("clean_empty_reason") or "unspecified"
             )
-            continue
+            return
         fi = parsed.get("feed_item")
         cp = parsed.get("container_payload")
         if not isinstance(fi, dict) or not isinstance(cp, dict):
-            absent_slugs.append(prod.slug)
-            continue
+            if not best_effort:
+                absent_slugs.append(prod.slug)
+            return
         # #13184 follow-up: apply the serve-time clock rule to groupings' own kept copies.
         keep_s = _roundup_effective_keep_seconds(
             prod.slug,
@@ -2843,12 +2913,21 @@ def _publish_machinery_feed_from_prewarm_base(
             stored_stale_ttl=stored_stale_ttl,
         )
         if age_s >= keep_s:
-            absent_slugs.append(prod.slug)
-            continue
+            if not best_effort:
+                absent_slugs.append(prod.slug)
+            return
+        if machinery_feed_item_has_percentage_title(fi):
+            logger.info("machinery_grouping_held_percentage_title slug=%s", prod.slug)
+            return
         if _roundup_payload_has_live_event(cp):
             if oldest_live_built_at is None or float(built_at) < oldest_live_built_at:
                 oldest_live_built_at = float(built_at)
         produced.append(copy.deepcopy(fi))
+
+    for prod in producers:
+        _collect_snapshot(prod, best_effort=False)
+    for prod in preview_producers:
+        _collect_snapshot(prod, best_effort=True)
 
     # All-or-nothing against failed/absent groupings (#12288, #13183):
     # publish when every registered grouping is either active OR cleanly empty
@@ -3912,8 +3991,15 @@ async def _prewarm_live_feed_shapes():
                 if not pending_entry.get("force_retry") and _mach_warmed_n <= 0:
                     continue
                 try:
+                    _retry_pub_kwargs: dict[str, Any] = {}
+                    _retry_killed = pending_entry.get("killed_slugs")
+                    if _retry_killed is not None:
+                        _retry_pub_kwargs["killed_slugs"] = _retry_killed
                     retry_res = _publish_machinery_feed_from_prewarm_base(
-                        rc, mach_base=pending_entry["mach_base"], label=pending_label
+                        rc,
+                        mach_base=pending_entry["mach_base"],
+                        label=pending_label,
+                        **_retry_pub_kwargs,
                     )
                     if isinstance(retry_res, dict) and retry_res.get("outcome") == "ok":
                         if retry_res.get("page_base_key"):

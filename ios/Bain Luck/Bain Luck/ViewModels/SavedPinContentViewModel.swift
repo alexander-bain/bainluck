@@ -197,19 +197,22 @@ extension FeedFuturesData {
         let winner = d.outcomes.first(where: crowned)
         let ordered = d.outcomes.sorted { a, b in
             if crowned(a) != crowned(b) { return crowned(a) }
+            if d.previewOutcomeLimit != nil, a.probability == b.probability { return a.id < b.id }
             return (a.probability ?? -1) > (b.probability ?? -1)
         }
-        let leaders = ordered.prefix(3).enumerated().map { index, o in
+        let leaders = ordered.prefix(Self.previewRowLimit(d.previewOutcomeLimit)).enumerated().map { index, o in
             var leader = FeedFuturesOutcome(id: o.id, name: o.name, probability: o.probability,
                                             rank: index + 1, movement: o.probabilityChange24h)
             leader.renderedPercent = o.renderedPercent
+            if d.previewOutcomeLimit != nil { leader.sourceMark = o.sourceMark }
             return leader
         }
         self.init(
             id: d.id, externalId: d.externalId, name: d.name, sport: d.sport, sportName: d.sportName,
             llmSportCategory: d.llmSportCategory, source: d.source, sourceCount: nil, sources: nil,
             marketTier: nil, status: d.status, resolutionDate: d.resolutionDate,
-            topOutcomes: leaders, outcomeCount: d.outcomeCount ?? d.outcomes.count,
+            topOutcomes: leaders, previewOutcomeLimit: d.previewOutcomeLimit,
+            outcomeCount: d.outcomeCount ?? d.outcomes.count,
             canonicalMarketKey: nil, groupId: nil, groupType: nil, imageUrl: d.imageUrl,
             hookDescription: d.hookDescription, matchedOutcomes: nil, discoverCard: nil,
             confidenceTier: nil, confidenceScore: nil, resolved: nil, winner: winner?.name,
