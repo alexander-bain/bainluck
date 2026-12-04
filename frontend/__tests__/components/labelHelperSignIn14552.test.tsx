@@ -15,6 +15,7 @@ jest.mock("@/components/AuthProvider", () => ({
 
 import LabelAccessGate from "@/components/admin/LabelAccessGate";
 import AdminSecretPrompt from "@/components/admin/AdminSecretPrompt";
+import { formatPlainCheckResultLines } from "@/lib/ranking/unifiedLabelSession";
 
 describe("#14552 helper sign-in & onboarding on /grade/label", () => {
   test("state 1 (signed out): shows plain 1-sentence welcome + Google/Apple sign-in and never an admin secret box", () => {
@@ -68,7 +69,7 @@ describe("#14552 helper sign-in & onboarding on /grade/label", () => {
     expect(providerSrc).toContain("<AdminSecretPrompt");
   });
 
-  test("finish screen hides internal check-card jargon and opening set list reflects remaining/Done & practiced order", () => {
+  test("finish screen keeps helper check result in plain words above peer comparison while hiding jargon", () => {
     const labelPageSrc = fs.readFileSync(
       path.resolve(__dirname, "../../app/grade/label/page.tsx"),
       "utf8",
@@ -76,10 +77,44 @@ describe("#14552 helper sign-in & onboarding on /grade/label", () => {
     expect(labelPageSrc).not.toContain("Batch Complete");
     expect(labelPageSrc).not.toContain("Built-in check cards");
     expect(labelPageSrc).not.toContain("formatCheckFeedbackLines");
+    expect(labelPageSrc).toContain("formatPlainCheckResultLines");
+    expect(
+      labelPageSrc.indexOf("formatPlainCheckResultLines(summary.check_performance)"),
+    ).toBeLessThan(labelPageSrc.indexOf("How your answers compare"));
     expect(labelPageSrc).toContain('"Done"');
     expect(labelPageSrc).toContain("left`");
     expect(labelPageSrc).toContain("View summary");
     expect(labelPageSrc).toContain("Continue (");
+
+    expect(
+      formatPlainCheckResultLines({
+        planted_seen: 2,
+        planted_caught: 2,
+        catch_rate: 1,
+        known_clean_seen: 2,
+        false_alarms: 1,
+        false_alarm_rate: 0.5,
+        known_total: 4,
+        known_exact_matches: 3,
+        known_accuracy: 0.75,
+      }),
+    ).toEqual([
+      "You caught 2 of the 2 planted mistakes.",
+      "You flagged 1 card that was fine.",
+    ]);
+    expect(
+      formatPlainCheckResultLines({
+        planted_seen: 2,
+        planted_caught: 2,
+        catch_rate: 1,
+        known_clean_seen: 2,
+        false_alarms: 0,
+        false_alarm_rate: 0,
+        known_total: 4,
+        known_exact_matches: 4,
+        known_accuracy: 1,
+      }),
+    ).toEqual(["You caught 2 of the 2 planted mistakes."]);
 
     const gateSrc = fs.readFileSync(
       path.resolve(__dirname, "../../components/admin/LabelAccessGate.tsx"),

@@ -21,6 +21,7 @@ import {
   batchSummaryPath,
   batchesPath,
   formatPeerMatchLine,
+  formatPlainCheckResultLines,
   labelRequestInit,
   markExamplesCompleted,
   normalizeLabelerName,
@@ -613,6 +614,25 @@ function UnifiedLabelSession() {
 
         {summary && (
           <div className="mt-4 space-y-3">
+            {(() => {
+              const checkLines = formatPlainCheckResultLines(summary.check_performance);
+              if (checkLines.length === 0) return null;
+              return (
+                <div className="rounded-lg border border-surface-border bg-surface-deep p-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                    Your result
+                  </p>
+                  <div className="mt-1 space-y-1">
+                    {checkLines.map((line) => (
+                      <p key={line} className="text-sm font-medium text-text-primary">
+                        {line}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="rounded-lg border border-surface-border bg-surface-deep p-3">
               <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
                 How your answers compare
