@@ -192,11 +192,14 @@ class TestCodeEnforcedChecks:
         assert check_scout_member(None, now=FROZEN_NOW) == (False, "market_missing")
         assert check_scout_member(_mk(1, "Will GTA VI ship?", status="closed"), now=FROZEN_NOW)[0] is False
         assert check_scout_member(_mk(2, "Will GTA VI ship?", volume=500.0), now=FROZEN_NOW)[0] is False
-        # Taste guard (273: B + 623): allows engagements/pregnancy/divorce, blocks health/miscarriage/nukes
+        # Taste guard (273: B + 623: B): allows engagements/pregnancy/divorce/affairs/arrest/trial, blocks health/miscarriage/death/nukes
         assert check_scout_member(_mk(3, "Will Taylor Swift divorce in 2025?"), now=FROZEN_NOW) == (True, None)
         assert check_scout_member(_mk(4, "Will Zendaya be pregnant in 2025?"), now=FROZEN_NOW) == (True, None)
+        assert check_scout_member(_mk(10, "Will Celebrity Q be arrested before 2026?"), now=FROZEN_NOW) == (True, None)
+        assert check_scout_member(_mk(11, "Will Politician P have an affair in 2025?"), now=FROZEN_NOW) == (True, None)
         assert check_scout_member(_mk(8, "Will Celebrity M suffer a miscarriage in 2025?"), now=FROZEN_NOW)[0] is False
         assert check_scout_member(_mk(9, "Will Actor Y be hospitalized in 2025?"), now=FROZEN_NOW)[0] is False
+        assert check_scout_member(_mk(12, "Will Public Figure E die before 2026?"), now=FROZEN_NOW)[0] is False
         assert check_scout_member(_mk(5, "Nuclear weapon detonated before 2026?"), now=FROZEN_NOW)[0] is False
         assert check_scout_member(_mk(6, "Will Zendaya get engaged in 2025?"), now=FROZEN_NOW) == (True, None)
         # Past-dated event refused

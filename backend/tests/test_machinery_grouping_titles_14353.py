@@ -304,8 +304,8 @@ async def test_ruling_623_three_proposed_sets_preview_stage_and_bidirectional_gu
         },
         {
             "id": 9304,
-            "name": "Will Couple I divorce after arrest and trial?",
-            "title": "Will Couple I divorce after arrest and trial?",
+            "name": "Will Couple I divorce after hospitalization and terminal illness?",
+            "title": "Will Couple I divorce after hospitalization and terminal illness?",
             "status": "open",
             "source": "kalshi",
             "category": "entertainment",
@@ -315,6 +315,21 @@ async def test_ruling_623_three_proposed_sets_preview_stage_and_bidirectional_gu
             "outcomes": [
                 {"id": 93041, "name": "Yes", "probability": 0.5, "rendered_percent": 50},
                 {"id": 93042, "name": "No", "probability": 0.5, "rendered_percent": 50},
+            ],
+        },
+        {
+            "id": 9305,
+            "name": "Will Couple J divorce after arrest or affair?",
+            "title": "Will Couple J divorce after arrest or affair?",
+            "status": "open",
+            "source": "kalshi",
+            "category": "entertainment",
+            "llm_sport_category": "entertainment",
+            "volume": 88_000.0,
+            "event_id": None,
+            "outcomes": [
+                {"id": 93051, "name": "Yes", "probability": 0.44, "rendered_percent": 44},
+                {"id": 93052, "name": "No", "probability": 0.56, "rendered_percent": 56},
             ],
         },
     ]
@@ -333,4 +348,6 @@ async def test_ruling_623_three_proposed_sets_preview_stage_and_bidirectional_gu
         assert res.title == expected_title
         titles_text = json.dumps(res.machinery_card)
         assert "miscarriage" not in titles_text.lower()
-        assert "arrest" not in titles_text.lower()
+        assert "terminal illness" not in titles_text.lower()
+        if slug == "machinery-splits":
+            assert "couple j" in titles_text.lower()

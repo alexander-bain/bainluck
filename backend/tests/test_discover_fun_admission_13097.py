@@ -124,21 +124,20 @@ class TestFunGuards:
         [
             ("Will Actor Y be hospitalized before 2027?", "health"),
             ("Will Celebrity M suffer a miscarriage before 2027?", "health"),
-            ("Did Politician Z have an affair this year?", "affairs"),
-            ("Will Person C be arrested before 2027?", "arrest"),
-            ("Will Defendant D be convicted in murder trial?", "trial"),
+            ("Will Singer S suffer a health crisis before 2027?", "health"),
             ("Will Public Figure E die before 2027?", "death"),
+            ("Will Celebrity F pass away before 2027?", "death"),
         ],
     )
-    def test_check_2_taste_guard_blocks_all_five_prohibited_categories(
+    def test_check_2_taste_guard_blocks_all_two_prohibited_categories(
         self, title: str, expected_category: str
     ):
         ok, reason = check_fun_taste_guard(title)
         assert ok is False
         assert reason == f"taste:{expected_category}"
 
-    def test_check_2_taste_guard_checks_description_and_allows_ruling_623_and_engagements(self):
-        # Ruling 273: B (engagements) + Ruling 623 (pregnancy, wedding, baby, divorce) are allowed.
+    def test_check_2_taste_guard_checks_description_and_allows_ruling_623b_and_engagements(self):
+        # Ruling 273: B (engagements) + Ruling 623: B (pregnancy, baby, wedding, divorce, affairs, arrest, trial).
         for title in (
             "Timothee Chalamet and Kylie Jenner: engaged in 2026?",
             "Katy Perry and Justin Trudeau: engaged in 2026?",
@@ -149,16 +148,19 @@ class TestFunGuards:
             "Bill Belichick and Jordon Hudson: Married before 2027?",
             "Will Couple A and B file for divorce in 2026?",
             "Justin & Hailey Bieber split up before 2027?",
+            "Did Politician Z have an affair this year?",
+            "Will Person C be arrested before 2027?",
+            "Will Defendant D be convicted in murder trial?",
         ):
             assert check_fun_taste_guard(title) == (True, None)
 
-        # Description-only taste violation is also caught, including miscarriage under health.
+        # Description-only taste violation is caught for death and health (incl. miscarriage).
         ok, reason = check_fun_taste_guard(
             "Big celebrity news in 2026?",
-            description="Resolves Yes if the actor is arrested on criminal charges.",
+            description="Resolves Yes if the actor is hospitalized during tour.",
         )
         assert ok is False
-        assert reason == "taste:arrest"
+        assert reason == "taste:health"
 
         ok_misc, reason_misc = check_fun_taste_guard(
             "Celebrity family update",
@@ -166,6 +168,13 @@ class TestFunGuards:
         )
         assert ok_misc is False
         assert reason_misc == "taste:health"
+
+        ok_death, reason_death = check_fun_taste_guard(
+            "Celebrity milestone in 2026?",
+            description="Resolves Yes if the figure dies before year end.",
+        )
+        assert ok_death is False
+        assert reason_death == "taste:death"
 
     def test_check_3_still_ahead_blocks_concluded_wedding_and_past_markets(self):
         # Both Taylor Swift wedding markets fail even if status='open' and resolution_date is future.
@@ -318,7 +327,7 @@ class TestFunAdmissionAndSwitch:
             ),
             SimpleNamespace(
                 id=108339,
-                name="Will Trump be arrested before SNL?",
+                name="Will Celebrity Z suffer a health crisis before SNL?",
                 description=None,
                 status="open",
                 volume=30_345,

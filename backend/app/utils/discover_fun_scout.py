@@ -3476,8 +3476,8 @@ def run_scout_tagging_pass(
         "series, monthly app download counts, routine elections/cabinet/head-of-state/geopolitical conflict markets "
         "(NOTE: keep non-political curiosity markets misfiled under politics like Pope Leo XIV, aliens/UFOs, "
         "Miss Universe, World Happiness, Nobel Peace Prize), and any named person's health (including miscarriage)/"
-        "affair/arrest/trial/death or violence/war/nuclear weapons (engagements, weddings, pregnancy, baby, and "
-        "divorce ARE allowed under Ruling 623).\n"
+        "death or violence/war/nuclear weapons (engagements, weddings, pregnancy, baby, divorce, affairs, arrest, and "
+        "trial ARE allowed under Ruling 623: B).\n"
         "- Keep `reason` to <= 6 words.\n"
         'Return strict JSON: {"tagged": [{"market_id": int, "fun_group": str, '
         '"is_fun_single": bool, "set_hint": str|null, "reason": str}]}.'
@@ -3545,8 +3545,9 @@ def run_scout_set_writing_pass(
         "(requires credited portraits); otherwise choose `bars` (including global storms/volcanoes).\n"
         "7. No mechanical financial metrics (never group monthly sales growth, POS growth, or app downloads).\n"
         "8. No politics-only, cabinet/government-exit, or routine election sets.\n"
-        "9. Taste & novelty guard: no named person's health (including miscarriage), affairs, arrest, trial, or death "
-        "(engagements, weddings, pregnancy, baby, and divorce are allowed under Ruling 623); no war/violence/nukes. "
+        "9. Taste & novelty guard: no named person's health (including miscarriage) or death "
+        "(engagements, weddings, pregnancy, baby, divorce, affairs, arrest, and trial are allowed under Ruling 623: B); "
+        "no war/violence/nukes. "
         "NEVER repeat a retired set or overlap >= 50% of members "
         "with (or reuse the name of) any set in `Already graded sets` or `Already public sets`.\n"
         "10. Set unity (#13544): NEVER bundle a subset sharing a narrower person, show, platform, award, "
