@@ -2309,10 +2309,9 @@ async def read_cached_chart_response(
         body_bytes = decode_cached_response_bytes(row.rows_zlib)
     except Exception as exc:  # noqa: BLE001
         logger.error(
-            "futures_chart_cache: corrupt resp blob market=%s scope=%s (%s); scheduling rebuild",
-            market_id,
-            scope_key,
-            exc,
+            "futures_chart_cache: corrupt resp blob market_id=%d (%s); scheduling rebuild",
+            int(row.market_id),
+            type(exc).__name__,
         )
         if enqueue_if_stale:
             enqueue_futures_chart_cache_fill(int(market_id), str(scope_key))

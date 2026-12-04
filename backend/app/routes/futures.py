@@ -8519,16 +8519,16 @@ async def _serve_or_prepare_off_path_chart_response(
                 "status": "preparing",
             }
 
+    safe_route = "hist" if route_kind == "hist" else "tl"
+    safe_range = "full" if full_range else "window"
+    safe_market_id = int(getattr(market, "id", 0) or 0)
     logger.info(
-        "futures_chart_shorter_fallback route=%s market_id=%s scope=%s "
-        "requested_hours=%s requested_range=%s served_hours=%s enqueued=%s",
-        route_kind,
-        market_id,
-        resp_scope,
-        hours,
-        history_range,
-        served_hours,
-        enqueued,
+        "futures_chart_shorter_fallback route=%s market_id=%d range=%s served_hours=%d enqueued=%s",
+        safe_route,
+        safe_market_id,
+        safe_range,
+        int(served_hours),
+        bool(enqueued),
     )
     return Response(
         content=_futures_page_cache._encode_body(fallback_payload),
