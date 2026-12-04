@@ -65,6 +65,13 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
     );
     expect(plain).toContain("A board entry you saved: for as long as its board exists.");
     expect(markup).not.toContain("text-text-muted");
+
+    /* eslint-disable @typescript-eslint/no-var-requires */
+    const { metadata: privacyMetadata } = require("@/app/privacy/layout");
+    /* eslint-enable @typescript-eslint/no-var-requires */
+    expect(privacyMetadata.title).toBe("Privacy");
+    expect(privacyMetadata.alternates?.canonical).toBe("/privacy");
+    expect(privacyMetadata.openGraph?.url).toBe("/privacy");
   });
 
   it("#14659 Preferences card shows approved plain copy without host names or muted grey walls", () => {
