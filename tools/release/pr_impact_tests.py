@@ -348,6 +348,25 @@ def _forces_full_pr(repo_rel: str) -> bool:
     return False
 
 
+def _needs_dependency_index(root: Path, repo_rel: str, scope: str) -> bool:
+    """Return True when `repo_rel` can inspect the import/path graph for dependents."""
+    if _forces_full_pr(repo_rel):
+        return False
+    if repo_rel.startswith("ios/"):
+        return False
+    if scope == "frontend" and repo_rel.startswith("frontend/"):
+        return False
+    if _is_test_module(repo_rel):
+        return False
+    if _is_doc_or_notes_path(repo_rel) or repo_rel.startswith("frontend/"):
+        return True
+    return (
+        repo_rel.endswith(".py")
+        and repo_rel.startswith(("backend/app/", "backend/scripts/", "backend/tests/"))
+        and (root / repo_rel).is_file()
+    )
+
+
 def analyze_pr_impact(
     root: Path,
     changed: list[str],
@@ -363,13 +382,20 @@ def analyze_pr_impact(
     if scope == "frontend" and all(p.startswith("frontend/") for p in clean_changed):
         return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
 
-    run_db_groups = any(_is_migration_or_models(p) for p in clean_changed)
-    if run_db_groups or any(_forces_full_pr(p) for p in clean_changed):
+    if any(_is_migration_or_models(p) for p in clean_changed):
+        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
+
+    run_db_groups = any(
+        _is_test_module(p) and is_pg_only_test(p.removeprefix("backend/"))
+        for p in clean_changed
+    )
+    force_full_pr = any(_forces_full_pr(p) for p in clean_changed)
+    if force_full_pr and not any(_needs_dependency_index(root, p, scope) for p in clean_changed):
         return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
 
     mod_deps, path_deps, mod_to_repo_path, parse_error = _build_dependency_index(root)
     if parse_error:
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
 
     rev_test_deps, rev_caller_deps = _build_reverse_indices(mod_deps, mod_to_repo_path)
     test_path_deps: list[tuple[str, set[str]]] = [
@@ -412,19 +438,29 @@ def analyze_pr_impact(
                 if any(any(tok == ref or ref.endswith("/" + tok) or tok in ref for tok in tokens) for ref in p_refs)
             }
             if not matched_ct:
-                return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
-            selected.update(matched_ct)
+                force_full_pr = True
+                continue
+            if any(is_pg_only_test(t) for t in matched_ct):
+                run_db_groups = True
+            selected.update(t for t in matched_ct if not is_pg_only_test(t))
             continue
 
         if _is_test_module(repo_rel):
+            backend_rel = repo_rel.removeprefix("backend/")
             if not (root / repo_rel).is_file():
                 # Deleted test file: run full PR gate rather than guessing impact.
-                return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
-            backend_rel = repo_rel.removeprefix("backend/")
+                if is_pg_only_test(backend_rel):
+                    run_db_groups = True
+                force_full_pr = True
+                continue
             if is_pg_only_test(backend_rel):
                 run_db_groups = True
             else:
                 selected.add(backend_rel)
+            continue
+
+        if _forces_full_pr(repo_rel):
+            force_full_pr = True
             continue
 
         if not (
@@ -433,14 +469,13 @@ def analyze_pr_impact(
             and (root / repo_rel).is_file()
         ):
             # Any non-Python or unmapped backend/tool/script file falls back to full suite.
-            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+            force_full_pr = True
+            continue
 
         target = module_name(repo_rel)
         direct_callers: set[str] = set()
         for key in _module_lookup_keys(target):
             direct_callers.update(rev_caller_deps.get(key, ()))
-        if len(direct_callers) > MAX_APP_FANOUT:
-            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
         affected_for_file = _propagate_test_closure(
             {target, *direct_callers}, mod_deps, rev_test_deps
         )
@@ -458,20 +493,24 @@ def analyze_pr_impact(
             ):
                 file_tests.add(rel_path)
 
-        if not file_tests:
-            # Changed module has zero placed tests -> fail closed to full suite.
-            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
         if any(is_pg_only_test(t) for t in file_tests):
             run_db_groups = True
+
+        if len(direct_callers) > MAX_APP_FANOUT or not file_tests:
+            # High-fanout hub or module with zero placed tests -> fail closed to full suite,
+            # after recording any reachable Postgres-only dependents and continuing to check siblings.
+            force_full_pr = True
+            continue
         non_pg_for_file = {t for t in file_tests if not is_pg_only_test(t)}
         if not non_pg_for_file:
-            # If the changed file ITSELF is a PG-only test, database-integration runs it directly
-            # without forcing a full non-PG shard run. Any non-test backend module whose placed
-            # tests are exclusively PG-only still fails closed to full suite.
-            if _is_test_module(repo_rel) and is_pg_only_test(repo_rel.removeprefix("backend/")):
-                continue
-            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
+            # Non-test backend module whose placed tests are exclusively PG-only fails closed to full suite.
+            force_full_pr = True
+            run_db_groups = True
+            continue
         selected.update(non_pg_for_file)
+
+    if force_full_pr:
+        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
 
     if (
         not selected
