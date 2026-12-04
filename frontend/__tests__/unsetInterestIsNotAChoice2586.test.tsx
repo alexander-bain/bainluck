@@ -147,11 +147,26 @@ function registerPreferencesMocks(interests: Record<string, number>) {
     useRouter: () => ({ push: () => {}, replace: () => {}, prefetch: () => {} }),
     useParams: () => ({}),
   }));
+  jest.doMock("next/link", () => ({
+    __esModule: true,
+    default: ({
+      href,
+      children,
+      ...rest
+    }: {
+      href: string;
+      children: React.ReactNode;
+      [k: string]: unknown;
+    }) => React.createElement("a", { href, ...rest }, children),
+  }));
   jest.doMock("@/components/AuthProvider", () => ({
     useAuthContext: () => ({
-      user: null,
-      isAuthenticated: false,
+      // Ruling 614 / Call 130: Your Interests controls only render for signed-in readers.
+      user: { uid: "test-user" },
+      isAuthenticated: true,
       isLoading: false,
+      signInWithGoogle: async () => {},
+      signInWithApple: async () => {},
       signOut: () => {},
     }),
   }));

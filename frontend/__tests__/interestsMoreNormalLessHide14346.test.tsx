@@ -2,6 +2,7 @@
  * #14346 (Decision 548: A) — Your Interests: More · Normal · Less · Hide.
  */
 
+import { minimalDom } from "./helpers/minimalDom";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { mergeInterests } from "@/lib/categoryInterests";
@@ -60,5 +61,140 @@ describe("#14346 More / Normal / Less / Hide contracts", () => {
     expect(html).toContain("Some sports are hidden on Discover.");
     expect(html).toContain("/preferences");
     expect(html).toContain("Review Your Interests");
+  });
+
+  it("signed-out /preferences shows one plain line + Sign in button instead of controls (Call 130)", async () => {
+    type DomNode = {
+      tagName?: string;
+      data?: string;
+      nodeValue?: string;
+      textContent: string;
+      childNodes: DomNode[];
+      [extra: string]: unknown;
+    };
+    const walk = (n: DomNode): DomNode[] => [n, ...n.childNodes.flatMap(walk)];
+    const visibleText = (n: DomNode): string => {
+      if (!n.childNodes || n.childNodes.length === 0) {
+        return n.data ?? n.nodeValue ?? n.textContent ?? "";
+      }
+      return n.childNodes
+        .map(visibleText)
+        .filter((s) => s.length > 0)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+    };
+
+    let host!: DomNode;
+    let root!: { unmount: () => void; render: (el: React.ReactElement) => void };
+    let ReactLocal!: typeof React;
+    jest.isolateModules(() => {
+      jest.doMock("@/hooks/useCategoryInterests", () => ({
+        ...jest.requireActual("@/hooks/useCategoryInterests"),
+        useCategoryInterests: () => ({
+          interests: {},
+          setInterest: () => {},
+          isLoading: false,
+        }),
+      }));
+      jest.doMock("@/hooks", () => ({
+        usePageTracking: () => {},
+        useScrollDepth: () => {},
+        useEngagementTime: () => {},
+        usePinnedEvents: () => ({
+          pinnedIds: [],
+          isPinned: () => false,
+          togglePin: () => {},
+          isMaxReached: false,
+        }),
+        usePinnedFutures: () => ({
+          pinnedIds: [],
+          isPinned: () => false,
+          togglePin: () => {},
+          isMaxReached: false,
+        }),
+      }));
+      jest.doMock("next/navigation", () => ({
+        useRouter: () => ({ push: () => {}, replace: () => {}, prefetch: () => {} }),
+        useParams: () => ({}),
+      }));
+      jest.doMock("next/link", () => ({
+        __esModule: true,
+        default: ({
+          href,
+          children,
+          ...rest
+        }: {
+          href: string;
+          children: React.ReactNode;
+          [k: string]: unknown;
+        }) => React.createElement("a", { href, ...rest }, children),
+      }));
+      jest.doMock("@/components/AuthProvider", () => ({
+        useAuthContext: () => ({
+          user: null,
+          isAuthenticated: false,
+          isLoading: false,
+          signInWithGoogle: async () => {},
+          signInWithApple: async () => {},
+          signOut: async () => {},
+        }),
+      }));
+      jest.doMock("@/lib/api", () => ({
+        fetchUserPreferences: () => Promise.resolve({ favorites: [] }),
+        removeFavorite: () => Promise.resolve(),
+        fetchEventsByIds: () => Promise.resolve([]),
+        fetchFuturesByIds: () => Promise.resolve([]),
+      }));
+      jest.doMock("swr", () => ({
+        __esModule: true,
+        default: () => ({ data: undefined, error: undefined, isLoading: false, mutate: () => {} }),
+      }));
+      /* eslint-disable @typescript-eslint/no-var-requires */
+      ReactLocal = require("react");
+      const { createRoot } = require("react-dom/client");
+      const Page = require("@/app/preferences/page").default;
+      /* eslint-enable @typescript-eslint/no-var-requires */
+      host = (
+        minimalDom.document as unknown as {
+          createElement: (tag: string) => DomNode;
+        }
+      ).createElement("div");
+      root = createRoot(host as unknown as Element);
+      ReactLocal.act(() => {
+        root.render(ReactLocal.createElement(Page));
+      });
+    });
+
+    await ReactLocal.act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const signedOutText = visibleText(host);
+    expect(signedOutText).toContain("Sign in to choose More, Less, or Hide for each sport on Discover.");
+    expect(signedOutText).not.toContain("Fine-tune each sport");
+    expect(signedOutText).not.toContain("Every sport is set to Normal");
+    expect(signedOutText).not.toContain("saved locally");
+
+    const signInBtn = walk(host).find(
+      (n) => n.tagName === "BUTTON" && n.textContent.trim() === "Sign in",
+    );
+    expect(signInBtn).toBeDefined();
+    const propsKey = Object.keys(signInBtn!).find((k) => k.startsWith("__reactProps$"));
+    const onClick = propsKey
+      ? (signInBtn![propsKey] as { onClick?: () => void }).onClick
+      : undefined;
+    await ReactLocal.act(async () => {
+      onClick?.();
+    });
+
+    const modalText = visibleText(host);
+    expect(modalText).toContain("Sign in to personalize Discover");
+    expect(modalText).toContain("Continue with Google");
+
+    await ReactLocal.act(async () => {
+      root.unmount();
+    });
   });
 });
