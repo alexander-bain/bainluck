@@ -8,6 +8,12 @@ jest.mock("@/components/Analytics/AnalyticsProvider", () => ({
   useAnalyticsContext: () => ({ track: () => undefined }),
 }));
 
+jest.mock("recharts", () => ({
+  ...jest.requireActual("recharts"),
+  ResponsiveContainer: ({ children }: { children: React.ReactElement }) =>
+    React.cloneElement(children, { width: 390, height: 300 }),
+}));
+
 const kickoff = "2026-11-21T17:00:00Z";
 const firstReading = "2026-11-21T18:30:00Z";
 const lastReading = "2026-11-21T19:31:32Z";
@@ -80,5 +86,27 @@ describe("#14432 the ended-game chart stops at a reported point", () => {
     )!;
     expect(domain.start).toBe("2026-11-21T18:30:00.000Z");
     expect(domain.end).toBe(domain.start);
+  });
+
+  it("paints the last percentage above the recorded-reading marks", () => {
+    const lastPoint = { ...body.history[1], home_probability: 0.92, away_probability: 0.08 };
+    const html = renderToStaticMarkup(<OddsChart
+      history={[body.history[0], lastPoint]}
+      homeTeam="St. Louis CITY SC"
+      awayTeam="Los Angeles FC"
+      sportKey="soccer_usa_mls"
+      commenceTime={kickoff}
+      eventStatus="suspended"
+      externalTimeRange="live"
+      chartEndTime={lastReading}
+      endedWithoutResult
+      atlasMode
+    />);
+
+    const readingMark = html.lastIndexOf('data-testid="atlas-chart-recorded-mark"');
+    const callout = html.indexOf('data-testid="odds-chart-end-callout"');
+    expect(readingMark).toBeGreaterThan(-1);
+    expect(callout).toBeGreaterThan(readingMark);
+    expect(html.slice(callout)).toContain(">92%</text>");
   });
 });

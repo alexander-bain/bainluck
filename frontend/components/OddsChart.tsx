@@ -811,7 +811,8 @@ export function ChartRowMarks({
   shape,
   rowStartMs,
   layerClassName,
-  afterMarks,
+  drawOverlay,
+  overlayBehind = false,
   ...state
 }: ChartRenderState & {
   rows: ChartRowMark[];
@@ -822,7 +823,9 @@ export function ChartRowMarks({
    * `Customized` spreads the chart's own props onto this element.
    */
   layerClassName?: string;
-  afterMarks?: (state: ChartRenderState) => React.ReactNode;
+  drawOverlay?: (state: ChartRenderState) => React.ReactNode;
+  /** Paint the overlay first when its reading marks would cover the end label. */
+  overlayBehind?: boolean;
   shape: (props: {
     cx: number;
     cy: number;
@@ -865,6 +868,7 @@ export function ChartRowMarks({
   const clipX = !!xAxis?.allowDataOverflow;
   const clipY = !!yAxis.allowDataOverflow;
   const clip = clipX || clipY;
+  const overlay = drawOverlay?.(state);
   return (
     <g
       className={`recharts-layer recharts-scatter${layerClassName ? ` ${layerClassName}` : ""}`}
@@ -882,8 +886,9 @@ export function ChartRowMarks({
           </clipPath>
         </defs>
       )}
+      {overlayBehind && overlay}
       {marks}
-      {afterMarks?.(state)}
+      {!overlayBehind && overlay}
     </g>
   );
 }
@@ -4507,7 +4512,8 @@ export default function OddsChart({
               <Customized component={<ChartRowMarks
                 rows={[{ index: currentCallout.rowIndex, y: currentCallout.delta, payload: chartData[currentCallout.rowIndex], atMs: currentCallout.atMs }]}
                 rowStartMs={rowStartMs}
-                afterMarks={
+                overlayBehind={endedWithoutResult}
+                drawOverlay={
                   atlasMode && atlasSelectionBus && (atlasObservationRows.length > 0 || atlasSettledResult !== null)
                     ? (renderState) => (
                         <AtlasOddsChartMarksLayer
@@ -4594,7 +4600,7 @@ export default function OddsChart({
                         })
                       : cy;
                   return (
-                    <g>
+                    <g data-testid="odds-chart-end-callout" pointerEvents={endedWithoutResult ? "none" : undefined}>
                       {/* Outer glow */}
                       <circle cx={cx} cy={cy} r={8} fill={fillColor} fillOpacity={0.2} />
                       {/* Inner dot */}
