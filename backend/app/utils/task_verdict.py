@@ -847,6 +847,14 @@ def _classify(result: Any) -> TaskVerdict:
         return TaskVerdict(
             PARTIAL, f"complete_but_stopped_at:{result['stopped_at']}", authoritative=True
         )
+    if result.get("preview_authority_stopped") is True:
+        halt_reason = _as_str(result.get("preview_authority_halt_reason"))
+        reason = (
+            f"preview_authority_stopped:{halt_reason}"
+            if halt_reason
+            else "preview_authority_stopped"
+        )
+        return TaskVerdict(PARTIAL, reason, authoritative=True)
     # ``published`` is only consulted when the task reports it. A task that
     # publishes an artifact and says it did not is not complete, whatever its
     # terminal says.

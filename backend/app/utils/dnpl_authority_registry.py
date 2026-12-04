@@ -52,6 +52,7 @@ class AuthorityLedgerRegistry(LedgerRegistry):
         self._authority = None
         self._observed_after = None
         self._halted = False
+        self._halt_reason: str | None = None
         if authority is not None:
             self._bind(authority, observed_after)
         elif observed_after is not None:
@@ -88,6 +89,14 @@ class AuthorityLedgerRegistry(LedgerRegistry):
     @property
     def authority(self):
         return self._authority
+
+    @property
+    def is_halted(self) -> bool:
+        return self._halted
+
+    @property
+    def halt_reason(self) -> str | None:
+        return self._halt_reason
 
     def _ticket_matches(self, ticket, source):
         return (
@@ -229,6 +238,7 @@ class AuthorityLedgerRegistry(LedgerRegistry):
             "policy_mismatch",
         }:
             self._halted = True
+            self._halt_reason = result[0]
         return result
 
     async def _eval(self, call, *argv: Any):
