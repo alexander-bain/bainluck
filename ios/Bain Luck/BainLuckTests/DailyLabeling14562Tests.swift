@@ -238,10 +238,8 @@ final class DailyLabeling14562Tests: XCTestCase {
         }
 
         for (slug, style, dynSize, height) in configs {
-            let root = view
-                .environment(\.dynamicTypeSize, dynSize)
-                .frame(width: 390)
-            let image = renderAt390(root: root, style: style, height: height)
+            let root = view.frame(width: 390)
+            let image = renderAt390(root: root, style: style, dynamicTypeSize: dynSize, height: height)
             XCTAssertGreaterThan(image.size.width, 380)
             if let exportDir, !exportDir.isEmpty, let png = image.pngData() {
                 try png.write(to: URL(fileURLWithPath: "\(exportDir)/daily-labeling-\(slug).png"))
@@ -254,9 +252,10 @@ final class DailyLabeling14562Tests: XCTestCase {
     private func renderAt390<V: View>(
         root: V,
         style: UIUserInterfaceStyle,
+        dynamicTypeSize: DynamicTypeSize,
         height: CGFloat
     ) -> UIImage {
-        let host = UIHostingController(rootView: root)
+        let host = hostForMeasurement(root, at: dynamicTypeSize)
         let frame = CGRect(x: 0, y: 0, width: 390, height: height)
         host.view.frame = frame
 
