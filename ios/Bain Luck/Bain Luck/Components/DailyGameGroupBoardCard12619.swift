@@ -1,0 +1,145 @@
+import SwiftUI
+
+/// Renders a daily game group's standings (`GET /api/guess/groups/{group_code}`) with honest
+/// loading and failed-read states and AX5 stacking (`#12619` Slice 2).
+struct DailyGameGroupBoardCard12619: View {
+    @ObservedObject var vm: DailyGameGroupBoardViewModel12619
+    let groupCode: String
+    let day: String?
+    let currentPlayerNickname: String?
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        vm: DailyGameGroupBoardViewModel12619,
+        groupCode: String,
+        day: String? = nil,
+        currentPlayerNickname: String? = nil
+    ) {
+        self.vm = vm
+        self.groupCode = groupCode
+        self.day = day
+        self.currentPlayerNickname = currentPlayerNickname
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Group standings")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            stateContent
+
+            if let submissionError = vm.submissionError {
+                Text(submissionError)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityIdentifier("dailyGame12619.groupBoard")
+    }
+
+    @ViewBuilder
+    private var stateContent: some View {
+        switch vm.state {
+        case .idle, .loading:
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Loading group standings…")
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+            }
+
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 8) {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Try again") {
+                    Task { await vm.load(groupCode: groupCode, day: day) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DS.blueReadable)
+            }
+
+        case .loaded(let response):
+            let rows = DailyGameGroupBoardLogic12619.rankedRows(from: response.entries)
+            if rows.isEmpty {
+                Text("No scores on this group board yet.")
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(rows) { row in
+                        standingRow(row)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func standingRow(_ row: DailyGameGroupBoardLogic12619.RankedRow) -> some View {
+        let isSelf = currentPlayerNickname.map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                == row.entry.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        } ?? false
+        let nameText = isSelf ? "\(row.entry.nickname) (You)" : row.entry.nickname
+        let pointsText = "\(row.entry.points) pts"
+
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text("\(row.rank).")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    if row.isLeader {
+                        Image(systemName: "crown.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(DS.amber)
+                            .accessibilityHidden(true)
+                    }
+                    Text(nameText)
+                        .font(.subheadline.weight(row.isLeader ? .bold : .medium))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(pointsText)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(row.isLeader ? DS.greenReadable : DS.textPrimary)
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(row.rank).")
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(DS.textSecondaryReadable)
+                if row.isLeader {
+                    Image(systemName: "crown.fill")
+                        .font(.caption)
+                        .foregroundStyle(DS.amber)
+                        .accessibilityHidden(true)
+                }
+                Text(nameText)
+                    .font(.subheadline.weight(row.isLeader ? .bold : .medium))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Text(pointsText)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(row.isLeader ? DS.greenReadable : DS.textPrimary)
+            }
+        }
+    }
+}
