@@ -1,7 +1,7 @@
 """Add guess_return_counts table for #14505 Piece 3 (569: A).
 
 Revision ID: guess_return_counts_14505
-Revises: guess_card_ratings_14482
+Revises: label_allowed_cats_14562
 Create Date: 2026-12-03 22:35:00.000000
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "guess_return_counts_14505"
-down_revision: Union[str, None] = "guess_card_ratings_14482"
+down_revision: Union[str, None] = "label_allowed_cats_14562"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

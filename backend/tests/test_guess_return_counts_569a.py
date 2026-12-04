@@ -76,7 +76,7 @@ def test_guess_return_count_table_has_zero_identifying_columns_and_pg_upsert_com
     assert "guess_return_counts.count + " in compiled
 
 
-def test_alembic_migration_file_chains_cleanly_off_guess_card_ratings():
+def test_alembic_migration_file_chains_cleanly_off_label_allowed_cats():
     mig_path = (
         Path(__file__).resolve().parents[1]
         / "alembic"
@@ -89,7 +89,7 @@ def test_alembic_migration_file_chains_cleanly_off_guess_card_ratings():
     spec.loader.exec_module(mod)
     assert len(mod.revision) <= 32
     assert mod.revision == "guess_return_counts_14505"
-    assert mod.down_revision == "guess_card_ratings_14482"
+    assert mod.down_revision == "label_allowed_cats_14562"
 
 
 @pytest.mark.asyncio
