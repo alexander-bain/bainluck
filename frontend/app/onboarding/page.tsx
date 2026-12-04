@@ -1062,12 +1062,9 @@ function StepSports({
 
   return (
     <div>
-      <h1 className="text-2xl font-bold text-text-primary mb-2">
-        What do you care about?
+      <h1 className="text-2xl font-bold text-text-primary mb-6">
+        Tap the sports you like
       </h1>
-      <p className="text-sm text-text-secondary mb-6">
-        Tap the sports you like.
-      </p>
 
       <div className="flex flex-wrap gap-2">
         {ONBOARDING_SPORTS.map((sport) => {
@@ -1098,7 +1095,7 @@ function StepSports({
             Beyond Sports
           </p>
           <p className="text-xs text-text-secondary mb-3">
-            Tap any prediction-market topics you like.
+            Tap the topics you like.
           </p>
           <div className="flex flex-wrap gap-2">
             {ONBOARDING_BEYOND_SPORTS.map((cat) => {
