@@ -5444,6 +5444,8 @@ async def get_futures_market(
 
     Returns all outcomes with current and opening odds.
     """
+    from app.utils.outcome_display import encode_independent_one_cent_kalshi_bounds
+
     if representation == REPRESENTATION_VERIFIED_TITLE:
         # #9387: identity and quotes in ONE statement — see the helper.
         result = await db.execute(
@@ -5564,6 +5566,8 @@ async def get_futures_market(
             detail["canonical_market_id"] = SUPER_BOWL_2027_BOARD_ID
     if market.id == SUPER_BOWL_2027_BOARD_ID and detail.get("status") == "open":
         detail["preview_outcome_limit"] = SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
+    # Apply the display bound after the blend and the reading comparisons.
+    encode_independent_one_cent_kalshi_bounds(detail)
     served_outcomes = detail.get("outcomes") or ()
     if (
         detail.get("status") in {"open", "active"}
@@ -12408,12 +12412,15 @@ def _format_market_detail(
     # status is added next. A new status should inherit today's behaviour and
     # come back through this line deliberately.
     if _board_status in ("open", "resolved"):
-        withheld = withheld | unobserved_board_keys(
+        unobserved_outcome_ids = unobserved_board_keys(
             ((o.id, o.last_updated) for o in sorted_outcomes),
             board_touched_at=board_touched_at(market),
             fleet_newest_observation=fleet_newest_observation,
             board_has_a_verdict=_board_verdict,
         )
+        withheld = withheld | unobserved_outcome_ids
+        if getattr(market, "mutually_exclusive", None) is False:
+            stale_outcome_ids.update(unobserved_outcome_ids)
 
     # #1541: a board the provider WITHDREW (`odds_api_retirement`) is neither
     # live nor a result. Its last quote is no longer sourced, so no price on it

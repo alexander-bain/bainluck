@@ -55,7 +55,9 @@ class _Session:
 
     async def execute(self, statement):
         sql = str(statement).upper()
-        if "FROM FUTURES_MARKETS" in sql and "JOIN FUTURES_OUTCOMES" not in sql:
+        if "FROM FUTURES_MARKETS" in sql and (
+            "JOIN FUTURES_OUTCOMES" not in sql or "WHERE FUTURES_MARKETS.ID =" in sql
+        ):
             return _Result(value=self._market)
         if "FROM FUTURES_ODDS_SNAPSHOTS" in sql:
             return _Result(rows=self._snapshots)
@@ -745,7 +747,9 @@ class TestUnscaledOneWinnerRenderedPercent14017:
         return market
 
     @staticmethod
-    async def _route_detail(monkeypatch, market):
+    async def _route_detail(
+        monkeypatch, market, *, representation="source", fleet_newest_observation=None
+    ):
         _patch_history_io(monkeypatch)
 
         async def _no_board(*_a, **_kw):
@@ -763,15 +767,22 @@ class TestUnscaledOneWinnerRenderedPercent14017:
         async def _no_none(*_a, **_kw):
             return None
 
+        async def _fleet_read(*_a, **_kw):
+            return fleet_newest_observation
+
+        async def _refused_title(*_a, **_kw):
+            return Refusal("no_corroborating_venue")
+
         monkeypatch.setattr(futures_route, "grammy_pre_nomination_board", _no_board)
         monkeypatch.setattr(futures_route, "_load_market_sources", _kalshi_only)
         monkeypatch.setattr(futures_route, "load_unsupported_opening_ids", _empty_set)
-        monkeypatch.setattr(futures_route, "_fleet_newest_observation", _no_none)
+        monkeypatch.setattr(futures_route, "_fleet_newest_observation", _fleet_read)
         monkeypatch.setattr(futures_route, "_game_container_leg_sides", _empty_dict)
         monkeypatch.setattr(futures_route, "_game_container_lead_leg", _no_none)
         monkeypatch.setattr(futures_route, "_game_container_of_event_id", _no_none)
+        monkeypatch.setattr(futures_route, "_resolve_verified_title", _refused_title)
         return await futures_route.get_futures_market(
-            market.id, db=_Session(market), representation="source"
+            market.id, db=_Session(market), representation=representation
         )
 
     async def test_market_181_twelve_halves_totals_99_and_drops_independent_flag(
@@ -802,7 +813,11 @@ class TestUnscaledOneWinnerRenderedPercent14017:
         non_me.mutually_exclusive = False
         non_me_detail = await self._route_detail(monkeypatch, non_me)
         assert non_me_detail["outcome_prices_are_independent"] is True
-        assert all("rendered_percent" not in r for r in non_me_detail["outcomes"])
+        assert all(
+            "rendered_percent" not in r
+            for r in non_me_detail["outcomes"]
+            if not r.get("kalshi_no_bid")
+        )
 
         now = datetime.now(timezone.utc) - timedelta(minutes=2)
         incomplete = _market([
@@ -814,6 +829,74 @@ class TestUnscaledOneWinnerRenderedPercent14017:
         inc_detail = await self._route_detail(monkeypatch, incomplete)
         assert inc_detail["outcome_prices_are_independent"] is True
         assert all("rendered_percent" not in r for r in inc_detail["outcomes"])
+
+    @pytest.mark.parametrize("representation", ["source", "verified_title"])
+    async def test_independent_rain_market_shows_only_fresh_one_cent_bounds(
+        self, monkeypatch, representation
+    ):
+        observed = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
+        market = _market([
+            _outcome(1, "Trenton", None, yes_bid=0, yes_ask=0.01, last_updated=observed),
+            _outcome(2, "Columbus", None, yes_bid=0, yes_ask=0.005, last_updated=observed),
+            _outcome(3, "Tampa", None, yes_bid=0, yes_ask=0.02, last_updated=observed),
+            _outcome(4, "Empty", None, yes_bid=0, yes_ask=None, last_updated=observed),
+            _outcome(5, "Zero ask", None, yes_bid=0, yes_ask=0, last_updated=observed),
+            _outcome(
+                6, "Old", None, yes_bid=0, yes_ask=0.01,
+                last_updated=observed - timedelta(days=8),
+            ),
+            _outcome(7, "Never read", None, yes_bid=0, yes_ask=0.01, last_updated=None),
+            _outcome(8, "Quoted", 0.01, yes_bid=0.01, yes_ask=0.02, last_updated=observed),
+            _outcome(
+                9, "Settled", 0, yes_bid=0, yes_ask=0.01, last_updated=observed,
+                is_winner=False, resolution_source="api_settlement",
+            ),
+            _outcome(10, "Dallas", 0.995, yes_bid=0.99, yes_ask=1, last_updated=observed),
+        ], name="Where will it rain on Dec 3, 2026?")
+        market.market_type = "field"
+        market.mutually_exclusive = False
+        detail = await self._route_detail(monkeypatch, market, representation=representation)
+        rows = {row["name"]: row for row in detail["outcomes"]}
+        assert detail["outcome_prices_are_independent"] is True
+        for name, ask in [("Trenton", 0.01), ("Columbus", 0.005)]:
+            row = rows[name]
+            assert row["kalshi_no_bid"] is True
+            assert row["ask_ceiling"] == ask
+            assert 0 < row["probability"] < 0.01
+            assert row["rendered_percent"] == 0
+            assert row["probability_change_24h"] is None
+            assert row["opening_probability"] is None
+        for name in ("Tampa", "Empty", "Zero ask", "Old", "Never read"):
+            assert rows[name]["probability"] is None
+            assert "rendered_percent" not in rows[name]
+        assert rows["Quoted"]["probability"] == 0.01
+        assert rows["Dallas"]["probability"] == 0.995
+        assert rows["Settled"]["is_winner"] is False
+        assert rows["Settled"]["resolution_source"] == "api_settlement"
+        assert "rendered_percent" not in rows["Settled"]
+
+        # The shared serializer also feeds chart and verified-title inputs.
+        withheld = await futures_route._withheld_price_outcome_ids(_Session(market), market)
+        raw = futures_route._format_market_detail(market, None, withheld)
+        assert _detail_by_name(raw)["Trenton"] is None
+        assert market.outcomes[0].current_probability is None
+
+    async def test_independent_one_cent_ask_on_unobserved_board_stays_withheld(self, monkeypatch):
+        observed = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
+        market = _market([
+            _outcome(1, "Trenton", None, yes_bid=0, yes_ask=0.01, last_updated=observed),
+            _outcome(2, "Dallas", 0.995, yes_bid=0.99, yes_ask=1, last_updated=observed),
+        ], name="Where will it rain on Dec 3, 2026?")
+        market.market_type = "field"
+        market.mutually_exclusive = False
+        market.updated_at = observed
+        detail = await self._route_detail(
+            monkeypatch, market, fleet_newest_observation=observed + timedelta(days=31)
+        )
+        rows = {row["name"]: row for row in detail["outcomes"]}
+        assert rows["Dallas"]["probability"] is None
+        assert rows["Trenton"]["probability"] is None
+        assert "rendered_percent" not in rows["Trenton"]
 
     async def test_fractional_996_total_caps_allocated_percents_at_99(
         self, monkeypatch
