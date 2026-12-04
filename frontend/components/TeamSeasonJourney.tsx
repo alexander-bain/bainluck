@@ -10,6 +10,7 @@ import { teamTextColor } from "@/lib/teamColors";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { decidedHeadlineText } from "@/lib/teamHeadline";
 import { FuturesChart } from "@/components/FuturesChart";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 
 // ---------------------------------------------------------------------------
 // Season journey (L2-162). One line — the team's championship (or best
@@ -46,15 +47,19 @@ export function TeamSeasonJourney({
   const pickOutcomeId = pick?.outcomeId ?? null;
   const [outcome, setOutcome] = useState<FuturesOutcomeHistory | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     if (pickMarketId === null || pickOutcomeId === null) {
       setOutcome(null);
+      setLoadError(false);
       setLoaded(true);
       return;
     }
     const controller = new AbortController();
     setLoaded(false);
+    setLoadError(false);
     fetchFuturesHistory(
       pickMarketId,
       SEASON_HOURS,
@@ -72,8 +77,14 @@ export function TeamSeasonJourney({
           (res.outcomes.length === 1 ? res.outcomes[0] : null);
         setOutcome(mine ?? null);
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setOutcome(null);
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) {
+          setOutcome(null);
+          // #14002 standing ruling 5: chart timeouts (HTTP 504) render nothing
+          // rather than claiming a broken load state or sparse history.
+          const status = (err as { status?: number } | null)?.status;
+          setLoadError(status !== 504);
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoaded(true);
@@ -81,11 +92,26 @@ export function TeamSeasonJourney({
     return () => {
       controller.abort();
     };
-  }, [pickMarketId, pickOutcomeId]);
+  }, [pickMarketId, pickOutcomeId, retryKey]);
 
   const realPoints = outcome
     ? outcome.history.filter((p) => p.probability !== null).length
     : 0;
+
+  if (pick && loaded && loadError) {
+    return (
+      <section className="mb-8">
+        <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">
+          Season Journey
+        </h2>
+        <FailedReadNotice
+          compact
+          message="Couldn't load."
+          onRetry={() => setRetryKey((n) => n + 1)}
+        />
+      </section>
+    );
+  }
 
   // Don't render an empty frame: need a pick, a loaded response, and ≥2 points.
   if (!pick || !loaded || !outcome || realPoints < 2) return null;
