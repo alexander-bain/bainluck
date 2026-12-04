@@ -17,6 +17,7 @@ from typing import Any
 
 from app.utils.label_batch_mixing import (
     compute_peer_agreement,
+    is_signed_in_grader,
     mix_batch_items,
     score_labeler_checks,
     strip_check_answers,
@@ -1160,7 +1161,11 @@ def summarize_batch_rows(
             "peer_overlap_items": 0,
             "peer_matched_items": 0,
             "peer_agreement_rate": None,
-            "other_labeler_count": len(by_labeler),
+            "other_labeler_count": (
+                sum(1 for g in by_labeler if g != focus_grader and is_signed_in_grader(g))
+                if focus_grader and is_signed_in_grader(focus_grader)
+                else 0
+            ),
         }
         focus_checks = score_labeler_checks({}, check_specs)
         focus_expert = False
