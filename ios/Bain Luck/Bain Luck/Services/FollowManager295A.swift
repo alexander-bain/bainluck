@@ -446,6 +446,7 @@ final class FollowManager295A: ObservableObject {
             subjects.insert(added, at: 0)
             save()
             userActionRevision &+= 1
+            AnonymousFunnelCounts608A.shared.recordFirstFollow()
             notifyFollowAction(didAddFollow: true)
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
