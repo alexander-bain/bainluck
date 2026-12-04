@@ -1,0 +1,142 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Opening Weekend / Box Office Range Columns Model (#14555 / Ruling 603)
+
+nonisolated struct FilmBoxOfficeRange14555: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let percent: Int
+    let isLeader: Bool
+
+    init(id: String? = nil, label: String, percent: Int, isLeader: Bool = false) {
+        self.id = id ?? label
+        self.label = label
+        self.percent = max(0, min(100, percent))
+        self.isLeader = isLeader
+    }
+}
+
+nonisolated struct FilmPosterPalette14555: Equatable, Sendable {
+    let topRed: Double
+    let topGreen: Double
+    let topBlue: Double
+    let bottomRed: Double
+    let bottomGreen: Double
+    let bottomBlue: Double
+    let accentRed: Double
+    let accentGreen: Double
+    let accentBlue: Double
+
+    static let amberCrimson = FilmPosterPalette14555(
+        topRed: 0.706, topGreen: 0.325, topBlue: 0.035,
+        bottomRed: 0.471, bottomGreen: 0.208, bottomBlue: 0.059,
+        accentRed: 0.984, accentGreen: 0.749, accentBlue: 0.141
+    )
+
+    static let crimsonGold = FilmPosterPalette14555(
+        topRed: 0.600, topGreen: 0.106, topBlue: 0.106,
+        bottomRed: 0.271, bottomGreen: 0.039, bottomBlue: 0.039,
+        accentRed: 0.973, accentGreen: 0.443, accentBlue: 0.443
+    )
+}
+
+nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable {
+    let id: String
+    let filmTitle: String
+    let weekendNumber: Int
+    let regionSubtitle: String
+    let categoryTag: String
+    let posterMonogram: String
+    let posterPalette: FilmPosterPalette14555
+    let summaryHeading: String
+    let mostLikelyRangeLabel: String
+    let mostLikelyPercent: Int
+    let ranges: [FilmBoxOfficeRange14555]
+
+    var truthKicker: String {
+        FilmBoxOfficeCard14555.kickerText(weekendNumber: weekendNumber)
+    }
+
+    var badgeText: String {
+        FilmBoxOfficeCard14555.chancePillText(percent: mostLikelyPercent)
+    }
+
+    var weekendDetailLine: String {
+        "\(FilmBoxOfficeCard14555.ordinalWeekendLabel(weekendNumber)) · \(regionSubtitle)"
+    }
+}
+
+nonisolated enum FilmBoxOfficeCard14555 {
+    /// Ruling 603 truth kicker: "Opening weekend" only when `weekendNumber <= 1`;
+    /// any subsequent weekend reads "Weekend box office".
+    static func kickerText(weekendNumber: Int) -> String {
+        weekendNumber <= 1 ? "Opening weekend" : "Weekend box office"
+    }
+
+    /// 592: A headline pill reads "40% chance".
+    static func chancePillText(percent: Int) -> String {
+        let clamped = max(0, min(100, percent))
+        return "\(clamped)% chance"
+    }
+
+    static func ordinalWeekendLabel(_ n: Int) -> String {
+        let safe = max(1, n)
+        switch safe {
+        case 1: return "Opening weekend"
+        case 2: return "2nd weekend"
+        case 3: return "3rd weekend"
+        default: return "\(safe)th weekend"
+        }
+    }
+
+    /// Resolves which column index is the leader (explicit `isLeader` first,
+    /// falling back to the highest-percent range).
+    static func leaderIndex(in ranges: [FilmBoxOfficeRange14555]) -> Int? {
+        guard !ranges.isEmpty else { return nil }
+        if let explicit = ranges.firstIndex(where: \.isLeader) {
+            return explicit
+        }
+        return ranges.indices.max(by: { ranges[$0].percent < ranges[$1].percent })
+    }
+
+    /// Fixture matching Drawing 1 (`603`): later weekend (`3rd weekend`) uses `"Weekend box office"`.
+    static let hungerGamesThirdWeekendFixture = FilmBoxOfficeCardData14555(
+        id: "fixture-hunger-games-3rd-weekend",
+        filmTitle: "Hunger Games: Sunrise on the Reaping",
+        weekendNumber: 3,
+        regionSubtitle: "US & Canada",
+        categoryTag: "ENTERTAINMENT",
+        posterMonogram: "HG",
+        posterPalette: .amberCrimson,
+        summaryHeading: "Most likely weekend total",
+        mostLikelyRangeLabel: "$22.5M – $25M",
+        mostLikelyPercent: 40,
+        ranges: [
+            FilmBoxOfficeRange14555(label: "Under $20M", percent: 12),
+            FilmBoxOfficeRange14555(label: "$20M–22.5M", percent: 27),
+            FilmBoxOfficeRange14555(label: "$22.5M–25M", percent: 40, isLeader: true),
+            FilmBoxOfficeRange14555(label: "$25M+", percent: 21),
+        ]
+    )
+
+    /// Opening-weekend fixture (`weekendNumber == 1`) using `"Opening weekend"`.
+    static let violentNightOpeningWeekendFixture = FilmBoxOfficeCardData14555(
+        id: "fixture-violent-night-2-opening",
+        filmTitle: "Violent Night 2",
+        weekendNumber: 1,
+        regionSubtitle: "US & Canada",
+        categoryTag: "ENTERTAINMENT",
+        posterMonogram: "VN2",
+        posterPalette: .crimsonGold,
+        summaryHeading: "Most likely opening total",
+        mostLikelyRangeLabel: "$8M – $10M",
+        mostLikelyPercent: 58,
+        ranges: [
+            FilmBoxOfficeRange14555(label: "Under $8M", percent: 19),
+            FilmBoxOfficeRange14555(label: "$8M–$10M", percent: 58, isLeader: true),
+            FilmBoxOfficeRange14555(label: "$10M–$12M", percent: 16),
+            FilmBoxOfficeRange14555(label: "$12M+", percent: 7),
+        ]
+    )
+}
