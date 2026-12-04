@@ -18,15 +18,18 @@ struct SportCategoryView: View {
     @State private var gridWidth: CGFloat = 0
 
     private let isPreloadedForTest: Bool
+    private let runLoadOnAppearForTest: Bool
 
     init(
         categoryKey: String,
         categoryName: String,
-        preloadedViewModel: SportCategoryViewModel? = nil
+        preloadedViewModel: SportCategoryViewModel? = nil,
+        runLoadOnAppearForTest: Bool = false
     ) {
         self.categoryKey = categoryKey
         self.categoryName = categoryName
         self.isPreloadedForTest = (preloadedViewModel != nil)
+        self.runLoadOnAppearForTest = runLoadOnAppearForTest
         _viewModel = StateObject(wrappedValue: preloadedViewModel ?? SportCategoryViewModel(categoryKey: categoryKey))
     }
 
@@ -98,7 +101,7 @@ struct SportCategoryView: View {
             AnalyticsService.trackScreen(name: "sport_category", type: "category")
         }
         .task {
-            if !isPreloadedForTest {
+            if !isPreloadedForTest || runLoadOnAppearForTest {
                 await viewModel.load()
             }
         }

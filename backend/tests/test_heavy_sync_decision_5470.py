@@ -3968,3 +3968,185 @@ for c in comments:
     assert p3.returncode == 0, p3.stderr
     comments = json.loads(comments_path.read_text())
     assert sum(1 for c in comments if c["kind"] == "hold_notice") == 2
+
+
+def test_611b_schedule_change_overrides_daily_cap_inside_hourly_window_only():
+    in_band = datetime(2025, 4, 1, 12, 42, tzinfo=timezone.utc)
+    outside_band = datetime(2025, 4, 1, 12, 20, tzinfo=timezone.utc)
+
+    # At or above 12 releases in 24h AND inside the 180-min floor: schedule_changed=True PUSHES inside :38-:58
+    for releases in (12, 15, None):
+        verdict = sync.decide(
+            main_live=A,
+            heavy_live=B,
+            heavy_is_ancestor=True,
+            heavy_release_age_min=10,
+            now=in_band,
+            floor_exempt=True,
+            heavy_releases_24h=releases,
+            schedule_changed=True,
+        )
+        assert verdict.code == sync.PUSH
+        assert "611: B" in verdict.reason
+
+    # Still holds outside the hourly window (:38-:58)
+    hold_outside = sync.decide(
+        main_live=A,
+        heavy_live=B,
+        heavy_is_ancestor=True,
+        heavy_release_age_min=10,
+        now=outside_band,
+        floor_exempt=True,
+        heavy_releases_24h=15,
+        schedule_changed=True,
+    )
+    assert hold_outside.code == sync.HOLD
+
+    # wait_seconds sleeps to :38 (18 minutes from :20), NOT to the 180-min floor
+    assert (
+        sync.wait_seconds(
+            main_live=A,
+            heavy_live=B,
+            heavy_is_ancestor=True,
+            heavy_release_age_min=10,
+            now=outside_band,
+            floor_exempt=True,
+            heavy_releases_24h=15,
+            schedule_changed=True,
+        )
+        == 18 * 60
+    )
+
+    # Never overrides the never-backwards guard
+    assert (
+        sync.decide(
+            main_live=A,
+            heavy_live=B,
+            heavy_is_ancestor=False,
+            heavy_release_age_min=10,
+            now=in_band,
+            floor_exempt=True,
+            heavy_releases_24h=15,
+            schedule_changed=True,
+        ).code
+        == sync.REFUSE
+    )
+
+    # Non-schedule heavy diffs and unreadable schedule_changed STILL obey the 12/day cap
+    for sched_flag in (False, None):
+        verdict = sync.decide(
+            main_live=A,
+            heavy_live=B,
+            heavy_is_ancestor=True,
+            heavy_release_age_min=10,
+            now=in_band,
+            floor_exempt=True,
+            heavy_releases_24h=12,
+            schedule_changed=sched_flag,
+        )
+        assert verdict.code == sync.HOLD
+        assert "12" in verdict.reason
+
+
+def test_611b_schedule_changed_between_and_override_notice(tmp_path):
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "T"], check=True)
+    tasks_file = tmp_path / "backend" / "app" / "tasks" / "__init__.py"
+    tasks_file.parent.mkdir(parents=True)
+
+    def _commit(content: str, msg: str) -> str:
+        tasks_file.write_text(content)
+        subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", msg], check=True, capture_output=True)
+        return subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+
+    s_base = _commit(
+        'HEAVY_TASKS = {"t1"}\n'
+        'app.conf.beat_schedule = {"job-a": {"task": "app.tasks.t1", "schedule": 300.0}}\n',
+        "v1",
+    )
+    s_comment = _commit(
+        "# comment only\n"
+        'HEAVY_TASKS = {"t1"}\n'
+        'app.conf.beat_schedule = {"job-a": {"task": "app.tasks.t1", "schedule": 300.0}}\n',
+        "v2",
+    )
+    s_added = _commit(
+        'HEAVY_TASKS = {"t1", "t2"}\n'
+        'app.conf.beat_schedule = {\n'
+        '    "job-a": {"task": "app.tasks.t1", "schedule": 300.0},\n'
+        '    "job-b": {"task": "app.tasks.t2", "schedule": 900.0},\n'
+        "}\n",
+        "v3",
+    )
+    s_removed = _commit(
+        'HEAVY_TASKS = {"t1"}\n'
+        'app.conf.beat_schedule = {"job-a": {"task": "app.tasks.t1", "schedule": 300.0}}\n',
+        "v4",
+    )
+
+    assert sync.schedule_changed_between(s_base, s_comment, repo=str(tmp_path))[0] is False
+    assert sync.schedule_changed_between(s_comment, s_added, repo=str(tmp_path)) == (
+        True,
+        "beat_schedule changed: job-b",
+    )
+    assert sync.schedule_changed_between(s_added, s_removed, repo=str(tmp_path)) == (
+        True,
+        "beat_schedule changed: job-b",
+    )
+    assert sync.schedule_changed_between(s_base, "c" * 40, repo=str(tmp_path))[0] is None
+    assert sync.schedule_changed_between("short", s_added, repo=str(tmp_path))[0] is None
+
+    # CLI schedule-changed + schedule-cap-override-notice
+    cli_unchanged = subprocess.run(
+        [sys.executable, str(SCRIPT), "schedule-changed", "--from", s_base, "--to", s_comment, "--repo", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert cli_unchanged.stdout.strip() == "false"
+
+    cli_changed = subprocess.run(
+        [sys.executable, str(SCRIPT), "schedule-changed", "--from", s_comment, "--to", s_added, "--repo", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert cli_changed.stdout.strip() == "true"
+
+    # Silent under cap (11), emits deduped 611: B notice at cap (12+)
+    under_cap = subprocess.run(
+        [sys.executable, str(SCRIPT), "schedule-cap-override-notice", "--from", s_comment, "--to", s_added, "--heavy-releases-24h", "11", "--repo", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert under_cap.stdout.strip() == ""
+
+    over_cap = subprocess.run(
+        [sys.executable, str(SCRIPT), "schedule-cap-override-notice", "--from", s_comment, "--to", s_added, "--heavy-releases-24h", "13", "--repo", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = over_cap.stdout.strip()
+    assert "611: B" in out
+    assert "13 releases in 24h" in out
+    assert "`job-b`" in out
+    assert f"<!-- heavy-schedule-cap-override:{s_comment[:10]}:{s_added[:10]} -->" in out
+
+
+def test_611b_workflow_reads_schedule_changed_and_notifies_on_override():
+    code = _workflow_code()
+    assert 'SCHEDULE_CHANGED="$(python3 scripts/heavy_sync_decision.py schedule-changed --from "$HEAVY_LIVE" --to "$MAIN_LIVE")"' in code
+    assert code.count('--schedule-changed "${SCHEDULE_CHANGED:-}"') == 3
+    assert "notify_schedule_cap_override() {" in code
+    assert "type notify_schedule_cap_override >/dev/null 2>&1 && notify_schedule_cap_override" in code
+    assert "schedule-cap-override-notice" in code
+    assert "<!-- heavy-schedule-cap-override:${HEAVY_LIVE:0:10}:${MAIN_LIVE:0:10} -->" in code
+    # Cap-override notification runs only AFTER check_heroku_push confirms release
+    push_check_pos = code.index("check_heroku_push.py")
+    notify_pos = code.index("type notify_schedule_cap_override")
+    verify_pos = code.index("scripts/heavy_sync_decision.py verify")
+    assert push_check_pos < notify_pos < verify_pos

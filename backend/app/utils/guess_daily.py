@@ -921,6 +921,26 @@ def _base_card_dict(template: Mapping[str, Any]) -> dict[str, Any]:
     return card
 
 
+def _place_winner_at_slot(
+    built_opts: Sequence[dict[str, Any]],
+    provenance: Sequence[dict[str, Any]],
+    *,
+    winner_idx: int,
+    target_slot: int,
+    seed_str: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Place `(built_opts[winner_idx], provenance[winner_idx])` at `target_slot` cleanly."""
+    pairs = list(zip(built_opts, provenance))
+    winner = pairs.pop(winner_idx)
+    if len(pairs) > 1:
+        rng = _seeded_rng(seed_str)
+        for i in range(len(pairs) - 1, 0, -1):
+            j = int(rng() * (i + 1)) % (i + 1)
+            pairs[i], pairs[j] = pairs[j], pairs[i]
+    pairs.insert(target_slot, winner)
+    return [dict(p[0]) for p in pairs], [dict(p[1]) for p in pairs]
+
+
 def resolve_card_from_markets(
     template: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]],
@@ -1014,6 +1034,22 @@ def resolve_card_from_markets(
         if abs(built_opts[0]["percent"] - built_opts[1]["percent"]) < VERSUS_GAP:
             _reject_card(f"versus_gap:{card['id']}")
             return None
+        if answer_slot_override is not None:
+            if (
+                isinstance(answer_slot_override, bool)
+                or not isinstance(answer_slot_override, int)
+                or not (0 <= answer_slot_override <= 1)
+            ):
+                _reject_card(f"invalid_answer_slot:{card['id']}")
+                return None
+            winner_idx = 0 if built_opts[0]["percent"] >= built_opts[1]["percent"] else 1
+            built_opts, provenance = _place_winner_at_slot(
+                built_opts,
+                provenance,
+                winner_idx=winner_idx,
+                target_slot=answer_slot_override,
+                seed_str=f"{day_seed}:{card['id']}:versus",
+            )
         card["options"] = built_opts
         return card, provenance
 
@@ -1104,6 +1140,22 @@ def resolve_card_from_markets(
         if top_two[0] - top_two[1] < LEAD_GAP:
             _reject_card(f"leader_gap:{card['id']}")
             return None
+        if answer_slot_override is not None:
+            if (
+                isinstance(answer_slot_override, bool)
+                or not isinstance(answer_slot_override, int)
+                or not (0 <= answer_slot_override <= 3)
+            ):
+                _reject_card(f"invalid_answer_slot:{card['id']}")
+                return None
+            winner_idx = max(range(4), key=lambda i: built_opts[i]["percent"])
+            built_opts, provenance = _place_winner_at_slot(
+                built_opts,
+                provenance,
+                winner_idx=winner_idx,
+                target_slot=answer_slot_override,
+                seed_str=f"{day_seed}:{card['id']}:leader",
+            )
         card["independent"] = independent
         card["options"] = built_opts
         return card, provenance
@@ -1224,6 +1276,35 @@ def _resolve_with_step_fit(
         for candidate_slot in range(4):
             if candidate_slot in used_four:
                 continue
+            outcome = resolve_card_from_markets(
+                template,
+                market_details,
+                frozen_at,
+                day_seed=day_seed,
+                answer_slot_override=candidate_slot,
+                refusal_reasons_out=refusal_reasons_out,
+            )
+            if outcome is not None:
+                return outcome
+        return None
+
+    if kind in {"leader", "versus"}:
+        all_slots = [0, 1] if kind == "versus" else [0, 1, 2, 3]
+        used_slots = used_versus if kind == "versus" else used_leader
+        seeded_slots = list(all_slots)
+        rng = _seeded_rng(f"{day_seed}:{template.get('id') or ''}:{kind}:{len(kept_in_step)}")
+        for i in range(len(seeded_slots) - 1, 0, -1):
+            j = int(rng() * (i + 1)) % (i + 1)
+            seeded_slots[i], seeded_slots[j] = seeded_slots[j], seeded_slots[i]
+        unused = [s for s in seeded_slots if s not in used_slots]
+        if unused:
+            candidate_slots = unused
+        else:
+            last_ans = full_guess(kept_in_step[-1]) if kept_in_step else None
+            candidate_slots = [s for s in seeded_slots if s != last_ans] + [
+                s for s in seeded_slots if s == last_ans
+            ]
+        for candidate_slot in candidate_slots:
             outcome = resolve_card_from_markets(
                 template,
                 market_details,

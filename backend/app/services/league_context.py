@@ -16,6 +16,7 @@ Usage:
     team = await get_team_context("Boston Celtics", "basketball_nba", db)
 """
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field, asdict
@@ -284,8 +285,9 @@ async def get_league_context(
     cache_key = f"bainluck:league_context:{league_slug}"
 
     try:
-        r = get_redis_client()
-        cached = r.get(cache_key)
+        cached = await asyncio.to_thread(
+            lambda: get_redis_client(fast_fail=True).get(cache_key)
+        )
         if cached:
             raw = cached.decode() if isinstance(cached, bytes) else cached
             return LeagueContext.from_json(raw)
@@ -295,8 +297,12 @@ async def get_league_context(
     ctx = await _compute_league_context(league_slug, db)
     if ctx:
         try:
-            r = get_redis_client()
-            r.setex(cache_key, LEAGUE_CONTEXT_TTL, ctx.to_json())
+            payload = ctx.to_json()
+            await asyncio.to_thread(
+                lambda: get_redis_client(fast_fail=True).setex(
+                    cache_key, LEAGUE_CONTEXT_TTL, payload
+                )
+            )
         except Exception:
             pass  # Cache write failed — still return computed result
 

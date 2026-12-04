@@ -632,7 +632,8 @@ async def test_images_hold_nothing_while_they_wait_on_the_next_markets_pexels_re
 
     queries, probe = [], {}
 
-    async def _fetch(query):
+    async def _fetch(query, *, market_id=None, exclude_people=False):
+        _ = (market_id, exclude_people)
         queries.append(query)
         if len(queries) == 2:
             probe.update(_probe())

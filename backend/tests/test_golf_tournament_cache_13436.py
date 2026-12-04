@@ -591,7 +591,7 @@ class TestTournamentDetailCacheSWRAndSingleflight:
         sync_r = _FakeSyncRedis()
         monkeypatch.setenv("GOLF_TOURNAMENT_CACHE_WARM_ENABLED", "1")
         monkeypatch.setenv("GOLF_TOURNAMENT_CACHE_REDIS_ENABLED", "1")
-        monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: sync_r)
+        monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda *_a, **_kw: sync_r)
         monkeypatch.setattr(datagolf_task, "_golf_inplay_window_active", lambda _r: True)
 
         cache_mod.publish_tournament_payload_sync(

@@ -30,6 +30,9 @@ export const CONSENT_BANNER_DELAY_MS = 1500;
 /** Scroll distance (px) that releases a deferred shared-set consent banner. */
 export const CONSENT_BANNER_SCROLL_THRESHOLD_PX = 24;
 
+/** Custom event dispatched on `/guess` when the player reaches their first result. */
+export const GUESS_FIRST_RESULT_EVENT = 'bainluck:guess-first-result';
+
 /**
  * Ruling 279: A (#13103) — first arrival on a shared set (`/collections/<slug>`)
  * holds the consent banner back until the visitor scrolls or opens a second page.
@@ -37,6 +40,14 @@ export const CONSENT_BANNER_SCROLL_THRESHOLD_PX = 24;
  */
 export function isSharedSetLandingPath(pathname: string | null | undefined): boolean {
   return typeof pathname === 'string' && /^\/collections\/[^/]+/.test(pathname);
+}
+
+/**
+ * Decision 613: A — on `/guess`, hold the consent banner back until the player
+ * reaches their first result so card 1 and Start are never obscured.
+ */
+export function isGuessLandingPath(pathname: string | null | undefined): boolean {
+  return pathname === '/guess' || (typeof pathname === 'string' && pathname.startsWith('/guess/'));
 }
 
 export interface ConsentBannerSchedulerDeps {

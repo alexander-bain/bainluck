@@ -159,10 +159,10 @@ struct BrowseCategoryLink402A: Identifiable, Sendable {
     ]
 }
 
-/// Synchronous last-known Sets snapshot for cold Browse opens (`#14341`).
+/// Synchronous last-known Sets snapshot for cold Browse & Search opens (`#14341`).
 /// Only consulted when production services are active so injected test
 /// services stay isolated and deterministic.
-private enum BrowseSetsCache14341 {
+enum BrowseSetsCache14341 {
     private static let defaultsKey = "bainluck_browse_public_sets_cache_v1"
 
     static func load() -> [BrowsePublicSet402A] {

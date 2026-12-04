@@ -1,5 +1,35 @@
 import SwiftUI
 
+/// `#14561` (`Call 129`): layout & copy policy when `mutually_exclusive == false`
+/// (more than one outcome can settle Yes).
+///
+/// `calloutCopy` sits in one constant while waiting for the owner's word pick;
+/// no build is cut before he chooses.
+nonisolated enum SeveralCanHappenCard14561 {
+    static let calloutCopy = "More than one can happen"
+    static let footerTagCopy = "Several can happen"
+
+    static func isSeveralCanHappen(_ data: FeedFuturesData) -> Bool {
+        data.mutuallyExclusive == false
+    }
+
+    static func barFillFraction(
+        probability: Double,
+        maxProbability: Double,
+        isSeveralCanHappen: Bool
+    ) -> Double {
+        let clamped = min(max(probability, 0), 1)
+        if isSeveralCanHappen {
+            return max(0.05, clamped)
+        }
+        return max(0.05, clamped / max(maxProbability, 0.01))
+    }
+
+    static func remainingRowText(count: Int) -> String {
+        count == 1 ? "1 more outcome" : "\(count) more outcomes"
+    }
+}
+
 // MARK: - Distribution Card (outcome_distribution)
 
 /// Ranked leaderboard card for multi-outcome distribution markets.
@@ -64,11 +94,17 @@ struct DistributionCardView: View {
         DistributionBoardOrder.listedRows(outcomes, order: data.discoverCard?.distributionOrder)
     }
 
+    private var isSeveralCanHappen: Bool {
+        SeveralCanHappenCard14561.isSeveralCanHappen(data)
+    }
+
     /// #10374 & #12885 — rank digits beside dates or numerical scales read as
     /// ranks ("1 October 12", "1 3.75%"), so chronological and numerical boards
-    /// draw none.
+    /// draw none. #14561: several-can-happen boards (`mutually_exclusive == false`)
+    /// also draw no rank numbers.
     private var showsRanks: Bool {
-        !DistributionBoardOrder.isChronological(data.discoverCard?.distributionOrder)
+        !isSeveralCanHappen
+            && !DistributionBoardOrder.isChronological(data.discoverCard?.distributionOrder)
             && !DistributionBoardOrder.isNumerical(outcomes, order: data.discoverCard?.distributionOrder)
     }
 
@@ -135,131 +171,187 @@ struct DistributionCardView: View {
                 .font(.system(size: titleSize12312, weight: .semibold))
                 .lineLimit(isAX ? nil : 3)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 14)
+                .padding(.bottom, isSeveralCanHappen ? 10 : 14)
+
+            if isSeveralCanHappen {
+                Text(SeveralCanHappenCard14561.calloutCopy)
+                    .font(.system(size: min(rowMetaSize12312, 22), weight: .semibold))
+                    .foregroundStyle(DS.blueReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        DS.blue.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: isAX ? 10 : 999)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: isAX ? 10 : 999)
+                            .stroke(DS.blue.opacity(0.28), lineWidth: 1)
+                    )
+                    .padding(.bottom, 10)
+            }
 
             // Leaderboard rows
             VStack(spacing: 0) {
+                if isSeveralCanHappen,
+                   MarketChanceLabel14518.showsOutcomeColumnHeading(
+                       pricedOutcomeCount: listedRows.count,
+                       isResolved: data.status == "resolved"
+                   ) {
+                    HStack(spacing: 3) {
+                        Spacer(minLength: 0)
+                        Text(MarketChanceLabel14518.outcomeColumnHeading)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                        if shownOutcomes.contains(where: { $0.sourceMark?.draws == true }), !isAX {
+                            Color.clear.frame(width: 22, height: 1)
+                        }
+                    }
+                    .padding(.bottom, 2)
+                }
+
                 ForEach(Array(listedRows.enumerated()), id: \.offset) { index, row in
                     outcomeRow(row.outcome, rank: index + 1, isLeader: row.isLeader)
                 }
 
                 // "Show more" row
                 if remainingCount > 0 {
-                    HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: isAX ? 6 : 0) {
-                        if showsRanks {
-                            Text("\(shownOutcomes.count + 1)")
-                                .font(.system(size: rowMetaSize12312, weight: .semibold, design: .monospaced))
+                    if isSeveralCanHappen {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(SeveralCanHappenCard14561.remainingRowText(count: remainingCount))
+                                .font(.system(size: rowMetaSize12312, weight: .medium))
                                 .foregroundStyle(DS.textSecondaryReadable)
-                                .frame(minWidth: isAX ? rankWidth12312 : 20, maxWidth: isAX ? nil : 20, alignment: .leading)
-                                .fixedSize(horizontal: isAX, vertical: false)
+                                .lineLimit(isAX ? nil : 1)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: min(rowMetaSize12312, 16), weight: .semibold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .accessibilityHidden(true)
                         }
+                        .padding(.vertical, 8)
+                    } else {
+                        HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: isAX ? 6 : 0) {
+                            if showsRanks {
+                                Text("\(shownOutcomes.count + 1)")
+                                    .font(.system(size: rowMetaSize12312, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .frame(minWidth: isAX ? rankWidth12312 : 20, maxWidth: isAX ? nil : 20, alignment: .leading)
+                                    .fixedSize(horizontal: isAX, vertical: false)
+                            }
 
-                        if isAX {
-                            VStack(alignment: .leading, spacing: 2) {
+                            if isAX {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Field and remaining outcomes")
+                                        .font(.system(size: rowMetaSize12312, weight: .medium))
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text("+\(remainingCount)")
+                                        .font(.system(size: rowMetaSize12312, weight: .semibold))
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                }
+                                Spacer(minLength: 0)
+                            } else {
                                 Text("Field and remaining outcomes")
                                     .font(.system(size: rowMetaSize12312, weight: .medium))
                                     .foregroundStyle(DS.textSecondaryReadable)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .lineLimit(1)
+
+                                Spacer()
+
                                 Text("+\(remainingCount)")
                                     .font(.system(size: rowMetaSize12312, weight: .semibold))
                                     .foregroundStyle(DS.textSecondaryReadable)
                             }
-                            Spacer(minLength: 0)
-                        } else {
-                            Text("Field and remaining outcomes")
-                                .font(.system(size: rowMetaSize12312, weight: .medium))
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .lineLimit(1)
-
-                            Spacer()
-
-                            Text("+\(remainingCount)")
-                                .font(.system(size: rowMetaSize12312, weight: .semibold))
-                                .foregroundStyle(DS.textSecondaryReadable)
                         }
+                        .padding(.vertical, 8)
                     }
-                    .padding(.vertical, 8)
                 }
             }
 
             // Footer
+            let footerTagText = isSeveralCanHappen ? SeveralCanHappenCard14561.footerTagCopy : "Distribution"
+            let priceAgeMark = data.discoverPriceAgeMark(
+                onReveal: { revealedPriceAge = revealedPriceAge == $0 ? nil : $0 }
+            )
+            let sourceLabel = data.hasDrawableSourceMark
+                ? nil
+                : SourceLabels.cardFaceLabel(
+                    for: data.source,
+                    sources: data.sources,
+                    sourceCount: data.sourceCount
+                )
+            let hasTrailingFooter = Confidence.normalize(data.confidenceTier) != nil
+                || priceAgeMark != nil
+                || sourceLabel != nil
+
             Divider()
                 .padding(.top, 10)
 
             if isAX {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Distribution")
+                    Text(footerTagText)
                         .font(.system(size: min(metaSize12312, 24), weight: .semibold))
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(DS.trackBg, in: RoundedRectangle(cornerRadius: 8))
-                    HStack(spacing: 6) {
-                        SignalBarsView(tier: data.confidenceTier)
-                        if let mark = data.discoverPriceAgeMark(
-                            onReveal: { revealedPriceAge = revealedPriceAge == $0 ? nil : $0 }
-                        ) {
-                            mark
-                        }
-                        if !data.hasDrawableSourceMark,
-                           let src = SourceLabels.cardFaceLabel(
-                            for: data.source,
-                            sources: data.sources,
-                            sourceCount: data.sourceCount
-                        ) {
-                            Text(src)
-                                .font(.system(size: min(badgeSize12312, 22), weight: .heavy))
-                                .foregroundStyle(.blue)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    if hasTrailingFooter {
+                        HStack(spacing: 6) {
+                            SignalBarsView(tier: data.confidenceTier)
+                            if let priceAgeMark {
+                                priceAgeMark
+                            }
+                            if let sourceLabel {
+                                Text(sourceLabel)
+                                    .font(.system(size: min(badgeSize12312, 22), weight: .heavy))
+                                    .foregroundStyle(.blue)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                            }
                         }
                     }
                 }
                 .padding(.top, 12)
             } else {
                 HStack(spacing: 6) {
-                    Text("Distribution")
+                    Text(footerTagText)
                         .font(.system(size: metaSize12312, weight: .semibold))
                         .foregroundStyle(DS.textSecondaryReadable)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(DS.trackBg, in: Capsule())
                     Spacer()
-                    // #490: confidence signal (1-3 bars) — renders nothing when absent.
-                    SignalBarsView(tier: data.confidenceTier)
-                    // #6343 — the same mark the hero futures card draws, on the same
-                    // rule (`discoverPriceAgeMark`). Four card views render a futures
-                    // card and wiring only one would leave the mark on the MINORITY of
-                    // the feed: in the read this shipped against, 11 of 16 datable
-                    // cards were `outcome_distribution` and the 60.2h PGA ladder — one
-                    // of the two genuinely stale specimens — was one of them.
-                    if let mark = data.discoverPriceAgeMark(
-                        onReveal: { revealedPriceAge = revealedPriceAge == $0 ? nil : $0 }
-                    ) {
-                        mark
+                        // #490: confidence signal (1-3 bars) — renders nothing when absent.
+                        SignalBarsView(tier: data.confidenceTier)
+                        // #6343 — the same mark the hero futures card draws, on the same
+                        // rule (`discoverPriceAgeMark`). Four card views render a futures
+                        // card and wiring only one would leave the mark on the MINORITY of
+                        // the feed: in the read this shipped against, 11 of 16 datable
+                        // cards were `outcome_distribution` and the 60.2h PGA ladder — one
+                        // of the two genuinely stale specimens — was one of them.
+                        if let priceAgeMark {
+                            priceAgeMark
+                        }
+                        // #4351: named, or not drawn — was `src.uppercased()`, which is
+                        // how this card printed `ODDS_API`. Card faces omit Kalshi/Polymarket,
+                        // and omit `"2 sources"` once `ⓘ` source marks draw on the numbers (#11920).
+                        if let sourceLabel {
+                            Text(sourceLabel)
+                                .font(.system(size: badgeSize12312, weight: .heavy))
+                                .foregroundStyle(.blue)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.blue.opacity(0.10), in: Capsule())
+                        }
                     }
-                    // #4351: named, or not drawn — was `src.uppercased()`, which is
-                    // how this card printed `ODDS_API`. Card faces omit Kalshi/Polymarket,
-                    // and omit `"2 sources"` once `ⓘ` source marks draw on the numbers (#11920).
-                    if !data.hasDrawableSourceMark,
-                       let src = SourceLabels.cardFaceLabel(
-                        for: data.source,
-                        sources: data.sources,
-                        sourceCount: data.sourceCount
-                    ) {
-                        Text(src)
-                            .font(.system(size: badgeSize12312, weight: .heavy))
-                            .foregroundStyle(.blue)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.blue.opacity(0.10), in: Capsule())
-                    }
+                    .padding(.top, 12)
                 }
-                .padding(.top, 12)
-            }
 
             // #6343 — the tap reveal, inline under the footer for the reason
             // `LiquidityMarkView` gives: a popover on a phone covers the number
@@ -299,7 +391,15 @@ struct DistributionCardView: View {
         isLeader: Bool
     ) -> some View {
         let probability = outcome.probability ?? 0
-        let barWidth = max(5, probability / maxProbability * 100)
+        let barFraction = SeveralCanHappenCard14561.barFillFraction(
+            probability: probability,
+            maxProbability: maxProbability,
+            isSeveralCanHappen: isSeveralCanHappen
+        )
+        let barColor: Color = isSeveralCanHappen
+            ? DS.blue
+            : (isLeader ? DS.emerald : mutedInk.opacity(0.45))
+        let rowWeight: Font.Weight = (isLeader && !isSeveralCanHappen) ? .bold : .semibold
         let pctLabel = probability > 0 ? formatProbability(probability, renderedPercent: outcome.renderedPercent) : absentProbabilityMarker
 
         HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: 8) {
@@ -315,7 +415,7 @@ struct DistributionCardView: View {
             if isAX {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(outcome.label)
-                        .font(.system(size: rowLabelSize12312, weight: isLeader ? .bold : .semibold))
+                        .font(.system(size: rowLabelSize12312, weight: rowWeight))
                         .foregroundStyle(primaryInk)
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -349,8 +449,8 @@ struct DistributionCardView: View {
                             RoundedRectangle(cornerRadius: 999)
                                 .fill(trackInk)
                             RoundedRectangle(cornerRadius: 999)
-                                .fill(isLeader ? DS.emerald : mutedInk.opacity(0.45))
-                                .frame(width: max(2, geo.size.width * barWidth / 100))
+                                .fill(barColor)
+                                .frame(width: max(2, geo.size.width * barFraction))
                         }
                     }
                     .frame(height: 6)
@@ -361,7 +461,7 @@ struct DistributionCardView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
                         Text(outcome.label)
-                            .font(.system(size: rowLabelSize12312, weight: isLeader ? .bold : .semibold))
+                            .font(.system(size: rowLabelSize12312, weight: rowWeight))
                             .foregroundStyle(primaryInk)
                             .lineLimit(1)
 
@@ -376,8 +476,8 @@ struct DistributionCardView: View {
                             RoundedRectangle(cornerRadius: 999)
                                 .fill(trackInk)
                             RoundedRectangle(cornerRadius: 999)
-                                .fill(isLeader ? DS.emerald : mutedInk.opacity(0.45))
-                                .frame(width: max(2, geo.size.width * barWidth / 100))
+                                .fill(barColor)
+                                .frame(width: max(2, geo.size.width * barFraction))
                         }
                     }
                     .frame(height: 6)

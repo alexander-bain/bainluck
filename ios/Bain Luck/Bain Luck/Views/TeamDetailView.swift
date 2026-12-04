@@ -89,12 +89,20 @@ struct TeamDetailView: View {
     private let skipNetworkLoad: Bool
     private let preloadedAvatarImages: [URL: Image]
     private let retryTeamPageOverride: (@Sendable () async throws -> TeamPageResponse)?
+    private let teamPageFetchOverride: (@Sendable (_ slug: String) async throws -> TeamPageResponse)?
+    private let championshipGridFetchOverride: (@Sendable (_ gridSlug: String) async throws -> ChampionshipGridResponse)?
+    private let futuresDetailFetchOverride: (@Sendable (_ marketId: Int) async throws -> FuturesMarketDetail)?
+    private let gridLoadBudget: Duration
 
     init(slug: String) {
         self.slug = slug
         self.skipNetworkLoad = false
         self.preloadedAvatarImages = [:]
         self.retryTeamPageOverride = nil
+        self.teamPageFetchOverride = nil
+        self.championshipGridFetchOverride = nil
+        self.futuresDetailFetchOverride = nil
+        self.gridLoadBudget = .milliseconds(1500)
         self._retryController = StateObject(wrappedValue: TeamFuturesRetryController13604())
     }
 
@@ -112,12 +120,34 @@ struct TeamDetailView: View {
         self.skipNetworkLoad = true
         self.preloadedAvatarImages = preloadedAvatarImagesForTest
         self.retryTeamPageOverride = retryTeamPageForTest
+        self.teamPageFetchOverride = nil
+        self.championshipGridFetchOverride = nil
+        self.futuresDetailFetchOverride = nil
+        self.gridLoadBudget = .milliseconds(1500)
         self._retryController = StateObject(wrappedValue: retryControllerForTest ?? TeamFuturesRetryController13604())
         self._data = State(initialValue: loadedPageForTest)
         self._loading = State(initialValue: false)
         self._race = State(initialValue: raceForTest)
         self._raceSettled = State(initialValue: true)
         self._resolvedTotalsOutcomeNames = State(initialValue: resolvedTotalsOutcomeNamesForTest)
+    }
+
+    init(
+        slug: String,
+        teamPageFetchForTest: @escaping @Sendable (_ slug: String) async throws -> TeamPageResponse,
+        championshipGridFetchForTest: (@Sendable (_ gridSlug: String) async throws -> ChampionshipGridResponse)? = nil,
+        futuresDetailFetchForTest: (@Sendable (_ marketId: Int) async throws -> FuturesMarketDetail)? = nil,
+        gridLoadBudget: Duration = .milliseconds(1500)
+    ) {
+        self.slug = slug
+        self.skipNetworkLoad = false
+        self.preloadedAvatarImages = [:]
+        self.retryTeamPageOverride = nil
+        self.teamPageFetchOverride = teamPageFetchForTest
+        self.championshipGridFetchOverride = championshipGridFetchForTest
+        self.futuresDetailFetchOverride = futuresDetailFetchForTest
+        self.gridLoadBudget = gridLoadBudget
+        self._retryController = StateObject(wrappedValue: TeamFuturesRetryController13604())
     }
     #endif
 
@@ -139,20 +169,74 @@ struct TeamDetailView: View {
     @MainActor
     private func loadTeam() async {
         guard !skipNetworkLoad else { return }
+        let currentSlug = slug
+        let pageFetcher = teamPageFetchOverride
+        let gridFetcher = championshipGridFetchOverride
+        let detailFetcher = futuresDetailFetchOverride
+        let budget = gridLoadBudget
         do {
-            let page = try await APIClient.shared.fetchTeamPage(slug: slug)
-            let resolvedLines = await Self.resolveMissingTotalsOutcomeNames(for: page.futures)
+            let page: TeamPageResponse
+            if let pageFetcher {
+                page = try await pageFetcher(currentSlug)
+            } else {
+                page = try await APIClient.shared.fetchTeamPage(slug: currentSlug)
+            }
+
+            // #14341 — load resolved totals labels and the championship grid together
+            // (bounded by `gridLoadBudget`) before clearing `loading`, so Division
+            // Race, `#rank` badges, and Season Futures pruning publish in one frame.
+            // On slow networks, worst-case first-paint wait adds up to `gridLoadBudget` (1.5s).
+            let gridSlug = TeamDivisionRace.gridSlug(sportKey: page.team.sportKey)
+            async let resolvedLinesTask = Self.resolveMissingTotalsOutcomeNames(
+                for: page.futures,
+                fetcher: detailFetcher
+            )
+            async let gridTask: ChampionshipGridResponse? = {
+                guard let gridSlug else { return nil }
+                return await Self.loadGridWithBudget(
+                    slug: gridSlug,
+                    budget: budget,
+                    fetcher: gridFetcher
+                )
+            }()
+
+            let resolvedLines = await resolvedLinesTask
+            let grid = await gridTask
+            guard !Task.isCancelled else { return }
+
             resolvedTotalsOutcomeNames = resolvedLines
-            data = page
-            loading = false
-            if let gridSlug = TeamDivisionRace.gridSlug(sportKey: page.team.sportKey) {
-                let grid = try? await APIClient.shared.fetchChampionshipGrid(slug: gridSlug)
-                race = TeamDivisionRace.build(grid: grid, teamId: page.team.id, teamName: page.team.name)
+            race = grid.flatMap {
+                TeamDivisionRace.build(grid: $0, teamId: page.team.id, teamName: page.team.name)
             }
             raceSettled = true
+            data = page
+            loading = false
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = "Could not load team"
             loading = false
+        }
+    }
+
+    private nonisolated static func loadGridWithBudget(
+        slug: String,
+        budget: Duration,
+        fetcher: (@Sendable (_ gridSlug: String) async throws -> ChampionshipGridResponse)?
+    ) async -> ChampionshipGridResponse? {
+        await withTaskGroup(of: ChampionshipGridResponse?.self) { group in
+            group.addTask {
+                if let fetcher {
+                    return try? await fetcher(slug)
+                }
+                return try? await APIClient.shared.fetchChampionshipGrid(slug: slug)
+            }
+            group.addTask {
+                try? await Task.sleep(for: budget)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
 
@@ -163,13 +247,19 @@ struct TeamDetailView: View {
             try await APIClient.shared.fetchTeamPage(slug: currentSlug, requiresNetwork: true)
         }
         if let reloaded = await retryController.retry(fetcher: fetcher) {
-            let resolvedLines = await Self.resolveMissingTotalsOutcomeNames(for: reloaded.futures)
+            let resolvedLines = await Self.resolveMissingTotalsOutcomeNames(
+                for: reloaded.futures,
+                fetcher: futuresDetailFetchOverride
+            )
             resolvedTotalsOutcomeNames = resolvedLines
             data = reloaded
         }
     }
 
-    private static func resolveMissingTotalsOutcomeNames(for futures: [TeamFutureItem]) async -> [Int: String] {
+    private static func resolveMissingTotalsOutcomeNames(
+        for futures: [TeamFutureItem],
+        fetcher: (@Sendable (_ marketId: Int) async throws -> FuturesMarketDetail)? = nil
+    ) async -> [Int: String] {
         var seenMarkets: Set<Int> = []
         let candidateMarketIds = futures
             .filter { TeamFutureRowPresentation.needsTotalsLineResolution($0) }
@@ -183,9 +273,13 @@ struct TeamDetailView: View {
         return await withTaskGroup(of: [(Int, String)].self) { group in
             for marketId in candidateMarketIds {
                 group.addTask {
-                    guard let detail = try? await APIClient.shared.fetchFuturesDetail(id: marketId) else {
-                        return []
+                    let detail: FuturesMarketDetail?
+                    if let fetcher {
+                        detail = try? await fetcher(marketId)
+                    } else {
+                        detail = try? await APIClient.shared.fetchFuturesDetail(id: marketId)
                     }
+                    guard let detail else { return [] }
                     return detail.outcomes.map { ($0.id, $0.name) }
                 }
             }

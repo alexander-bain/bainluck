@@ -317,6 +317,7 @@ async def claim_or_await(
     event_is_finished: bool,
     rc=None,
     *,
+    max_wait_seconds: float | None = None,
     sleep=asyncio.sleep,
     clock=time.monotonic,
 ):
@@ -335,40 +336,47 @@ async def claim_or_await(
     (the competition-scope re-check in the route) must not come here: the
     re-read below would hand back the rejected ids.
     """
-    client = rc if rc is not None else _client()
+    client = rc if rc is not None else await asyncio.to_thread(_client)
     if client is None:
         return None, None
     task = build_task_name(sport_key, event_is_finished)
-    deadline = clock() + BUILD_LEASE_TTL_SECONDS
+    wait_bound = (
+        BUILD_LEASE_TTL_SECONDS
+        if max_wait_seconds is None
+        else min(float(BUILD_LEASE_TTL_SECONDS), max(0.0, float(max_wait_seconds)))
+    )
+    deadline = clock() + wait_bound
     while True:
-        lease = _single_flight.acquire(task, BUILD_LEASE_TTL_SECONDS, rc=client)
+        lease = await asyncio.to_thread(
+            _single_flight.acquire, task, BUILD_LEASE_TTL_SECONDS, rc=client
+        )
         if lease.acquired:
             if lease.token is None:
                 # `redis_unavailable`: acquire failed open, there is no lease.
                 return None, None
             # A peer can publish and release between our miss and our claim.
             # One GET here saves a whole scan.
-            market_ids = read(sport_key, event_is_finished, rc=client)
+            market_ids = await asyncio.to_thread(read, sport_key, event_is_finished, rc=client)
             if market_ids is not None:
-                _single_flight.release(lease, rc=client)
+                await asyncio.to_thread(_single_flight.release, lease, rc=client)
                 return market_ids, None
             return None, lease
         # A peer is building. Wait for its answer while its lease stands.
         while True:
             poll_started = clock()
-            market_ids = read(sport_key, event_is_finished, rc=client)
+            market_ids = await asyncio.to_thread(read, sport_key, event_is_finished, rc=client)
             if market_ids is not None:
                 return market_ids, None
             if clock() >= deadline:
                 logger.warning(
-                    "season-market discovery: waited %ss for a peer's %s build "
+                    "season-market discovery: waited %.1fs for a peer's %s build "
                     "and got nothing — running it here",
-                    BUILD_LEASE_TTL_SECONDS,
+                    wait_bound,
                     sport_key,
                 )
                 return None, None
             try:
-                held = bool(client.exists(lease.key))
+                held = bool(await asyncio.to_thread(client.exists, lease.key))
             except Exception:
                 return None, None
             poll_seconds = clock() - poll_started

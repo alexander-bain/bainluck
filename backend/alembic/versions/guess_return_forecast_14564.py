@@ -1,7 +1,7 @@
 """Add return forecast tables for #14564 (606: A, 609: A).
 
 Revision ID: guess_return_forecast_14564
-Revises: label_allowed_cats_14562
+Revises: guess_return_counts_14505
 Create Date: 2026-12-03 22:25:00.000000
 """
 
@@ -13,7 +13,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "guess_return_forecast_14564"
-down_revision: Union[str, None] = "label_allowed_cats_14562"
+down_revision: Union[str, None] = "guess_return_counts_14505"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

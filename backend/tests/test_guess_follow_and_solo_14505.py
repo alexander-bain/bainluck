@@ -263,19 +263,30 @@ async def test_today_pack_attaches_answer_free_follow_targets(guess_env):
         "h5": [2017],
     }
 
+    versus_short_to_mid = {
+        "e2": {"AlphaCo": 2002, "BetaCo": 2003},
+        "e4": {"Team X": 2005, "Team Y": 2006},
+    }
+
     for card in cards:
         targets = card["follow_targets"]
-        assert [t["market_id"] for t in targets] == expected_mids[card["id"]]
+        if card["kind"] == "versus":
+            short_map = versus_short_to_mid[card["id"]]
+            option_shorts = [opt["short"] for opt in card["options"]]
+            assert [t["short"] for t in targets] == option_shorts
+            assert [t["market_id"] for t in targets] == [short_map[s] for s in option_shorts]
+            assert {t["market_id"] for t in targets} == set(expected_mids[card["id"]])
+        else:
+            assert [t["market_id"] for t in targets] == expected_mids[card["id"]]
         for target in targets:
             assert set(target.keys()) == {"market_id", "short", "topic"}
             assert forbidden_keys.isdisjoint(target.keys())
             assert target["topic"] == card["topic"]
             assert isinstance(target["short"], str) and target["short"]
-    assert [t["short"] for t in cards[1]["follow_targets"]] == ["AlphaCo", "BetaCo"]
-    assert [t["short"] for t in cards[3]["follow_targets"]] == ["Team X", "Team Y"]
 
     # Prove the answer cannot be worked out from follow_targets: flipping every card's
-    # market percentages produces the exact same follow_targets across all 15 cards.
+    # market percentages produces the exact same follow_targets across non-versus cards,
+    # and keeps versus follow_targets aligned to the server-placed displayed options.
     day_obj = sched_store["days"]["2026-11-28"]
     pack_b, prov_b = gd_mod.build_daily_pack(
         now_utc.date(),
@@ -287,10 +298,53 @@ async def test_today_pack_attaches_answer_free_follow_targets(guess_env):
         pack_b,
         [*prov_b, {"_writer_meta": True, "status": "frozen"}],
     )
-    by_id_a = {c["id"]: c["follow_targets"] for c in cards}
-    by_id_b = {c["id"]: c["follow_targets"] for c in enriched_b["cards"]}
-    assert by_id_a == by_id_b
+    by_id_a = {c["id"]: c for c in cards}
+    by_id_b = {c["id"]: c for c in enriched_b["cards"]}
+    for cid, card_a in by_id_a.items():
+        card_b = by_id_b[cid]
+        if card_a["kind"] == "versus":
+            assert [t["short"] for t in card_b["follow_targets"]] == [
+                opt["short"] for opt in card_b["options"]
+            ]
+        else:
+            assert card_a["follow_targets"] == card_b["follow_targets"]
     assert [full_guess(c) for c in cards] != [full_guess(c) for c in enriched_b["cards"]]
+
+
+def test_versus_written_winner_first_placed_second_follows_placed_order():
+    now_utc = datetime(2026, 11, 27, 16, 0, tzinfo=timezone.utc)
+    details = {
+        3001: _detail(3001, [("Yes", 0.74)]),
+        3002: _detail(3002, [("Yes", 0.24)]),
+    }
+    tmpl = {
+        "id": "v_winner_first",
+        "kind": "versus",
+        "topic": "Sports",
+        "emoji": "🏀",
+        "prompt": "Which is more likely?",
+        "short": "Matchup",
+        "context": "Winner written first, placed second by server.",
+        "options": [
+            {"market_id": 3001, "outcome_name": "Yes", "label": "FavSide", "short": "FavSide", "emoji": "🔥"},
+            {"market_id": 3002, "outcome_name": "Yes", "label": "DogSide", "short": "DogSide", "emoji": "🧊"},
+        ],
+    }
+    resolved = gd_mod.resolve_card_from_markets(
+        tmpl,
+        details,
+        now_utc,
+        day_seed="2026-11-27",
+        answer_slot_override=1,
+    )
+    assert resolved is not None
+    card, provenance = resolved
+    assert [o["short"] for o in card["options"]] == ["DogSide", "FavSide"]
+    assert gd_mod.full_guess(card) == 1
+    out_pack = gd_mod.attach_follow_targets_to_pack({"cards": [card]}, provenance)
+    targets = out_pack["cards"][0]["follow_targets"]
+    assert [t["market_id"] for t in targets] == [3002, 3001]
+    assert [t["short"] for t in targets] == ["DogSide", "FavSide"]
 
 
 @pytest.mark.anyio

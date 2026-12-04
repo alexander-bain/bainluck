@@ -263,6 +263,7 @@ from app.utils.feed_quality_debug import (
 from app.utils.discover_image_policy import (
     apply_discover_image_policy_in_place,
     dedup_discover_tournament_items,
+    filter_refused_image_url,
     sanitize_feed_response_images,
 )
 from app.utils.futures_league_key import resolved_futures_sport_key
@@ -568,6 +569,9 @@ _DISCOVER_ACTIONS = {
     "context_expand",
     "context_collapse",
 }
+# Decision 612 / Call 133: signed-out visitors never write likes or dismissals
+# against a session code; only signed-in users teach Discover.
+_SIGNED_IN_ONLY_DISCOVER_ACTIONS = frozenset({"like", "like_undo", "unlike", "dismiss"})
 #: The actions that mean "I do not want this card". Both clients send `unlike`
 #: for the dismissal swipe — web's `"dismiss"` string is only the swipe-overlay
 #: LABEL (`DiscoverCard.tsx:159`), and its tracked action is `unlike`
@@ -1073,6 +1077,8 @@ async def record_discover_interactions(
         action = _normalize_discover_value(
             event.action, _DISCOVER_ACTIONS, "impression"
         )
+        if user_id is None and action in _SIGNED_IN_ONLY_DISCOVER_ACTIONS:
+            continue
         item_type = _normalize_discover_value(
             event.item_type, _DISCOVER_ITEM_TYPES, "futures"
         )
@@ -1118,6 +1124,9 @@ async def record_discover_interactions(
                 ),
             )
         )
+
+    if not rows:
+        return {"status": "ok", "recorded": 0}
 
     maybe_add = db.add_all(rows)
     if inspect.isawaitable(maybe_add):
@@ -8874,7 +8883,7 @@ async def _attach_missing_ground_truth_traces(
                     row.resolution_date.isoformat() if row.resolution_date else None
                 ),
                 "hook_description": row.hook_description,
-                "image_url": row.image_url,
+                "image_url": filter_refused_image_url(row.image_url),
             }
             for row in result.all()
         ]
@@ -16397,7 +16406,7 @@ async def _score_sports_mode_futures(
             "group_id": market.group_id,
             "group_type": market.group_type,
             "discover_card": discover_card,
-            "image_url": market.image_url,
+            "image_url": filter_refused_image_url(market.image_url),
             # LAT-P195 (#2614): true raster size, so the client can build a
             # `srcset` from the pixels the photo HAS instead of the conservative
             # lower bound the URL can prove. Null means "not measured yet" and
@@ -18751,7 +18760,7 @@ async def _score_futures(
                 "group_id": market.group_id,
                 "group_type": market.group_type,
                 "discover_card": discover_card,
-                "image_url": market.image_url,
+                "image_url": filter_refused_image_url(market.image_url),
                 # LAT-P195 (#2614): see the sibling serializer. Both surfaces
                 # carry it or the Sports hero silently keeps the old ladder.
                 "image_width": getattr(market, "image_width", None),

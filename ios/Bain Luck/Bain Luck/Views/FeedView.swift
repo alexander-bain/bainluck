@@ -295,29 +295,9 @@ struct FeedView: View {
 
     private func feedList(_ state: SportsTabState) -> some View {
         List {
-            // Non-blocking honest state when a refresh failed but prior content is
-            // still shown (L2-209 Item 2 / C68): the tab stays usable and retryable
-            // rather than silently presenting stale content as freshly loaded.
-            // With nothing on screen the empty message below says it instead.
-            if vm.refreshFailed, state != .nothingToShow(refreshFailed: true) {
-                Section {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.clockwise.circle")
-                            .foregroundStyle(DS.textSecondaryReadable)
-                        Text("Showing recent games — couldn't refresh")
-                            .font(.footnote)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                        Spacer()
-                        Button("Retry") {
-                            performExplicitReload14338()
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .buttonStyle(.borderless)
-                    }
-                    .listRowSeparator(.hidden)
-                    .noteReviewPromptTrouble12304()
-                }
-            }
+            // #14341: non-blocking refresh-failure notice moved out of row 0 into
+            // `.safeAreaInset(edge: .bottom)` so showing it never shoves the day
+            // row, league chips, or pinned/live cards down.
 
             // Day row (Yesterday .. weekend) above league & category chips (#14515)
             Section {
@@ -464,6 +444,38 @@ struct FeedView: View {
         .listStyle(.insetGrouped)
         .contentMargins(.top, 4, for: .scrollContent)
         #endif
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if vm.refreshFailed, state != .nothingToShow(refreshFailed: true) {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.clockwise.circle")
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Text("Showing recent games — couldn't refresh")
+                        .font(.footnote)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Spacer(minLength: 8)
+                    Button("Retry") {
+                        performExplicitReload14338()
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("sports-stale-retry-button")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(Color.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .accessibilityIdentifier("sports-stale-retry-banner")
+                .noteReviewPromptTrouble12304()
+            }
+        }
         .refreshable {
             let day = selectedDayPill14515
             if !day.isToday {

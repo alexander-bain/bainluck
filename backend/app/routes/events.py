@@ -4096,19 +4096,25 @@ def _demote_narrower_scope(name_matches: list, low: list[tuple[str, str]]) -> li
     return out
 
 
-#: #8726: a leg priced at or beyond these reads as a foregone answer on a card
-#: (`97%`, `>99%`, `2%`). A board with EVERY printed leg out here has no open
-#: question left in it.
+#: #8726 / #14522: three graduated decided bands replace a single hard cliff at
+#: 95%. Every leg at/beyond 95% (<=5%) moves softly at first (yielding at most
+#: 1 open board), strongly leaning (96%/4%) yields at most 3 open boards,
+#: and foregone (98%/2%) yields behind all open boards.
 _SEARCH_DECIDED_HIGH = 0.95
 _SEARCH_DECIDED_LOW = 0.05
+_SEARCH_DECIDED_STRONG_HIGH = 0.96
+_SEARCH_DECIDED_STRONG_LOW = 0.04
+_SEARCH_DECIDED_FOREGONE_HIGH = 0.98
+_SEARCH_DECIDED_FOREGONE_LOW = 0.02
+_DECIDED_BAND_YIELD_CAP: dict[int, int | None] = {1: 1, 2: 3, 3: None}
 
 
-def _search_board_is_decided(market) -> bool:
-    """#8726: every leg this board prints sits within 5 points of an extreme.
+def _search_board_decided_band(market) -> int:
+    """#8726 / #14522: 0 = contested, 1 = borderline (>=95%), 2 = strong (>=96%), 3 = foregone (>=98%).
 
     Only printed legs vote (`_outcome_prints_a_price`, the predicate the card
     itself prints by), so a dash-only leg neither decides nor contests. A board
-    printing no leg at all is not decided: we cannot say, so it keeps its place.
+    printing no leg at all is contested (0): we cannot say, so it keeps its place.
     """
     printed = []
     for o in getattr(market, "outcomes", None) or []:
@@ -4117,36 +4123,59 @@ def _search_board_is_decided(market) -> bool:
         try:
             printed.append(float(o.current_probability))
         except (TypeError, ValueError):
-            return False
-    return bool(printed) and all(
-        p >= _SEARCH_DECIDED_HIGH or p <= _SEARCH_DECIDED_LOW for p in printed
-    )
+            return 0
+    if not printed:
+        return 0
+    if all(p >= _SEARCH_DECIDED_FOREGONE_HIGH or p <= _SEARCH_DECIDED_FOREGONE_LOW for p in printed):
+        return 3
+    if all(p >= _SEARCH_DECIDED_STRONG_HIGH or p <= _SEARCH_DECIDED_STRONG_LOW for p in printed):
+        return 2
+    if all(p >= _SEARCH_DECIDED_HIGH or p <= _SEARCH_DECIDED_LOW for p in printed):
+        return 1
+    return 0
+
+
+def _search_board_is_decided(market) -> bool:
+    """#8726: every leg this board prints sits within 5 points of an extreme."""
+    return _search_board_decided_band(market) > 0
 
 
 def _decided_boards_last(markets: list) -> list:
-    """#8726: inside one partition, a board with a contested leg leads a decided one.
+    """#8726 / #14522: plain graduated decided bands (1 / 3 / all).
 
-    `?q=presidents cup` (production 2026-09-25, during round 2) led with
-    `Golfers to compete in the Presidents Cup this year`: Kalshi
-    KXPGACOMPETE-PRESCUP26SEP, 20 legs at 0.965-0.995 or 0.01-0.02, its teams
-    named weeks earlier. `Presidents Cup Winner` (Team USA 85.5%) came second,
-    because the volume sort reads LIFETIME volume (109k against 67k) and nothing
-    asked whether a board still has a question in it. The feed has refused this
-    class since #1004 (`is_locked_near_certain`); search had no equivalent.
-
-    A stable partition like its siblings: nothing is dropped here, each group
-    keeps its incoming order, and a list with no decided board or no contested
-    one comes back untouched. The page is still sliced downstream, so a decided
-    board CAN fall off page one, the same exposure `_demote_wrong_sport` names.
+    - Contested markets (`band == 0`) keep their exact incoming relative order.
+    - Borderline/strong/foregone decided markets (`band` 1/2/3) yield at most
+      1 / 3 / all trailing open markets. Foregone markets (`band == 3`) yield
+      behind every open market, matching the original #8726 tail rule.
     """
-    if len(markets) < 2:
+    n = len(markets)
+    if n < 2:
         return markets
-    decided = [_search_board_is_decided(m) for m in markets]
-    if not any(decided) or all(decided):
+    bands = [_search_board_decided_band(m) for m in markets]
+    if all(b == 0 for b in bands) or all(b > 0 for b in bands):
         return markets
-    return [m for m, d in zip(markets, decided) if not d] + [
-        m for m, d in zip(markets, decided) if d
-    ]
+
+    open_after = [0] * n
+    trailing_open = 0
+    for idx in range(n - 1, -1, -1):
+        open_after[idx] = trailing_open
+        if bands[idx] == 0:
+            trailing_open += 1
+
+    open_before = 0
+    keyed = []
+    for idx, (m, band) in enumerate(zip(markets, bands)):
+        if band == 0:
+            keyed.append((open_before, 0, idx, m))
+            open_before += 1
+        else:
+            cap = _DECIDED_BAND_YIELD_CAP[band]
+            yield_cnt = open_after[idx] if cap is None else min(cap, open_after[idx])
+            slot = open_before + yield_cnt - 1
+            keyed.append((slot, 1, idx, m))
+
+    keyed.sort(key=lambda t: (t[0], t[1], t[2]))
+    return [m for _, _, _, m in keyed]
 
 
 def _name_words(text: str | None) -> list[str]:
@@ -32176,6 +32205,14 @@ _RELATED_FUTURES_LIVE_TTL = 60
 _RELATED_FUTURES_MAX_SIZE = 10
 
 
+_SEASON_DISCOVERY_LEASE_WAIT_SECONDS = 1.5
+_RELATED_FUTURES_YIELD_EVERY = 25
+
+
+def _is_canonical_rf_fn(fn: Any, expected_module: str) -> bool:
+    return getattr(fn, "__module__", None) == expected_module
+
+
 def _strip_related_futures_american_odds(payload: Any) -> Any:
     """Ensure no cached or freshly built /related-futures row carries `american_odds` (#13511)."""
     if not isinstance(payload, dict):
@@ -32247,7 +32284,7 @@ async def get_related_futures(
         return _strip_related_futures_american_odds(cached)
 
     # L2 — the shared slot, and its mirror.
-    body, state = rfc.read(event_id)
+    body, state = await asyncio.to_thread(rfc.read, event_id)
     if state == "live" and body is not None:
         _strip_related_futures_american_odds(body)
         _write_related_futures_memo(event_id, rfc.source_status_of(body), body)
@@ -32393,13 +32430,14 @@ async def _publish_related_futures(
     # dict. Without it the first reader gets one shape and every subsequent
     # reader another, and `write_payload` swallows its own failures so a
     # genuinely unencodable value would disable this cache SILENTLY.
-    enveloped = jsonable_encoder(
-        rfc.stamp(response, source_status=source_status, lifecycle_watermark=watermark)
+    enveloped = await asyncio.to_thread(
+        jsonable_encoder,
+        rfc.stamp(response, source_status=source_status, lifecycle_watermark=watermark),
     )
     enveloped = await rfc.attach_scheduled_commence_time(
         db, event_id, response, source_status, enveloped
     )
-    rfc.write(event_id, enveloped)
+    await asyncio.to_thread(rfc.write, event_id, enveloped)
     served = rfc.with_availability(enveloped, rfc.AVAILABILITY_LIVE)
     _write_related_futures_memo(event_id, source_status, served)
     return served
@@ -32764,6 +32802,30 @@ def _squeeze_exclusive_series_outcomes(
     ]
 
 
+def _can_batch_related_futures_withheld(league_futures_mod: Any, page_fn: Any) -> bool:
+    """True when the page-withheld helpers are unpatched and batch evaluation is safe."""
+    if not _is_canonical_rf_fn(page_fn, "app.routes.league_futures"):
+        return False
+    if getattr(page_fn, "__name__", None) != "_page_withheld_outcome_ids":
+        return False
+    if not _can_batch_search_withheld_prices():
+        return False
+    return (
+        getattr(
+            league_futures_mod,
+            "_withheld_price_outcome_ids",
+            _ORIG_WITHHELD_PRICE_OUTCOME_IDS,
+        )
+        is _ORIG_WITHHELD_PRICE_OUTCOME_IDS
+        and getattr(
+            league_futures_mod,
+            "_fleet_newest_observation",
+            _ORIG_FLEET_NEWEST_OBSERVATION,
+        )
+        is _ORIG_FLEET_NEWEST_OBSERVATION
+    )
+
+
 async def _related_futures_withheld_ids(
     db: AsyncSession, market_ids, *, live_play: bool = False
 ) -> set[int]:
@@ -32795,9 +32857,18 @@ async def _related_futures_withheld_ids(
     (`print_is_unanchored_during_live_play`). "ATL wins 2-0 52%" in the Bottom
     10th with Atlanta 18% to win the game it needed was that print.
     """
-    from app.routes.league_futures import _page_withheld_outcome_ids
+    import sys
+    from app.routes.league_futures import _board_has_a_verdict, _page_withheld_outcome_ids
+
+    _league_futures_mod = sys.modules["app.routes.league_futures"]
+    from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
     from app.utils.futures_unsupported_price import (
         print_is_unanchored_during_live_play,
+    )
+    from app.utils.market_staleness import (
+        board_touched_at,
+        stale_observation_keys,
+        unobserved_board_keys,
     )
 
     ids = sorted({int(m) for m in market_ids if m is not None})
@@ -32810,24 +32881,64 @@ async def _related_futures_withheld_ids(
             .where(FuturesMarket.id.in_(ids))
         )
     ).scalars().all()
+    if not boards:
+        return set()
+
+    def _live_play_ids(board) -> set[int]:
+        if not live_play:
+            return set()
+        return {
+            o.id
+            for o in (getattr(board, "outcomes", None) or ())
+            if print_is_unanchored_during_live_play(
+                board.source,
+                o.resolution_source,
+                o.current_probability,
+                o.current_yes_bid,
+                o.current_yes_ask,
+            )
+        }
+
     withheld: set[int] = set()
-    for board in boards:
+    batched_ok = False
+    if _can_batch_related_futures_withheld(_league_futures_mod, _page_withheld_outcome_ids):
         try:
-            withheld |= await _page_withheld_outcome_ids(db, board)
-            if live_play:
-                withheld |= {
-                    o.id
-                    for o in board.outcomes
-                    if print_is_unanchored_during_live_play(
-                        board.source,
-                        o.resolution_source,
-                        o.current_probability,
-                        o.current_yes_bid,
-                        o.current_yes_ask,
+            by_market = await withheld_price_outcome_ids_for_markets(db, boards)
+            fleet_newest = (
+                await _fleet_newest_observation(db, boards[0], *boards[1:])
+                if any(getattr(b, "status", None) in ("open", "resolved") for b in boards)
+                else None
+            )
+            for idx, board in enumerate(boards):
+                if idx and idx % _RELATED_FUTURES_YIELD_EVERY == 0:
+                    await asyncio.sleep(0)
+                withheld |= set(by_market.get(board.id, ()))
+                outcomes = getattr(board, "outcomes", None) or ()
+                observations = [(o.id, getattr(o, "last_updated", None)) for o in outcomes]
+                status = getattr(board, "status", None)
+                if status == "open":
+                    withheld |= stale_observation_keys(observations)
+                if status in ("open", "resolved"):
+                    withheld |= unobserved_board_keys(
+                        observations,
+                        board_touched_at=board_touched_at(board),
+                        fleet_newest_observation=fleet_newest,
+                        board_has_a_verdict=_board_has_a_verdict(outcomes),
                     )
-                }
-        except Exception:  # noqa: BLE001 - one board never un-refuses the rest
-            logger.warning(
+                withheld |= _live_play_ids(board)
+            batched_ok = True
+        except Exception:  # noqa: BLE001 — fall back to per-board isolation so one bad board never affects the rest
+            withheld.clear()
+
+    if not batched_ok:
+        for idx, board in enumerate(boards):
+            if idx and idx % _RELATED_FUTURES_YIELD_EVERY == 0:
+                await asyncio.sleep(0)
+            try:
+                withheld |= await _page_withheld_outcome_ids(db, board)
+                withheld |= _live_play_ids(board)
+            except Exception:  # noqa: BLE001 - one board never un-refuses the rest
+                logger.warning(
                 "related futures: could not evaluate the price refusal for market %s; "
                 "serving its prices unrefused",
                 getattr(board, "id", None),
@@ -33098,7 +33209,7 @@ async def _build_related_futures(
     from app.utils import season_market_discovery as _smd
 
     season_market_ids = (
-        None if debug else _smd.read(event_sport_key, event_is_finished)
+        None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)
     )
     # #2316: only a genuine MISS may wait for a peer's build. A slot rejected
     # by the competition-scope re-check below must rebuild here, because the
@@ -33121,7 +33232,9 @@ async def _build_related_futures(
     _build_lease = None
     if season_market_ids is None and _discovery_missed and not debug:
         season_market_ids, _build_lease = await _smd.claim_or_await(
-            event_sport_key, event_is_finished
+            event_sport_key,
+            event_is_finished,
+            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
         )
     if season_market_ids is None:
         try:
@@ -33143,9 +33256,11 @@ async def _build_related_futures(
                 if _tier_counts[tier] <= SEASON_TIER_CAP:
                     season_market_ids.append(row.id)
             if not debug:
-                _smd.write(event_sport_key, event_is_finished, season_market_ids)
+                await asyncio.to_thread(
+                    _smd.write, event_sport_key, event_is_finished, season_market_ids
+                )
         finally:
-            _smd.release_build(_build_lease)
+            await asyncio.to_thread(_smd.release_build, _build_lease)
 
     # Debug: tier breakdown of season markets
     if debug and season_market_ids:
@@ -33439,10 +33554,6 @@ async def _build_related_futures(
     def _matches_any(name: str, patterns: list[str]) -> bool:
         return any_pattern_matches_token(name or "", patterns)
 
-    # 7. Count bookmakers per outcome for liquidity scoring
-    outcome_ids = [o.id for o in outcomes]
-    bookmaker_counts = await _count_bookmakers_per_outcome(db, outcome_ids)
-
     now = datetime.now(timezone.utc)
     home_futures = []
     away_futures = []
@@ -33577,6 +33688,31 @@ async def _build_related_futures(
 
         # No team match or no timing confirmation — exclude
         return False
+
+    def _outcome_passes_pre_team_filters(outcome) -> bool:
+        market = outcome.market
+        if _settled_before_the_game(market, event.commence_time):
+            return False
+        if market.external_id:
+            ticker_sport_key = _get_sport_key_from_ticker(market.external_id)
+            if ticker_sport_key and ticker_sport_key.split("_")[0] != sport_prefix:
+                return False
+        if is_wrong_sport_leak(market.name or "", outcome.name, event_sport_key):
+            return False
+        if _is_game_specific_market(market):
+            is_stat_prop = bool(_GAME_STAT_PROP_RE.search(market.name or ""))
+            if event_is_finished:
+                if not is_stat_prop or not event.box_score_data or event.box_score_data.get("error"):
+                    return False
+                if not _game_market_matches_event(market):
+                    return False
+            elif not _game_market_matches_event(market):
+                return False
+        return True
+
+    # 7. Count bookmakers per outcome for liquidity scoring (skip discarded props/wrong-sport rows)
+    outcome_ids = [o.id for o in outcomes if _outcome_passes_pre_team_filters(o)]
+    bookmaker_counts = await _count_bookmakers_per_outcome(db, outcome_ids)
 
     # ── #8052 — IN A TWO-CLUB CITY THE TICKER DECIDES WHOSE PAGE A ROW IS ON ─
     #
@@ -33766,7 +33902,9 @@ async def _build_related_futures(
     # Liga Portugal rows and `Cal Poly` on the Commanders through `Spread:
     # Eastern Washington (-5.5)`; 0 other rows move.
     field_of_clubs_market_ids: set = set()
-    for outcome in outcomes:
+    for _foc_idx, outcome in enumerate(outcomes):
+        if _foc_idx and _foc_idx % _RELATED_FUTURES_YIELD_EVERY == 0:
+            await asyncio.sleep(0)
         if outcome.market_id in field_of_clubs_market_ids:
             continue
         if _matches_any(outcome.name, home_team_patterns) or _matches_any(
@@ -33778,47 +33916,16 @@ async def _build_related_futures(
         ):
             field_of_clubs_market_ids.add(outcome.market_id)
 
-    for outcome in outcomes:
+    for _out_idx, outcome in enumerate(outcomes):
+        if _out_idx and _out_idx % _RELATED_FUTURES_YIELD_EVERY == 0:
+            await asyncio.sleep(0)
         if outcome.id in seen_ids:
             continue
         seen_ids.add(outcome.id)
 
         market = outcome.market
-
-        # #9042 — last season's settled market is not this game's season context.
-        if _settled_before_the_game(market, event.commence_time):
+        if not _outcome_passes_pre_team_filters(outcome):
             continue
-
-        # ── Ticker-based sport validation ──
-        # Reject markets whose Kalshi game ticker indicates a different sport
-        # family than the event. Catches LLM miscategorization (e.g., NHL game
-        # markets with llm_sport_category='basketball').
-        if market.external_id:
-            ticker_sport_key = _get_sport_key_from_ticker(market.external_id)
-            if ticker_sport_key:
-                ticker_prefix = ticker_sport_key.split("_")[0]
-                if ticker_prefix != sport_prefix:
-                    continue
-
-        # ── Wrong-sport leak detection ──
-        # Catches NCAA "Boston College" and NHL "Boston Bruins" leaking into NBA
-        if is_wrong_sport_leak(market.name or "", outcome.name, event_sport_key):
-            continue
-
-        # ── Filter game-specific markets ──
-        # For finished events: show stat props IF we have box score data,
-        # but hide matchup markets (moneylines, spreads — meaningless post-game).
-        # For live/scheduled: only show game-specific markets that match THIS event.
-        if _is_game_specific_market(market):
-            is_stat_prop = bool(_GAME_STAT_PROP_RE.search(market.name or ""))
-            if event_is_finished:
-                # Only allow stat props through when we have box score data
-                if not is_stat_prop or not event.box_score_data or event.box_score_data.get("error"):
-                    continue
-                if not _game_market_matches_event(market):
-                    continue
-            elif not _game_market_matches_event(market):
-                continue
 
         # Classify: the ticker first where it speaks (#8052), then team_id
         # (reliable for player outcomes), then name matching.
