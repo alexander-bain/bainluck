@@ -1,6 +1,7 @@
 "use client";
 
 import EmbedAwareLink from "@/components/EmbedAwareLink";
+import AboutProbabilityStatement from "./AboutProbabilityStatement";
 
 const EXPLORE_DOMAINS = [
   { label: "Sports", href: "/sports" },
@@ -58,28 +59,7 @@ export default function AboutPage189() {
         <section className="bg-surface-card rounded-2xl border border-surface-border shadow-card p-6 flex flex-col justify-between gap-4">
           <div className="space-y-2.5">
             <h2 className="text-title-2 font-bold text-text-primary">One number.</h2>
-            <p className="text-body text-text-secondary leading-relaxed">
-              Every day, thousands of people commit to what they expect will happen. We read the
-              prediction markets and the sportsbooks and blend them into a single chance for each
-              outcome.
-            </p>
-          </div>
-
-          <div
-            aria-hidden="true"
-            className="rounded-xl border border-surface-border bg-surface-deep px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-text-secondary"
-          >
-            <div className="flex items-center gap-1.5 font-medium">
-              <span>Prediction markets</span>
-              <span className="text-text-muted">+</span>
-              <span>Sportsbooks</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-text-muted">&rarr;</span>
-              <span className="rounded-md bg-accent-brand/15 px-2 py-0.5 font-mono font-bold text-accent-brand tabular-nums">
-                64%
-              </span>
-            </div>
+            <AboutProbabilityStatement />
           </div>
         </section>
 
@@ -114,34 +94,8 @@ export default function AboutPage189() {
           </div>
         </section>
 
-        {/* 3. Not betting */}
-        <section className="bg-surface-card rounded-2xl border border-surface-border shadow-card p-6 flex flex-col justify-between gap-4">
-          <div className="space-y-2.5">
-            <div className="flex items-center gap-2">
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                className="w-5 h-5 text-accent-brand shrink-0"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M6 3.75h12A1.25 1.25 0 0 1 19.25 5v15.25L12 16.25l-7.25 4V5A1.25 1.25 0 0 1 6 3.75Z"
-                />
-              </svg>
-              <h2 className="text-title-2 font-bold text-text-primary">Not betting.</h2>
-            </div>
-            <p className="text-body text-text-secondary leading-relaxed">
-              No odds to decode, no bets to place, nothing to buy.
-            </p>
-          </div>
-        </section>
-
-        {/* 4. We keep score on ourselves */}
-        <section className="bg-surface-card rounded-2xl border border-surface-border shadow-card p-6 flex flex-col justify-between gap-4">
+        {/* 3. We keep score on ourselves */}
+        <section className="bg-surface-card rounded-2xl border border-surface-border shadow-card p-6 flex flex-col justify-between gap-4 md:col-span-2">
           <div className="space-y-2.5">
             <h2 className="text-title-2 font-bold text-text-primary">
               We keep score on ourselves.

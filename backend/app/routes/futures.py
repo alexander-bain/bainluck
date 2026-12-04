@@ -104,6 +104,7 @@ from app.utils.futures_verified_title import (
     NFL_TITLE,
     SUPER_BOWL_2027_ALIAS_ID,
     SUPER_BOWL_2027_BOARD_ID,
+    SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
     BoardRow,
     Composition,
     MarketFacts,
@@ -5561,6 +5562,8 @@ async def get_futures_market(
             )
         ):
             detail["canonical_market_id"] = SUPER_BOWL_2027_BOARD_ID
+    if market.id == SUPER_BOWL_2027_BOARD_ID and detail.get("status") == "open":
+        detail["preview_outcome_limit"] = SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
     served_outcomes = detail.get("outcomes") or ()
     if (
         detail.get("status") in {"open", "active"}
@@ -9805,6 +9808,7 @@ async def get_futures_history_cached(
             ),
             ttl_for=_futures_page_cache.history_ttl,
         )
+    long_range = wants_full_range(history_range) or hours > 168
     return await _futures_page_cache.serve_cached_or_build(
         key=_futures_page_cache.history_key(
             market_id,
@@ -9825,6 +9829,8 @@ async def get_futures_history_cached(
             history_range=history_range,
         ),
         ttl_for=_futures_page_cache.history_ttl,
+        market_lock_key=("history_market", int(market_id)) if long_range else None,
+        allow_stale=long_range,
     )
 
 
@@ -10380,12 +10386,16 @@ async def get_futures_history(
             if _hist_straddling:
                 field_rows = list(_hist_straddling) + field_rows
         if field_rows:
+            _use_aligned_grid = bool(full_range or actual_hours > 168)
             field_rows = _expand_folded_snapshot_rows(
                 field_rows,
                 cutoff=cutoff,
                 upper_bound=datetime.now(timezone.utc),
+                step_floor_seconds=3600 if _use_aligned_grid else None,
                 max_points_per_run=min(max(360, int(actual_hours) // 2), 2160),
+                align_interior_to_grid=_use_aligned_grid,
             )
+            _enforce_chart_budget()
     # #5898 — filtered BEFORE the sparse-window decision below, never after. The
     # tiers ask "does this outcome have enough points to draw", and a refused
     # point is not a point: counting it can leave a chart thin rather than widen
@@ -10669,12 +10679,16 @@ async def get_futures_history(
                     if _ext_hist_straddling:
                         extended_field = list(_ext_hist_straddling) + extended_field
                 if extended_field:
+                    _ext_aligned = bool(extended_hours > 168)
                     extended_field = _expand_folded_snapshot_rows(
                         extended_field,
                         cutoff=extended_cutoff,
                         upper_bound=datetime.now(timezone.utc),
+                        step_floor_seconds=3600 if _ext_aligned else None,
                         max_points_per_run=min(max(360, int(extended_hours) // 2), 2160),
+                        align_interior_to_grid=_ext_aligned,
                     )
+                    _enforce_chart_budget()
             # #7936 — SUPPORT-FILTER THE WHOLE EXTENDED FIELD, THEN SELECT, because
             # the selection is about to be re-derived and it needs to see every leg
             # this window can honestly draw, not just the ones the narrow window
@@ -10920,10 +10934,15 @@ async def get_futures_history(
     }
     _so_carry_ms = 0
     _so_devig_ms = 0
+    _chart_deadline = _CURRENT_CHART_DEADLINE.get()
     _so_t_carry0 = perf_counter() if _so_timings is not None else 0.0
     _carried_quotes = carry_forward_quotes(
-        raw_by_time, do_not_carry=_never_carried, carry_until=_cleared_until
+        raw_by_time,
+        do_not_carry=_never_carried,
+        carry_until=_cleared_until,
+        deadline=_chart_deadline,
     )
+    _enforce_chart_budget()
     if _so_timings is not None:
         _so_t_devig0 = perf_counter()
         _so_carry_ms = round((_so_t_devig0 - _so_t_carry0) * 1000)
@@ -10943,10 +10962,13 @@ async def get_futures_history(
             raw_kalshi_no_bid_by_time,
             do_not_carry=_never_carried,
             carry_until=_cleared_until,
+            deadline=_chart_deadline,
         ),
         no_bid_outcome_ids=_no_bid_ids,
         omit_over_sum_cap=_board_uses_scaled,
+        deadline=_chart_deadline,
     )
+    _enforce_chart_budget()
     if _so_timings is not None:
         _so_t_build0 = perf_counter()
         _so_devig_ms = round((_so_t_build0 - _so_t_devig0) * 1000)
@@ -11101,6 +11123,7 @@ async def get_futures_history(
                 oid, devigged, own=time_groups.keys(),
                 observed=observed_at.get(oid, ()),
                 drawn_last=history[-1]["probability"] if history else None,
+                ordered=True,
             )
             if _closing is not None:
                 history.append({

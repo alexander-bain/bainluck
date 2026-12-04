@@ -200,7 +200,12 @@ def test_the_pair_folds_before_cached_prices_and_another_board_survives():
 
 def _race_preview_fixture():
     verdict = _compose(
-        [_board_row(OSSOFF[0], "Jon Ossoff", 0.1715), _board_row(VANCE[0], "J.D. Vance", 0.14)],
+        [
+            _board_row(OSSOFF[0], "Jon Ossoff", 0.1715),
+            _board_row(VANCE[0], "J.D. Vance", 0.14),
+            _board_row(1625921, "Gavin Newsom", 0.12),
+            _board_row(1625924, "Kamala Harris", 0.10),
+        ],
         [_board_row(OSSOFF[1], "Jon Ossoff", 0.155), _board_row(VANCE[1], "JD Vance", 0.16)],
     )
     card = {
@@ -231,6 +236,9 @@ async def test_discover_and_detail_print_the_same_registered_leader(monkeypatch)
     )
     on_card = projected["data"]["top_outcomes"][0]
     on_page = next(row for row in detail["outcomes"] if row["id"] == detail["lead_outcome_id"])
+    assert len(detail["outcomes"]) == 4
+    assert len(projected["data"]["top_outcomes"]) == 3
+    assert "preview_outcome_limit" not in projected["data"]
     assert on_card["id"] == on_page["id"] == OSSOFF[0]
     assert on_card["probability"] == on_page["probability"] == 0.16325
     assert f'{on_card["probability"]:.0%}' == f'{on_page["probability"]:.0%}' == "16%"
@@ -279,6 +287,7 @@ async def test_feed_reads_the_registered_board_warmed_without_a_feed_page(monkey
     await title_feed_projection.warm_registered_futures_projections(redis, 5.0)
     [warmed] = await title_feed_projection.project_registered_futures_cards([card])
     assert warmed["data"]["top_outcomes"][0]["probability"] == 0.16325
+    assert len(warmed["data"]["top_outcomes"]) == 3
     read_row.assert_awaited_once_with(db, PAIR.canonical.market_id)
     resolve.assert_awaited_once_with(db, market)
 

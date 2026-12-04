@@ -88,7 +88,8 @@ def test_13768_same_league_winner_keeps_betting_and_books_on_detail_and_list():
     eng = create_engine("sqlite://")
     Base.metadata.create_all(eng)
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    kickoff = now - timedelta(minutes=25)
+    # Offset FIRST, then truncate (#14517, gotcha 44/112) so kickoff and +2m share one UTC day.
+    kickoff = (now - timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     src_stamp = (now - timedelta(minutes=1)).isoformat()
 
     with Session(eng) as s:
@@ -208,7 +209,7 @@ def test_13768_cross_board_winner_and_retired_exclusion_and_corner_flip_parity()
     eng = create_engine("sqlite://")
     Base.metadata.create_all(eng)
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    kickoff = now + timedelta(hours=3)
+    kickoff = (now + timedelta(hours=3)).replace(minute=0, second=0, microsecond=0)
     src_stamp = (now - timedelta(minutes=1)).isoformat()
 
     with Session(eng) as s:
@@ -363,6 +364,7 @@ def test_13768_same_league_same_status_loser_does_not_absorb_survivor_odds():
     eng = create_engine("sqlite://")
     Base.metadata.create_all(eng)
     now = datetime.now(timezone.utc).replace(microsecond=0)
+    kickoff = (now - timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
 
     with Session(eng) as s:
         s.add(Sport(id=75, key="soccer_epl", name="EPL", group="Soccer"))
@@ -373,7 +375,7 @@ def test_13768_same_league_same_status_loser_does_not_absorb_survivor_odds():
                 external_id="fixture42",
                 home_team_name="Home",
                 away_team_name="Away",
-                commence_time=now,
+                commence_time=kickoff,
                 status="live",
                 win_probability_sources={
                     "espn": {
@@ -392,7 +394,7 @@ def test_13768_same_league_same_status_loser_does_not_absorb_survivor_odds():
                 external_id="fixture43",
                 home_team_name="Home",
                 away_team_name="Away",
-                commence_time=now,
+                commence_time=kickoff,
                 status="live",
                 win_probability_sources={
                     "espn": {
@@ -467,7 +469,7 @@ def test_13768_three_row_cluster_higher_ranked_other_status_loser_still_absorbs(
     eng = create_engine("sqlite://")
     Base.metadata.create_all(eng)
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    kickoff = now - timedelta(minutes=20)
+    kickoff = (now - timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     src_stamp = (now - timedelta(minutes=1)).isoformat()
 
     with Session(eng) as s:

@@ -583,6 +583,8 @@ class TestBeatScheduleCompleteness:
         "materialize-finished-event-charts",
         # #12619 (443: A) — daily PT freeze & 30-day /guess group-board retention sweep.
         "guess-daily-maintenance",
+        # #14482 (574: A) — nightly model writer for upcoming daily /guess cards (draft row only).
+        "write-guess-daily-cards",
         # #12221 / Decision 386: A — nightly uncovered-family Kit container
         # page preview builder (Redis preview only, never auto-published).
         "propose-uncovered-containers-nightly",

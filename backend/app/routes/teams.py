@@ -1824,7 +1824,7 @@ async def _get_championship_path(
                 {"key": getattr(market, "source", None), "probability": probability}
                 for probability, _, market in deduped
             ),
-            method=f"Bain Luck blend · average of {len(deduped)} prices before rounding",
+            method=f"Average of {len(deduped)} sources before rounding",
         )
         path.append({
             "tier": tier,

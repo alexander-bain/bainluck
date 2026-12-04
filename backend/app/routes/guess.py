@@ -34,11 +34,13 @@ from app.utils.guess_daily import (
     MAX_DAILY_ENTRIES,
     MAX_GROUP_ENTRIES,
     _acquire_advisory_lock,
+    attach_follow_targets_to_pack,
     build_group_board_payload,
     build_public_board_snapshot,
     get_or_freeze_daily_edition,
     group_lock_key,
     score_answers,
+    score_solo_answers,
     slice_public_board_page,
     summarize_guess_eval_window,
     today_pt,
@@ -231,7 +233,7 @@ async def _hit_window(key: str, window_s: int, now_s: int) -> int:
     return next_count
 
 
-async def _enforce_guess_burst_limits(request: Request, group_code: str) -> None:
+async def _enforce_guess_client_burst_limit(request: Request) -> None:
     now_s = int(time.time())
     salt = await _get_daily_rate_limit_salt(now_s)
     client_count = await _hit_window(
@@ -242,6 +244,11 @@ async def _enforce_guess_burst_limits(request: Request, group_code: str) -> None
             status_code=429,
             detail="Too many games sent from here right now. Please try again in a few minutes.",
         )
+
+
+async def _enforce_guess_burst_limits(request: Request, group_code: str) -> None:
+    await _enforce_guess_client_burst_limit(request)
+    now_s = int(time.time())
     group_count = await _hit_window(f"g:{group_code}", _GROUP_WINDOW_S, now_s)
     if group_count > _GROUP_LIMIT:
         raise HTTPException(
@@ -299,6 +306,16 @@ class GuessEntrySubmission(BaseModel):
     step_times: list[int] = Field(..., min_length=3, max_length=3)
 
 
+class GuessSoloEntrySubmission(BaseModel):
+    """Strict payload for solo finishes (5 Easy cards or all 15 cards) with zero identity."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    day: Optional[date] = None
+    answers: list[int] = Field(..., min_length=5, max_length=15)
+    step_times: list[int] = Field(..., min_length=1, max_length=3)
+
+
 @router.get("/today")
 async def get_today_guess_pack(
     day: Optional[date] = Query(default=None),
@@ -327,7 +344,33 @@ async def get_today_guess_pack(
         "is_today": edition.day_pt == current_pt,
         "edition_code": edition.edition_code,
         "frozen_at": edition.frozen_at.isoformat(),
-        "pack": edition.pack_json,
+        "pack": attach_follow_targets_to_pack(edition.pack_json, edition.source_snapshot),
+    }
+
+
+@router.post("/solo/entries", status_code=200)
+async def submit_solo_guess_entry(
+    payload: GuessSoloEntrySubmission,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Accept and score a solo Step-1 (5 Easy cards) or full 15-card finish with no board write."""
+    await _enforce_guess_client_burst_limit(request)
+
+    try:
+        edition = await get_or_freeze_daily_edition(db, payload.day)
+        scored = score_solo_answers(edition.pack_json, payload.answers, payload.step_times)
+    except GuessEditionNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except GuessEditionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except GuessInvalidSubmissionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return {
+        "day": edition.day_pt.isoformat(),
+        "edition_code": edition.edition_code,
+        **scored,
     }
 
 
@@ -664,7 +707,7 @@ async def get_guess_admin_eval_summary(
     editions_by_day = {
         ed.day_pt: ed.pack_json
         for ed in editions
-        if isinstance(ed.pack_json, dict)
+        if isinstance(ed.pack_json, dict) and ed.pack_json.get("status") != "draft"
     }
 
     entries = (

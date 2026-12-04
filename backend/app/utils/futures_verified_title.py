@@ -68,6 +68,7 @@ __all__ = [
     "TitleQuestion",
     "NFL_TITLE",
     "TITLE_QUESTIONS",
+    "SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT",
     "MarketFacts",
     "Member",
     "Refusal",
@@ -154,6 +155,7 @@ TITLE_QUESTIONS: tuple[TitleQuestion, ...] = (NFL_TITLE,)
 # #12530: the reviewed 2027 pair. The sportsbook row can roll to a new edition.
 SUPER_BOWL_2027_BOARD_ID = 86832
 SUPER_BOWL_2027_ALIAS_ID = 129037
+SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT = 5
 
 
 @dataclass(frozen=True)

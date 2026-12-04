@@ -931,6 +931,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.materialize_finished_event_charts",
     # #12619 / 443: A: daily /guess 30-day retention sweep + PT pack freeze.
     "app.tasks.guess_daily_maintenance",
+    # #14482 / 574: A: nightly /guess card writing pass under hard token/USD cap.
+    "app.tasks.write_guess_daily_cards",
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
@@ -8336,6 +8338,13 @@ def guess_daily_maintenance(self):
     return _tracked_run("guess_daily_maintenance", run_guess_daily_maintenance())
 
 
+@celery_app.task(bind=True, soft_time_limit=180, time_limit=240, name="app.tasks.write_guess_daily_cards")
+def write_guess_daily_cards(self):
+    """Write and stage tomorrow's PT /guess daily card draft (#14482, 574: A)."""
+    from app.tasks.guess_daily import run_write_guess_daily_cards
+    return _tracked_run("write_guess_daily_cards", run_write_guess_daily_cards())
+
+
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precompute_admin_matured_linkage")
 def precompute_admin_matured_linkage(self):
     """Precompute the matured-linkage metric into Redis (Queue #220/221 Item 2)."""
@@ -11154,6 +11163,12 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.enforce_search_log_retention",
         "schedule": crontab(minute=35, hour=8),
         "kwargs": {"retention_days": 90, "max_days": 14},
+        "options": {"queue": "background"},
+    },
+    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:00 UTC (7:00 PM PT).
+    "write-guess-daily-cards": {
+        "task": "app.tasks.write_guess_daily_cards",
+        "schedule": crontab(minute=0, hour=3),
         "options": {"queue": "background"},
     },
 }

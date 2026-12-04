@@ -10,6 +10,7 @@ import ErrorMessage from "@/components/ErrorMessage";
 import { gridCellsToProgression } from "@/lib/gridCellState";
 import { conferenceSectionHeadings } from "@/lib/playoffConferenceSections";
 import { formatMovementPointsLikeSentence } from "@/lib/probabilityDisplay";
+import { PROBABILITY_SOURCE_LIST } from "@/lib/probabilitySourceCopy";
 import {
   usePageTracking,
   useScrollDepth,
@@ -850,8 +851,8 @@ export default function PlayoffGridPage({
                   No championship odds right now
                 </p>
                 <p className="text-text-secondary/60 text-sm">
-                  This grid covers {league.label} championship markets from
-                  sportsbooks and prediction markets.
+                  This grid covers {league.label} championship markets. Bain Luck uses{" "}
+                  {PROBABILITY_SOURCE_LIST}.
                 </p>
               </div>
             )}

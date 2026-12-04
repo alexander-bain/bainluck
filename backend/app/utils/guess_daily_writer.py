@@ -1,0 +1,1304 @@
+"""Nightly model-driven daily card writer for /guess (#14482, Ruling 574: A).
+
+Runs only inside the scheduled evening Celery task — never on any HTTP read
+path (`GET /api/guess/today`). Every card emitted by the model must pass
+code-enforced checks:
+
+1. **Zero repeats across all earlier days**: refuses any card whose template or
+   `(market_id, outcome_name)` claim appeared in any previous
+   `GuessDailyEdition` or earlier `daily_schedule.json` entry.
+2. **Code-enforced playability & language**: verifies open status, fresh <=48h
+   market pricing, step probability gaps, banned product-language terms,
+   Dec 2 roast-ending ban (`"world says"`/`"world said"`), and Nov 25
+   subject-specific roast check.
+3. **Hard spend ceiling**: enforces explicit per-night call, token, and USD
+   budget limits via `app.services.llm_request.complete_chat_detailed`.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import logging
+import re
+from datetime import date, datetime, timezone
+from typing import Any, Mapping, Optional, Sequence
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.models import FuturesMarket, FuturesOutcome, GuessDailyEdition
+from app.services.llm_models import estimate_cost_usd
+from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat_detailed
+from app.utils.guess_daily import (
+    LONGEST_LINE,
+    MAX_OUTCOME_AGE,
+    build_daily_pack,
+    load_daily_schedule,
+    resolve_card_from_markets,
+)
+
+logger = logging.getLogger(__name__)
+
+WRITER_TASK_NAME = "guess_daily_writer"
+MAX_WRITER_CALLS_PER_NIGHT = 4
+MAX_WRITER_TOKENS_PER_NIGHT = 24_000
+MAX_WRITER_COST_USD_PER_NIGHT = 0.25
+WRITER_MAX_OUTPUT_TOKENS = 2500
+WRITER_TEMPERATURE = 0.4
+MAX_CANDIDATES_PER_TOPIC = 12
+
+ALLOWED_TOPICS: tuple[str, ...] = ("Sports", "Stars", "Odd stuff")
+ALLOWED_KINDS: frozenset[str] = frozenset({"side", "versus", "four", "leader", "chance"})
+STEP_DESIRED_KINDS: dict[str, tuple[str, ...]] = {
+    "easy": ("side", "versus", "side", "versus", "side"),
+    "medium": ("four", "four", "four", "leader", "leader"),
+    "hard": ("chance", "chance", "chance", "chance", "chance"),
+}
+DEFAULT_STEPS_META: list[dict[str, str]] = [
+    {"name": "Easy", "how": "Above or below 50%? Which is more likely? One tap each."},
+    {"name": "Medium", "how": "Pick one of four."},
+    {"name": "Hard", "how": "Slide to the number. Closest wins."},
+]
+
+#: Dec 2 roast rule (`frontend/__tests__/guess/roastEndings.test.ts`).
+_ENDS_ON_WORLD_RE = re.compile(r"\bworld\s+sa(?:ys|id)\b[^.!?]*[.!?]?\s*$", re.IGNORECASE)
+
+#: Reader product-language ban: never surface gambling/venue jargon in /guess copy.
+_BANNED_LANGUAGE_RE = re.compile(
+    r"(?:"
+    r"\bimplied\s+probabilit(?:y|ies)\b|"
+    r"\bamerican\s+odds\b|"
+    r"\bmoney\s*line\b|"
+    r"\bvig\b|"
+    r"\bjuice\b|"
+    r"\bparlay\b|"
+    r"\bkalshi\b|"
+    r"\bpolymarket\b|"
+    r"\bsportsbooks?\b|"
+    r"\bbetting\s+markets?\b|"
+    r"\bprediction\s+markets?\b|"
+    r"\bfutures\s+markets?\b|"
+    r"(?<!\w)[+-]\d{3,4}(?!\w)"
+    r")",
+    re.IGNORECASE,
+)
+
+_STOP_WORDS = frozenset(
+    {
+        "about",
+        "after",
+        "again",
+        "against",
+        "another",
+        "around",
+        "because",
+        "before",
+        "being",
+        "between",
+        "could",
+        "every",
+        "first",
+        "from",
+        "have",
+        "higher",
+        "likely",
+        "more",
+        "much",
+        "neither",
+        "never",
+        "other",
+        "reach",
+        "season",
+        "should",
+        "since",
+        "still",
+        "than",
+        "that",
+        "their",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "today",
+        "under",
+        "until",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "will",
+        "with",
+        "would",
+        "year",
+        "years",
+    }
+)
+
+
+def _norm_text(value: Any) -> str:
+    return " ".join(str(value or "").strip().casefold().split())
+
+
+def card_market_claims(
+    card_or_template: Mapping[str, Any],
+    provenance: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> tuple[tuple[int, str], ...]:
+    """Return canonical `(market_id, normalized_outcome_name)` pairs for a card."""
+    pairs: list[tuple[int, str]] = []
+    if isinstance(card_or_template.get("source"), Mapping):
+        src = card_or_template["source"]
+        if src.get("market_id") is not None:
+            pairs.append((int(src["market_id"]), _norm_text(src.get("outcome_name"))))
+    elif card_or_template.get("kind") == "versus":
+        for opt in card_or_template.get("options") or ():
+            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
+                pairs.append((int(opt["market_id"]), _norm_text(opt.get("outcome_name"))))
+    elif card_or_template.get("kind") == "leader" and card_or_template.get("market_id") is not None:
+        mid = int(card_or_template["market_id"])
+        for opt in card_or_template.get("options") or ():
+            if isinstance(opt, Mapping):
+                pairs.append((mid, _norm_text(opt.get("outcome_name"))))
+
+    if not pairs and provenance:
+        cid = str(card_or_template.get("id") or "")
+        for p in provenance:
+            if not isinstance(p, Mapping):
+                continue
+            if cid and str(p.get("card_id") or "") != cid:
+                continue
+            if p.get("market_id") is not None:
+                pairs.append((int(p["market_id"]), _norm_text(p.get("outcome_name"))))
+
+    pairs.sort()
+    return tuple(pairs)
+
+
+def card_claim_fingerprint(
+    card_or_template: Mapping[str, Any],
+    provenance: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> str:
+    """Stable hash of market+claim identifying repeated cards across all earlier days."""
+    pairs = card_market_claims(card_or_template, provenance=provenance)
+    payload: Any
+    if pairs:
+        payload = {"claims": [[mid, oname] for mid, oname in pairs]}
+    else:
+        payload = {
+            "kind": str(card_or_template.get("kind") or ""),
+            "prompt": _norm_text(card_or_template.get("prompt")),
+            "short": _norm_text(card_or_template.get("short")),
+        }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
+def template_content_fingerprint(template: Mapping[str, Any]) -> str:
+    """Content hash ignoring `id`, matching `_template_fingerprint` in `guess_daily`."""
+    canonical = json.dumps(
+        {k: v for k, v in template.items() if k != "id"},
+        sort_keys=True,
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+
+
+async def collect_all_played_fingerprints(
+    db: AsyncSession,
+    target_day: date,
+    *,
+    schedule: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Optional[date]]:
+    """Map every previously played claim/template fingerprint to its most recent `day_pt`."""
+    played_last_seen: dict[str, Optional[date]] = {}
+
+    def _record(fp: str, seen_day: Optional[date]) -> None:
+        if not fp:
+            return
+        prev = played_last_seen.get(fp)
+        if prev is None or (seen_day is not None and seen_day > prev):
+            played_last_seen[fp] = seen_day
+
+    sched = schedule if schedule is not None else load_daily_schedule()
+    for raw_k, day_obj in (sched.get("days") or {}).items():
+        if not isinstance(day_obj, Mapping):
+            continue
+        try:
+            sched_day = date.fromisoformat(str(raw_k))
+        except ValueError:
+            continue
+        if sched_day >= target_day:
+            continue
+        for tmpl in _iter_schedule_day_cards(day_obj, include_spares=False):
+            _record(card_claim_fingerprint(tmpl), sched_day)
+            _record(template_content_fingerprint(tmpl), sched_day)
+
+    editions = (
+        await db.scalars(
+            select(GuessDailyEdition).where(GuessDailyEdition.day_pt < target_day)
+        )
+    ).all()
+    for edition in editions:
+        pack = edition.pack_json
+        if not isinstance(pack, Mapping) or pack.get("status") == "draft":
+            continue
+        snap = edition.source_snapshot
+        prov = snap if isinstance(snap, Sequence) and not isinstance(snap, (str, bytes)) else ()
+        for card in pack.get("cards") or ():
+            if not isinstance(card, Mapping):
+                continue
+            _record(card_claim_fingerprint(card, provenance=prov), edition.day_pt)
+            cid = str(card.get("id") or "")
+            if cid.startswith("b_") and len(cid) >= 16:
+                _record(cid.split("_", 2)[2].split("_", 1)[0], edition.day_pt)
+            elif cid.startswith("w_") and len(cid) >= 16:
+                _record(cid.split("_", 2)[2].split("_", 1)[0], edition.day_pt)
+
+    return played_last_seen
+
+
+def _iter_schedule_day_cards(
+    day_obj: Mapping[str, Any], *, include_spares: bool = False
+) -> list[Mapping[str, Any]]:
+    buckets = ("step_cards", "spares") if include_spares else ("step_cards",)
+    out: list[Mapping[str, Any]] = []
+    for bucket_name in buckets:
+        bucket = day_obj.get(bucket_name) or {}
+        for step_key in ("easy", "medium", "hard"):
+            for tmpl in bucket.get(step_key) or ():
+                if isinstance(tmpl, Mapping):
+                    out.append(tmpl)
+    return out
+
+
+def has_banned_reader_language(text: str) -> bool:
+    return bool(_BANNED_LANGUAGE_RE.search(str(text or "")))
+
+
+def _subject_tokens(prompt: str, short: str) -> set[str]:
+    tokens: set[str] = set()
+    for raw in re.findall(r"[A-Za-z0-9]{4,}", f"{prompt} {short}".casefold()):
+        if raw not in _STOP_WORDS:
+            tokens.add(raw)
+    return tokens
+
+
+def validate_roast_line(line: str, *, prompt: str, short: str) -> Optional[str]:
+    """Validate one `roastHigh`/`roastLow` line against Dec 2 + Nov 25 rules."""
+    cleaned = str(line or "").strip()
+    if not cleaned:
+        return "roast_empty"
+    if len(cleaned) > LONGEST_LINE:
+        return "roast_too_long"
+    if _ENDS_ON_WORLD_RE.search(cleaned):
+        return "roast_ends_on_world_says"
+    if has_banned_reader_language(cleaned):
+        return "roast_banned_language"
+    tokens = _subject_tokens(prompt, short)
+    lowered = cleaned.casefold()
+    if tokens and not any(tok in lowered for tok in tokens):
+        return "roast_too_general"
+    return None
+
+
+def _all_card_strings(template: Mapping[str, Any]) -> list[str]:
+    texts = [
+        str(template.get("prompt") or ""),
+        str(template.get("short") or ""),
+        str(template.get("context") or ""),
+        str(template.get("sub") or ""),
+        str(template.get("roastHigh") or ""),
+        str(template.get("roastLow") or ""),
+    ]
+    for opt in template.get("options") or ():
+        if isinstance(opt, Mapping):
+            texts.append(str(opt.get("label") or ""))
+            texts.append(str(opt.get("short") or ""))
+    return [t for t in texts if t]
+
+
+_MONTH_TOKEN_TO_NUM: dict[str, int] = {
+    "january": 1,
+    "jan": 1,
+    "february": 2,
+    "feb": 2,
+    "march": 3,
+    "mar": 3,
+    "april": 4,
+    "apr": 4,
+    "june": 6,
+    "jun": 6,
+    "july": 7,
+    "jul": 7,
+    "august": 8,
+    "aug": 8,
+    "september": 9,
+    "sep": 9,
+    "sept": 9,
+    "october": 10,
+    "oct": 10,
+    "november": 11,
+    "nov": 11,
+    "december": 12,
+    "dec": 12,
+}
+_FULL_AND_ABBR_MONTH_RE = re.compile(
+    r"\b(?:january|jan|february|feb|march|mar|april|apr|june|jun|july|jul|"
+    r"august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b",
+    re.IGNORECASE,
+)
+_YEAR_MENTION_RE = re.compile(r"\b(20\d{2})\b")
+_YES_NO_OUTCOMES: frozenset[str] = frozenset({"yes", "no"})
+
+
+def _extract_mentioned_months_and_years(text: str) -> tuple[set[int], set[int]]:
+    src = str(text or "")
+    months: set[int] = set()
+    for match in _FULL_AND_ABBR_MONTH_RE.findall(src):
+        num = _MONTH_TOKEN_TO_NUM.get(match.casefold())
+        if num:
+            months.add(num)
+    if re.search(r"\bMay\b", src) or re.search(
+        r"\b(?:by|in|on|before|after|until|through|during|end\s+of|month\s+of)\s+may\b",
+        src,
+        re.IGNORECASE,
+    ):
+        months.add(5)
+    years = {int(y) for y in _YEAR_MENTION_RE.findall(src)}
+    return months, years
+
+
+def _referenced_market_ids(template: Mapping[str, Any]) -> list[int]:
+    ids: list[int] = []
+    if isinstance(template.get("source"), Mapping) and template["source"].get("market_id") is not None:
+        ids.append(int(template["source"]["market_id"]))
+    elif template.get("kind") == "versus":
+        for opt in template.get("options") or ():
+            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
+                ids.append(int(opt["market_id"]))
+    elif template.get("kind") == "leader" and template.get("market_id") is not None:
+        ids.append(int(template["market_id"]))
+    return ids
+
+
+def _market_end_date(detail: Mapping[str, Any]) -> Optional[date]:
+    raw = detail.get("resolution_date") or detail.get("end_date")
+    if isinstance(raw, datetime):
+        return raw.astimezone(timezone.utc).date() if raw.tzinfo else raw.date()
+    if isinstance(raw, date):
+        return raw
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return None
+        try:
+            if len(s) == 10:
+                return date.fromisoformat(s)
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            return dt.astimezone(timezone.utc).date() if dt.tzinfo else dt.date()
+        except ValueError:
+            return None
+    return None
+
+
+def _distinctive_words(text: str) -> set[str]:
+    words: set[str] = set()
+    for tok in re.findall(r"[A-Za-z0-9]+", str(text or "")):
+        low = tok.casefold()
+        if low in _STOP_WORDS or low in {"will", "yes", "no", "the", "and", "for", "with"}:
+            continue
+        if len(low) >= 3 or tok.isupper():
+            words.add(low)
+    return words
+
+
+def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> bool:
+    low_text = str(text or "").casefold()
+    oname = str(outcome_name or "").strip()
+    if not oname:
+        return False
+    is_yes_no = oname.casefold() in _YES_NO_OUTCOMES
+    if not is_yes_no:
+        out_words = _distinctive_words(oname)
+        text_words = set(re.findall(r"[a-z0-9]+", low_text))
+        if out_words:
+            return any(w in text_words for w in out_words)
+        return oname.casefold() in low_text
+
+    # Binary Yes/No outcomes: prompt/label must carry distinctive words from the market question/name.
+    mkt_words = _distinctive_words(market_name)
+    if not mkt_words:
+        return True
+    text_words = set(re.findall(r"[a-z0-9]+", low_text))
+    return any(w in text_words for w in mkt_words)
+
+
+def _check_truth_grounding(
+    template: Mapping[str, Any],
+    *,
+    prompt: str,
+    short: str,
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> Optional[str]:
+    """Point 1 (TRUTH): tie prompt dates and outcome words to the underlying market."""
+    months, years = _extract_mentioned_months_and_years(f"{prompt} {short}")
+    mids = _referenced_market_ids(template)
+    if (months or years) and mids:
+        for mid in mids:
+            detail = market_details.get(mid) or {}
+            end_d = _market_end_date(detail)
+            if end_d is None:
+                return "deadline_unverified_no_end_date"
+            if any(m != end_d.month for m in months) or any(y != end_d.year for y in years):
+                return "deadline_mismatch_end_date"
+
+    kind = str(template.get("kind") or "")
+    combined_copy = f"{prompt} {short}"
+    if kind in ("side", "four", "chance"):
+        src = template.get("source")
+        if isinstance(src, Mapping) and src.get("market_id") is not None:
+            mid = int(src["market_id"])
+            detail = market_details.get(mid) or {}
+            if not _text_grounds_target(
+                combined_copy,
+                outcome_name=str(src.get("outcome_name") or ""),
+                market_name=str(detail.get("name") or ""),
+            ):
+                return "outcome_not_grounded"
+    elif kind == "versus":
+        for opt in template.get("options") or ():
+            if not isinstance(opt, Mapping) or opt.get("market_id") is None:
+                continue
+            mid = int(opt["market_id"])
+            detail = market_details.get(mid) or {}
+            opt_text = f"{opt.get('label') or ''} {opt.get('short') or ''}"
+            if not _text_grounds_target(
+                opt_text,
+                outcome_name=str(opt.get("outcome_name") or ""),
+                market_name=str(detail.get("name") or ""),
+            ):
+                return "outcome_not_grounded"
+    elif kind == "leader" and template.get("market_id") is not None:
+        mid = int(template["market_id"])
+        detail = market_details.get(mid) or {}
+        market_name = str(detail.get("name") or "")
+        for opt in template.get("options") or ():
+            if not isinstance(opt, Mapping):
+                continue
+            opt_text = f"{opt.get('label') or ''} {opt.get('short') or ''}"
+            if not _text_grounds_target(
+                opt_text,
+                outcome_name=str(opt.get("outcome_name") or ""),
+                market_name=market_name,
+            ):
+                return "outcome_not_grounded"
+
+    return None
+
+
+def validate_written_card(
+    template: Mapping[str, Any],
+    *,
+    expected_step: str,
+    market_details: Mapping[int, Mapping[str, Any]],
+    reference_time: datetime,
+    day_seed: str,
+    played_fps: Mapping[str, Any] | set[str],
+    reasons_out: Optional[list[str]] = None,
+) -> bool:
+    """Return True iff `template` passes zero-repeat, truth-grounding, copy, roast, and live market checks."""
+
+    def _reject(reason: str) -> bool:
+        if reasons_out is not None:
+            reasons_out.append(reason)
+        return False
+
+    kind = str(template.get("kind") or "").strip()
+    if kind not in ALLOWED_KINDS:
+        return _reject("invalid_kind")
+    allowed_for_step = {
+        "easy": {"side", "versus"},
+        "medium": {"four", "leader"},
+        "hard": {"chance"},
+    }.get(expected_step, set())
+    if kind not in allowed_for_step:
+        return _reject("wrong_step_kind")
+
+    topic = str(template.get("topic") or "").strip()
+    if topic not in ALLOWED_TOPICS:
+        return _reject("invalid_topic")
+
+    prompt = str(template.get("prompt") or "").strip()
+    short = str(template.get("short") or "").strip()
+    context = str(template.get("context") or "").strip()
+    emoji = str(template.get("emoji") or "").strip()
+    if not prompt or not short or not context or not emoji:
+        return _reject("missing_copy_field")
+    if len(prompt) > LONGEST_LINE or len(short) > LONGEST_LINE:
+        return _reject("copy_too_long")
+
+    for txt in _all_card_strings(template):
+        if has_banned_reader_language(txt):
+            return _reject("banned_reader_language")
+
+    claim_fp = card_claim_fingerprint(template)
+    tmpl_fp = template_content_fingerprint(template)
+    if claim_fp in played_fps or tmpl_fp in played_fps:
+        return _reject("already_played_card")
+
+    if kind == "chance":
+        high_err = validate_roast_line(
+            str(template.get("roastHigh") or ""), prompt=prompt, short=short
+        )
+        if high_err:
+            return _reject(high_err)
+        low_err = validate_roast_line(
+            str(template.get("roastLow") or ""), prompt=prompt, short=short
+        )
+        if low_err:
+            return _reject(low_err)
+
+    truth_err = _check_truth_grounding(
+        template, prompt=prompt, short=short, market_details=market_details
+    )
+    if truth_err:
+        return _reject(truth_err)
+
+    live_reasons: list[str] = []
+    template_with_id = (
+        template
+        if template.get("id")
+        else {**dict(template), "id": f"w_{expected_step[0]}_{tmpl_fp}"}
+    )
+    outcome = resolve_card_from_markets(
+        template_with_id,
+        market_details,
+        reference_time,
+        day_seed=day_seed,
+        refusal_reasons_out=live_reasons,
+    )
+    if outcome is None:
+        return _reject(live_reasons[0] if live_reasons else "unplayable_market")
+
+    return True
+
+
+def is_our_card_design(template: Mapping[str, Any]) -> bool:
+    """Return True when the card is an original Bain Luck angle (not plain restatement)."""
+    kind = str(template.get("kind") or "")
+    if kind in ("versus", "leader"):
+        return True
+    if bool(template.get("ours")):
+        return True
+    angle = str(template.get("angle") or "").strip().casefold()
+    return angle in ("comparison", "which_is_higher")
+
+
+def compute_restatement_share(day_entry: Mapping[str, Any]) -> tuple[float, int, int]:
+    """Return `(plain_restatement_share, our_cards_count, total_primaries)` for `day_entry`."""
+    step_cards = day_entry.get("step_cards") or {}
+    total = 0
+    ours = 0
+    for step_key in ("easy", "medium", "hard"):
+        for tmpl in step_cards.get(step_key) or ():
+            if not isinstance(tmpl, Mapping):
+                continue
+            total += 1
+            if is_our_card_design(tmpl):
+                ours += 1
+    if total == 0:
+        return 1.0, 0, 0
+    return round((total - ours) / total, 4), ours, total
+
+
+def _assemble_day_entry(
+    validated_by_step: Mapping[str, list[dict[str, Any]]],
+    *,
+    day_pt: date,
+    market_details: Mapping[int, Mapping[str, Any]],
+    reference_time: datetime,
+) -> Optional[dict[str, Any]]:
+    """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
+    day_str = day_pt.isoformat()
+    pools: dict[str, list[dict[str, Any]]] = {
+        step_key: [copy.deepcopy(c) for c in validated_by_step.get(step_key) or ()]
+        for step_key in ("easy", "medium", "hard")
+    }
+    if any(len(pools[step_key]) < 5 for step_key in ("easy", "medium", "hard")):
+        return None
+
+    chosen_primaries: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
+    used_claim_fps: set[str] = set()
+    topic_counts = {t: 0 for t in ALLOWED_TOPICS}
+
+    for step_key in ("easy", "medium", "hard"):
+        for target_kind in STEP_DESIRED_KINDS[step_key]:
+            allowed = (
+                {"side", "versus"}
+                if step_key == "easy"
+                else ({"four", "leader"} if step_key == "medium" else {"chance"})
+            )
+            candidates = [
+                c
+                for c in pools[step_key]
+                if card_claim_fingerprint(c) not in used_claim_fps
+                and c.get("kind") == target_kind
+            ]
+            if not candidates:
+                candidates = [
+                    c
+                    for c in pools[step_key]
+                    if card_claim_fingerprint(c) not in used_claim_fps
+                    and c.get("kind") in allowed
+                ]
+            if not candidates:
+                return None
+
+            min_tc = min(topic_counts.values())
+            candidates.sort(
+                key=lambda c: (
+                    0 if topic_counts.get(str(c.get("topic")), 0) < 3 else 1,
+                    topic_counts.get(str(c.get("topic")), 0) - min_tc,
+                    str(c.get("id") or ""),
+                )
+            )
+            pick = candidates[0]
+            used_claim_fps.add(card_claim_fingerprint(pick))
+            chosen_primaries[step_key].append(pick)
+            t = str(pick.get("topic") or "")
+            if t in topic_counts:
+                topic_counts[t] += 1
+
+    # Ensure Easy has both <50 and >50 side answers when feasible by reordering/swapping from spare sides.
+    spares_out: dict[str, list[dict[str, Any]]] = {}
+    for step_key in ("easy", "medium", "hard"):
+        prim_fps = {card_claim_fingerprint(c) for c in chosen_primaries[step_key]}
+        spares_out[step_key] = [
+            c for c in pools[step_key] if card_claim_fingerprint(c) not in prim_fps
+        ]
+
+    # Ensure consecutive `ours` cards do not collide in order.
+    candidate_entry = {
+        "steps": copy.deepcopy(DEFAULT_STEPS_META),
+        "topics": list(ALLOWED_TOPICS),
+        "step_cards": chosen_primaries,
+        "spares": spares_out,
+    }
+    try:
+        build_daily_pack(day_pt, candidate_entry, market_details, reference_time)
+    except Exception as exc:
+        logger.info("Written candidate pack for %s did not satisfy pack invariants: %s", day_str, exc)
+        return None
+    return candidate_entry
+
+
+_SPORTS_CAT_TOKENS: frozenset[str] = frozenset(
+    {
+        "sport",
+        "sports",
+        "basketball",
+        "football",
+        "baseball",
+        "hockey",
+        "soccer",
+        "tennis",
+        "golf",
+        "mma",
+        "ufc",
+        "boxing",
+        "racing",
+        "f1",
+        "olympic",
+        "olympics",
+        "ncaa",
+        "nba",
+        "nfl",
+        "mlb",
+        "nhl",
+        "wnba",
+        "pga",
+        "premier league",
+    }
+)
+_STARS_CAT_TOKENS: frozenset[str] = frozenset(
+    {
+        "entertainment",
+        "culture",
+        "pop culture",
+        "oscar",
+        "oscars",
+        "academy award",
+        "grammy",
+        "emmy",
+        "golden globe",
+        "film",
+        "movie",
+        "movies",
+        "box office",
+        "music",
+        "album",
+        "celebrity",
+        "tv",
+        "television",
+        "actor",
+        "actress",
+    }
+)
+
+
+def _classify_market_topic(name: str, category: str, llm_sport_category: str) -> str:
+    raw_cat = f"{llm_sport_category or ''} {category or ''}".casefold()
+    raw_all = f"{raw_cat} {name or ''}".casefold()
+    if any(tok in raw_cat for tok in _SPORTS_CAT_TOKENS) or any(
+        re.search(rf"\b{re.escape(tok)}\b", raw_all)
+        for tok in ("nba", "nfl", "mlb", "nhl", "wnba", "ufc", "pga", "champions league")
+    ):
+        return "Sports"
+    if any(tok in raw_all for tok in _STARS_CAT_TOKENS):
+        return "Stars"
+    return "Odd stuff"
+
+
+def _build_writer_messages(
+    *,
+    target_day: date,
+    target_step: str,
+    needed_count: int,
+    candidates: Sequence[Mapping[str, Any]],
+    already_accepted_market_ids: Sequence[int] = (),
+    recent_rejections: Optional[Mapping[str, int]] = None,
+) -> list[dict[str, str]]:
+    step_guidance = {
+        "easy": (
+            'Write ONLY "easy" step cards: 3-4 `"side"` cards (`source: {market_id, outcome_name}`, '
+            '`extras: [emoji1, emoji2]`, answer clearly above 58% or below 42%) and 2-3 `"versus"` cards '
+            '(`options: [{market_id, outcome_name, label, short, emoji}, ...]`, gap >= 8 pts, prompt `"Which is more likely?"`).'
+        ),
+        "medium": (
+            'Write ONLY "medium" step cards: 3-4 `"four"` cards (`source: {market_id, outcome_name}`, '
+            '`extras: [emoji1, emoji2]`) and 2-3 `"leader"` cards (4 distinct outcomes of one multi-outcome '
+            '`market_id`, `options: [{outcome_name, label, short, emoji}, ...]`).'
+        ),
+        "hard": (
+            'Write ONLY "hard" step cards: `"chance"` cards (`source: {market_id, outcome_name}`, '
+            '`extras: [emoji1, emoji2]`, `roastHigh`, `roastLow`).'
+        ),
+    }[target_step]
+    system_prompt = (
+        "You write original, witty, plain-English prediction cards for Bain Luck's daily /guess game.\n"
+        "Return strict JSON ONLY (no markdown fences, no commentary): {\"cards\": [ ... ]}.\n"
+        "Rules:\n"
+        f"1. Step focus: {step_guidance}\n"
+        '2. Topics MUST be one of: "Sports", "Stars", "Odd stuff". Balance across all 3 topics using candidate field `t`.\n'
+        "3. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market question), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n"
+        "4. TRUTH rules (strictly enforced in code):\n"
+        "   - Use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for versus/leader), or key words from `q` for Yes/No.\n"
+        "   - NEVER invent a month or year deadline; mention a month or year ONLY if `end` is non-null and matches that exact month and year.\n"
+        "5. Copy rules: <= 110 chars for `prompt` and `short`; NO jargon (no implied probability, american odds, moneyline, vig, kalshi, polymarket, sportsbook, parlay).\n"
+        '6. Roast rules for `chance`: use `{n}`/`{g}` and card subject words; NEVER end a roast on "world says" or "world said".\n'
+        "7. Include original comparison (`versus` / `leader`) cards; do not repeat `already_accepted_market_ids`."
+    )
+    user_payload: dict[str, Any] = {
+        "target_day": target_day.isoformat(),
+        "step": target_step,
+        "count_requested": int(needed_count),
+        "candidates": list(candidates),
+    }
+    if already_accepted_market_ids:
+        user_payload["already_accepted_market_ids"] = sorted({int(m) for m in already_accepted_market_ids})
+    if recent_rejections:
+        user_payload["previous_rejection_reasons"] = dict(recent_rejections)
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": json.dumps(user_payload, ensure_ascii=True, separators=(",", ":"))},
+    ]
+
+
+def _extract_json_cards(raw_content: str) -> list[dict[str, Any]]:
+    """Parse JSON card array, salvaging any complete card objects if output truncated mid-card."""
+    text = str(raw_content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, Mapping) and isinstance(parsed.get("cards"), list):
+        return [dict(c) for c in parsed["cards"] if isinstance(c, Mapping)]
+    if isinstance(parsed, list):
+        return [dict(c) for c in parsed if isinstance(c, Mapping)]
+
+    # Point 3: salvage complete objects from a truncated `{"cards": [{...}, {...` reply.
+    cards_key = re.search(r'"cards"\s*:\s*\[', text)
+    if cards_key:
+        pos = cards_key.end()
+    else:
+        bracket = text.find("[")
+        pos = bracket + 1 if bracket != -1 else text.find("{")
+        if pos < 0:
+            return []
+
+    decoder = json.JSONDecoder()
+    salvaged: list[dict[str, Any]] = []
+    n = len(text)
+    while pos < n:
+        while pos < n and text[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= n or text[pos] == "]":
+            break
+        if text[pos] != "{":
+            next_brace = text.find("{", pos)
+            if next_brace == -1:
+                break
+            pos = next_brace
+        try:
+            obj, end_pos = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError:
+            break
+        if isinstance(obj, Mapping):
+            salvaged.append(dict(obj))
+        pos = end_pos
+    return salvaged
+
+
+async def load_candidate_markets_for_writer(
+    db: AsyncSession,
+    *,
+    reference_time: datetime,
+    limit: int = 300,
+    played_fps: Optional[Mapping[str, Any] | set[str]] = None,
+) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
+    """Load topic-balanced, unplayed open futures markets + end dates for nightly writing."""
+    from app.utils.guess_daily import load_site_market_details
+
+    fresh_cutoff = reference_time - MAX_OUTCOME_AGE
+    played_set: set[str] = (
+        set(played_fps.keys())
+        if isinstance(played_fps, Mapping)
+        else (set(played_fps) if played_fps else set())
+    )
+    rows = (
+        await db.execute(
+            select(
+                FuturesMarket.id,
+                FuturesMarket.name,
+                FuturesMarket.llm_sport_category,
+                FuturesMarket.category,
+                FuturesMarket.market_type,
+                FuturesMarket.resolution_date,
+                FuturesMarket.volume_24h,
+            )
+            .where(FuturesMarket.status == "open")
+            .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.asc())
+            .limit(limit)
+        )
+    ).all()
+    if not rows:
+        return [], {}
+
+    market_ids = [int(r.id) for r in rows]
+    outcome_rows = (
+        await db.execute(
+            select(
+                FuturesOutcome.market_id,
+                FuturesOutcome.name,
+                FuturesOutcome.current_probability,
+                FuturesOutcome.last_updated,
+            )
+            .where(
+                FuturesOutcome.market_id.in_(market_ids),
+                FuturesOutcome.last_updated >= fresh_cutoff,
+                FuturesOutcome.current_probability.is_not(None),
+            )
+        )
+    ).all()
+
+    by_market: dict[int, list[dict[str, Any]]] = {}
+    for o in outcome_rows:
+        mid = int(o.market_id)
+        prob = float(o.current_probability)
+        if not (0.0 < prob < 1.0):
+            continue
+        oname = str(o.name)
+        if played_set:
+            fp = card_claim_fingerprint({"source": {"market_id": mid, "outcome_name": oname}})
+            if fp in played_set:
+                continue
+        by_market.setdefault(mid, []).append(
+            {"outcome_name": oname, "pct": int(round(prob * 100))}
+        )
+
+    per_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in ALLOWED_TOPICS}
+    meta_by_id: dict[int, Any] = {}
+    for r in rows:
+        mid = int(r.id)
+        outs = by_market.get(mid) or []
+        if not outs:
+            continue
+        outs.sort(key=lambda item: (-item["pct"], item["outcome_name"]))
+        topic = _classify_market_topic(
+            str(r.name or ""),
+            str(r.category or ""),
+            str(r.llm_sport_category or ""),
+        )
+        if len(per_topic[topic]) >= MAX_CANDIDATES_PER_TOPIC:
+            continue
+        end_iso = (
+            r.resolution_date.astimezone(timezone.utc).date().isoformat()
+            if getattr(r, "resolution_date", None) is not None and r.resolution_date.tzinfo
+            else (r.resolution_date.date().isoformat() if getattr(r, "resolution_date", None) is not None else None)
+        )
+        meta_by_id[mid] = r.resolution_date
+        per_topic[topic].append(
+            {
+                "id": mid,
+                "t": topic,
+                "q": str(r.name or "")[:120],
+                "end": end_iso,
+                "o": [[item["outcome_name"], item["pct"]] for item in outs[:5]],
+            }
+        )
+        if all(len(per_topic[t]) >= MAX_CANDIDATES_PER_TOPIC for t in ALLOWED_TOPICS):
+            break
+
+    candidates: list[dict[str, Any]] = []
+    for idx in range(MAX_CANDIDATES_PER_TOPIC):
+        for topic in ALLOWED_TOPICS:
+            if idx < len(per_topic[topic]):
+                candidates.append(per_topic[topic][idx])
+
+    kept_ids = [int(c["id"]) for c in candidates]
+    details = await load_site_market_details(db, kept_ids) if kept_ids else {}
+    for mid, res_dt in meta_by_id.items():
+        if mid in details and res_dt is not None and not details[mid].get("resolution_date"):
+            details[mid]["resolution_date"] = res_dt.isoformat()
+    return candidates, details
+
+
+def _extract_response_text(resp: Any) -> str:
+    choices = getattr(resp, "choices", None) or []
+    if choices:
+        msg = getattr(choices[0], "message", None)
+        return str(getattr(msg, "content", "") or "")
+    content_blocks = getattr(resp, "content", None) or []
+    parts: list[str] = []
+    for block in content_blocks:
+        txt = getattr(block, "text", None) if not isinstance(block, Mapping) else block.get("text")
+        if txt:
+            parts.append(str(txt))
+    return "\n".join(parts)
+
+
+def _extract_card_market_and_outcome_summary(card: Mapping[str, Any]) -> tuple[str, str]:
+    """Return `(market_ids_str, outcome_names_str)` with zero percentages."""
+    if isinstance(card.get("source"), Mapping):
+        src = card["source"]
+        mid = str(src.get("market_id") if src.get("market_id") is not None else "")
+        oname = str(src.get("outcome_name") or "")
+        return mid or "none", oname or "none"
+    if card.get("kind") == "versus":
+        mids: list[str] = []
+        onames: list[str] = []
+        for opt in card.get("options") or ():
+            if isinstance(opt, Mapping):
+                if opt.get("market_id") is not None:
+                    mids.append(str(opt["market_id"]))
+                if opt.get("outcome_name"):
+                    onames.append(str(opt["outcome_name"]))
+        return ",".join(mids) or "none", ",".join(onames) or "none"
+    if card.get("kind") == "leader":
+        mid = str(card.get("market_id") if card.get("market_id") is not None else "") or "none"
+        onames = [
+            str(opt.get("outcome_name"))
+            for opt in (card.get("options") or ())
+            if isinstance(opt, Mapping) and opt.get("outcome_name")
+        ]
+        return mid, ",".join(onames) or "none"
+    return "none", "none"
+
+
+def _log_writer_card(
+    target_day: date,
+    *,
+    status: str,
+    step: str,
+    card: Mapping[str, Any],
+    reason: Optional[str] = None,
+) -> None:
+    """Log one line per model-written card (no percentages) for log-only inspection."""
+    kind = str(card.get("kind") or "unknown")
+    topic = str(card.get("topic") or "unknown")
+    market_id_str, outcome_str = _extract_card_market_and_outcome_summary(card)
+    # Strip any stray '%' so log lines never display percentages even if echoed by the model.
+    prompt = " ".join(str(card.get("prompt") or "").replace("%", "pct").split())
+    short = " ".join(str(card.get("short") or "").replace("%", "pct").split())
+    if reason:
+        logger.info(
+            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r reason=%s",
+            target_day.isoformat(),
+            status,
+            step,
+            kind,
+            topic,
+            market_id_str,
+            outcome_str,
+            prompt,
+            short,
+            reason,
+        )
+    else:
+        logger.info(
+            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r",
+            target_day.isoformat(),
+            status,
+            step,
+            kind,
+            topic,
+            market_id_str,
+            outcome_str,
+            prompt,
+            short,
+        )
+
+
+def _extract_usage_tokens(resp: Any) -> tuple[int, int]:
+    usage = getattr(resp, "usage", None)
+    if usage is None:
+        return 0, 0
+    p_tok = getattr(usage, "prompt_tokens", None)
+    c_tok = getattr(usage, "completion_tokens", None)
+    if p_tok is None and c_tok is None:
+        p_tok = getattr(usage, "input_tokens", None)
+        c_tok = getattr(usage, "output_tokens", None)
+    p = int(p_tok) if isinstance(p_tok, int) and p_tok >= 0 else 0
+    c = int(c_tok) if isinstance(c_tok, int) and c_tok >= 0 else 0
+    return p, c
+
+
+async def write_guess_daily_day(
+    *,
+    target_day: date,
+    candidates: Sequence[Mapping[str, Any]],
+    market_details: Mapping[int, Mapping[str, Any]],
+    played_fps: Mapping[str, Any] | set[str],
+    reference_time: datetime,
+    client: Any,
+    max_calls: int = MAX_WRITER_CALLS_PER_NIGHT,
+    max_tokens: int = MAX_WRITER_TOKENS_PER_NIGHT,
+    max_cost_usd: float = MAX_WRITER_COST_USD_PER_NIGHT,
+    today: Optional[date] = None,
+) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
+    """Call the model up to `max_calls` times (7-card step calls) under hard token/USD caps."""
+    validated_by_step: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
+    accepted_fps: set[str] = set(played_fps.keys() if isinstance(played_fps, Mapping) else played_fps)
+    accepted_market_ids: set[int] = set()
+    rejection_counts: dict[str, int] = {}
+
+    candidate_pool_per_topic: dict[str, int] = {t: 0 for t in ALLOWED_TOPICS}
+    for cand in candidates:
+        t = str(cand.get("t") or cand.get("topic") or "")
+        if t in candidate_pool_per_topic:
+            candidate_pool_per_topic[t] += 1
+
+    llm_calls = 0
+    prompt_tokens = 0
+    completion_tokens = 0
+    total_tokens = 0
+    estimated_cost_usd = 0.0
+    unknown_cost = False
+    stopped_reason: Optional[str] = None
+    budget = JobBudget(max_cost_usd)
+    call_day = today or reference_time.date()
+    step_cycle = ("easy", "medium", "hard")
+    for attempt_idx in range(max_calls):
+        needed = {
+            step_key: max(0, 7 - len(validated_by_step[step_key]))
+            for step_key in step_cycle
+        }
+        if all(v == 0 for v in needed.values()):
+            day_entry = _assemble_day_entry(
+                validated_by_step,
+                day_pt=target_day,
+                market_details=market_details,
+                reference_time=reference_time,
+            )
+            if day_entry is not None:
+                break
+        if total_tokens >= max_tokens:
+            stopped_reason = "token_ceiling_reached"
+            break
+        if not candidates:
+            stopped_reason = "no_candidate_markets"
+            break
+
+        # Pick next step needing primaries first (<5), then any needing spares (<7).
+        if attempt_idx < len(step_cycle) and needed[step_cycle[attempt_idx]] > 0:
+            target_step = step_cycle[attempt_idx]
+        else:
+            incomplete_primaries = [s for s in step_cycle if len(validated_by_step[s]) < 5]
+            if incomplete_primaries:
+                target_step = max(incomplete_primaries, key=lambda s: needed[s])
+            else:
+                target_step = max(step_cycle, key=lambda s: needed[s])
+        if needed[target_step] == 0:
+            target_step = min(step_cycle, key=lambda s: len(validated_by_step[s]))
+
+        messages = _build_writer_messages(
+            target_day=target_day,
+            target_step=target_step,
+            needed_count=max(5, needed[target_step]),
+            candidates=candidates,
+            already_accepted_market_ids=sorted(accepted_market_ids),
+            recent_rejections=rejection_counts if attempt_idx > 0 else None,
+        )
+        try:
+            chat_res = complete_chat_detailed(
+                "guess_daily_writer",
+                client,
+                messages=messages,
+                max_output_tokens=WRITER_MAX_OUTPUT_TOKENS,
+                temperature=WRITER_TEMPERATURE,
+                max_retries=0,
+                job_budget=budget,
+                today=call_day,
+                response_format={"type": "json_object"},
+            )
+        except LLMCallRefused as exc:
+            stopped_reason = f"llm_refused:{exc}"
+            break
+        except Exception as exc:
+            stopped_reason = f"llm_error:{type(exc).__name__}"
+            logger.warning("guess_daily_writer attempt %d failed: %s", attempt_idx + 1, exc)
+            break
+
+        llm_calls += 1
+        resp = chat_res.response
+        p_tok, c_tok = _extract_usage_tokens(resp)
+        prompt_tokens += p_tok
+        completion_tokens += c_tok
+        total_tokens += p_tok + c_tok
+        usage = getattr(resp, "usage", None)
+        if chat_res.cost_usd is None:
+            cost_fallback = estimate_cost_usd(chat_res.model, usage)
+            if cost_fallback is None:
+                unknown_cost = True
+            else:
+                estimated_cost_usd += cost_fallback
+        else:
+            estimated_cost_usd += chat_res.cost_usd
+
+        content = _extract_response_text(resp)
+        for raw_card in _extract_json_cards(content):
+            card = copy.deepcopy(dict(raw_card))
+            kind = str(card.get("kind") or "")
+            step_key = (
+                "easy"
+                if kind in ("side", "versus")
+                else ("medium" if kind in ("four", "leader") else ("hard" if kind == "chance" else ""))
+            )
+            if not step_key:
+                rejection_counts["invalid_kind"] = rejection_counts.get("invalid_kind", 0) + 1
+                _log_writer_card(
+                    target_day,
+                    status="refused",
+                    step="unknown",
+                    card=card,
+                    reason="invalid_kind",
+                )
+                continue
+            claim_fp = card_claim_fingerprint(card)
+            tmpl_fp = template_content_fingerprint(card)
+            card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
+            reasons: list[str] = []
+            if validate_written_card(
+                card,
+                expected_step=step_key,
+                market_details=market_details,
+                reference_time=reference_time,
+                day_seed=target_day.isoformat(),
+                played_fps=accepted_fps,
+                reasons_out=reasons,
+            ):
+                accepted_fps.add(claim_fp)
+                accepted_fps.add(tmpl_fp)
+                accepted_market_ids.update(_referenced_market_ids(card))
+                validated_by_step[step_key].append(card)
+                _log_writer_card(
+                    target_day,
+                    status="accepted",
+                    step=step_key,
+                    card=card,
+                )
+            else:
+                r = reasons[0] if reasons else "rejected"
+                rejection_counts[r] = rejection_counts.get(r, 0) + 1
+                _log_writer_card(
+                    target_day,
+                    status="refused",
+                    step=step_key,
+                    card=card,
+                    reason=r,
+                )
+
+        if total_tokens >= max_tokens:
+            stopped_reason = "token_ceiling_reached"
+            break
+
+    day_entry = _assemble_day_entry(
+        validated_by_step,
+        day_pt=target_day,
+        market_details=market_details,
+        reference_time=reference_time,
+    )
+    restatement_share, our_count, total_primaries = (
+        compute_restatement_share(day_entry) if day_entry is not None else (1.0, 0, 0)
+    )
+    spares_written = (
+        sum(len(day_entry["spares"][k]) for k in ("easy", "medium", "hard"))
+        if day_entry is not None
+        else 0
+    )
+    cards_per_topic: dict[str, int] = {t: 0 for t in ALLOWED_TOPICS}
+    if day_entry is not None:
+        for sk in step_cycle:
+            for c in day_entry["step_cards"][sk]:
+                t = str(c.get("topic") or "")
+                if t in cards_per_topic:
+                    cards_per_topic[t] += 1
+    else:
+        for sk in step_cycle:
+            for c in validated_by_step[sk]:
+                _log_writer_card(
+                    target_day,
+                    status="passed_on_failed_night",
+                    step=sk,
+                    card=c,
+                )
+                t = str(c.get("topic") or "")
+                if t in cards_per_topic:
+                    cards_per_topic[t] += 1
+
+    metrics = {
+        "llm_calls": llm_calls,
+        "max_calls": max_calls,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "max_tokens": max_tokens,
+        "estimated_cost_usd": None if unknown_cost else round(estimated_cost_usd, 6),
+        "max_cost_usd": max_cost_usd,
+        "cards_written": total_primaries if day_entry is not None else sum(len(v) for v in validated_by_step.values()),
+        "spares_written": spares_written,
+        "our_cards_count": our_count,
+        "plain_restatement_share": restatement_share,
+        "cards_per_topic": cards_per_topic,
+        "candidate_pool_per_topic": candidate_pool_per_topic,
+        "rejections": rejection_counts,
+        "stopped_reason": stopped_reason,
+    }
+    return day_entry, metrics

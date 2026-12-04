@@ -108,7 +108,7 @@ describe("CERT-2290's four findings, each fixed at its own source", () => {
   });
 
   it("the /about blend story does not end on the singular", () => {
-    expect(STORY_BLEND.body).toContain("not one sportsbook's");
+    expect(STORY_BLEND.body).toContain("algorithms, prediction markets, and sportsbooks");
     // Scoped to the two words this repair is about. The wider list carries
     // ruling 138's `price` family and the venue names, and `/about` has its own
     // standing entries for those in `shippedCopyBans.test.ts`'s OWED map — a
