@@ -256,6 +256,31 @@ async def test_return_forecast_endpoint_first_session_then_one_grade_then_done(
             r_day3 = await client.get("/api/guess/return-forecast")
         assert r_day3.json()["stage"] == "done"
         assert r_day3.json()["yesterday"] is None
+
+        # 5. Pre-existing player (has an earlier-day GuessCardUserRating, zero forecast rows):
+        #    immediately treated as "done" and never recorded into first_session.
+        prior_user = User(id=99, email="prior99@example.com", access_level="user")
+        db_sess.add(prior_user)
+        db_sess.add(
+            GuessCardUserRating(
+                user_id=99,
+                day_pt=date(2026, 12, 1),
+                card_id="c1",
+                target="card",
+                vote="up",
+            )
+        )
+        db_sess.commit()
+        monkeypatch.setattr(guess_route, "today_pt", lambda: day1)
+        app.dependency_overrides[get_optional_user] = lambda: prior_user
+        app.dependency_overrides[get_current_user] = lambda: prior_user
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_prior = await client.get("/api/guess/return-forecast")
+            r_prior_act = await client.post("/api/guess/return-forecast/activity", json={"day_pt": "2026-12-04", "stage": "started"})
+        assert r_prior.json()["stage"] == "done"
+        assert r_prior.json()["yesterday"] is None
+        assert r_prior_act.json()["recorded"] is False
+        assert db_sess.query(GuessReturnUserForecast).filter_by(user_id=99).count() == 0
     finally:
         app.dependency_overrides.clear()
         db_sess.close()

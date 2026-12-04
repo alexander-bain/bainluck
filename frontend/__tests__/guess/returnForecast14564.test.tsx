@@ -164,6 +164,10 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
       line: "We said 38%. You sat that one out.",
     });
     expect(resolveLocalReturnStage("2026-12-04", 24)).toEqual({ stage: "done", line: null });
+    // Browser that already holds an earlier day's game starts as "done" immediately.
+    localStorage.clear();
+    localStorage.setItem("bainluck_guess_v1:2026-12-01", JSON.stringify({ packId: "2026-12-01", here: [] }));
+    expect(resolveLocalReturnStage("2026-12-04", 24)).toEqual({ stage: "done", line: null });
   });
 
   it("shows forecast during first session only, hides card on first return while showing one-line grade, and hides both afterward", async () => {
@@ -181,7 +185,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
       link: [],
     });
 
-    // 1. First session: shows forecast card, no settlement line
+    // 1. First session: shows forecast card with plain line under number, no settlement line
     installFetchMock("first_session");
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
@@ -189,9 +193,10 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     await flushUi(5);
     expect(host.querySelector('[data-testid="return-forecast-card"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("42%");
-    expect(host.querySelector('[data-testid="return-forecast-basis"]')?.textContent).toBe(
-      "Finished the Easy cards. Finished all 15 cards.",
-    );
+    const basisEl = host.querySelector('[data-testid="return-forecast-basis"]') as HTMLElement;
+    expect(basisEl.textContent).toBe("Finished the Easy cards. Finished all 15 cards.");
+    expect(basisEl.className).toContain("text-text-primary");
+    expect(basisEl.className).not.toContain("text-text-secondary");
     expect(host.querySelector('[data-testid="return-settlement"]')).toBeNull();
 
     await act(async () => {

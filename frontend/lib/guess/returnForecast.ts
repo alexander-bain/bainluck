@@ -148,6 +148,32 @@ function readStoredForecast(): StoredLocalForecast | null {
   };
 }
 
+export function hasEarlierGuessGameInBrowser(currentDay: string): boolean {
+  if (typeof window === "undefined" || !window.localStorage) return false;
+  try {
+    const prefix = "bainluck_guess_v1:";
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith(prefix)) {
+        const packId = k.slice(prefix.length);
+        if (packId && packId !== currentDay) return true;
+      } else if (k === "bainluck_guess_v1") {
+        const raw = window.localStorage.getItem(k);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { packId?: unknown };
+          if (typeof parsed.packId === "string" && parsed.packId && parsed.packId !== currentDay) {
+            return true;
+          }
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function resolveLocalReturnStage(currentDay: string, currentPct: number): LocalReturnResolution {
   if (typeof window === "undefined" || !window.localStorage) {
     return { stage: "first_session", line: null };
@@ -155,6 +181,17 @@ export function resolveLocalReturnStage(currentDay: string, currentPct: number):
   try {
     const prev = readStoredForecast();
     if (!prev) {
+      if (hasEarlierGuessGameInBrowser(currentDay)) {
+        window.localStorage.setItem(
+          LOCAL_STORE_NAME,
+          JSON.stringify({
+            firstDay: currentDay,
+            pct: clampPct(currentPct, 5, 95),
+            gradedDay: currentDay,
+          } satisfies StoredLocalForecast),
+        );
+        return { stage: "done", line: null };
+      }
       window.localStorage.setItem(
         LOCAL_STORE_NAME,
         JSON.stringify({

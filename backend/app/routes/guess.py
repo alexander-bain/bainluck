@@ -23,7 +23,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select, update as sa_update
+from sqlalchemy import func, select, text, update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1220,6 +1220,42 @@ async def get_guess_admin_eval_summary(
     }
 
 
+async def _account_played_before_day(
+    db: AsyncSession, *, user_id: int, day: date
+) -> bool:
+    """Return True if a signed-in user has prior /guess activity before `day` (Call 134)."""
+    try:
+        async with db.begin_nested():
+            prior_rating = await db.scalar(
+                select(GuessCardUserRating.id)
+                .where(
+                    GuessCardUserRating.user_id == user_id,
+                    GuessCardUserRating.day_pt < day,
+                )
+                .limit(1)
+            )
+            if prior_rating is not None:
+                return True
+    except (OperationalError, ProgrammingError):
+        pass
+
+    try:
+        async with db.begin_nested():
+            prior_play = await db.execute(
+                text(
+                    "SELECT 1 FROM guess_user_plays "
+                    "WHERE user_id = :uid AND day_pt < :day LIMIT 1"
+                ),
+                {"uid": user_id, "day": day},
+            )
+            if prior_play.first() is not None:
+                return True
+    except (OperationalError, ProgrammingError):
+        pass
+
+    return False
+
+
 @router.get("/return-forecast")
 async def get_guess_return_forecast(
     current_user: Optional[User] = Depends(get_optional_user),
@@ -1289,6 +1325,9 @@ async def get_guess_return_forecast(
                             "returned": returned,
                             "line": build_settlement_line(int(first_row.predicted_pct), returned),
                         }
+            elif await _account_played_before_day(db, user_id=uid, day=day):
+                mode = "account"
+                stage = "done"
         except (OperationalError, ProgrammingError):
             yesterday_payload = None
 
@@ -1341,7 +1380,7 @@ async def record_guess_return_activity(
         rules = normalize_rules(run_row.rules_json if run_row and isinstance(run_row.rules_json, dict) else None)
 
         if first_row is None:
-            if body.stage == "grade_shown":
+            if body.stage == "grade_shown" or await _account_played_before_day(db, user_id=uid, day=day):
                 return {"recorded": False, "day": day.isoformat(), "stage": body.stage}
             sig = {
                 "stage": body.stage,

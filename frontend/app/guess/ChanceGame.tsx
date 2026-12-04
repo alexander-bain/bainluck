@@ -900,7 +900,11 @@ export default function ChanceGame({
   }, [isLegacyPack, pack.id, liveReturnForecast.pct, localReturnState.stage]);
 
   const effectiveReturnStage: ReturnForecastStage =
-    returnConfig.mode === "account" ? (returnConfig.stage ?? "first_session") : localReturnState.stage;
+    localReturnState.stage === "done"
+      ? "done"
+      : returnConfig.mode === "account"
+        ? (returnConfig.stage ?? "first_session")
+        : localReturnState.stage;
 
   useEffect(() => {
     if (isLegacyPack) return;
@@ -1930,7 +1934,7 @@ export default function ChanceGame({
                   {liveReturnForecast.pct}%
                 </span>
               </div>
-              <p className="mt-1 text-xs text-text-secondary" data-testid="return-forecast-basis">
+              <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
                 {liveReturnForecast.basis}
               </p>
             </section>
@@ -2147,7 +2151,7 @@ export default function ChanceGame({
                   {liveReturnForecast.pct}%
                 </span>
               </div>
-              <p className="mt-1 text-xs text-text-secondary" data-testid="return-forecast-basis">
+              <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
                 {liveReturnForecast.basis}
               </p>
             </section>
@@ -2330,7 +2334,7 @@ export default function ChanceGame({
                 {liveReturnForecast.pct}%
               </span>
             </div>
-            <p className="mt-1 text-xs text-text-secondary" data-testid="return-forecast-basis">
+            <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
               {liveReturnForecast.basis}
             </p>
           </section>
