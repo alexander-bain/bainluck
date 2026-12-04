@@ -1,26 +1,45 @@
 import { builderLanes, type NamedBuilder } from "./types";
 import { addLanePosts, lampsFromPosts, type LanePost, type WaitLampReading } from "./waitLamps";
 
-const ISSUE_API = "https://api.github.com/repos/alexander-bain/bainluck/issues";
+const ISSUE_VIEW = "https://github.com/alexander-bain/bainluck/issues/";
+const EXPANDED_PAGE_SIZE = 150;
 // The browser checks once a minute. A 45-second shared reading keeps a
 // healthy source under two minutes without polling between visits.
 const READ_INTERVAL_MS = 45_000;
-const READ_TIMEOUT_MS = 3_500;
+const READ_TIMEOUT_MS = 4_500;
 
-type Page = { comments: unknown[]; last: number };
+type Timeline = {
+  totalCount: number;
+  edges: { node?: {
+    __typename?: string;
+    databaseId?: number;
+    body?: string;
+    createdAt?: string;
+    authorAssociation?: string;
+    isHidden?: boolean;
+    isMinimized?: boolean;
+  } | null }[];
+  pageInfo: { hasPreviousPage: boolean; hasNextPage: boolean };
+};
 type IssueReading = {
-  tail?: number;
+  lastComment?: number;
   historyPage?: number;
   posts: Partial<Record<NamedBuilder, LanePost>>;
   reading?: WaitLampReading;
   attemptedAt: number;
   pending?: Promise<WaitLampReading | undefined>;
-};
+}
 
-function lastPage(link: string | null, current: number) {
-  const lastLink = /<([^>]+)>;\s*rel="last"/.exec(link ?? "")?.[1];
-  const last = lastLink && Number(new URL(lastLink).searchParams.get("page"));
-  return typeof last === "number" && Number.isSafeInteger(last) && last > current ? last : current;
+function comments(timeline: Timeline) {
+  return timeline.edges.flatMap(({ node }) =>
+    node?.__typename === "IssueComment" && !node.isHidden && !node.isMinimized &&
+    typeof node.databaseId === "number" && Number.isSafeInteger(node.databaseId)
+      ? [{
+          id: node.databaseId, body: node.body, created_at: node.createdAt,
+          author_association: node.authorAssociation,
+        }]
+      : [],
+  );
 }
 
 export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.now) {
@@ -28,43 +47,58 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
 
   async function refresh(issue: number, state: IssueReading) {
     const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
-    const pages = new Map<number, Page>();
-    async function page(number: number) {
-      const cached = pages.get(number);
-      if (cached) return cached;
-      const url = ISSUE_API + "/" + issue + "/comments?per_page=100&page=" + number;
+    async function page(number?: number) {
+      const url = ISSUE_VIEW + issue + (number ? "?timeline_page=" + number : "");
       const response = await fetcher(url, {
-        cache: "no-store", signal, headers: { Accept: "application/vnd.github+json" },
+        cache: "no-store", redirect: "error", signal, headers: { Accept: "application/json" },
       });
       if (!response.ok) throw new Error("NOW could not be read");
-      const comments: unknown = await response.json();
-      if (!Array.isArray(comments)) throw new Error("NOW did not return comments");
-      const result = { comments, last: lastPage(response.headers.get("link"), number) };
-      pages.set(number, result);
-      return result;
+      const payload = await response.json();
+      const view = payload?.payload?.issueViewerRoute?.data?.repository?.issue;
+      const front: Timeline | undefined = view?.timelineItems;
+      const back: Timeline | undefined = view?.backTimelineItems;
+      if (view?.number !== issue || !Array.isArray(front?.edges) ||
+          !Number.isSafeInteger(front.totalCount) || !front.pageInfo ||
+          (back && (!Array.isArray(back.edges) || !back.pageInfo))) {
+        throw new Error("NOW did not return its issue timeline");
+      }
+      return { front, back };
     }
 
-    const first = state.tail ?? 1;
-    const tail = (await page(first)).last;
+    // Use the public issue view's JSON, which has the same timeline a visitor
+    // sees and does not use the anonymous GitHub REST API quota.
+    const { front, back } = await page();
+    const recent = comments(back?.edges.length ? back : front);
+    const hasOlder = back?.edges.length ? back.pageInfo.hasPreviousPage : front.pageInfo.hasNextPage;
+    const tailPage = hasOlder ? Math.max(1, Math.ceil((front.totalCount - front.edges.length) / EXPANDED_PAGE_SIZE)) : 0;
     const posts = { ...state.posts };
-    for (let number = tail; number >= (state.tail ?? tail); number--) {
-      addLanePosts(posts, (await page(number)).comments);
-    }
+    addLanePosts(posts, recent);
+    const anchor = state.lastComment ?? 0;
+    let gap = anchor > 0 && hasOlder && !recent.some(comment => comment.id <= anchor);
+    let history = state.historyPage ?? tailPage;
 
-    // Resolve quieter builders from older pages. On a slow read, resume that
-    // history next time while keeping what was already verified at the tail.
-    let history = state.historyPage ?? tail - 1;
-    while (history > 0 && !builderLanes.every(lane => posts[lane])) {
+    // The compact view includes the newest comments. If they no longer
+    // overlap the previous reading, read through the gap before replacing it.
+    for (let number = gap ? tailPage : history; number > 0 &&
+         (gap || !builderLanes.every(lane => posts[lane])); number--) {
       try {
-        addLanePosts(posts, (await page(history)).comments);
-        history--;
+        const expanded = await page(number);
+        const older = comments(expanded.front);
+        if (number === tailPage && expanded.front.pageInfo.hasNextPage) {
+          throw new Error("NOW's last timeline page moved");
+        }
+        addLanePosts(posts, older);
+        if (gap && older.some(comment => comment.id <= anchor)) gap = false;
+        if (number === history) history--;
       } catch {
         break;
       }
     }
+    if (gap) return state.reading;
 
+    if (history === 0 && hasOlder) addLanePosts(posts, comments(front));
     state.historyPage = history;
-    state.tail = tail;
+    state.lastComment = Math.max(anchor, ...recent.map(comment => comment.id)) || undefined;
     state.posts = posts;
     state.reading = { at: new Date(now()).toISOString(), lamps: lampsFromPosts(posts) };
     return state.reading;

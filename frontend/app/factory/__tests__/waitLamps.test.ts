@@ -21,8 +21,29 @@ function post(body: string, offset = 0) {
   };
 }
 
-function response(comments: unknown[], link?: string) {
-  return Response.json(comments, { headers: link ? { Link: link } : undefined });
+type FixtureComment = typeof ownerPost;
+
+function issueView(recent: FixtureComment[], options: {
+  front?: FixtureComment[]; total?: number; older?: boolean;
+} = {}) {
+  const front = options.front ?? recent;
+  const timeline = (comments: FixtureComment[], previous: boolean, next: boolean) => ({
+    totalCount: options.total ?? comments.length,
+    pageInfo: { hasPreviousPage: previous, hasNextPage: next },
+    edges: comments.map(comment => ({
+      node: {
+        __typename: "IssueComment", databaseId: comment.id, body: comment.body,
+        createdAt: comment.created_at, authorAssociation: comment.author_association,
+      },
+    })),
+  });
+  return Response.json({
+    payload: { issueViewerRoute: { data: { repository: { issue: {
+      number: nowIssue,
+      timelineItems: timeline(front, false, Boolean(options.older)),
+      backTimelineItems: timeline(recent, Boolean(options.older), false),
+    } } } } },
+  });
 }
 
 test("replays Builder B’s 10:34 owner wait and 10:55 coordinator wait", () => {
@@ -65,9 +86,9 @@ test("reads a new stuck line and its ordinary successor on the next minute reads
   let clock = Date.parse(windowPost.created_at);
   const ordinary = post("Builder B · The window is open.", 89);
   const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(response([]))
-    .mockResolvedValueOnce(response([windowPost]))
-    .mockResolvedValueOnce(response([windowPost, ordinary]));
+    .mockResolvedValueOnce(issueView([]))
+    .mockResolvedValueOnce(issueView([windowPost]))
+    .mockResolvedValueOnce(issueView([windowPost, ordinary]));
   const read = createWaitLampReader(fetcher, () => clock);
 
   expect((await read(nowIssue))?.lamps).toEqual({});
@@ -80,19 +101,35 @@ test("reads a new stuck line and its ordinary successor on the next minute reads
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
-test("reads the last page and retains a good lamp through a GitHub failure", async () => {
+test("reads the public issue view and retains a good lamp through a GitHub failure", async () => {
   let clock = Date.parse(windowPost.created_at);
-  const last = '<https://api.github.com/repos/alexander-bain/bainluck/issues/14274/comments?per_page=100&page=2>; rel="last"';
   const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(response([ownerPost], last))
-    .mockResolvedValueOnce(response([windowPost]))
+    .mockResolvedValueOnce(issueView([windowPost], { front: [ownerPost], total: 17, older: true }))
+    .mockResolvedValueOnce(issueView([ownerPost, windowPost]))
     .mockResolvedValueOnce(new Response(null, { status: 503 }));
   const read = createWaitLampReader(fetcher, () => clock);
 
   const reading = await read(nowIssue);
   expect(reading?.lamps.B?.on).toBe("coordinator");
-  expect(fetcher.mock.calls[1][0]).toContain("page=2");
+  expect(fetcher.mock.calls[0][0]).toBe("https://github.com/alexander-bain/bainluck/issues/14274");
+  expect(fetcher.mock.calls[0][1]?.headers).toEqual({ Accept: "application/json" });
+  expect(fetcher.mock.calls[1][0]).toContain("timeline_page=1");
   clock += 60_000;
   expect(await read(nowIssue)).toEqual(reading);
-  expect(fetcher.mock.calls[2][0]).toContain("page=2");
+});
+
+test("fills a gap in the newest comments before keeping a lamp on", async () => {
+  let clock = Date.parse(windowPost.created_at);
+  const ordinary = post("Builder B · The review is ready.");
+  const newest = post("Fable · The review is open.", 1);
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(issueView([ownerPost]))
+    .mockResolvedValueOnce(issueView([newest], { front: [ownerPost], total: 17, older: true }))
+    .mockResolvedValueOnce(issueView([ownerPost, ordinary, newest]));
+  const read = createWaitLampReader(fetcher, () => clock);
+
+  expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
+  clock += 60_000;
+  expect((await read(nowIssue))?.lamps).toEqual({});
+  expect(fetcher.mock.calls[2][0]).toContain("timeline_page=1");
 });
