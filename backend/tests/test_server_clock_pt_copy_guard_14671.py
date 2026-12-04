@@ -31,13 +31,13 @@ def test_tournaments_draw_release_labels_end_with_pt():
 
 
 def test_format_observed_at_label_uses_pacific_time_with_pt_suffix():
-    assert format_observed_at_label("2026-11-09T20:25:00Z") == "as of Nov 09, 12:25 PM PT"
-    assert format_observed_at_label("2026-08-27T16:00:00Z") == "as of Aug 27, 9:00 AM PT"
+    assert format_observed_at_label("2025-11-09T20:25:00Z") == "as of Nov 09, 12:25 PM PT"
+    assert format_observed_at_label("2025-08-27T16:00:00Z") == "as of Aug 27, 9:00 AM PT"
 
 
 def test_daily_digest_resolves_formatter_uses_pacific_time_with_pt_suffix():
-    assert _format_digest_pt(datetime(2026, 11, 9, 20, 25, tzinfo=timezone.utc)) == "Nov 09, 12:25 PM PT"
-    assert _format_digest_pt(datetime(2026, 8, 27, 16, 0)) == "Aug 27, 9:00 AM PT"
+    assert _format_digest_pt(datetime(2025, 11, 9, 20, 25, tzinfo=timezone.utc)) == "Nov 09, 12:25 PM PT"
+    assert _format_digest_pt(datetime(2025, 8, 27, 16, 0)) == "Aug 27, 9:00 AM PT"
     assert _format_digest_pt(None) == "soon"
 
 
