@@ -29,7 +29,7 @@ def _format_digest_pt(dt: datetime | None) -> str:
         return "soon"
     aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
     dt_pt = aware.astimezone(_PT_TZ)
-    return f"{dt_pt.strftime('%b %d')}, {dt_pt.strftime('%I:%M %p').lstrip('0')} PT"
+    return f"{dt_pt.strftime('%b')} {dt_pt.day}, {dt_pt.strftime('%I:%M %p').lstrip('0')} PT"
 
 
 async def build_digest_content(db: AsyncSession) -> dict:

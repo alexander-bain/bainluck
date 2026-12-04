@@ -190,7 +190,7 @@ def format_observed_at_label(observed_at: Any) -> str:
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         parsed_pt = parsed.astimezone(_PT_TZ)
-        return f"as of {parsed_pt.strftime('%b %d')}, {parsed_pt.strftime('%I:%M %p').lstrip('0')} PT"
+        return f"as of {parsed_pt.strftime('%b')} {parsed_pt.day}, {parsed_pt.strftime('%I:%M %p').lstrip('0')} PT"
     except ValueError:
         return f"as of {raw}"
 
