@@ -32828,8 +32828,10 @@ async def _related_futures_withheld_ids(
     (`print_is_unanchored_during_live_play`). "ATL wins 2-0 52%" in the Bottom
     10th with Atlanta 18% to win the game it needed was that print.
     """
-    import app.routes.league_futures as _league_futures_mod
+    import sys
     from app.routes.league_futures import _board_has_a_verdict, _page_withheld_outcome_ids
+
+    _league_futures_mod = sys.modules["app.routes.league_futures"]
     from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
     from app.utils.futures_unsupported_price import (
         print_is_unanchored_during_live_play,
