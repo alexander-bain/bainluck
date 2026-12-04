@@ -1535,6 +1535,77 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         Task.isCancelled || DiscoverViewModel.isCancellation(error)
     }
 
+    nonisolated static func hydrateLeagueSubject(
+        _ subject: FollowedSubject295A,
+        fetchMarkets: @Sendable (String) async throws -> LeagueMarketsResponse,
+        fetchGrid: @Sendable (String) async throws -> ChampionshipGridResponse
+    ) async -> HydratedSubjectPack {
+        var pack = HydratedSubjectPack()
+        guard !Task.isCancelled else { return pack }
+        let sportKey = subject.sportKey.flatMap { $0.isEmpty ? nil : $0 }
+            ?? myStuffLeagueSlugToSportKey295A[subject.slug]
+            ?? subject.slug
+
+        var marketsFailed = false
+        var gridFailed = false
+
+        do {
+            let markets = try await fetchMarkets(sportKey)
+            for ev in markets.allGames.prefix(6) {
+                pack.events.append((ev, false))
+            }
+        } catch {
+            if !isCancellationError(error) {
+                marketsFailed = true
+            }
+        }
+
+        do {
+            let grid = try await fetchGrid(subject.slug)
+            if let champMarketId = grid.championshipMarketId {
+                for mover in grid.movers.prefix(3) {
+                    guard let move = MyStuffVisitLedger295A.formatPointMove(
+                        deltaProbability: mover.change24H,
+                        timeframe: .last24Hours
+                    ) else { continue }
+                    let matchingTeam = grid.teams.first { $0.name == mover.name }
+                    let cellProb = matchingTeam?.cells[mover.column]?.mergedProbability
+                    guard let prob = cellProb, prob > 0 else { continue }
+                    pack.markets.append(
+                        MyStuffMarketItem295A(
+                            id: "\(champMarketId):\(mover.name.lowercased()):\(mover.column)",
+                            marketId: champMarketId,
+                            marketTitle: "\(grid.name) · \(mover.column.replacingOccurrences(of: "_", with: " ").capitalized)",
+                            outcomeLabel: mover.name,
+                            subjectName: grid.name,
+                            logoUrl: mover.logoUrl,
+                            primaryColor: mover.primaryColor,
+                            probability: prob,
+                            changePoints: move.points,
+                            movementNote: move.text,
+                            sourceMark: nil
+                        )
+                    )
+                }
+            }
+        } catch let apiError as APIError {
+            if case .httpError(statusCode: 404, _) = apiError {
+                // Leagues without a playoffs grid return 404; treat as no grid, not a failed read.
+            } else if !isCancellationError(apiError) {
+                gridFailed = true
+            }
+        } catch {
+            if !isCancellationError(error) {
+                gridFailed = true
+            }
+        }
+
+        if (marketsFailed || gridFailed), !Task.isCancelled {
+            pack.didFail = true
+        }
+        return pack
+    }
+
     nonisolated private static func fetchOneSubject(_ subject: FollowedSubject295A) async -> HydratedSubjectPack {
         var pack = HydratedSubjectPack()
         guard !Task.isCancelled else { return pack }
@@ -1603,48 +1674,15 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             }
 
         case .league:
-            let sportKey = subject.sportKey.flatMap { $0.isEmpty ? nil : $0 }
-                ?? myStuffLeagueSlugToSportKey295A[subject.slug]
-                ?? subject.slug
-            var leagueCallSucceeded = false
-            if let markets = try? await APIClient.shared.fetchLeagueMarkets(sportKey: sportKey) {
-                leagueCallSucceeded = true
-                for ev in markets.allGames.prefix(6) {
-                    pack.events.append((ev, false))
+            pack = await Self.hydrateLeagueSubject(
+                subject,
+                fetchMarkets: { sportKey in
+                    try await APIClient.shared.fetchLeagueMarkets(sportKey: sportKey)
+                },
+                fetchGrid: { slug in
+                    try await APIClient.shared.fetchChampionshipGrid(slug: slug)
                 }
-            }
-            if let grid = try? await APIClient.shared.fetchChampionshipGrid(slug: subject.slug) {
-                leagueCallSucceeded = true
-                if let champMarketId = grid.championshipMarketId {
-                    for mover in grid.movers.prefix(3) {
-                        guard let move = MyStuffVisitLedger295A.formatPointMove(
-                            deltaProbability: mover.change24H,
-                            timeframe: .last24Hours
-                        ) else { continue }
-                        let matchingTeam = grid.teams.first { $0.name == mover.name }
-                        let cellProb = matchingTeam?.cells[mover.column]?.mergedProbability
-                        guard let prob = cellProb, prob > 0 else { continue }
-                        pack.markets.append(
-                            MyStuffMarketItem295A(
-                                id: "\(champMarketId):\(mover.name.lowercased()):\(mover.column)",
-                                marketId: champMarketId,
-                                marketTitle: "\(grid.name) · \(mover.column.replacingOccurrences(of: "_", with: " ").capitalized)",
-                                outcomeLabel: mover.name,
-                                subjectName: grid.name,
-                                logoUrl: mover.logoUrl,
-                                primaryColor: mover.primaryColor,
-                                probability: prob,
-                                changePoints: move.points,
-                                movementNote: move.text,
-                                sourceMark: nil
-                            )
-                        )
-                    }
-                }
-            }
-            if !leagueCallSucceeded, !Task.isCancelled {
-                pack.didFail = true
-            }
+            )
 
         case .set:
             switch subject.setKind ?? .container {
