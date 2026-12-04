@@ -1353,8 +1353,8 @@ struct SearchView: View {
                 let allMembers: [(market: SearchFuturesMarket, isHeadline: Bool)] =
                     [(family.headline, true)] + family.members.map { ($0, false) }
                 let cardMembers = Array(allMembers.prefix(4))
-                let totalCount = max(family.memberCount ?? 0, allMembers.count)
-                let hasMoreMembers = totalCount > cardMembers.count || (family.moreCount ?? 0) > 0
+                let carriedCount = allMembers.count
+                let hasMoreMembers = carriedCount > cardMembers.count
 
                 Section {
                     ForEach(Array(cardMembers.enumerated()), id: \.element.market.id) { idx, item in
@@ -1371,7 +1371,7 @@ struct SearchView: View {
                         NavigationLink {
                             searchFamilyDetailView14657(for: family)
                         } label: {
-                            Text("See all \(totalCount)")
+                            Text("See all \(carriedCount)")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(DS.blueReadable)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1379,7 +1379,7 @@ struct SearchView: View {
                         .accessibilityIdentifier("search-family-see-all-\(family.familyKey)")
                     }
                 } header: {
-                    searchFamilySectionHeader(label: family.label, totalCount: totalCount)
+                    searchFamilySectionHeader(label: family.label, totalCount: carriedCount)
                 }
             }
 

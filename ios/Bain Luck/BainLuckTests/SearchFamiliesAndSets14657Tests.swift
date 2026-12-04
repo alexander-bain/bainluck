@@ -293,6 +293,7 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
 
     // MARK: - Tests
 
+    // Producer owns publication via `state == "published"`, so a nil collection `status` is also admitted for non-league sets unless explicitly closed/ended/settled.
     func testNonSportsPublishedSetAdmittedWhileFinishedAndBadSportsRefused() throws {
         let now = ISO8601DateFormatter().date(from: "2026-12-04T12:00:00Z")!
         let json = """
@@ -455,5 +456,117 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
             XCTAssertTrue(detailOCR.contains("Stefon Diggs") && detailOCR.contains("39%"), "Missing member row/pct in detail [\(tag)]: \(detailOCR)")
             XCTAssertTrue(detailOCR.contains("Deebo Samuel") && detailOCR.contains("46%"), "Missing last member row/pct in detail [\(tag)]: \(detailOCR)")
         }
+    }
+
+    func testTruncatedMemberCountDoesNotInflateHeaderOrAddDeadEndSeeAll() async throws {
+        // 3 carried members even when `member_count` reports 12: header says "3 markets" and no "See all" renders.
+        let truncatedThreeJSON = """
+        {
+          "query": "awards",
+          "results": [],
+          "futures": [],
+          "futures_families": [
+            {
+              "family_key": "nba:awards",
+              "label": "NBA Awards",
+              "headline": {
+                "id": 7101,
+                "name": "NBA MVP Winner?",
+                "status": "open",
+                "top_outcomes": [{ "id": 71011, "name": "Shai Gilgeous-Alexander", "probability": 0.55, "rank": 1 }],
+                "outcome_count": 8
+              },
+              "members": [
+                {
+                  "id": 7102,
+                  "name": "NBA Defensive Player?",
+                  "status": "open",
+                  "top_outcomes": [{ "id": 71021, "name": "Victor Wembanyama", "probability": 0.64, "rank": 1 }],
+                  "outcome_count": 6
+                },
+                {
+                  "id": 7103,
+                  "name": "NBA Sixth Man?",
+                  "status": "open",
+                  "top_outcomes": [{ "id": 71031, "name": "Payton Pritchard", "probability": 0.48, "rank": 1 }],
+                  "outcome_count": 6
+                }
+              ],
+              "more_count": 3,
+              "member_count": 12
+            }
+          ],
+          "collections": []
+        }
+        """
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let truncatedThree = try dec.decode(SearchResponse.self, from: Data(truncatedThreeJSON.utf8))
+        let vm3 = SearchViewModel(searchFetch: { _, _ in truncatedThree })
+        vm3.query = "awards"
+        await vm3.search()
+        let place3 = MacReadingPlace<SearchViewModel>()
+        _ = place3.models(orMake: { vm3 })
+        let view3 = SearchView(
+            macPlace: place3,
+            discoveryService: EmptyDiscoveryService14657(),
+            previewSets: [],
+            publicSetsService: nil,
+            preloadedTrendingSearches: [],
+            trendingFetch: { TrendingSearchesResponse(trending: []) }
+        )
+        let ocr3 = try renderAndRecognize(view3, dynamicTypeSize: .large, height: 844)
+        XCTAssertTrue(ocr3.contains("3 markets"), "Header must match carried members, not inflated member_count: \(ocr3)")
+        XCTAssertFalse(ocr3.contains("12 markets"), "Inflated member_count must not appear: \(ocr3)")
+        XCTAssertFalse(ocr3.contains("See all"), "No dead-end See all when all carried members fit inline: \(ocr3)")
+
+        // 5 carried members with `member_count: 12`: footer agrees with detail header ("See all 5" / "5 markets").
+        let truncatedFiveJSON = """
+        {
+          "query": "awards",
+          "results": [],
+          "futures": [],
+          "futures_families": [
+            {
+              "family_key": "nba:awards5",
+              "label": "NBA Futures",
+              "headline": {
+                "id": 7201,
+                "name": "NBA MVP Winner?",
+                "status": "open",
+                "top_outcomes": [{ "id": 72011, "name": "Nikola Jokic", "probability": 0.51, "rank": 1 }],
+                "outcome_count": 8
+              },
+              "members": [
+                { "id": 7202, "name": "DPOY?", "status": "open", "top_outcomes": [{ "id": 72021, "name": "Wembanyama", "probability": 0.64, "rank": 1 }] },
+                { "id": 7203, "name": "Rookie?", "status": "open", "top_outcomes": [{ "id": 72031, "name": "Jared McCain", "probability": 0.42, "rank": 1 }] },
+                { "id": 7204, "name": "Sixth Man?", "status": "open", "top_outcomes": [{ "id": 72041, "name": "Pritchard", "probability": 0.48, "rank": 1 }] },
+                { "id": 7205, "name": "Most Improved?", "status": "open", "top_outcomes": [{ "id": 72051, "name": "Cade Cunningham", "probability": 0.35, "rank": 1 }] }
+              ],
+              "more_count": 2,
+              "member_count": 12
+            }
+          ],
+          "collections": []
+        }
+        """
+        let truncatedFive = try dec.decode(SearchResponse.self, from: Data(truncatedFiveJSON.utf8))
+        let vm5 = SearchViewModel(searchFetch: { _, _ in truncatedFive })
+        vm5.query = "awards"
+        await vm5.search()
+        let place5 = MacReadingPlace<SearchViewModel>()
+        _ = place5.models(orMake: { vm5 })
+        let view5 = SearchView(
+            macPlace: place5,
+            discoveryService: EmptyDiscoveryService14657(),
+            previewSets: [],
+            publicSetsService: nil,
+            preloadedTrendingSearches: [],
+            trendingFetch: { TrendingSearchesResponse(trending: []) }
+        )
+        let ocr5 = try renderAndRecognize(view5, dynamicTypeSize: .large, height: 844)
+        XCTAssertTrue(ocr5.contains("5 markets"), "Header must show 5 markets matching detail list: \(ocr5)")
+        XCTAssertTrue(ocr5.contains("See all 5"), "Footer must say See all 5 matching reachable detail rows: \(ocr5)")
+        XCTAssertFalse(ocr5.contains("See all 12"), "Footer must never promise unreachable markets: \(ocr5)")
     }
 }
