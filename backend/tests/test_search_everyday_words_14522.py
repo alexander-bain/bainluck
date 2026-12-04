@@ -9,11 +9,24 @@ import inspect
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy.dialects import postgresql
 
 from app.routes import events as events_route
 from app.utils.name_normalization import expand_search_terms
 from app.utils.search_headline_contender import promote_headline_contenders
+
+
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        fixed = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+        return fixed if tz is None else fixed.astimezone(tz)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch):
+    monkeypatch.setattr(events_route, "datetime", _FrozenDateTime)
 
 
 def _expand(q: str) -> list[tuple[str, str | None]]:
@@ -263,8 +276,108 @@ class TestWeatherTopicArmAndRerank:
         ranked = events_route._rerank_search_futures(
             [delta_call, delay_prop, rain_today, disasters], expanded
         )
-        assert [m.id for m in ranked[:3]] == [59232426, 73736792, 72182734]
+        assert [m.id for m in ranked[:3]] == [73736792, 59232426, 72182734]
         assert ranked[-1].id == 67820573
+
+    def test_weather_core_forecasts_rank_ahead_of_earthquakes_volcanoes_and_hottest_year(self):
+        expanded = _expand("weather")
+        core_arms = events_route._topic_core_futures_arms(expanded)
+        assert len(core_arms) == 1
+        compiled = _compile(core_arms[0])
+        assert "futures_markets.llm_sport_category = 'weather'" in compiled
+        for kw in ("temperature", "rain", "snow", "storm"):
+            assert f"%%{kw}%%" in compiled
+
+        for other in ("rain", "elections", "weather delay", "alcaraz"):
+            assert events_route._topic_core_futures_arms(_expand(other)) == []
+
+        earthquakes = _market(
+            114134,
+            "How many 7.0 or above earthquakes in 2026?",
+            tier=2,
+            volume=900_000.0,
+            cat="weather",
+        )
+        volcanoes = _market(
+            114137,
+            "How many large volcano eruptions (VEI >=4) in 2026?",
+            tier=2,
+            volume=800_000.0,
+            cat="weather",
+        )
+        hottest_year = _market(
+            109358,
+            "Will 2026 be the hottest year ever?",
+            tier=2,
+            volume=700_000.0,
+            cat="weather",
+        )
+        nyc_temp = _market(
+            73698464,
+            "Highest temperature in NYC on December 4?",
+            tier=2,
+            volume=40_000.0,
+            cat="weather",
+        )
+        la_rain = _market(
+            72422656,
+            "Rain in Los Angeles in Dec 2026?",
+            tier=2,
+            volume=35_000.0,
+            cat="weather",
+        )
+        seattle_snow = _market(
+            65536370,
+            "Snow in Seattle in Dec 2026?",
+            tier=2,
+            volume=30_000.0,
+            cat="weather",
+        )
+        us_hurricane = _market(
+            73885375,
+            "Will any Category 5 hurricane make landfall in the US before 2028?",
+            tier=2,
+            volume=25_000.0,
+            cat="weather",
+        )
+        winter_storms = _market(
+            73990001,
+            "How many winter storms in New York this season?",
+            tier=2,
+            volume=20_000.0,
+            cat="weather",
+        )
+        delay_prop = _market(
+            72182734,
+            "Miami vs Denver: Weather Delay",
+            tier=5,
+            volume=1_500_000.0,
+            cat="football",
+        )
+
+        ranked = events_route._rerank_search_futures(
+            [
+                delay_prop,
+                hottest_year,
+                earthquakes,
+                volcanoes,
+                winter_storms,
+                seattle_snow,
+                nyc_temp,
+                us_hurricane,
+                la_rain,
+            ],
+            expanded,
+        )
+        assert [m.id for m in ranked[:5]] == [
+            73698464,
+            72422656,
+            65536370,
+            73885375,
+            73990001,
+        ]
+        assert [m.id for m in ranked[5:8]] == [114134, 114137, 109358]
+        assert ranked[-1].id == 72182734
 
     def test_both_endpoints_wire_topic_arm_and_subject_filter(self):
         for fn_name in ("search_events", "typeahead_search"):
@@ -276,4 +389,5 @@ class TestWeatherTopicArmAndRerank:
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
             }
             assert "_topic_category_futures_arms" in called, fn_name
+            assert "_topic_core_futures_arms" in called, fn_name
             assert "_filter_headline_contenders_against_subject_page" in called, fn_name
