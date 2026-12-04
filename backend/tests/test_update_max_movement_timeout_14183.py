@@ -43,6 +43,8 @@ class _TimeoutRecordingSession:
             return SimpleNamespace(scalar_one=lambda: datetime(2001, 10, 15, 18, 0, tzinfo=timezone.utc))
         if sql.startswith("/* movement prepare:"):
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+        if "WHERE id > :unbank_cursor" in sql:
+            return SimpleNamespace(rowcount=1, scalars=lambda: SimpleNamespace(all=lambda: [0, 0, 1]), all=lambda: [])
         return SimpleNamespace(rowcount=1, scalars=lambda: SimpleNamespace(all=lambda: []), all=lambda: [])
 
     async def commit(self):
@@ -126,6 +128,7 @@ def test_a9_timeout_rolls_back_alone_keeps_a8_banks_and_marks_partial(monkeypatc
     assert last_commit < rollback_idx, events
     assert "jsonb_object_agg" in events[last_commit - 1], events
     assert "fm_cand" in events[rollback_idx - 1], events
+    assert [p["unbank_page_size"] for s, p in session.calls if "fm_cand" in s] == [500, 125, 30]
     assert session.warm_snapshots == [events], session.warm_snapshots
 
     verdict = verdict_for("update_max_movement", result)

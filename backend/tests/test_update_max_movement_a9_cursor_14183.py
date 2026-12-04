@@ -193,10 +193,100 @@ def test_a9_cursor_walk_commits_per_page_stops_at_deadline_and_keeps_progress_on
     assert sess2.events[p2_err + 1] == "ROLLBACK"
 
 
+def test_a9_shrinks_cancelled_page_500_125_30_and_keeps_walking(monkeypatch, caplog):
+    import app.tasks.base as base_mod
+    import app.tasks.futures_movers_warm as warm_mod
+    import app.tasks.redis_state as redis_state_mod
+
+    page_sizes_tried: list[int] = []
+    outcomes_iter = iter([
+        _QueryCanceledError("canceling statement due to statement timeout (500)"),
+        _QueryCanceledError("canceling statement due to statement timeout (125)"),
+        [30, 1030, 4],
+        [10, 1040, 2],
+    ])
+    events: list[str] = []
+
+    class _ShrinkSession:
+        async def execute(self, stmt, params=None):
+            sql = " ".join(str(stmt).split())
+            bound = dict(params or {})
+            if sql.startswith("SELECT set_config("):
+                return SimpleNamespace(rowcount=0, scalars=lambda: SimpleNamespace(all=lambda: []), scalar_one=lambda: 0)
+            if sql.startswith("SELECT current_setting("):
+                return SimpleNamespace(scalar_one=lambda: "30min")
+            if "transaction_timestamp()" in sql:
+                return SimpleNamespace(scalar_one=lambda: datetime(2026, 10, 15, 18, 0, tzinfo=timezone.utc))
+            if sql.startswith("/* movement prepare:"):
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+            if "WHERE id > :unbank_cursor" in sql:
+                page_sizes_tried.append(bound["unbank_page_size"])
+                nxt = next(outcomes_iter)
+                if isinstance(nxt, Exception):
+                    events.append(f"ERR:{bound['unbank_page_size']}")
+                    raise nxt
+                events.append(f"OK:{bound['unbank_page_size']}")
+                return SimpleNamespace(
+                    rowcount=nxt[2],
+                    scalars=lambda stats=nxt: SimpleNamespace(all=lambda: stats),
+                    all=lambda: [],
+                )
+            return SimpleNamespace(rowcount=1, scalars=lambda: SimpleNamespace(all=lambda: []), all=lambda: [])
+
+        async def commit(self):
+            events.append("COMMIT")
+
+        async def rollback(self):
+            events.append("ROLLBACK")
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _ShrinkSession()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    saved: list[int] = []
+    monkeypatch.setattr(base_mod, "get_task_session", lambda: _Ctx())
+
+    async def _warm(_session):
+        return {"terminal": "complete"}
+
+    monkeypatch.setattr(warm_mod, "warm_futures_movers", _warm)
+    for fn in (
+        "touch_worker_liveness",
+        "record_task_started",
+        "record_task_label",
+        "record_task_success",
+        "record_task_incomplete",
+        "record_task_failure",
+    ):
+        monkeypatch.setattr(redis_state_mod, fn, lambda *a, **k: None)
+    monkeypatch.setattr(tasks_mod, "MOVEMENT_UNBANK_PAGE_SIZE", 500)
+    monkeypatch.setattr(tasks_mod, "MOVEMENT_UNBANK_BATCH", 500)
+    monkeypatch.setattr(tasks_mod, "_load_unbank_cursor", lambda: 1000)
+    monkeypatch.setattr(tasks_mod, "_save_unbank_cursor", lambda c: (saved.append(c), True)[1])
+    monkeypatch.setattr(tasks_mod, "_movement_run_clock", lambda: 0.0)
+
+    caplog.set_level(logging.INFO, logger=tasks_mod.logger.name)
+    caplog.clear()
+    result = tasks_mod.update_max_movement.run(heavy=False)
+
+    assert result["terminal"] == "complete", result
+    assert "A9" not in result["retire_deferred"], result
+    assert result["dated_basis_unbanked"] == 6, result
+    assert page_sizes_tried == [500, 125, 30, 496]
+    assert saved == [0]
+    walk_logs = [r.message for r in caplog.records if "A9 unbank walk" in r.message]
+    assert len(walk_logs) == 1
+    assert "pages=2 ids=40 cleared=6 cursor=1000->0 wrapped=True" in walk_logs[0]
+
+
 def test_a9_sql_uses_cursor_walk_and_preserves_datagolf_exclusion():
     src = inspect.getsource(tasks_mod.update_max_movement)
     assert "WHERE id > :unbank_cursor" in src
     assert "ORDER BY id ASC" in src
     assert "LIMIT :unbank_page_size" in src
+    assert "len(raw_stats) != 3" not in src
     assert "fm_cand.id % :unbank_slices" not in src
     assert "AND fm_cand.source IS DISTINCT FROM 'datagolf'" in src

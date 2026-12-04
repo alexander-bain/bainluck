@@ -4217,6 +4217,7 @@ MOVEMENT_TAIL_DEADLINE_SECONDS = 105
 #: wrapping at end-of-table, #14183).
 MOVEMENT_UNBANK_CURSOR_KEY = "bainluck:update_max_movement:a9_unbank_cursor"
 MOVEMENT_UNBANK_PAGE_SIZE = 500
+MOVEMENT_UNBANK_FALLBACK_PAGE_SIZES: tuple[int, ...] = (125, 30)
 MOVEMENT_UNBANK_BATCH = 500
 MOVEMENT_UNBANK_MAX_PAGES = 100
 MOVEMENT_UNBANK_PAGE_TIMEOUT_MS = 10_000
@@ -6035,152 +6036,185 @@ def update_max_movement(self, heavy: bool = True):
                     unbank_ids_walked = 0
                     unbank_wrapped = False
                     retried_from_zero = False
-                    try:
-                        while unbank_pages < MOVEMENT_UNBANK_MAX_PAGES:
-                            page_remaining_ms = int(1000 * (
-                                MOVEMENT_TAIL_DEADLINE_SECONDS
-                                - (_movement_run_clock() - run_started)
-                            ))
-                            if (
-                                unbank_pages > 0
-                                and page_remaining_ms < MOVEMENT_UNBANK_MIN_PAGE_MS
-                            ):
+                    a9_deferred = False
+                    while unbank_pages < MOVEMENT_UNBANK_MAX_PAGES:
+                        remaining_batch = MOVEMENT_UNBANK_BATCH - unbanked_markets
+                        if remaining_batch <= 0:
+                            break
+                        initial_remaining_ms = int(1000 * (
+                            MOVEMENT_TAIL_DEADLINE_SECONDS
+                            - (_movement_run_clock() - run_started)
+                        ))
+                        if (
+                            unbank_pages > 0
+                            and initial_remaining_ms < MOVEMENT_UNBANK_MIN_PAGE_MS
+                        ):
+                            break
+                        base_page_size = min(MOVEMENT_UNBANK_PAGE_SIZE, remaining_batch)
+                        page_ladder = [base_page_size] + [
+                            sz
+                            for sz in MOVEMENT_UNBANK_FALLBACK_PAGE_SIZES
+                            if sz < base_page_size
+                        ]
+                        page_done = False
+                        ran_page_size = base_page_size
+                        page_count = 0
+                        page_max_id = unbank_cursor
+                        page_unbanked = 0
+                        for attempt_idx, page_size in enumerate(page_ladder):
+                            page_remaining_ms = (
+                                initial_remaining_ms
+                                if attempt_idx == 0
+                                else int(1000 * (
+                                    MOVEMENT_TAIL_DEADLINE_SECONDS
+                                    - (_movement_run_clock() - run_started)
+                                ))
+                            )
+                            if attempt_idx > 0 and page_remaining_ms < 1_000:
+                                retire_deferred["A9"] = None
+                                a9_deferred = True
+                                logger.warning(
+                                    "update_max_movement: A9 unbank deferred (budget_exhausted)"
+                                    " after pages=%d cursor=%d",
+                                    unbank_pages,
+                                    unbank_cursor,
+                                )
                                 break
-                            remaining_batch = MOVEMENT_UNBANK_BATCH - unbanked_markets
-                            if remaining_batch <= 0:
-                                break
-                            page_size = min(MOVEMENT_UNBANK_PAGE_SIZE, remaining_batch)
-                            await session.execute(
-                                SET_LOCK_TIMEOUT_SQL,
-                                {"ms": lock_timeout_value(MOVEMENT_CORE_LOCK_TIMEOUT_MS)},
-                            )
-                            await session.execute(
-                                text(
-                                    "SELECT set_config('idle_in_transaction_session_timeout',"
-                                    " CAST(:ms AS text), true)"
-                                ),
-                                {"ms": f"{MOVEMENT_CHUNK_IDLE_TIMEOUT_MS}ms"},
-                            )
-                            await session.execute(
-                                text(
-                                    "SELECT set_config('statement_timeout',"
-                                    " CAST(:ms AS text), true)"
-                                ),
-                                {
-                                    "ms": (
-                                        f"{max(1_000, min(MOVEMENT_UNBANK_PAGE_TIMEOUT_MS, page_remaining_ms))}ms"
-                                    )
-                                },
-                            )
-                            page_result = await session.execute(
-                                text(f"""
-                                    WITH page AS (
-                                        SELECT id
-                                        FROM futures_markets
-                                        WHERE id > :unbank_cursor
-                                        ORDER BY id ASC
-                                        LIMIT :unbank_page_size
+                            try:
+                                await session.execute(
+                                    SET_LOCK_TIMEOUT_SQL,
+                                    {"ms": lock_timeout_value(MOVEMENT_CORE_LOCK_TIMEOUT_MS)},
+                                )
+                                await session.execute(
+                                    text(
+                                        "SELECT set_config('idle_in_transaction_session_timeout',"
+                                        " CAST(:ms AS text), true)"
                                     ),
-                                    unbanked AS (
-                                        UPDATE futures_markets fm
-                                        SET market_metadata =
-                                                fm.market_metadata - CAST('{bank_key}' AS text)
-                                        WHERE fm.id IN (
-                                            SELECT fm_cand.id
-                                            FROM futures_markets fm_cand
-                                            JOIN page ON page.id = fm_cand.id
-                                            WHERE jsonb_exists(fm_cand.market_metadata, '{bank_key}')
-                                              -- #10248 D3: A9-DG owns DataGolf banks.
-                                              AND fm_cand.source IS DISTINCT FROM 'datagolf'
-                                              AND NOT EXISTS (
-                                                  SELECT 1
-                                                  FROM futures_outcomes fo
-                                                  WHERE fo.market_id = fm_cand.id
-                                                    AND fo.probability_change_24h IS NOT NULL
-                                                    AND abs(fo.probability_change_24h) >= :floor
-                                              )
-                                            LIMIT :unbank_batch
-                                            FOR NO KEY UPDATE OF fm_cand SKIP LOCKED
+                                    {"ms": f"{MOVEMENT_CHUNK_IDLE_TIMEOUT_MS}ms"},
+                                )
+                                await session.execute(
+                                    text(
+                                        "SELECT set_config('statement_timeout',"
+                                        " CAST(:ms AS text), true)"
+                                    ),
+                                    {
+                                        "ms": (
+                                            f"{max(1_000, min(MOVEMENT_UNBANK_PAGE_TIMEOUT_MS, page_remaining_ms))}ms"
                                         )
-                                        RETURNING fm.id
+                                    },
+                                )
+                                page_result = await session.execute(
+                                    text(f"""
+                                        WITH page AS (
+                                            SELECT id
+                                            FROM futures_markets
+                                            WHERE id > :unbank_cursor
+                                            ORDER BY id ASC
+                                            LIMIT :unbank_page_size
+                                        ),
+                                        unbanked AS (
+                                            UPDATE futures_markets fm
+                                            SET market_metadata =
+                                                    fm.market_metadata - CAST('{bank_key}' AS text)
+                                            WHERE fm.id IN (
+                                                SELECT fm_cand.id
+                                                FROM futures_markets fm_cand
+                                                JOIN page ON page.id = fm_cand.id
+                                                WHERE jsonb_exists(fm_cand.market_metadata, '{bank_key}')
+                                                  -- #10248 D3: A9-DG owns DataGolf banks.
+                                                  AND fm_cand.source IS DISTINCT FROM 'datagolf'
+                                                  AND NOT EXISTS (
+                                                      SELECT 1
+                                                      FROM futures_outcomes fo
+                                                      WHERE fo.market_id = fm_cand.id
+                                                        AND fo.probability_change_24h IS NOT NULL
+                                                        AND abs(fo.probability_change_24h) >= :floor
+                                                  )
+                                                LIMIT :unbank_batch
+                                                FOR NO KEY UPDATE OF fm_cand SKIP LOCKED
+                                            )
+                                            RETURNING fm.id
+                                        )
+                                        SELECT v
+                                        FROM (
+                                            VALUES
+                                                (1, (SELECT count(*)::bigint FROM page)),
+                                                (2, COALESCE((SELECT max(id)::bigint FROM page), 0)),
+                                                (3, (SELECT count(*)::bigint FROM unbanked))
+                                        ) AS stats(ord, v)
+                                        ORDER BY ord
+                                    """),
+                                    {
+                                        "floor": floor,
+                                        "unbank_cursor": unbank_cursor,
+                                        "unbank_page_size": page_size,
+                                        "unbank_batch": page_size,
+                                    },
+                                )
+                                await session.commit()
+                                page_count, page_max_id, page_unbanked = (
+                                    int(v) for v in page_result.scalars().all()
+                                )
+                                ran_page_size = page_size
+                                page_done = True
+                                break
+                            except Exception as exc:
+                                await session.rollback()
+                                if not (is_statement_timeout(exc) or is_lock_timeout(exc)):
+                                    bank_failed_unexpectedly = True
+                                    raise
+                                if attempt_idx + 1 < len(page_ladder):
+                                    logger.info(
+                                        "update_max_movement: A9 page size=%d timed out (%s)"
+                                        " at cursor=%d; retrying size=%d",
+                                        page_size,
+                                        type(exc).__name__,
+                                        unbank_cursor,
+                                        page_ladder[attempt_idx + 1],
                                     )
-                                    SELECT v
-                                    FROM (
-                                        VALUES
-                                            (1, (SELECT count(*)::bigint FROM page)),
-                                            (2, COALESCE((SELECT max(id)::bigint FROM page), 0)),
-                                            (3, (SELECT count(*)::bigint FROM unbanked))
-                                    ) AS stats(ord, v)
-                                    ORDER BY ord
-                                """),
-                                {
-                                    "floor": floor,
-                                    "unbank_cursor": unbank_cursor,
-                                    "unbank_page_size": page_size,
-                                    "unbank_batch": page_size,
-                                },
-                            )
-                            await session.commit()
-                            unbank_pages += 1
-                            raw_stats = list(page_result.scalars().all())
-                            if len(raw_stats) != 3:
-                                unbanked_markets += int(getattr(page_result, "rowcount", 0) or 0)
-                                break
-                            page_count = int(raw_stats[0])
-                            page_max_id = int(raw_stats[1])
-                            page_unbanked = int(raw_stats[2])
-                            unbank_ids_walked += page_count
-                            unbanked_markets += page_unbanked
-                            if page_count == 0:
-                                unbank_cursor = 0
-                                unbank_wrapped = True
-                                if had_cursor and not retried_from_zero:
-                                    had_cursor = False
-                                    retried_from_zero = True
                                     continue
+                                retire_deferred["A9"] = None
+                                a9_deferred = True
+                                logger.warning(
+                                    "update_max_movement: A9 unbank deferred (%s)"
+                                    " after pages=%d cursor=%d",
+                                    type(exc).__name__,
+                                    unbank_pages,
+                                    unbank_cursor,
+                                )
                                 break
-                            unbank_cursor = page_max_id
-                            if page_count < page_size:
-                                unbank_cursor = 0
-                                unbank_wrapped = True
-                                break
-                        if unbank_pages > 0:
-                            _save_unbank_cursor(unbank_cursor)
-                            logger.info(
-                                "update_max_movement: A9 unbank walk pages=%d ids=%d"
-                                " cleared=%d cursor=%d->%d wrapped=%s",
-                                unbank_pages,
-                                unbank_ids_walked,
-                                unbanked_markets,
-                                start_cursor,
-                                unbank_cursor,
-                                unbank_wrapped,
-                            )
-                        _mark("A9-done")
-                    except Exception as exc:
-                        await session.rollback()
-                        if not (is_statement_timeout(exc) or is_lock_timeout(exc)):
-                            bank_failed_unexpectedly = True
-                            raise
-                        if unbank_pages > 0:
-                            _save_unbank_cursor(unbank_cursor)
-                            logger.info(
-                                "update_max_movement: A9 unbank walk pages=%d ids=%d"
-                                " cleared=%d cursor=%d->%d wrapped=%s",
-                                unbank_pages,
-                                unbank_ids_walked,
-                                unbanked_markets,
-                                start_cursor,
-                                unbank_cursor,
-                                unbank_wrapped,
-                            )
-                        retire_deferred["A9"] = None
-                        logger.warning(
-                            "update_max_movement: A9 unbank deferred (%s) after pages=%d cursor=%d",
-                            type(exc).__name__,
+                        if a9_deferred or not page_done:
+                            break
+                        unbank_pages += 1
+                        unbank_ids_walked += page_count
+                        unbanked_markets += page_unbanked
+                        if page_count == 0:
+                            unbank_cursor = 0
+                            unbank_wrapped = True
+                            if had_cursor and not retried_from_zero:
+                                had_cursor = False
+                                retried_from_zero = True
+                                continue
+                            break
+                        unbank_cursor = page_max_id
+                        if page_count < ran_page_size:
+                            unbank_cursor = 0
+                            unbank_wrapped = True
+                            break
+                    if unbank_pages > 0:
+                        _save_unbank_cursor(unbank_cursor)
+                        logger.info(
+                            "update_max_movement: A9 unbank walk pages=%d ids=%d"
+                            " cleared=%d cursor=%d->%d wrapped=%s",
                             unbank_pages,
+                            unbank_ids_walked,
+                            unbanked_markets,
+                            start_cursor,
                             unbank_cursor,
+                            unbank_wrapped,
                         )
+                    if not a9_deferred:
+                        _mark("A9-done")
             except Exception:
                 if not bank_failed_unexpectedly:
                     await session.rollback()
