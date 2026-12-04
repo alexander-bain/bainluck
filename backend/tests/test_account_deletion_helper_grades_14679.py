@@ -1,6 +1,7 @@
 """Verify DELETE /api/auth/me strips user:<id> from RankingGrade.grader (#14679 follow-up)."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
+import re
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -139,7 +140,7 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
                     grader="user:99",
                     expert=False,
                     position=2,
-                    item_key="card-b",
+                    item_key="card-a",
                     grade="shareable",
                 ),
                 RankingGrade(
@@ -154,7 +155,18 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
                 ),
             ]
         )
+        s.add(
+            User(
+                id=101,
+                firebase_uid="fb-101",
+                email="noanswers@example.com",
+                display_name="No Answers",
+                access_level="labeler",
+            )
+        )
         s.commit()
+
+    current_uid = {"id": 42}
 
     async def _override_rw():
         with session_factory() as s:
@@ -165,9 +177,8 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
                 s.rollback()
                 raise
 
-    dummy_user = MagicMock(id=42)
     app.dependency_overrides[get_db_rw] = _override_rw
-    app.dependency_overrides[get_current_user] = lambda: dummy_user
+    app.dependency_overrides[get_current_user] = lambda: MagicMock(id=current_uid["id"])
     try:
         with patch("app.main.init_db", new_callable=AsyncMock):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -175,19 +186,34 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
                 assert resp.status_code == 200
                 assert resp.json() == {"status": "deleted"}
 
-        with session_factory() as s:
-            remaining_user_42 = s.scalar(select(User).where(User.id == 42))
-            assert remaining_user_42 is None
+                current_uid["id"] = 99
+                resp2 = await client.delete("/api/auth/me")
+                assert resp2.status_code == 200
+                assert resp2.json() == {"status": "deleted"}
 
-            grades = {
-                r.item_key: r.grader
-                for r in s.scalars(select(RankingGrade)).all()
-            }
-            assert grades == {
-                "card-a": "deleted_user",
-                "card-b": "user:99",
-                "card-c": "alex",
-            }
+                # Account with zero RankingGrade rows deletes cleanly as before.
+                current_uid["id"] = 101
+                resp3 = await client.delete("/api/auth/me")
+                assert resp3.status_code == 200
+                assert resp3.json() == {"status": "deleted"}
+
+        with session_factory() as s:
+            assert s.scalar(select(User).where(User.id == 42)) is None
+            assert s.scalar(select(User).where(User.id == 99)) is None
+            assert s.scalar(select(User).where(User.id == 101)) is None
+
+            rows_by_id = {r.id: r for r in s.scalars(select(RankingGrade)).all()}
+            g1 = rows_by_id[1].grader
+            g2 = rows_by_id[2].grader
+            g3 = rows_by_id[3].grader
+
+            assert re.fullmatch(r"deleted:[0-9a-f]{12}", g1)
+            assert re.fullmatch(r"deleted:[0-9a-f]{12}", g2)
+            assert len(g1) <= 40 and len(g2) <= 40
+            assert "42" not in g1 and "99" not in g2
+            assert g1 != g2
+            assert g1 != "deleted_user" and g2 != "deleted_user"
+            assert g3 == "alex"
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

@@ -7,6 +7,7 @@ and profile management.
 
 import logging
 import os
+import secrets
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
@@ -858,12 +859,14 @@ async def delete_account(
             sa_update(model).where(column == user_id).values(**blanked)
         )
     # #14679 follow-up: helper ranking grades store `"user:<uid>"` as a plain string
-    # grader identifier (no FK to users.id). Preserve the grade while erasing who
-    # submitted it so account deletion leaves zero person link behind.
+    # grader identifier (no FK to users.id). Replace with a fresh random per-deletion
+    # name so each deleted helper's answers stay distinct and countable with zero link
+    # back to the account or user_id.
+    anon_grader = f"deleted:{secrets.token_hex(6)}"
     await db.execute(
         sa_update(RankingGrade)
         .where(RankingGrade.grader == f"user:{user_id}")
-        .values(grader="deleted_user")
+        .values(grader=anon_grader)
     )
 
     # The ORM object is now stale. `expunge` RAISES on an instance that is not
