@@ -424,27 +424,36 @@ def polymarket_population_sql(open_arm: bool, *, use_outcome_copy: bool = False)
     from app.utils.polymarket_settlement_scan import GAMMA_EVENT_ID_EXPR
 
     window = _render(_slate_event_window())
+    props_sql = _pm_props_sql(window)
+    prop_join = "LEFT JOIN props ON props.id = fm.id" if props_sql else ""
+    kickoff_prop = "props.kickoff_prop_name" if props_sql else "NULL"
     open_market = (
         "AND NOT " + _PM_TOKEN_KEYS_SQL.format(key=OUTCOME_TOKEN_METADATA_KEY)
         if open_arm
         else ""
     )
     return f"""
-        WITH {_pool_sql("polymarket", window, _pm_props_sql(window))},
+        WITH {_pool_sql("polymarket", window, props_sql)},
         pool_markets AS MATERIALIZED (
             SELECT fm.id,
                    fm.status,
                    fm.source,
-                   fm.resolution_date,
+                   CASE WHEN {kickoff_prop} IS NULL
+                        THEN fm.resolution_date END AS resolution_date,
+                   {kickoff_prop} AS kickoff_prop_name,
+                   fm.resolution_date <= NOW() AS stored_end_passed,
                    fm.market_metadata,
                    {GAMMA_EVENT_ID_EXPR} AS gamma_event_id,
                    ({EXACTLY_ONE_WINNER_SQL}) AS is_one_winner
               FROM pool
               JOIN futures_markets fm ON fm.id = pool.id
+              {prop_join}
         ),
         live_markets AS MATERIALIZED (
             SELECT fm.id AS fm_id,
                    fm.gamma_event_id,
+                   fm.kickoff_prop_name,
+                   fm.stored_end_passed,
                    fm.is_one_winner
               FROM pool_markets fm
              WHERE {LIVE_MARKET_WITHOUT_WINNER_PROBE_SQL}
@@ -453,6 +462,8 @@ def polymarket_population_sql(open_arm: bool, *, use_outcome_copy: bool = False)
         pool_outcomes AS MATERIALIZED (
             SELECT lm.fm_id,
                    lm.gamma_event_id,
+                   lm.kickoff_prop_name,
+                   lm.stored_end_passed,
                    fo.id AS fo_id,
                    fo.external_id AS fo_external_id,
                    fo.is_winner AS fo_is_winner,
@@ -464,7 +475,8 @@ def polymarket_population_sql(open_arm: bool, *, use_outcome_copy: bool = False)
         settled_winners AS MATERIALIZED (
             {settled_one_winner_markets_sql()}
         )
-        SELECT po.fm_id, po.gamma_event_id, po.fo_id, po.fo_external_id
+        SELECT po.fm_id, po.gamma_event_id, po.fo_id, po.fo_external_id,
+               po.kickoff_prop_name, po.stored_end_passed
           FROM pool_outcomes po
           LEFT JOIN settled_winners sw
             ON po.is_one_winner
@@ -504,7 +516,9 @@ def _pm_props_sql(window_sql: str) -> str:
                     AND e.commence_time <= NOW() + INTERVAL '{int(SLATE_SUPERSET_AHEAD_HOURS)} hours')
         ),
         props_window AS MATERIALIZED (
-            SELECT fm.id, fm.market_metadata
+            SELECT fm.id, fm.market_metadata,
+                   CASE WHEN fm.resolution_date = e.commence_time
+                        THEN fm.name END AS kickoff_prop_name
               FROM props_events pe
               JOIN events e ON e.id = pe.id
               JOIN futures_markets fm ON fm.event_id = e.id
@@ -513,7 +527,7 @@ def _pm_props_sql(window_sql: str) -> str:
                AND COALESCE({window_sql}, FALSE)
         ),
         props AS MATERIALIZED (
-            SELECT fm.id
+            SELECT fm.id, fm.kickoff_prop_name
               FROM props_window fm
              WHERE {PM_VENUE_LABEL_REFUSAL_SQL}
         ),"""
@@ -606,6 +620,7 @@ class Unit:
     key: str
     #: market_id → [(outcome_id, external_id)]
     legs: dict[int, list[tuple[int, str]]] = field(default_factory=dict)
+    kickoff_player_props: set[int] = field(default_factory=set)
 
     def leg_count(self) -> int:
         return sum(len(v) for v in self.legs.values())
@@ -619,6 +634,7 @@ def build_units(venue: str, rows) -> list[Unit]:
     """Rows from the population SQL → units in rotation order."""
     units: dict[str, Unit] = {}
     for row in rows:
+        kickoff_player_prop = False
         if venue == "kalshi":
             market_id, outcome_id, ext = row[0], row[1], row[2]
             key = str(market_id)
@@ -626,9 +642,19 @@ def build_units(venue: str, rows) -> list[Unit]:
             market_id, gamma_id, outcome_id, ext = row[0], row[1], row[2], row[3]
             if not gamma_id:
                 continue
+            if len(row) > 4 and row[4] is not None:
+                # The stored end date is the linked game's start. Only the
+                # player lines get that deadline exception.
+                from app.routes.events import _classify_game_market
+
+                kickoff_player_prop = _classify_game_market(row[4], ext) == "player_prop"
+                if not kickoff_player_prop and row[5]:
+                    continue
             key = str(gamma_id)
         unit = units.setdefault(key, Unit(key))
         unit.legs.setdefault(int(market_id), []).append((int(outcome_id), str(ext)))
+        if kickoff_player_prop:
+            unit.kickoff_player_props.add(int(market_id))
     return sorted(units.values(), key=lambda u: _sort_key(u.key))
 
 
@@ -1016,6 +1042,42 @@ async def db_clock(session) -> datetime:
     return (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
 
 
+_WITHDRAW_PREGAME_PLAYER_PROP_SQL = text("""
+    WITH eligible AS (
+        SELECT fo.id
+          FROM futures_outcomes fo
+          JOIN futures_markets fm ON fm.id = fo.market_id
+          JOIN events e ON e.id = fm.event_id
+         WHERE fm.id = :market_id
+           AND fm.source = 'polymarket'
+           AND fm.status = 'open'
+           AND e.status = 'live'
+           AND fm.resolution_date = e.commence_time
+           AND e.commence_time <= :fetched_at
+           AND fo.id = ANY(CAST(:allowed AS integer[]))
+           AND fo.external_id = ANY(CAST(:external_ids AS text[]))
+           AND fo.current_probability IS NOT NULL
+           AND fo.calibration_probability IS NULL
+           AND fo.is_winner IS NOT TRUE
+           AND fo.resolution_source IS NULL
+           AND fo.last_updated < e.commence_time
+           AND (fo.price_changed_at IS NULL OR fo.price_changed_at < e.commence_time)
+         ORDER BY fo.id
+         FOR NO KEY UPDATE OF fo SKIP LOCKED
+    )
+    UPDATE futures_outcomes fo
+       SET current_probability = NULL,
+           current_american_odds = NULL,
+           current_yes_bid = 0,
+           current_yes_ask = 1,
+           probability_change_24h = NULL,
+           price_changed_at = clock_timestamp()
+      FROM eligible
+     WHERE eligible.id = fo.id
+     RETURNING fo.id
+""")
+
+
 async def write_market(
     session,
     *,
@@ -1041,6 +1103,24 @@ async def write_market(
     from app.utils.futures_rank import rerank_market_field_skip_locked_stmt
     from app.utils.odds_math import probability_to_american
 
+    empty_conditions = [item["external_id"] for item in priced if item.get("empty_live_book")]
+    if empty_conditions:
+        external_ids = [
+            condition + suffix
+            for condition in empty_conditions
+            for suffix in ("", "_yes", "_no", "_side1")
+        ]
+        rows = await session.execute(
+            _WITHDRAW_PREGAME_PLAYER_PROP_SQL,
+            {"market_id": market_id, "fetched_at": poll.fetched_at,
+             "allowed": sorted(poll.allowed), "external_ids": external_ids},
+        )
+        withdrawn = rows.scalars().all()
+        poll.withdrawn.update(withdrawn)
+        stats["pregame_prop_quotes_withdrawn"] = (
+            stats.get("pregame_prop_quotes_withdrawn", 0) + len(withdrawn)
+        )
+        priced = [item for item in priced if not item.get("empty_live_book")]
     await _write_prices(session, market_id, venue, priced, stats, poll=poll)
     if poll.moved or poll.withdrawn:
         stats["rows_updated"] = stats.get("rows_updated", 0) + len(poll.moved) + len(poll.withdrawn)
@@ -1279,8 +1359,10 @@ async def _fetch_group(venue: str, service, chunks: list[list[str]], stats: dict
             found.update(kalshi_items(service, raw, stats))
         return found
     (event_ids,) = chunks
+    empty_live_books: dict[str, list[str]] = {}
     priced, _unpriced = await asyncio.wait_for(
-        _fetch_polymarket_prices(service, event_ids, stats=stats), timeout=timeout
+        _fetch_polymarket_prices(service, event_ids, stats=stats,
+                                 empty_live_books=empty_live_books), timeout=timeout
     )
     stats["requests"] = stats.get("requests", 0) + 1
     out = {}
@@ -1289,10 +1371,14 @@ async def _fetch_group(venue: str, service, chunks: list[list[str]], stats: dict
         if value is VENUE_SETTLED:
             stats["refused_settled_events"] = stats.get("refused_settled_events", 0) + 1
             continue
+        empty = empty_live_books.get(str(event_id), ())
         if value is None:
             stats["events_unpriced_or_absent"] = stats.get("events_unpriced_or_absent", 0) + 1
-            continue
-        out[str(event_id)] = value
+        if value or empty:
+            out[str(event_id)] = [
+                *(value or ()),
+                *({"external_id": cid, "empty_live_book": True} for cid in empty),
+            ]
     return out
 
 
@@ -1448,6 +1534,8 @@ async def _write_group(
             continue
         for market_id, legs in unit.legs.items():
             priced = _items_for_market(venue, legs, unit_found)
+            if venue == "polymarket" and market_id not in unit.kickoff_player_props:
+                priced = [item for item in priced if not item.get("empty_live_book")]
             if not priced:
                 continue
             if venue == "polymarket" and _pm_market_unchanged(legs, priced, stored, deferred):
