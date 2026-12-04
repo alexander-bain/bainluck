@@ -25,7 +25,7 @@ const mockEventsById: Record<number, Record<string, unknown>> = {
     away_team: "Celtics",
     sport: "basketball_nba",
     status: "scheduled",
-    start_time: "2026-12-05T03:00:00Z",
+    start_time: new Date(Date.now() + 86_400_000).toISOString(),
     home_win_prob: 0.55,
     away_win_prob: 0.45,
   },
