@@ -2044,7 +2044,7 @@ export default function ChanceGame({
     Boolean(
       publicBoard &&
         ((Array.isArray(publicBoard.entries) &&
-          publicBoard.entries.some((entry) => !myEntryIds.has(entry.entry_id) && entry.points > localMaxPoints)) ||
+          publicBoard.entries.some((entry) => !myEntryIds.has(entry.entry_id) && entry.points >= localMaxPoints)) ||
           (solo && Boolean(publicBoard.me && publicBoard.me.rank > 1))),
     );
 
