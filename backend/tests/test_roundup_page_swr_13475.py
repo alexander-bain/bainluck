@@ -177,6 +177,11 @@ async def test_reader_never_waits_when_copy_under_30_minutes_exists_l0_and_cold_
         "app.utils.not_trading.drop_not_trading_roundup_members",
         lambda _db, cards, *_a, **_kw: asyncio.sleep(0, result=cards),
     )
+    monkeypatch.setattr(
+        rc,
+        "select_more_sets",
+        lambda *_a, **_kw: asyncio.sleep(0, result=[]),
+    )
 
     version = {"val": "v1", "prob": 0.61}
     calls = 0
@@ -266,6 +271,11 @@ async def test_simultaneous_readers_share_one_rebuild_swr_and_cold(
         "app.utils.not_trading.drop_not_trading_roundup_members",
         lambda _db, cards, *_a, **_kw: asyncio.sleep(0, result=cards),
     )
+    monkeypatch.setattr(
+        rc,
+        "select_more_sets",
+        lambda *_a, **_kw: asyncio.sleep(0, result=[]),
+    )
 
     calls = 0
     ver = {"val": "cold-v1", "prob": 0.55}
@@ -348,6 +358,11 @@ async def test_failed_rebuild_keeps_copy(monkeypatch: pytest.MonkeyPatch) -> Non
         "app.utils.not_trading.drop_not_trading_roundup_members",
         lambda _db, cards, *_a, **_kw: asyncio.sleep(0, result=cards),
     )
+    monkeypatch.setattr(
+        rc,
+        "select_more_sets",
+        lambda *_a, **_kw: asyncio.sleep(0, result=[]),
+    )
 
     mode = {"val": "ok"}
 
@@ -406,6 +421,11 @@ async def test_page_and_discover_card_agree_when_from_same_copy(
     monkeypatch.setattr(
         "app.utils.not_trading.drop_not_trading_roundup_members",
         lambda _db, cards, *_a, **_kw: asyncio.sleep(0, result=cards),
+    )
+    monkeypatch.setattr(
+        rc,
+        "select_more_sets",
+        lambda *_a, **_kw: asyncio.sleep(0, result=[]),
     )
 
     state = {"label": "v1", "prob": 0.58}
@@ -470,6 +490,11 @@ async def test_boundary_over_30_minutes_live_imminent_and_withdrawal_tombstone(
     monkeypatch.setattr(
         "app.utils.not_trading.drop_not_trading_roundup_members",
         lambda _db, cards, *_a, **_kw: asyncio.sleep(0, result=cards),
+    )
+    monkeypatch.setattr(
+        rc,
+        "select_more_sets",
+        lambda *_a, **_kw: asyncio.sleep(0, result=[]),
     )
 
     calls = 0

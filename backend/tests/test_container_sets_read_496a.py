@@ -347,11 +347,31 @@ async def test_containers_read_flag_off_returns_empty_without_reading(monkeypatc
 
 
 async def test_machinery_slice_flag_off_returns_empty_without_reading(monkeypatch):
-    await _assert_flag_off_returns_empty_without_reading(
-        monkeypatch,
-        containers_read="true",
-        machinery_slice1="false",
-    )
+    # Under #14353 (groupings ON in code), CONTAINER_MACHINERY_SLICE1_ENABLED=false no longer
+    # suppresses list_public_sets when CONTAINERS_READ_ENABLED=true.
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "false")
+    monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
+
+    saved = dict(rc.ROUNDUP_PRODUCERS)
+    rc.reset_roundup_cache_for_tests()
+    try:
+        rc.ROUNDUP_PRODUCERS.clear()
+        _seed_warm_set("machinery-warm-flag-check", title="Warm Set Under Flag")
+        redis_mock = MagicMock()
+        redis_mock.mget = AsyncMock(return_value=[])
+        db = _FakeAsyncSession()
+        with (
+            patch.object(rc, "ensure_optional_roundup_candidates"),
+            patch("app.utils.request_cache.get_shared_async_redis", new=AsyncMock(return_value=redis_mock)),
+        ):
+            sets, total = await rc.list_public_sets(db, limit=10, evaluate_uncached=True)
+        assert total == 1
+        assert [s["slug"] for s in sets] == ["machinery-warm-flag-check"]
+    finally:
+        rc.ROUNDUP_PRODUCERS.clear()
+        rc.ROUNDUP_PRODUCERS.update(saved)
+        rc.reset_roundup_cache_for_tests()
 
 
 async def test_switched_off_set_is_not_listed_even_when_warm(monkeypatch):

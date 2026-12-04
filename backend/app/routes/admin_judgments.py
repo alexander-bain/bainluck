@@ -59,6 +59,7 @@ from app.utils.machinery_proposal_feedback import (
     is_proposed_machinery_grouping_id,
     normalize_proposal_label,
     review_day_pt,
+    sync_killed_machinery_grouping_slugs_cache,
 )
 from app.utils.reviewer_tier import TIER_ALEX
 
@@ -2598,6 +2599,7 @@ async def post_machinery_proposal_feedback(
     db.add(judgment)
     await db.commit()
     await db.refresh(judgment)
+    await sync_killed_machinery_grouping_slugs_cache(db)
     return {
         "status": "ok",
         "id": judgment.id,
