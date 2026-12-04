@@ -678,6 +678,7 @@ def _assemble_day_entry(
     day_pt: date,
     market_details: Mapping[int, Mapping[str, Any]],
     reference_time: datetime,
+    failure_out: Optional[dict[str, str]] = None,
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
     day_str = day_pt.isoformat()
@@ -685,8 +686,14 @@ def _assemble_day_entry(
         step_key: [copy.deepcopy(c) for c in validated_by_step.get(step_key) or ()]
         for step_key in ("easy", "medium", "hard")
     }
-    if any(len(pools[step_key]) < 5 for step_key in ("easy", "medium", "hard")):
-        return None
+    for step_key in ("easy", "medium", "hard"):
+        if len(pools[step_key]) < 5:
+            if failure_out is not None:
+                failure_out["step"] = step_key
+                failure_out["reason"] = (
+                    f"pack builder needs at least 5 validated cards for step '{step_key}'"
+                )
+            return None
 
     chosen_primaries: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
     used_claim_fps: set[str] = set()
@@ -748,7 +755,26 @@ def _assemble_day_entry(
     try:
         build_daily_pack(day_pt, candidate_entry, market_details, reference_time)
     except Exception as exc:
-        logger.info("Written candidate pack for %s did not satisfy pack invariants: %s", day_str, exc)
+        msg = str(exc)
+        logger.info("Written candidate pack for %s did not satisfy pack invariants: %s", day_str, msg)
+        if failure_out is not None:
+            match = re.search(r"step '(easy|medium|hard)'", msg)
+            failed_step = match.group(1) if match else ("easy" if "Easy step" in msg else "")
+            if failed_step == "medium":
+                plain_reason = (
+                    "pack builder could not fit step 'medium': spread 'four' card answers "
+                    "across >10%, >20%, and >30% (not clustered at <=10%) so cards can take different answer positions"
+                )
+            elif failed_step == "easy" and "<50" in msg:
+                plain_reason = (
+                    "pack builder could not fit step 'easy': include 'side' cards on both "
+                    "sides of 50% (at least one <50% and one >50%)"
+                )
+            else:
+                label = f"step '{failed_step}'" if failed_step else "the pack"
+                plain_reason = f"pack builder could not fit {label}: {msg}"
+            failure_out["step"] = failed_step
+            failure_out["reason"] = plain_reason
         return None
     return candidate_entry
 
@@ -1579,6 +1605,8 @@ async def write_guess_daily_day(
     estimated_cost_usd = 0.0
     unknown_cost = False
     stopped_reason: Optional[str] = None
+    built_day_entry: Optional[dict[str, Any]] = None
+    builder_retry_step: Optional[str] = None
     budget = JobBudget(max_cost_usd)
     call_day = today or reference_time.date()
     step_cycle = ("easy", "medium", "hard")
@@ -1595,6 +1623,7 @@ async def write_guess_daily_day(
                 reference_time=reference_time,
             )
             if day_entry is not None:
+                built_day_entry = day_entry
                 break
         if total_tokens >= max_tokens:
             stopped_reason = "token_ceiling_reached"
@@ -1603,8 +1632,10 @@ async def write_guess_daily_day(
             stopped_reason = "no_candidate_markets"
             break
 
-        # Pick next step needing primaries first (<5), then any needing spares (<7).
-        if attempt_idx < len(step_cycle) and needed[step_cycle[attempt_idx]] > 0:
+        # Pick builder-named retry step first, then primaries (<5), then spares (<7).
+        if builder_retry_step in step_cycle:
+            target_step = builder_retry_step
+        elif attempt_idx < len(step_cycle) and needed[step_cycle[attempt_idx]] > 0:
             target_step = step_cycle[attempt_idx]
         else:
             incomplete_primaries = [s for s in step_cycle if len(validated_by_step[s]) < 5]
@@ -1612,7 +1643,7 @@ async def write_guess_daily_day(
                 target_step = max(incomplete_primaries, key=lambda s: needed[s])
             else:
                 target_step = max(step_cycle, key=lambda s: needed[s])
-        if needed[target_step] == 0:
+        if needed[target_step] == 0 and builder_retry_step != target_step:
             target_step = min(step_cycle, key=lambda s: len(validated_by_step[s]))
 
         messages = _build_writer_messages(
@@ -1843,6 +1874,26 @@ async def write_guess_daily_day(
                             card=card,
                         )
 
+        if all(len(validated_by_step[s]) >= 5 for s in step_cycle):
+            failure_info: dict[str, str] = {}
+            candidate_day = _assemble_day_entry(
+                validated_by_step,
+                day_pt=target_day,
+                market_details=market_details,
+                reference_time=reference_time,
+                failure_out=failure_info,
+            )
+            if candidate_day is not None:
+                built_day_entry = candidate_day
+                builder_retry_step = None
+                if all(len(validated_by_step[s]) >= 7 for s in step_cycle):
+                    break
+            else:
+                builder_retry_step = failure_info.get("step") or None
+                reason_txt = failure_info.get("reason")
+                if reason_txt:
+                    rejection_counts[reason_txt] = rejection_counts.get(reason_txt, 0) + 1
+
         if total_tokens >= max_tokens:
             stopped_reason = "token_ceiling_reached"
             break
@@ -1853,11 +1904,18 @@ async def write_guess_daily_day(
         market_details=market_details,
         reference_time=reference_time,
     )
+    if day_entry is None and built_day_entry is not None:
+        day_entry = built_day_entry
+    if day_entry is not None and stopped_reason == "token_ceiling_reached":
+        stopped_reason = None
     if day_entry is None and stopped_reason is None and truncated_calls > 0:
         stopped_reason = "answer cut off"
-    restatement_share, our_count, total_primaries = (
-        compute_restatement_share(day_entry) if day_entry is not None else (1.0, 0, 0)
-    )
+    if day_entry is not None:
+        restatement_share, our_count, total_primaries = compute_restatement_share(day_entry)
+    else:
+        restatement_share = "not measured"
+        our_count = "not measured"
+        total_primaries = 0
     spares_written = (
         sum(len(day_entry["spares"][k]) for k in ("easy", "medium", "hard"))
         if day_entry is not None
