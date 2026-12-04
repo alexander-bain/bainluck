@@ -244,7 +244,7 @@ def _extract_subject(market: Mapping[str, Any], domain: str) -> str:
             return m.group("city").strip()
     elif domain == "box_office_opening_weekend":
         m = re.search(
-            r"^(?P<film>.+?)\s+(?:opening\s+weekend|domestic\s+opening|box\s+office)\b",
+            r"^(?P<film>.+?)\s+(?:(?:\d{1,2}(?:st|nd|rd|th)|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+weekend(?:\s+box\s+office)?|opening\s+weekend|domestic\s+opening|box\s+office)\b",
             name,
             re.IGNORECASE,
         )
@@ -435,6 +435,218 @@ def _field_source_mark(member: _CoherentFieldMember, bucket: _NormalizedBucket) 
     if mark["state"] == "single" and member.prices_scaled:
         mark["method"] = "Bain Luck field · scaled with the other outcomes to total 100%"
     return mark
+
+
+_WEEKEND_ORDINAL_WORD_TO_INT = {
+    "second": 2,
+    "third": 3,
+    "fourth": 4,
+    "fifth": 5,
+    "sixth": 6,
+    "seventh": 7,
+    "eighth": 8,
+    "ninth": 9,
+    "tenth": 10,
+}
+_WEEKEND_NUM_ORDINAL_RE = re.compile(
+    r"\b(?P<num>\d{1,2})(?:st|nd|rd|th)\s+weekend\b"
+    r"|\bweekend\s+(?P<num2>[2-9]|1\d)\b"
+    r"|\b(?P<word>second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+weekend\b",
+    re.IGNORECASE,
+)
+_OPENING_WEEKEND_RE = re.compile(
+    r"\b(?:opening\s+weekend|domestic\s+opening|opening\s+gross|1st\s+weekend|first\s+weekend)\b",
+    re.IGNORECASE,
+)
+
+
+def _ordinal_suffix(n: int) -> str:
+    if 10 <= (n % 100) <= 20:
+        return "th"
+    return {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+
+
+def _clean_box_office_film_title(subject: str) -> str:
+    """Return film title without surrounding quotes or trailing weekend qualifiers (#14555)."""
+    text = " ".join(str(subject or "").split()).strip()
+    text = text.strip("'\"“”‘’ ")
+    text = re.sub(
+        r"\s+(?:(?:\d{1,2}(?:st|nd|rd|th)|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+weekend|opening\s+weekend|domestic\s+opening|box\s+office)\b.*$",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip("'\"“”‘’ -–—:?")
+    return text
+
+
+def _parse_box_office_weekend_info(market_name: str) -> tuple[Optional[int], str, str]:
+    """Return ``(weekend_number, weekend_label, truth_kicker)`` per Ruling 603.
+
+    ``"Opening weekend"`` is emitted ONLY when the market explicitly names opening
+    / 1st weekend; subsequent or ambiguous weekends always receive ``"Weekend box office"``,
+    and ambiguous markets keep ``weekend_number = None`` instead of guessing.
+    """
+    m = _WEEKEND_NUM_ORDINAL_RE.search(str(market_name or ""))
+    if m:
+        raw_n = m.group("num") or m.group("num2")
+        if raw_n is not None:
+            num = max(1, int(raw_n))
+        else:
+            num = _WEEKEND_ORDINAL_WORD_TO_INT.get(str(m.group("word") or "").lower(), 2)
+        if num <= 1:
+            return 1, "Opening weekend", "Opening weekend"
+        return num, f"{num}{_ordinal_suffix(num)} weekend", "Weekend box office"
+    if _OPENING_WEEKEND_RE.search(str(market_name or "")):
+        return 1, "Opening weekend", "Opening weekend"
+    return None, "Weekend box office", "Weekend box office"
+
+
+def _short_film_pill_title(film_title: str) -> str:
+    """Return compact server-owned film pill title without mid-word truncation (#14555)."""
+    cleaned = " ".join(str(film_title or "").split()).strip()
+    if not cleaned:
+        return "Film"
+    for sep in (":", " — ", " - "):
+        if sep in cleaned:
+            head = cleaned.split(sep, 1)[0].strip()
+            if len(head) >= 3:
+                cleaned = head
+                break
+    if len(cleaned) > 16 and cleaned.lower().startswith("the ") and len(cleaned) - 4 >= 4:
+        cleaned = cleaned[4:].strip()
+    if len(cleaned) <= 18:
+        return cleaned
+    words = cleaned.split(" ")
+    kept: list[str] = []
+    for w in words:
+        cand = " ".join([*kept, w]) if kept else w
+        if len(cand) <= 18:
+            kept.append(w)
+        else:
+            break
+    return " ".join(kept) if kept else words[0][:18]
+
+
+def _box_office_region_subtitle(market_name: str) -> str:
+    low = str(market_name or "").lower()
+    if "worldwide" in low or "global" in low:
+        return "Worldwide"
+    if "international" in low or "overseas" in low:
+        return "International"
+    return "Domestic"
+
+
+def _format_box_office_weekend_dates(resolution_date: Optional[str]) -> Optional[str]:
+    """Return compact Fri–Sun weekend date label (e.g. 'Dec 4–6') for Fri–Mon dates; None otherwise."""
+    dt = _parse_dt(resolution_date)
+    if dt is None:
+        return None
+    d = dt.astimezone(timezone.utc).date()
+    wd = d.weekday()  # Mon=0 .. Sun=6
+    if wd == 6:  # Sunday -> Fri..Sun
+        fri, sun = d - timedelta(days=2), d
+    elif wd == 0:  # Monday settlement -> previous Fri..Sun
+        fri, sun = d - timedelta(days=3), d - timedelta(days=1)
+    elif wd == 5:  # Saturday -> Fri..Sun
+        fri, sun = d - timedelta(days=1), d + timedelta(days=1)
+    elif wd == 4:  # Friday -> Fri..Sun
+        fri, sun = d, d + timedelta(days=2)
+    else:
+        return None
+    if fri.month == sun.month:
+        return f"{fri.strftime('%b')} {fri.day}–{sun.day}"
+    return f"{fri.strftime('%b')} {fri.day}–{sun.strftime('%b')} {sun.day}"
+
+
+def _parse_box_office_bounds(label: str) -> tuple[str, Optional[float], Optional[float], str]:
+    """Parse a raw venue box-office range label into ``(kind, lo_millions, hi_millions, raw_text)``."""
+    text = str(label or "").strip()
+    m_low = _BOX_OFFICE_LOW_TAIL_RE.search(text)
+    if m_low:
+        raw_v = m_low.group("val") or m_low.group("val2")
+        raw_u = m_low.group("u1") or m_low.group("u2")
+        if raw_v is not None:
+            return ("low", None, _to_millions(raw_v, raw_u), text)
+    m_range = _BOX_OFFICE_RANGE_RE.search(text)
+    if m_range:
+        hi_u = m_range.group("hi_u")
+        lo_u = m_range.group("lo_u") or hi_u
+        lo = _to_millions(m_range.group("lo"), lo_u)
+        hi = _to_millions(m_range.group("hi"), hi_u, lo_u)
+        return ("range", lo, hi, text)
+    m_high = _BOX_OFFICE_HIGH_TAIL_RE.search(text)
+    if m_high:
+        raw_v = m_high.group("val") or m_high.group("val2")
+        raw_u = m_high.group("u1") or m_high.group("u2")
+        if raw_v is not None:
+            return ("high", _to_millions(raw_v, raw_u), None, text)
+    return ("raw", None, None, text)
+
+
+def _format_box_office_millions(millions: float) -> str:
+    rounded = round(float(millions), 2)
+    if abs(rounded - round(rounded)) < 1e-6:
+        return f"${int(round(rounded))}M"
+    return f"${rounded:g}M"
+
+
+def _format_box_office_display_label(label: str) -> str:
+    """Format box-office range label with dollar sign & en-dash ('Under $2M', '$4M–$5M', '$7M+') (#14555)."""
+    kind, lo, hi, text = _parse_box_office_bounds(label)
+    if kind == "low" and hi is not None:
+        return f"Under {_format_box_office_millions(hi)}"
+    if kind == "range" and lo is not None and hi is not None:
+        return f"{_format_box_office_millions(lo)}\u2013{_format_box_office_millions(hi)}"
+    if kind == "high" and lo is not None:
+        return f"{_format_box_office_millions(lo)}+"
+    return text
+
+
+def _box_office_range_sort_key(label: str) -> tuple[int, float, float, str]:
+    """Sort box-office buckets lowest gross range first (#14555)."""
+    kind, lo, hi, text = _parse_box_office_bounds(label)
+    if kind == "low" and hi is not None:
+        return (0, float("-inf"), hi, text)
+    if kind == "range" and lo is not None and hi is not None:
+        return (1, lo, hi, text)
+    if kind == "high" and lo is not None:
+        return (2, lo, float("inf"), text)
+    return (3, float("inf"), float("inf"), text)
+
+
+def _build_box_office_card_payload(member: _CoherentFieldMember) -> dict[str, Any]:
+    """Build Drawing 1 backend contract for one film's weekend box-office market (#14555)."""
+    ordered_buckets = sorted(
+        member.buckets,
+        key=lambda b: (_box_office_range_sort_key(b.label), b.outcome_id),
+    )
+    weekend_number, weekend_label, truth_kicker = _parse_box_office_weekend_info(member.name)
+    film_title = _clean_box_office_film_title(member.subject)
+    return {
+        "market_id": member.market_id,
+        "film_title": film_title,
+        "short_pill_title": _short_film_pill_title(film_title),
+        "weekend_number": weekend_number,
+        "weekend_label": weekend_label,
+        "kicker": truth_kicker,
+        "region_subtitle": _box_office_region_subtitle(member.name),
+        "weekend_dates": _format_box_office_weekend_dates(member.resolution_date),
+        "resolution_date": member.resolution_date,
+        "most_likely_range_label": member.leader.label,
+        "most_likely_display_label": _format_box_office_display_label(member.leader.label),
+        "most_likely_percent": member.leader.rendered_percent,
+        "ranges": [
+            {
+                "outcome_id": b.outcome_id,
+                "label": b.label,
+                "display_label": _format_box_office_display_label(b.label),
+                "probability": b.probability,
+                "rendered_percent": b.rendered_percent,
+                "is_leader": b.outcome_id == member.leader.outcome_id,
+            }
+            for b in ordered_buckets
+        ],
+    }
 
 
 def _build_field_leader_card(member: _CoherentFieldMember) -> dict[str, Any]:
@@ -828,18 +1040,21 @@ def select_field_leaders(
 
     for c in ordered_selected:
         row_label = rc.clean_roundup_row_label(f"{c.subject} · {c.leader.label}")
-        rows_out.append(
-            {
-                "market_id": c.market_id,
-                "outcome_id": c.leader.outcome_id,
-                "label": row_label,
-                "probability": c.leader.probability,
-                "rendered_percent": c.leader.rendered_percent,
-                "observed_at": c.leader.observed_at,
-                "source_mark": _field_source_mark(c, c.leader),
-            }
-        )
+        row_entry: dict[str, Any] = {
+            "market_id": c.market_id,
+            "outcome_id": c.leader.outcome_id,
+            "label": row_label,
+            "probability": c.leader.probability,
+            "rendered_percent": c.leader.rendered_percent,
+            "observed_at": c.leader.observed_at,
+            "source_mark": _field_source_mark(c, c.leader),
+        }
         card = _build_field_leader_card(c)
+        if domain == "box_office_opening_weekend":
+            bo_payload = _build_box_office_card_payload(c)
+            row_entry["box_office_card"] = bo_payload
+            card["box_office_card"] = bo_payload
+        rows_out.append(row_entry)
         member_entries.append(
             {
                 "type": MEMBER_MARKET,

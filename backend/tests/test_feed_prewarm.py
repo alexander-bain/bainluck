@@ -773,6 +773,8 @@ def test_prewarm_is_bounded():
         "the pass budget must not be multiplied by a target count — that is the "
         "per-item form this replaced"
     )
+    assert "sports_day_budget_s = min(15.0, max(0.0, budget_left))" in source
+    assert "_prewarm_sports_day_upcoming" in source
 
 
 def test_no_target_can_be_starved_by_the_ones_ahead_of_it():

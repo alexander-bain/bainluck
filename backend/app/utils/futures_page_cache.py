@@ -31,6 +31,11 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover - fallback when optional wheel absent
+    _orjson = None
+
 from app.utils import request_cache as _rc
 from app.utils.futures_chart_budget import ChartBudgetExceeded
 
@@ -155,7 +160,7 @@ def subroute_ttl(payload) -> float:
 
 
 def history_ttl(payload) -> float:
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("preparing"):
         return 0.0
     venue = payload.get("venue_history")
     if isinstance(venue, dict) and venue.get("fill") == "requested":
@@ -165,7 +170,7 @@ def history_ttl(payload) -> float:
 
 def probability_timeline_ttl(payload, *, resolved_full: bool = False) -> float:
     """TTL for cached ``probability-timeline`` payloads, skipping transient failures."""
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("preparing"):
         return 0.0
     venue = payload.get("venue_history")
     if isinstance(venue, dict) and (
@@ -315,7 +320,26 @@ def _reset_for_tests() -> None:
     _market_locks.clear()
 
 
+def _json_default(obj):
+    from decimal import Decimal
+
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    if isinstance(obj, Decimal):
+        return float(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
 def _encode_body(payload: dict) -> bytes:
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(
+                payload,
+                default=_json_default,
+                option=_orjson.OPT_NON_STR_KEYS,
+            )
+        except (TypeError, ValueError):
+            pass
     return JSONResponse(content=jsonable_encoder(payload)).body
 
 

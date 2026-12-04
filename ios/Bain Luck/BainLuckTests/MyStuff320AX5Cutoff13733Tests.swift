@@ -72,7 +72,7 @@ final class MyStuff320AX5Cutoff13733Tests: XCTestCase {
                 let img = await renderMyStuff(
                     view: view,
                     width: CGFloat(width),
-                    height: width < 360 ? 1500 : 1250,
+                    height: width < 360 ? 2000 : 1550,
                     scheme: scheme
                 )
                 if shouldWrite {
@@ -133,7 +133,10 @@ final class MyStuff320AX5Cutoff13733Tests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(50))
         }
 
-        let renderer = UIGraphicsImageRenderer(size: frame.size)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2.0
+        fmt.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: frame.size, format: fmt)
         return renderer.image { _ in
             container.view.drawHierarchy(in: container.view.bounds, afterScreenUpdates: true)
         }

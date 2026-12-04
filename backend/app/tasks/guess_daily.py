@@ -70,6 +70,16 @@ async def run_write_guess_daily_cards(
             "spares_written": 0,
             "plain_restatement_share": 1.0,
             "llm_calls": 0,
+            "writer_prompt_tokens": 0,
+            "writer_completion_tokens": 0,
+            "writer_total_tokens": 0,
+            "writer_cost_usd": 0.0,
+            "second_look_prompt_tokens": 0,
+            "second_look_completion_tokens": 0,
+            "second_look_total_tokens": 0,
+            "second_look_cost_usd": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
             "total_tokens": 0,
             "estimated_cost_usd": 0.0,
         }
@@ -97,7 +107,7 @@ async def run_write_guess_daily_cards(
     async with get_task_session() as db:
         played_fps = await collect_all_played_fingerprints(db, day)
         candidates, market_details = await load_candidate_markets_for_writer(
-            db, reference_time=now, played_fps=played_fps
+            db, reference_time=now, target_day=day, played_fps=played_fps
         )
 
     day_entry, metrics = await write_guess_daily_day(

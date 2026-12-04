@@ -474,6 +474,7 @@ function PublicBoardPanel({
   error,
   myEntryIds,
   primaryEntryId,
+  herePlayerCount,
   onPageChange,
   onRetry,
   adminModeration,
@@ -485,6 +486,7 @@ function PublicBoardPanel({
   error: string | null;
   myEntryIds: Set<number>;
   primaryEntryId: number | null;
+  herePlayerCount: number;
   onPageChange: (nextPage: number) => void;
   onRetry: () => void;
   adminModeration?: BoardAdminModerationProps;
@@ -496,6 +498,30 @@ function PublicBoardPanel({
   const readyBoard =
     board && typeof board.total_count === "number" && Array.isArray(board.entries) ? board : null;
   const confirmHere = adminModeration?.confirmTarget?.board === "public" ? adminModeration.confirmTarget : null;
+  const multiHere = herePlayerCount > 1 || myEntryIds.size > 1;
+  const myRankedEntries = useMemo(() => {
+    if (!readyBoard) return [];
+    const seen = new Map<number, (typeof readyBoard.entries)[number]>();
+    for (const entry of readyBoard.entries) {
+      if (myEntryIds.has(entry.entry_id)) {
+        seen.set(entry.entry_id, entry);
+      }
+    }
+    if (readyBoard.me && !seen.has(readyBoard.me.entry_id)) {
+      seen.set(readyBoard.me.entry_id, readyBoard.me);
+    }
+    return Array.from(seen.values()).sort((a, b) => a.rank - b.rank || a.nickname.localeCompare(b.nickname));
+  }, [readyBoard, myEntryIds]);
+  const placeSummary = useMemo(() => {
+    if (!readyBoard) return null;
+    if (multiHere && myRankedEntries.length > 0) {
+      return `${myRankedEntries.map((e) => `${e.nickname} finished ${formatOrdinal(e.rank)}`).join(", ")} of ${readyBoard.total_count}.`;
+    }
+    if (readyBoard.me) {
+      return `You finished ${formatOrdinal(readyBoard.me.rank)} of ${readyBoard.total_count}.`;
+    }
+    return null;
+  }, [readyBoard, multiHere, myRankedEntries]);
   return (
     <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 space-y-2.5" data-testid="public-board">
       <div className="flex items-baseline justify-between gap-2">
@@ -517,12 +543,12 @@ function PublicBoardPanel({
         />
       )}
 
-      {readyBoard?.me && (
+      {placeSummary && (
         <p
           className="rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2 text-sm font-black text-text-primary"
           data-testid="public-board-place"
         >
-          You finished {formatOrdinal(readyBoard.me.rank)} of {readyBoard.total_count}.
+          {placeSummary}
         </p>
       )}
 
@@ -585,9 +611,9 @@ function PublicBoardPanel({
                         {isMine && (
                           <span
                             className="shrink-0 rounded-full bg-text-primary px-2 py-0.5 text-xs font-black uppercase tracking-wide text-white"
-                            data-testid={isPrimary ? "public-board-you-badge" : undefined}
+                            data-testid={multiHere ? "public-board-here-badge" : isPrimary ? "public-board-you-badge" : undefined}
                           >
-                            {isPrimary ? "You" : "Here"}
+                            {multiHere || !isPrimary ? "Here" : "You"}
                           </span>
                         )}
                       </span>
@@ -1369,13 +1395,13 @@ export default function ChanceGame({
 
   const primaryEntryId = useMemo(() => {
     const first = game.here[0]?.name.trim().toLowerCase();
-    return first ? (savedEntryIds[first] ?? null) : null;
+    return first ? (savedEntryIds[first] ?? game.here[0]?.entryId ?? null) : null;
   }, [game.here, savedEntryIds]);
 
   const myEntryIds = useMemo(() => {
     const ids = new Set<number>();
     for (const p of game.here) {
-      const id = savedEntryIds[p.name.trim().toLowerCase()];
+      const id = savedEntryIds[p.name.trim().toLowerCase()] ?? p.entryId;
       if (typeof id === "number" && id > 0) ids.add(id);
     }
     return ids;
@@ -1760,6 +1786,7 @@ export default function ChanceGame({
                     error={publicBoardError}
                     myEntryIds={EMPTY_ENTRY_IDS}
                     primaryEntryId={null}
+                    herePlayerCount={0}
                     onPageChange={(nextPage) => setPublicPage(nextPage)}
                     onRetry={() => setPublicRefreshTick((t) => t + 1)}
                     adminModeration={boardAdminModeration}
@@ -1827,7 +1854,7 @@ export default function ChanceGame({
           </span>
           <span className={`min-w-0 truncate rounded-full px-2.5 py-1 text-xs font-black uppercase tracking-wide ${tint.chip}`}>{card.topic}</span>
           <span className="ml-auto shrink-0 text-sm font-bold tabular-nums text-text-secondary" data-testid="progress">
-            {pack.steps[step].name} {inStep} of {pack.perRound}
+            {pack.steps[step].name} · {game.index + 1} of {total}
           </span>
         </div>
       )}
@@ -1958,6 +1985,14 @@ export default function ChanceGame({
             <p className="text-sm leading-snug text-text-secondary" data-testid="context">
               {card.context}
             </p>
+            {line && (
+              <p className="rounded-2xl bg-text-primary px-4 py-3 text-base font-bold leading-snug text-white" data-testid="line" data-rule={line.rule}>
+                {line.text}
+              </p>
+            )}
+            <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
+              {nextWord}
+            </button>
             <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="card-rating-bar">
               <span className="text-xs font-bold text-text-primary">Was this a good card?</span>
               <div className="flex items-center gap-1.5">
@@ -1985,38 +2020,29 @@ export default function ChanceGame({
                 })}
               </div>
             </div>
-            {line ? (
-              <div className="space-y-3">
-                <p className="rounded-2xl bg-text-primary px-4 py-3 text-base font-bold leading-snug text-white" data-testid="line" data-rule={line.rule}>
-                  {line.text}
-                </p>
-                <div>
-                  <div className="mb-1.5 text-center text-sm font-bold text-text-primary">How was that line? Tap one to go on.</div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {FACES.map((face, i) => (
-                      <button
-                        key={face.label}
-                        type="button"
-                        onClick={() => {
-                          submitRating(card.id, "roast", face.vote);
-                          next(i + 1);
-                        }}
-                        data-testid={`rate-${i + 1}`}
-                        className="flex min-h-[60px] min-w-0 flex-col items-center justify-center rounded-2xl border-2 border-surface-border bg-surface-card px-0.5 py-1.5 active:scale-95"
-                      >
-                        <span className="text-2xl" aria-hidden="true">
-                          {face.emoji}
-                        </span>
-                        <span className="whitespace-nowrap text-xs font-bold leading-tight tracking-tight text-text-primary">{face.label}</span>
-                      </button>
-                    ))}
-                  </div>
+            {line && (
+              <div>
+                <div className="mb-1.5 text-center text-sm font-bold text-text-primary">How was that line?</div>
+                <div className="grid grid-cols-5 gap-1">
+                  {FACES.map((face, i) => (
+                    <button
+                      key={face.label}
+                      type="button"
+                      onClick={() => {
+                        submitRating(card.id, "roast", face.vote);
+                        next(i + 1);
+                      }}
+                      data-testid={`rate-${i + 1}`}
+                      className="flex min-h-[60px] min-w-0 flex-col items-center justify-center rounded-2xl border-2 border-surface-border bg-surface-card px-0.5 py-1.5 active:scale-95"
+                    >
+                      <span className="text-2xl" aria-hidden="true">
+                        {face.emoji}
+                      </span>
+                      <span className="whitespace-nowrap text-xs font-bold leading-tight tracking-tight text-text-primary">{face.label}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
-            ) : (
-              <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
-                {nextWord}
-              </button>
             )}
           </section>
         </div>
@@ -2056,6 +2082,10 @@ export default function ChanceGame({
               {headline}
             </h2>
           </div>
+          <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
+            {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
+          </button>
+          {!last && <p className="-mt-2 text-center text-sm text-text-secondary">{pack.steps[step + 1].how}</p>}
           <StepTable pack={pack} rows={stepRows} shown={step + 1} />
           <section className={PANEL} data-testid="good-cards">
             <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
@@ -2079,10 +2109,6 @@ export default function ChanceGame({
               })}
             </div>
           </section>
-          <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
-            {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
-          </button>
-          {!last && <p className="-mt-2 text-center text-sm text-text-secondary">{pack.steps[step + 1].how}</p>}
           {!last && (
             <details className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary" data-testid="step-share">
               <summary className="min-h-[28px] cursor-pointer font-bold">Send just {info.name} to someone</summary>
@@ -2132,6 +2158,15 @@ export default function ChanceGame({
   const byStep = stepWins(pack, people);
   const solo = people.length === 1;
   const me = game.here[0];
+  const localMaxPoints = Math.max(0, ...game.here.map((p) => totalPoints(pack, p)));
+  const boardLeaderAhead =
+    !isLegacyPack &&
+    Boolean(
+      publicBoard &&
+        ((Array.isArray(publicBoard.entries) &&
+          publicBoard.entries.some((entry) => !myEntryIds.has(entry.entry_id) && entry.points >= localMaxPoints)) ||
+          (solo && Boolean(publicBoard.me && publicBoard.me.rank > 1))),
+    );
 
   const charted = final.slice(0, CHART_LINES).map((s) => s.entry);
   const colorOf = (entry: PlayerEntry) => {
@@ -2252,25 +2287,31 @@ export default function ChanceGame({
             )}
           </section>
         )}
-        <div className="text-center">
-          <div className="text-5xl" aria-hidden="true">
-            {winners.includes(COIN_NAME) ? "🪙" : "🏆"}
+        {(!boardLeaderAhead || (solo && me)) && (
+          <div className="text-center">
+            {!boardLeaderAhead && (
+              <>
+                <div className="text-5xl" aria-hidden="true">
+                  {winners.includes(COIN_NAME) ? "🪙" : "🏆"}
+                </div>
+                <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
+                  {winners.length === 1 && winners[0] === COIN_NAME
+                    ? "The Coin wins. Ouch."
+                    : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+                </h2>
+              </>
+            )}
+            {solo && me && (
+              <p className="mt-1 text-base text-text-secondary">
+                {totalPoints(pack, me) > coinPoints
+                  ? `You beat a coin flip by ${totalPoints(pack, me) - coinPoints}.`
+                  : totalPoints(pack, me) < coinPoints
+                    ? `A coin flip beat you by ${coinPoints - totalPoints(pack, me)}. It happens to the best.`
+                    : "You tied a coin flip."}
+              </p>
+            )}
           </div>
-          <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
-            {winners.length === 1 && winners[0] === COIN_NAME
-              ? "The Coin wins. Ouch."
-              : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
-          </h2>
-          {solo && me && (
-            <p className="mt-1 text-base text-text-secondary">
-              {totalPoints(pack, me) > coinPoints
-                ? `You beat a coin flip by ${totalPoints(pack, me) - coinPoints}.`
-                : totalPoints(pack, me) < coinPoints
-                  ? `A coin flip beat you by ${coinPoints - totalPoints(pack, me)}. It happens to the best.`
-                  : "You tied a coin flip."}
-            </p>
-          )}
-        </div>
+        )}
 
         {!isLegacyPack && (
           <section className={PANEL} data-testid="return-forecast-card">
@@ -2307,6 +2348,7 @@ export default function ChanceGame({
             error={publicBoardError}
             myEntryIds={myEntryIds}
             primaryEntryId={primaryEntryId}
+            herePlayerCount={game.here.length}
             onPageChange={(nextPage) => setPublicPage(nextPage)}
             onRetry={() => setPublicRefreshTick((t) => t + 1)}
             adminModeration={boardAdminModeration}

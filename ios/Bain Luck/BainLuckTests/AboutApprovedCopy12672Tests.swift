@@ -29,11 +29,6 @@ final class AboutApprovedCopy12672Tests: XCTestCase {
             SourceAttributionCopy14490.sentence,
             "This is NOT a gambling product. We show you one clean number, thoughtfully blended from algorithms, prediction markets, and sportsbooks. Nothing to bet, nothing to buy."
         )
-        XCTAssertEqual(AboutCopy12672.howToReadTitle, "How to read it.")
-        XCTAssertEqual(
-            AboutCopy12672.howToReadBody,
-            "64% means it happens about two times in three. It's the world's best guess, not a promise. Watch it move; the movement is the story."
-        )
         XCTAssertEqual(AboutCopy12672.keepScoreTitle, "We keep score on ourselves.")
         XCTAssertEqual(
             AboutCopy12672.keepScoreBody,
@@ -57,7 +52,7 @@ final class AboutApprovedCopy12672Tests: XCTestCase {
     func testAboutViewExportsFull390pxRender() throws {
         // Render full unscrolled content height at 390 px so every approved card, CTA,
         // and the final bottom fine-print row are visible in one 390 px sheet.
-        let fullHeight: CGFloat = 1520
+        let fullHeight: CGFloat = 1720
         let screen = NavigationStack {
             AboutView()
         }

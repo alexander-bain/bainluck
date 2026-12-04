@@ -53,6 +53,15 @@ final class MarketChanceLabel14518Tests: XCTestCase {
         )
     }
 
+    func testOutcomeColumnHeadingShowsOnceForMultipleActiveOutcomesOnly() {
+        XCTAssertEqual(MarketChanceLabel14518.outcomeColumnHeading, "Chance")
+        XCTAssertTrue(MarketChanceLabel14518.showsOutcomeColumnHeading(pricedOutcomeCount: 3, isResolved: false))
+        XCTAssertTrue(MarketChanceLabel14518.showsOutcomeColumnHeading(pricedOutcomeCount: 2, isResolved: false))
+        XCTAssertFalse(MarketChanceLabel14518.showsOutcomeColumnHeading(pricedOutcomeCount: 1, isResolved: false))
+        XCTAssertFalse(MarketChanceLabel14518.showsOutcomeColumnHeading(pricedOutcomeCount: 0, isResolved: false))
+        XCTAssertFalse(MarketChanceLabel14518.showsOutcomeColumnHeading(pricedOutcomeCount: 3, isResolved: true))
+    }
+
     // MARK: - 390pt Light / Dark & Default / xxxLarge Renders
 
     #if DEBUG && canImport(UIKit)
@@ -70,7 +79,8 @@ final class MarketChanceLabel14518Tests: XCTestCase {
     }
 
     func testCardAndDetailHeroRender74PercentChanceInLightDarkDefaultAndLargeText() async throws {
-        let renderDir = ProcessInfo.processInfo.environment["TEST_RUNNER_CHANCE_14518_RENDER_DIR"]
+        let env = ProcessInfo.processInfo.environment
+        let renderDir = (env["CHANCE_14518_RENDER_DIR"] ?? env["TEST_RUNNER_CHANCE_14518_RENDER_DIR"])
             .flatMap { $0.isEmpty ? nil : $0 } ?? "/tmp/renders-14518"
         try FileManager.default.createDirectory(
             atPath: renderDir,
@@ -93,22 +103,46 @@ final class MarketChanceLabel14518Tests: XCTestCase {
                 "Discover card hero missing 'chance' for \(config.name): \(cardHeroText)"
             )
             XCTAssertTrue(
+                cardHeroText.contains("Chance"),
+                "Discover card missing right-aligned 'Chance' column heading for \(config.name): \(cardHeroText)"
+            )
+            XCTAssertTrue(
                 cardHeroText.contains("74"),
                 "Discover card hero missing '74' for \(config.name): \(cardHeroText)"
             )
             try savePNG(cardImage, to: "\(renderDir)/14518-card-\(config.name)-390.png")
 
-            let detailImage = try await renderDetailTop(scheme: config.scheme, typeSize: config.typeSize)
-            let detailHeroText = try recognizeText(in: detailImage, maxHeight: detailImage.size.height)
+            let singleDetailImage = try await renderDetailTop(
+                scheme: config.scheme,
+                typeSize: config.typeSize,
+                multiOutcome: false
+            )
+            let singleDetailText = try recognizeText(in: singleDetailImage, maxHeight: singleDetailImage.size.height)
             XCTAssertTrue(
-                detailHeroText.localizedCaseInsensitiveContains("chance"),
-                "Market detail hero missing 'chance' for \(config.name): \(detailHeroText)"
+                singleDetailText.localizedCaseInsensitiveContains("chance"),
+                "Single-outcome market detail hero missing 'chance' for \(config.name): \(singleDetailText)"
             )
             XCTAssertTrue(
-                detailHeroText.contains("74"),
-                "Market detail hero missing '74' for \(config.name): \(detailHeroText)"
+                singleDetailText.contains("74"),
+                "Single-outcome market detail hero missing '74' for \(config.name): \(singleDetailText)"
             )
-            try savePNG(detailImage, to: "\(renderDir)/14518-detail-\(config.name)-390.png")
+            try savePNG(singleDetailImage, to: "\(renderDir)/14518-detail-single-\(config.name)-390.png")
+
+            let multiDetailImage = try await renderDetailTop(
+                scheme: config.scheme,
+                typeSize: config.typeSize,
+                multiOutcome: true
+            )
+            let multiDetailText = try recognizeText(in: multiDetailImage, maxHeight: multiDetailImage.size.height)
+            XCTAssertTrue(
+                multiDetailText.contains("Chance"),
+                "Multi-outcome market detail top missing 'Chance' column heading for \(config.name): \(multiDetailText)"
+            )
+            XCTAssertTrue(
+                multiDetailText.contains("74%"),
+                "Multi-outcome market detail missing '74%' for \(config.name): \(multiDetailText)"
+            )
+            try savePNG(multiDetailImage, to: "\(renderDir)/14518-detail-\(config.name)-390.png")
         }
     }
 
@@ -118,7 +152,7 @@ final class MarketChanceLabel14518Tests: XCTestCase {
         let json = """
         {
           "id": 914518,
-          "name": "Who will win the 2026 Presidency?",
+          "name": "Who will win the 2028 Presidential Election?",
           "sport": "politics",
           "llm_sport_category": "politics",
           "source": "polymarket",
@@ -128,9 +162,9 @@ final class MarketChanceLabel14518Tests: XCTestCase {
           "mutually_exclusive": true,
           "outcome_count": 3,
           "top_outcomes": [
-            {"id": 1, "name": "Candidate A", "probability": 0.74, "probability_change_24h": 0.03},
-            {"id": 2, "name": "Candidate B", "probability": 0.21, "probability_change_24h": -0.02},
-            {"id": 3, "name": "Candidate C", "probability": 0.05, "probability_change_24h": -0.01}
+            {"id": 1, "name": "Elena Vance", "probability": 0.74, "probability_change_24h": 0.03},
+            {"id": 2, "name": "David Brooks", "probability": 0.21, "probability_change_24h": -0.02},
+            {"id": 3, "name": "Samira Patel", "probability": 0.05, "probability_change_24h": -0.01}
           ]
         }
         """
@@ -171,28 +205,49 @@ final class MarketChanceLabel14518Tests: XCTestCase {
         }
     }
 
-    private func renderDetailTop(scheme: ColorScheme, typeSize: DynamicTypeSize) async throws -> UIImage {
+    private func renderDetailTop(scheme: ColorScheme, typeSize: DynamicTypeSize, multiOutcome: Bool) async throws -> UIImage {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let marketJSON = """
-        {
-          "id": 914518,
-          "name": "Will Candidate A win the 2026 Presidency?",
-          "status": "open",
-          "source": "polymarket",
-          "sources": ["kalshi", "polymarket"],
-          "llm_sport_category": "politics",
-          "mutually_exclusive": true,
-          "outcome_count": 1,
-          "outcomes": [
-            {"id": 1, "name": "Candidate A", "probability": 0.74, "probability_change_24h": 0.03}
-          ]
+        let marketJSON: String
+        if multiOutcome {
+            marketJSON = """
+            {
+              "id": 914518,
+              "name": "Who will win the 2028 Presidential Election?",
+              "status": "open",
+              "source": "polymarket",
+              "sources": ["kalshi", "polymarket"],
+              "llm_sport_category": "politics",
+              "mutually_exclusive": true,
+              "outcome_count": 3,
+              "outcomes": [
+                {"id": 1, "name": "Elena Vance", "probability": 0.74, "probability_change_24h": 0.03},
+                {"id": 2, "name": "David Brooks", "probability": 0.21, "probability_change_24h": -0.02},
+                {"id": 3, "name": "Samira Patel", "probability": 0.05, "probability_change_24h": -0.01}
+              ]
+            }
+            """
+        } else {
+            marketJSON = """
+            {
+              "id": 914518,
+              "name": "Will Elena Vance win the 2028 Presidential Election?",
+              "status": "open",
+              "source": "polymarket",
+              "sources": ["kalshi", "polymarket"],
+              "llm_sport_category": "politics",
+              "mutually_exclusive": true,
+              "outcome_count": 1,
+              "outcomes": [
+                {"id": 1, "name": "Elena Vance", "probability": 0.74, "probability_change_24h": 0.03}
+              ]
+            }
+            """
         }
-        """
         let historyJSON = """
         {
           "market_id": 914518,
-          "market_name": "Will Candidate A win the 2026 Presidency?",
+          "market_name": "Who will win the 2028 Presidential Election?",
           "hours": 168,
           "top": 0,
           "bucket_seconds": 3600,
@@ -232,7 +287,7 @@ final class MarketChanceLabel14518Tests: XCTestCase {
         .environment(\.horizontalSizeClass, .compact)
         .environment(\.colorScheme, scheme)
 
-        let size = CGSize(width: 390, height: 640)
+        let size = CGSize(width: 390, height: 1020)
         let host = hostForMeasurement(page.frame(width: size.width, height: size.height), at: typeSize)
         host.overrideUserInterfaceStyle = scheme == ColorScheme.dark ? UIUserInterfaceStyle.dark : UIUserInterfaceStyle.light
         host.traitOverrides.horizontalSizeClass = .compact

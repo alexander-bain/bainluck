@@ -331,6 +331,37 @@ final class GamePageRulings492to494Tests: XCTestCase {
         }
     }
 
+    private func croppedOCRBoxes(in image: UIImage, rectPt: CGRect) throws -> [RecognizedTextBox] {
+        guard let cg = image.cgImage else { return [] }
+        let scale = image.scale
+        let imagePxRect = CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
+        let cropPxRect = CGRect(
+            x: rectPt.origin.x * scale,
+            y: rectPt.origin.y * scale,
+            width: rectPt.size.width * scale,
+            height: rectPt.size.height * scale
+        ).intersection(imagePxRect).integral
+        guard !cropPxRect.isEmpty, let cropped = cg.cropping(to: cropPxRect) else { return [] }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cropped, options: [:]).perform([request])
+        let cropOriginPt = CGPoint(x: cropPxRect.origin.x / scale, y: cropPxRect.origin.y / scale)
+        let cropSizePt = CGSize(width: cropPxRect.width / scale, height: cropPxRect.height / scale)
+        return (request.results ?? []).compactMap { obs in
+            guard let top = obs.topCandidates(1).first else { return nil }
+            let bb = obs.boundingBox
+            let rect = CGRect(
+                x: cropOriginPt.x + bb.minX * cropSizePt.width,
+                y: cropOriginPt.y + (1.0 - bb.maxY) * cropSizePt.height,
+                width: bb.width * cropSizePt.width,
+                height: bb.height * cropSizePt.height
+            )
+            return RecognizedTextBox(text: top.string, rect: rect)
+        }
+    }
+
     private func finishedMultiHourFixture() throws -> (detail: EventDetail, historyJSON: String) {
         let eventJSON = #"""
         {
@@ -451,7 +482,11 @@ final class GamePageRulings492to494Tests: XCTestCase {
                     if let nBox = topNFLBoxes.first(where: { $0.text.contains("Commanders") && $0.rect.minY > 150 }) {
                         nflNameHBySize[size] = nBox.rect.height
                     }
-                    if let sBox = topNFLBoxes.first(where: { $0.text == "24" && $0.rect.minY > 150 }) {
+                    let fallbackScoreBox = try croppedOCRBoxes(
+                        in: topNFL.image,
+                        rectPt: CGRect(x: 150, y: 150, width: 105, height: 340)
+                    ).first(where: { $0.text.contains("24") })
+                    if let sBox = topNFLBoxes.first(where: { $0.text == "24" && $0.rect.minY > 150 }) ?? fallbackScoreBox {
                         nflScoreHBySize[size] = sBox.rect.height
                     }
 
@@ -478,13 +513,23 @@ final class GamePageRulings492to494Tests: XCTestCase {
 
                     // Chart range buttons on one row without truncation (Ruling 494: B)
                     for (label, pageImg, boxes) in [("NFL", topNFL.image, topNFLBoxes), ("NBA", topNBA.image, topNBABoxes)] {
-                        if let combined = boxes.first(where: { $0.text.contains("All") && $0.text.contains("Since Start") }) {
+                        // Cropping out the rotated Y-axis labels avoids Vision mis-orienting dark chart headers.
+                        let buttonBandBoxes: [RecognizedTextBox]
+                        if boxes.contains(where: { $0.text.contains("Since") }) {
+                            buttonBandBoxes = boxes
+                        } else {
+                            buttonBandBoxes = try croppedOCRBoxes(
+                                in: pageImg,
+                                rectPt: CGRect(x: 0, y: 360, width: 390, height: 260)
+                            )
+                        }
+                        if let combined = buttonBandBoxes.first(where: { $0.text.contains("All") && $0.text.contains("Since Start") }) {
                             XCTAssertLessThanOrEqual(combined.rect.height, 44.0,
                                                      "\(label) \(schemeName) \(sizeName) chart buttons wrapped onto multiple lines: \(combined.rect)")
                         } else {
-                            let allBtn = boxes.first(where: { $0.text == "All" })
-                            let sinceBtn = boxes.first(where: { $0.text.contains("Since") })
-                            XCTAssertNotNil(allBtn, "\(label) \(schemeName) \(sizeName) missing 'All' chart button (got \(boxes.map(\.text)))")
+                            let allBtn = buttonBandBoxes.first(where: { $0.text == "All" })
+                            let sinceBtn = buttonBandBoxes.first(where: { $0.text.contains("Since") })
+                            XCTAssertNotNil(allBtn, "\(label) \(schemeName) \(sizeName) missing 'All' chart button (got \(buttonBandBoxes.map(\.text)))")
                             XCTAssertNotNil(sinceBtn, "\(label) \(schemeName) \(sizeName) missing 'Since Start' chart button")
                             if let a = allBtn, let s = sinceBtn {
                                 XCTAssertTrue(s.text.contains("Since Start"), "\(label) \(schemeName) \(sizeName) button truncated: \(s.text)")

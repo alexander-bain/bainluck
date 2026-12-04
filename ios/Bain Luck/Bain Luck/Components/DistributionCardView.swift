@@ -104,12 +104,12 @@ struct DistributionCardView: View {
                         Text(categoryLabel)
                             .font(.system(size: categorySize12312, weight: .heavy))
                             .tracking(0.5)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                             .fixedSize(horizontal: false, vertical: true)
                         if let resolvesText {
                             Text(resolvesText)
                                 .font(.system(size: metaSize12312))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -118,12 +118,12 @@ struct DistributionCardView: View {
                         Text(categoryLabel)
                             .font(.system(size: categorySize12312, weight: .heavy))
                             .tracking(0.5)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                         Spacer()
                         if let resolvesText {
                             Text(resolvesText)
                                 .font(.system(size: metaSize12312))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DS.textSecondaryReadable)
                         }
                     }
                 }
@@ -149,7 +149,7 @@ struct DistributionCardView: View {
                         if showsRanks {
                             Text("\(shownOutcomes.count + 1)")
                                 .font(.system(size: rowMetaSize12312, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(DS.textMuted)
+                                .foregroundStyle(DS.textSecondaryReadable)
                                 .frame(minWidth: isAX ? rankWidth12312 : 20, maxWidth: isAX ? nil : 20, alignment: .leading)
                                 .fixedSize(horizontal: isAX, vertical: false)
                         }
@@ -158,24 +158,24 @@ struct DistributionCardView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Field and remaining outcomes")
                                     .font(.system(size: rowMetaSize12312, weight: .medium))
-                                    .foregroundStyle(DS.textMuted)
+                                    .foregroundStyle(DS.textSecondaryReadable)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Text("+\(remainingCount)")
                                     .font(.system(size: rowMetaSize12312, weight: .semibold))
-                                    .foregroundStyle(DS.textMuted)
+                                    .foregroundStyle(DS.textSecondaryReadable)
                             }
                             Spacer(minLength: 0)
                         } else {
                             Text("Field and remaining outcomes")
                                 .font(.system(size: rowMetaSize12312, weight: .medium))
-                                .foregroundStyle(DS.textMuted)
+                                .foregroundStyle(DS.textSecondaryReadable)
                                 .lineLimit(1)
 
                             Spacer()
 
                             Text("+\(remainingCount)")
                                 .font(.system(size: rowMetaSize12312, weight: .semibold))
-                                .foregroundStyle(DS.textMuted)
+                                .foregroundStyle(DS.textSecondaryReadable)
                         }
                     }
                     .padding(.vertical, 8)
@@ -190,7 +190,7 @@ struct DistributionCardView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Distribution")
                         .font(.system(size: min(metaSize12312, 24), weight: .semibold))
-                        .foregroundStyle(DS.textMuted)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
@@ -223,7 +223,7 @@ struct DistributionCardView: View {
                 HStack(spacing: 6) {
                     Text("Distribution")
                         .font(.system(size: metaSize12312, weight: .semibold))
-                        .foregroundStyle(DS.textMuted)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(DS.trackBg, in: Capsule())
@@ -307,7 +307,7 @@ struct DistributionCardView: View {
             if showsRanks {
                 Text("\(rank)")
                     .font(.system(size: rowMetaSize12312, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(mutedInk)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .frame(minWidth: isAX ? rankWidth12312 : 20, maxWidth: isAX ? nil : 20, alignment: .leading)
                     .fixedSize(horizontal: isAX, vertical: false)
             }

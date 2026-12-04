@@ -129,6 +129,19 @@ export interface CheckPerformance {
   known_accuracy: number | null;
 }
 
+export interface LabelerSummaryRow extends CheckPerformance {
+  grader: string;
+  display_name?: string;
+  expert: boolean;
+  pool: "expert_gold" | "helper_separate";
+  done_count: number;
+  total_items?: number;
+  last_answered_at: string | null;
+  peer_overlap_items: number;
+  peer_matched_items: number;
+  peer_agreement_rate: number | null;
+}
+
 export interface UnifiedLabelSummaryResponse {
   batch_id: string;
   surface: string;
@@ -145,8 +158,64 @@ export interface UnifiedLabelSummaryResponse {
   other_labeler_count: number;
   check_performance: CheckPerformance;
   helper_rows_kept_apart: boolean;
+  labelers?: LabelerSummaryRow[];
   expert_labeler_count: number;
   helper_labeler_count: number;
+}
+
+export interface OwnerLabelHelperSetRow extends LabelerSummaryRow {
+  batch_id: string;
+  title: string;
+  short_label: string;
+  total_items: number;
+}
+
+export interface OwnerLabelHelperRow {
+  grader: string;
+  display_name: string;
+  expert: boolean;
+  pool: "expert_gold" | "helper_separate";
+  last_answered_at: string | null;
+  sets: OwnerLabelHelperSetRow[];
+}
+
+export interface OwnerLabelCardAnswer {
+  grader: string;
+  display_name: string;
+  expert: boolean;
+  answer: string;
+  note: string;
+  graded_at: string | null;
+}
+
+export interface OwnerLabelCardRow {
+  item_key: string;
+  position: number;
+  kind: QuestionKind;
+  prompt: string;
+  card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
+  is_check: boolean;
+  check_kind?: "planted" | "known_clean" | null;
+  expected_answer?: string | null;
+  answers: OwnerLabelCardAnswer[];
+}
+
+export interface OwnerLabelBatchResults {
+  batch_id: string;
+  surface: string;
+  question_kind: QuestionKind;
+  title: string;
+  short_label: string;
+  total_items: number;
+  real_count: number;
+  check_count: number;
+  labelers: LabelerSummaryRow[];
+  cards: OwnerLabelCardRow[];
+}
+
+export interface OwnerLabelResultsResponse {
+  helpers: OwnerLabelHelperRow[];
+  batches: OwnerLabelBatchResults[];
 }
 
 export const GRADER_NAME_STORAGE_KEY = "bainluck_unified_label_grader";
@@ -167,6 +236,24 @@ export function batchDetailPath(batchId: string, includeCompleted = false): stri
 
 export function batchSummaryPath(batchId: string): string {
   return `/api/admin/ranking/label/summary?batch_id=${encodeURIComponent(batchId)}`;
+}
+
+export function ownerLabelResultsPath(): string {
+  return "/api/admin/ranking/label/results";
+}
+
+export function formatLabelResultTimestampPT(iso: string | null): string {
+  if (!iso) return "—";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(dt);
+  return `${formatted} PT`;
 }
 
 export function labelRequestInit(grader: string | null): RequestInit | undefined {
@@ -199,6 +286,25 @@ export function formatCheckFeedbackLines(checks: CheckPerformance): string[] {
       checks.false_alarms === 0
         ? `Kept all ${checks.known_clean_seen} known-good checks clean (0 false alarms)`
         : `${checks.false_alarms} of ${checks.known_clean_seen} known-good checks flagged`,
+    );
+  }
+  return lines;
+}
+
+export function formatPlainCheckResultLines(checks: CheckPerformance): string[] {
+  const lines: string[] = [];
+  if (checks.planted_seen > 0) {
+    lines.push(
+      `You caught ${checks.planted_caught} of the ${checks.planted_seen} planted ${
+        checks.planted_seen === 1 ? "mistake" : "mistakes"
+      }.`,
+    );
+  }
+  if (checks.false_alarms > 0) {
+    lines.push(
+      `You flagged ${checks.false_alarms} ${
+        checks.false_alarms === 1 ? "card" : "cards"
+      } that ${checks.false_alarms === 1 ? "was" : "were"} fine.`,
     );
   }
   return lines;

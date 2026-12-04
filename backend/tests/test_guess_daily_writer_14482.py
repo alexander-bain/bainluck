@@ -1226,3 +1226,215 @@ def test_writer_token_ceiling_matches_ruling_600a():
     assert MAX_WRITER_TOKENS_PER_NIGHT == 36_000
     assert MAX_WRITER_COST_USD_PER_NIGHT == 0.25
     assert MAX_WRITER_CALLS_PER_NIGHT == 4
+
+
+@pytest.mark.asyncio
+async def test_pool_filter_blocks_dec3_eight_refusal_shapes_before_model():
+    from app.utils.guess_daily_writer import filter_candidate_pool_for_day
+
+    # Mirrors Thu Dec 3 10:00 PM PT (2026-12-04T06:00Z) writing Fri Dec 4 PT (2026-12-04)
+    now = datetime(2026, 12, 4, 6, 0, tzinfo=timezone.utc)
+    target_day = date(2026, 12, 4)
+    stamp = (now - timedelta(hours=1)).isoformat()
+
+    # Valid control market expiring safely after Dec 4 PT
+    good_detail = _detail_for(
+        900001,
+        [("Yes", 0.72), ("No", 0.28)],
+        stamp=stamp,
+        name="Will Boston finish top two in the East?",
+        resolution_date="2027-06-30T23:59:00+00:00",
+    )
+
+    # 1-4. Playability failures (closed/settled/commenced game prop/inactive/kalshi_no_bid)
+    margin_closed = _detail_for(
+        71257165,
+        [("Exact Margin: Chiefs by 7-12", 0.19)],
+        stamp=stamp,
+        status="closed",
+        name="Chiefs vs. Rams exact margin",
+    )
+    prop_game_day = _detail_for(
+        71257170,
+        [("Ace Bailey: Assists O/U 3.5", 0.54)],
+        stamp=stamp,
+        name="Ace Bailey: Assists O/U 3.5 in Jazz vs. Trail Blazers",
+        resolution_date="2026-12-05T03:00:00+00:00",  # Dec 4 7:00 PM PT (ends ON target_day, not after)
+    )
+    prop_game_day["commence_time"] = "2026-12-05T02:00:00+00:00"
+    pm_unsupported = _detail_for(
+        113397,
+        [("Benjamin Netanyahu", 0.41)],
+        stamp=stamp,
+        name="Next Prime Minister of Israel",
+        resolution_date="2027-10-31T23:59:00+00:00",
+    )
+    pm_unsupported["outcomes"][0]["source_mark"] = {"state": "unsupported"}
+    prop_settled = _detail_for(
+        73919150,
+        [("Yes", 0.65)],
+        stamp=stamp,
+        name="December 2 finished match outcome",
+        resolution_date="2026-12-04T20:00:00+00:00",
+    )
+
+    # 5. Extreme probability (<1% / >99% -> extreme_percent)
+    extreme_mkt = _detail_for(
+        74074793,
+        [("Extreme Underdog", 0.002), ("Extreme Favorite", 0.998)],
+        stamp=stamp,
+        name="Extreme percent market",
+        resolution_date="2027-03-01T00:00:00+00:00",
+    )
+    extreme_mkt["outcomes"][0]["rendered_percent"] = "<1%"
+    extreme_mkt["outcomes"][1]["rendered_percent"] = ">99%"
+
+    # 6. Deadline expiring before/on target_day PT (ends Dec 4 11:00 PM PT = Dec 5 07:00 UTC)
+    same_day_deadline = _detail_for(
+        73256488,
+        [("No", 0.92), ("Yes", 0.08)],
+        stamp=stamp,
+        name="Will anyone factor the RSA-2048 challenge number by Dec 4?",
+        resolution_date="2026-12-05T07:00:00+00:00",
+    )
+
+    # 7. Valid Fed market whose canonical outcomes must be copied verbatim (rejects "25 bps increase")
+    # Also includes a past listing `commence_time` alongside a post-target-day `resolution_date`
+    # matching Polymarket/Kalshi futures where `commence_time` is listing/open time, not game kickoff.
+    fed_detail = _detail_for(
+        57574250,
+        [("Raise 25 bps", 0.06), ("Hold steady", 0.72), ("Cut 25 bps", 0.18), ("Cut 50+ bps", 0.04)],
+        stamp=stamp,
+        name="Fed December decision",
+        resolution_date="2026-12-20T20:00:00+00:00",
+    )
+    fed_detail["commence_time"] = "2026-11-28T16:35:30+00:00"
+
+    details = {
+        71257165: margin_closed,
+        71257170: prop_game_day,
+        113397: pm_unsupported,
+        73919150: prop_settled,
+        74074793: extreme_mkt,
+        73256488: same_day_deadline,
+        57574250: fed_detail,
+        900001: good_detail,
+    }
+    raw_pool = [{"id": mid, "t": "Odd stuff", "q": d["name"], "end": None, "o": []} for mid, d in details.items()]
+
+    # Only the 6 bad markets -> 0 survive and writer model receives ZERO calls
+    bad_only_pool = [c for c in raw_pool if c["id"] not in (57574250, 900001)]
+    bad_only_client = _fake_openai_client([])
+    entry_bad, metrics_bad = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=bad_only_pool,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=bad_only_client,
+        second_look_enabled=False,
+        today=now.date(),
+    )
+    assert entry_bad is None
+    assert metrics_bad["stopped_reason"] == "no_candidate_markets"
+    assert metrics_bad["llm_calls"] == 0
+    assert len(bad_only_client.calls) == 0
+
+    # Mixed pool: only post-target-day playable markets (57574250, 900001) survive with exact canonical outcome names
+    survived = filter_candidate_pool_for_day(
+        raw_pool,
+        market_details=details,
+        target_day=target_day,
+        reference_time=now,
+    )
+    assert [c["id"] for c in survived] == [57574250, 900001]
+    fed_cand = next(c for c in survived if c["id"] == 57574250)
+    assert [name for name, _pct in fed_cand["o"]] == ["Hold steady", "Cut 25 bps", "Raise 25 bps", "Cut 50+ bps"]
+    assert fed_cand["end"] == "2026-12-20"
+
+    # A card inventing "25 bps increase" is rejected before second look with outcome_not_found
+    bad_outcome_card = {
+        "kind": "leader",
+        "topic": "Odd stuff",
+        "emoji": "🏛️",
+        "prompt": "What will the Fed do at its December decision?",
+        "short": "Fed December decision",
+        "context": "Markets weigh odds ahead of December's policy meeting.",
+        "market_id": 57574250,
+        "options": [
+            {"outcome_name": "25 bps increase", "label": "Raise 25 bps", "short": "Raise 25 bps", "emoji": "⬆️"},
+            {"outcome_name": "Hold steady", "label": "Hold steady", "short": "Hold steady", "emoji": "⏸️"},
+            {"outcome_name": "Cut 25 bps", "label": "Cut 25 bps", "short": "Cut 25 bps", "emoji": "⬇️"},
+            {"outcome_name": "Cut 50+ bps", "label": "Cut 50+ bps", "short": "Cut 50+ bps", "emoji": "📉"},
+        ],
+    }
+    mixed_client = _fake_openai_client([bad_outcome_card])
+    _e2, metrics_mixed = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=raw_pool,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=mixed_client,
+        second_look_enabled=False,
+        max_calls=1,
+        today=now.date(),
+    )
+    sent_payload = json.loads(mixed_client.calls[0]["messages"][-1]["content"])
+    assert [c["id"] for c in sent_payload["candidates"]] == [57574250, 900001]
+    assert metrics_mixed["rejections"].get("outcome_not_found:57574250:25 bps increase") == 1
+
+
+@pytest.mark.asyncio
+async def test_writer_prompt_requests_five_plus_two_spares_and_records_tokens_apart(caplog):
+    from app.utils.guess_daily_writer import _build_writer_messages
+
+    for step_key in ("easy", "medium", "hard"):
+        msgs = _build_writer_messages(
+            target_day=date(2026, 12, 6),
+            target_step=step_key,
+            needed_count=7,
+            candidates=[{"id": 1, "t": "Sports", "q": "Sample market", "end": None, "o": [["Yes", 70]]}],
+        )
+        assert "5 primary" in msgs[0]["content"] and "2 spares" in msgs[0]["content"]
+        assert "EXACT verbatim outcome string" in msgs[0]["content"]
+        payload = json.loads(msgs[-1]["content"])
+        assert payload["count_requested"] == 7
+        assert payload["primaries_needed"] == 5
+        assert payload["spares_needed"] == 2
+
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+    writer_client = _fake_openai_client([cards[0]], p_tok=410, c_tok=615)
+
+    def _sl_create(**kwargs):
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"verdicts": [{"idx": 0, "ok": True, "reason": "ok"}]})))],
+            usage=SimpleNamespace(prompt_tokens=180, completion_tokens=45),
+        )
+
+    sl_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_sl_create)))
+    with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
+        _entry, metrics = await write_guess_daily_day(
+            target_day=date(2026, 12, 6),
+            candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+            market_details=details,
+            played_fps=set(),
+            reference_time=now,
+            client=writer_client,
+            second_look_client=sl_client,
+            max_calls=1,
+            today=date(2026, 12, 5),
+        )
+    assert metrics["writer_prompt_tokens"] == 410
+    assert metrics["writer_completion_tokens"] == 615
+    assert metrics["writer_total_tokens"] == 1025
+    assert metrics["second_look_prompt_tokens"] == 180
+    assert metrics["second_look_completion_tokens"] == 45
+    assert metrics["second_look_total_tokens"] == 225
+    assert metrics["total_tokens"] == 1250
+    assert isinstance(metrics["writer_cost_usd"], float) and metrics["writer_cost_usd"] > 0
+    assert isinstance(metrics["second_look_cost_usd"], float) and metrics["second_look_cost_usd"] > 0
+    assert abs((metrics["writer_cost_usd"] + metrics["second_look_cost_usd"]) - metrics["estimated_cost_usd"]) < 1e-5
+    assert any("guess_daily_writer_tokens" in rec.getMessage() and "writer_total_tokens=1025" in rec.getMessage() and "second_look_total_tokens=225" in rec.getMessage() for rec in caplog.records)
