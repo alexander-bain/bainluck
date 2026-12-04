@@ -10,6 +10,8 @@ import {
 } from "react";
 
 import AdminSecretPrompt from "@/components/admin/AdminSecretPrompt";
+import LabelAccessGate from "@/components/admin/LabelAccessGate";
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import {
   ADMIN_AUTH_INITIAL,
   adminAuthAccount,
@@ -56,17 +58,32 @@ export function useAdminAuth(): AdminAuthContextValue {
 export default function AdminAuthProvider({
   children,
   minLevel = "admin",
+  allowSecretFallback = true,
 }: {
   children: ReactNode;
   minLevel?: AdminRequiredLevel;
+  allowSecretFallback?: boolean;
 }) {
+  const authCtx = useOptionalAuthContext();
+  const authUserUid = authCtx?.user?.uid ?? null;
+  const authUserEmail = authCtx?.user?.email ?? null;
   const [auth, setAuth] = useState(ADMIN_AUTH_INITIAL);
+  const [pendingAccount, setPendingAccount] = useState<{
+    signedIn: boolean;
+    email: string | null;
+  }>({ signedIn: false, email: null });
+  const [probeTick, setProbeTick] = useState(0);
   const [checking, setChecking] = useState(true);
 
   const clearSecret = useCallback(
     (opts?: { rejected?: boolean }) => setAuth(adminAuthClear(opts)),
     []
   );
+
+  const recheckAccess = useCallback(() => {
+    setChecking(true);
+    setProbeTick((t) => t + 1);
+  }, []);
 
   useEffect(() => {
     // SECURITY (Queue #252 Item 3, C-ADHOC-4): admin token is in-memory only.
@@ -112,20 +129,31 @@ export default function AdminAuthProvider({
       try {
         const session = await probeAccessSession({
           hasStoredSession: () =>
+            Boolean(authUserUid) ||
             hasStoredAccountSession(SIGNED_IN_MARKER, BACKEND_AUTH_KEY),
           getToken: async () =>
             (await import("@/lib/firebase")).getIdTokenAfterAuthReady(),
           whoami: (token) => adminFetchJSON("/api/admin/access-levels/me", token),
         });
-        if (!cancelled && session && accessLevelMeets(session.accessLevel, minLevel)) {
-          setAuth(
-            adminAuthAccount(
-              session.token,
-              session.email,
-              session.accessLevel,
-              session.displayName ?? null
-            )
-          );
+        if (!cancelled) {
+          if (session && accessLevelMeets(session.accessLevel, minLevel)) {
+            setPendingAccount({ signedIn: false, email: null });
+            setAuth(
+              adminAuthAccount(
+                session.token,
+                session.email,
+                session.accessLevel,
+                session.displayName ?? null
+              )
+            );
+          } else {
+            const signedIn = Boolean(session || authUserUid);
+            setPendingAccount({
+              signedIn,
+              email: session?.email ?? authUserEmail ?? null,
+            });
+            setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
+          }
         }
       } finally {
         // ALWAYS, on every path. `checking` renders "Loading admin..." and
@@ -142,7 +170,7 @@ export default function AdminAuthProvider({
     return () => {
       cancelled = true;
     };
-  }, [minLevel]);
+  }, [minLevel, authUserUid, authUserEmail, probeTick]);
 
   // #5952: keep the account token fresh. A Firebase ID token expires in an
   // hour and /admin is a tab that stays open all day; without this the
@@ -180,12 +208,23 @@ export default function AdminAuthProvider({
   if (checking) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-surface-deep">
-        <div className="text-sm text-text-muted animate-pulse">Loading admin...</div>
+        <div className="text-sm text-text-muted animate-pulse">
+          {allowSecretFallback ? "Loading admin..." : "Checking account..."}
+        </div>
       </div>
     );
   }
 
   if (!auth.secret) {
+    if (!allowSecretFallback) {
+      return (
+        <LabelAccessGate
+          signedIn={pendingAccount.signedIn || Boolean(authUserUid)}
+          email={pendingAccount.email ?? authUserEmail}
+          onRecheck={recheckAccess}
+        />
+      );
+    }
     return (
       <AdminSecretPrompt
         rejected={auth.rejected}
