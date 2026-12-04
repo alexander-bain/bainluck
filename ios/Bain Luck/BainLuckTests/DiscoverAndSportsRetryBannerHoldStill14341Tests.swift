@@ -505,6 +505,10 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
                 "Bottom retry banner missing on Sports [\(tag)]: \(t1Text)"
             )
             XCTAssertTrue(
+                t1Text.localizedCaseInsensitiveContains("pull down or retry"),
+                "Two-line retry subtitle missing on Sports [\(tag)]: \(t1Text)"
+            )
+            XCTAssertTrue(
                 t1Text.localizedCaseInsensitiveContains("Retry"),
                 "Bottom Retry button missing on Sports [\(tag)]: \(t1Text)"
             )
