@@ -179,6 +179,43 @@ struct DiscoverRoundupCardView: View {
         }
     }
 
+    private func settledResultColor(for row: DiscoverRoundupRowModel) -> Color {
+        switch row.settledResultTone {
+        case .positive:
+            return isDark ? DS.emerald : DS.greenReadable
+        case .negative:
+            return secondaryReadableInk
+        case .neutral:
+            return primaryInk
+        }
+    }
+
+    private func settledResultValueView(
+        _ settledResult: String,
+        row: DiscoverRoundupRowModel,
+        subject: String,
+        numberSize: CGFloat,
+        spacing: CGFloat
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: spacing) {
+            Text(settledResult)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(settledResultColor(for: row))
+                .fixedSize(horizontal: false, vertical: true)
+            if let srcMark = SourceMarkButton(
+                row.sourceMark,
+                number: nil,
+                renderedPercent: nil,
+                subject: subject,
+                numberSize: numberSize,
+                compactRow: true,
+                showsTenths: false
+            ) {
+                srcMark.buttonStyle(.borderless)
+            }
+        }
+    }
+
     @ViewBuilder
     private func standardRowView(_ row: DiscoverRoundupRowModel) -> some View {
         let divDisplay = row.divisionDisplay
@@ -201,15 +238,7 @@ struct DiscoverRoundupCardView: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(primaryInk)
                             .fixedSize(horizontal: false, vertical: true)
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(settledResult)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(isDark ? DS.emerald : DS.greenReadable)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let srcMark = SourceMarkButton(row.sourceMark, number: nil, renderedPercent: nil, subject: row.label, numberSize: 16, compactRow: true, showsTenths: false) {
-                                srcMark.buttonStyle(.borderless)
-                            }
-                        }
+                        settledResultValueView(settledResult, row: row, subject: row.label, numberSize: 16, spacing: 6)
                     }
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -218,15 +247,7 @@ struct DiscoverRoundupCardView: View {
                             .foregroundStyle(primaryInk)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 6)
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(settledResult)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(isDark ? DS.emerald : DS.greenReadable)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let srcMark = SourceMarkButton(row.sourceMark, number: nil, renderedPercent: nil, subject: row.label, numberSize: 16, compactRow: true, showsTenths: false) {
-                                srcMark.buttonStyle(.borderless)
-                            }
-                        }
+                        settledResultValueView(settledResult, row: row, subject: row.label, numberSize: 16, spacing: 4)
                     }
                 }
                 if let callout = row.detailCallout {
@@ -387,21 +408,13 @@ struct DiscoverRoundupCardView: View {
             VStack(alignment: .leading, spacing: 6) {
                 if let settledResult = row.settledResultLabel {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(settledResult)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isDark ? DS.emerald : DS.greenReadable)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let srcMark = SourceMarkButton(
-                            row.sourceMark,
-                            number: nil,
-                            renderedPercent: nil,
+                        settledResultValueView(
+                            settledResult,
+                            row: row,
                             subject: row.opponentLabel ?? row.label,
                             numberSize: 15,
-                            compactRow: true,
-                            showsTenths: false
-                        ) {
-                            srcMark.buttonStyle(.borderless)
-                        }
+                            spacing: 4
+                        )
                         Spacer(minLength: 0)
                     }
                 } else {

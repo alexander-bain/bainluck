@@ -351,6 +351,12 @@ nonisolated struct DiscoverRoundupRowModel: Equatable, Identifiable, Sendable {
     var renderedPercent: Int? = nil
     var divisionDisplay: MachineryOutcomeDisplay441A? = nil
 
+    nonisolated enum SettledResultTone: Equatable, Sendable {
+        case positive
+        case negative
+        case neutral
+    }
+
     var isSettledResult: Bool {
         sourceMark?.state == .settled
     }
@@ -362,6 +368,20 @@ nonisolated struct DiscoverRoundupRowModel: Equatable, Identifiable, Sendable {
             return raw
         }
         return "Settled"
+    }
+
+    var settledResultTone: SettledResultTone {
+        guard let label = settledResultLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return .neutral
+        }
+        switch label {
+        case "yes", "won", "hit", "happened", "✓ happened":
+            return .positive
+        case "no", "lost", "missed", "did not happen", "✗ did not happen":
+            return .negative
+        default:
+            return .neutral
+        }
     }
 
     var formattedPercentText: String {
