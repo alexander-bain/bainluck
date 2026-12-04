@@ -121,6 +121,17 @@ jest.mock("next/navigation", () => ({
   useParams: () => ({ id: "15317522" }),
 }));
 
+jest.mock("next/dynamic", () => {
+  const nextDynamic = jest.requireActual("next/dynamic").default;
+  return {
+    __esModule: true,
+    default: (load: () => Promise<unknown>, options: unknown) =>
+      load.toString().includes("components/GamePlayCard")
+        ? () => React.createElement("div", { "data-testid": "chart-reading-line" })
+        : nextDynamic(load, options),
+  };
+});
+
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const EventDetailPage = require("@/app/events/[id]/page").default;
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -148,6 +159,61 @@ const count = (haystack: string, needle: string): number => haystack.split(needl
 /** The status's visible words. */
 const statusWords = (html: string): string | null =>
   html.match(/data-testid="live-connection-status" data-status="([^"]*)"/)?.[1] ?? null;
+
+describe("#14432 when an ended game has no reported result", () => {
+  const lastReading = "2026-11-21T19:31:32Z";
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2026-11-22T12:00:00Z") });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it.each([
+    ["icehockey_ahl", null, null],
+    ["soccer_usa_mls", 1, 0],
+  ] as const)("shows the last observation and labels any held score for %s", (sport, home, away) => {
+    const html = draw(false, {
+      event: {
+        sport,
+        sport_key: sport,
+        status: "suspended",
+        commence_time: "2026-11-21T17:00:00Z",
+        home_score: home,
+        away_score: away,
+      },
+      history: {
+        event_id: 15317522,
+        status: "suspended",
+        history: [{ timestamp: lastReading, home_probability: 0.84 }],
+      },
+    });
+    expect(html).toContain("Ended · no result reported");
+    expect(html).toContain('dateTime="2026-11-21T19:31:32.000Z"');
+    expect(html).not.toContain(STATUS);
+    expect(html).not.toContain(PROMISE);
+    expect(html).not.toContain('data-testid="chart-reading-line"');
+    expect(html.includes("Last seen")).toBe(home !== null);
+    if (home !== null) {
+      expect(html).toMatch(new RegExp(`data-score-cell="home"[^>]*>${home}<`));
+      expect(html).toMatch(new RegExp(`data-score-cell="away"[^>]*>${away}<`));
+    }
+  });
+
+  it("shows the reading line on a live page with history", () => {
+    const html = draw(true, {
+      history: {
+        event_id: 15317522,
+        status: "live",
+        history: [{ timestamp: agoIso(20 * 1000), home_probability: 0.84 }],
+      },
+    });
+    expect(html).toContain('data-testid="chart-reading-line"');
+    expect(html).toContain(STATUS);
+  });
+});
 
 describe("#8336 a live event page shows one freshness status", () => {
   it("a stream-fed page: one chart status, no header badge, no poll ticker anywhere", () => {

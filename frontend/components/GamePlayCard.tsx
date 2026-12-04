@@ -402,7 +402,7 @@ export default function GamePlayCard({
                available". The score, period and clock above still render, so a
                live game with no price keeps everything we DO know. */
             <p className="text-xs text-text-muted" data-testid="game-play-card-no-probability">
-              No price yet
+              No recent probability
             </p>
           ) : (
             <p className="text-xs text-text-muted" data-testid="game-play-card-probability">
