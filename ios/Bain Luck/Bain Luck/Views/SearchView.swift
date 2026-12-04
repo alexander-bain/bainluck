@@ -671,7 +671,7 @@ struct SearchView: View {
                             .foregroundStyle(.secondary.opacity(0.5))
                         Text("Try searching for a team name, player, or market")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                             .multilineTextAlignment(.center)
                     }
                     Spacer()
