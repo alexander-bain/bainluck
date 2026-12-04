@@ -68,10 +68,31 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
 
     /* eslint-disable @typescript-eslint/no-var-requires */
     const { metadata: privacyMetadata } = require("@/app/privacy/layout");
+    const { metadata: aboutMetadata } = require("@/app/about/layout");
     /* eslint-enable @typescript-eslint/no-var-requires */
+    const homeSocialTitle = "Bain Luck — Probability, not betting.";
+    const privacyDescription =
+      "You can use Bain Luck without an account. We never sell information about you.";
+
     expect(privacyMetadata.title).toBe("Privacy");
+    expect(privacyMetadata.description).toBe(privacyDescription);
     expect(privacyMetadata.alternates?.canonical).toBe("/privacy");
     expect(privacyMetadata.openGraph?.url).toBe("/privacy");
+    expect(privacyMetadata.openGraph?.title).toBe("Privacy · Bain Luck");
+    expect(privacyMetadata.openGraph?.description).toBe(privacyDescription);
+    expect(privacyMetadata.twitter?.title).toBe("Privacy · Bain Luck");
+    expect(privacyMetadata.twitter?.description).toBe(privacyDescription);
+    expect(privacyMetadata.openGraph?.title).not.toBe(homeSocialTitle);
+    expect(privacyMetadata.twitter?.title).not.toBe(homeSocialTitle);
+
+    expect(aboutMetadata.title).toBe("About");
+    expect(aboutMetadata.alternates?.canonical).toBe("/about");
+    expect(aboutMetadata.openGraph?.url).toBe("/about");
+    expect(aboutMetadata.openGraph?.title).toBe("About · Bain Luck");
+    expect(aboutMetadata.twitter?.title).toBe("About · Bain Luck");
+    expect(aboutMetadata.description).toBeUndefined();
+    expect(aboutMetadata.openGraph?.title).not.toBe(homeSocialTitle);
+    expect(aboutMetadata.twitter?.title).not.toBe(homeSocialTitle);
   });
 
   it("#14659 Preferences card shows approved plain copy without host names or muted grey walls", () => {

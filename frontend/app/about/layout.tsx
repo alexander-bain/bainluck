@@ -32,6 +32,28 @@
 // The alternative was to leave the flash and file it. Rejected: it is the
 // defect the ship is named for, visible on the screen being reviewed.
 
+import type { Metadata } from "next";
+
+import { selfCanonical } from "@/lib/routeMetadata";
+import { SITE_DEFAULT_DESCRIPTION } from "@/lib/siteShareMeta";
+
+const aboutCanonical = selfCanonical("/about");
+
+export const metadata: Metadata = {
+  ...aboutCanonical,
+  title: "About",
+  openGraph: {
+    ...aboutCanonical.openGraph,
+    title: "About · Bain Luck",
+    description: SITE_DEFAULT_DESCRIPTION,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "About · Bain Luck",
+    description: SITE_DEFAULT_DESCRIPTION,
+  },
+};
+
 export const dynamic = "force-dynamic";
 
 export default function AboutLayout({ children }: { children: React.ReactNode }) {
