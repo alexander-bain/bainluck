@@ -116,7 +116,7 @@ describe("#14564 return forecast & settlement", () => {
       JSON.stringify({ day: "2026-12-01", pct: 38, basis: "Based on today's game." }),
     );
     const missed = resolveAndSaveLocalReturnSettlement("2026-12-04", 44, "Finished all 15 cards.");
-    expect(missed?.line).toBe("We said 38%. You missed that day.");
+    expect(missed?.line).toBe("We said 38%. Back today.");
   });
 
   it("renders forecast while playing, after results, and shows next-visit settlement in ChanceGame", async () => {

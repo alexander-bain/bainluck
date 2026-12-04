@@ -21,7 +21,8 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, text
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
@@ -43,19 +44,21 @@ logger = logging.getLogger(__name__)
 
 RETURN_FORECAST_TASK_NAME = "guess_return_forecast"
 MAX_RETURN_FORECAST_COST_USD_PER_DAY = 0.50
-RETURN_FORECAST_MAX_OUTPUT_TOKENS = 700
+RETURN_FORECAST_MAX_OUTPUT_TOKENS = 400
+RETURN_FORECAST_RETENTION_DAYS = 60
+RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD = 20
 DEFAULT_PLAIN_RATE_PCT = 25
 
 _FORBIDDEN_COHORT_RE = re.compile(r"\bcohorts?\b", re.IGNORECASE)
 
 DEFAULT_SESSION_RULES: dict[str, Any] = {
     "base_pct": 24,
-    "base_basis": "Based on today's game and daily return patterns.",
+    "base_basis": "Based on what you played today.",
     "deltas": {
         "easy_finished": {"delta": 6, "reason": "Finished the Easy cards."},
         "medium_finished": {"delta": 8, "reason": "Finished Medium too."},
         "all_finished": {"delta": 12, "reason": "Finished all 15 cards."},
-        "rated_card": {"delta": 5, "reason": "Rated cards or lines."},
+        "rated_card": {"delta": 5, "reason": "Shared your take on a card."},
         "shared_link": {"delta": 9, "reason": "Sent a link to friends."},
         "joined_group": {"delta": 7, "reason": "Played on a group board."},
     },
@@ -70,9 +73,9 @@ def clamp_pct(value: Any, *, low: int = 5, high: int = 95, default: int = 24) ->
     return max(low, min(high, n))
 
 
-def sanitize_basis_text(text: Any, fallback: str = "Based on today's game.") -> str:
+def sanitize_basis_text(text: Any, fallback: str = "Based on what you played today.") -> str:
     """Guarantee a plain-English basis string that never contains the word 'cohort'."""
-    fb = str(fallback or "Based on today's game.").strip() or "Based on today's game."
+    fb = str(fallback or "Based on what you played today.").strip() or "Based on what you played today."
     fb = _FORBIDDEN_COHORT_RE.sub("group", fb)
     raw = str(text or "").strip()
     if not raw:
@@ -88,29 +91,27 @@ def build_settlement_line(predicted_pct: int, returned: bool) -> str:
     pct = clamp_pct(predicted_pct, low=1, high=99, default=DEFAULT_PLAIN_RATE_PCT)
     if returned:
         return f"We said {pct}%. You came back."
-    return f"We said {pct}%. You missed that day."
+    return f"We said {pct}%. Back today."
 
 
 def normalize_rules(raw: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """Normalize numeric forecast weights; always use our owned fixed sentences."""
     rules = copy.deepcopy(DEFAULT_SESSION_RULES)
     if not isinstance(raw, Mapping):
         return rules
     rules["base_pct"] = clamp_pct(raw.get("base_pct"), low=5, high=85, default=DEFAULT_SESSION_RULES["base_pct"])
-    rules["base_basis"] = sanitize_basis_text(
-        raw.get("base_basis"), DEFAULT_SESSION_RULES["base_basis"]
-    )
     raw_deltas = raw.get("deltas")
     if isinstance(raw_deltas, Mapping):
         for key, spec in rules["deltas"].items():
             cand = raw_deltas.get(key)
-            if not isinstance(cand, Mapping):
+            raw_delta: Any = cand.get("delta", spec["delta"]) if isinstance(cand, Mapping) else cand
+            if raw_delta is None:
                 continue
             try:
-                d_val = int(round(float(cand.get("delta", spec["delta"]))))
+                d_val = int(round(float(raw_delta)))
             except (TypeError, ValueError):
                 d_val = spec["delta"]
             spec["delta"] = max(-20, min(25, d_val))
-            spec["reason"] = sanitize_basis_text(cand.get("reason"), spec["reason"])
     return rules
 
 
@@ -191,18 +192,28 @@ def _build_nightly_prompt(
     plain_rate_pct: int,
     daily_games_7d: int,
     daily_ratings_7d: int,
+    signal_outcomes_14d: Mapping[str, Any],
+    morning_grades_14d: Sequence[Mapping[str, Any]],
+    funnel_step_totals_14d: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, str]]:
+    """Build aggregate-only prompt expecting JSON NUMBERS ONLY (all UI prose is ours)."""
     system_prompt = (
-        "You calibrate next-day player return weights for Bain Luck's /guess game.\n"
-        'Return JSON ONLY: {"base_pct": int (5..85), "base_basis": str, "deltas": {"easy_finished": {"delta": int, "reason": str}, "medium_finished": {"delta": int, "reason": str}, "all_finished": {"delta": int, "reason": str}, "rated_card": {"delta": int, "reason": str}, "shared_link": {"delta": int, "reason": str}, "joined_group": {"delta": int, "reason": str}}, "signed_in_bonus": {"has_rating_history": int, "has_follows_or_pins": int}}.\n'
-        "Rules: plain English only; NEVER use the word 'cohort'; deltas in -20..25."
+        "You calibrate next-day player return weights for Bain Luck's /guess game from aggregate outcomes.\n"
+        'Return JSON NUMBERS ONLY (no prose strings): '
+        '{"base_pct": int (5..85), '
+        '"deltas": {"easy_finished": int (-20..25), "medium_finished": int (-20..25), "all_finished": int (-20..25), "rated_card": int (-20..25), "shared_link": int (-20..25), "joined_group": int (-20..25)}, '
+        '"signed_in_bonus": {"has_game_history": int (-10..20), "has_rating_history": int (-10..20), "has_follows_or_pins": int (-10..20)}}.'
     )
-    user_payload = {
+    user_payload: dict[str, Any] = {
         "target_day": target_day.isoformat(),
         "plain_rate_pct": int(plain_rate_pct),
         "daily_games_7d": int(daily_games_7d),
         "daily_ratings_7d": int(daily_ratings_7d),
+        "signal_outcomes_14d": signal_outcomes_14d,
+        "morning_grades_14d": list(morning_grades_14d),
     }
+    if funnel_step_totals_14d:
+        user_payload["funnel_step_totals_14d"] = list(funnel_step_totals_14d)
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps(user_payload, separators=(",", ":"))},
@@ -212,14 +223,49 @@ def _build_nightly_prompt(
 async def _gather_signed_in_signals(
     db: AsyncSession, *, window_start: date, target_day: date
 ) -> dict[int, dict[str, Any]]:
-    """Read signed-in users' own game ratings, follows, pins, and predictions (609: A)."""
+    """Read signed-in users' own recent plays, ratings, follows, pins, and predictions (609: A)."""
     per_user: dict[int, dict[str, Any]] = {}
 
     def _bucket(uid: int) -> dict[str, Any]:
         return per_user.setdefault(
             uid,
-            {"rating_days": set(), "rating_count": 0, "follows": 0, "pins": 0, "predictions": 0},
+            {
+                "play_days": set(),
+                "rating_days": set(),
+                "rating_count": 0,
+                "follows": 0,
+                "pins": 0,
+                "predictions": 0,
+            },
         )
+
+    play_rows = (
+        await db.execute(
+            select(GuessReturnUserForecast.user_id, GuessReturnUserForecast.day_pt).where(
+                GuessReturnUserForecast.day_pt >= window_start,
+                GuessReturnUserForecast.day_pt < target_day,
+                GuessReturnUserForecast.played_at.is_not(None),
+            )
+        )
+    ).all()
+    for uid, p_day in play_rows:
+        _bucket(int(uid))["play_days"].add(p_day)
+
+    try:
+        piece4_rows = (
+            await db.execute(
+                text(
+                    "SELECT user_id, day_pt FROM guess_user_plays "
+                    "WHERE day_pt >= :start_day AND day_pt < :end_day"
+                ),
+                {"start_day": window_start, "end_day": target_day},
+            )
+        ).all()
+        for uid, p_day in piece4_rows:
+            if uid is not None and p_day is not None:
+                _bucket(int(uid))["play_days"].add(p_day)
+    except (OperationalError, ProgrammingError):
+        pass
 
     rating_rows = (
         await db.execute(
@@ -261,8 +307,15 @@ async def _gather_signed_in_signals(
 
     out: dict[int, dict[str, Any]] = {}
     for uid, data in per_user.items():
-        if data["rating_count"] > 0 or data["follows"] > 0 or data["pins"] > 0 or data["predictions"] > 0:
+        if (
+            data["play_days"]
+            or data["rating_count"] > 0
+            or data["follows"] > 0
+            or data["pins"] > 0
+            or data["predictions"] > 0
+        ):
             out[uid] = {
+                "play_days": len(data["play_days"]),
                 "rating_days": len(data["rating_days"]),
                 "rating_count": int(data["rating_count"]),
                 "follows": int(data["follows"]),
@@ -279,27 +332,34 @@ def _score_signed_in_user(
     signed_in_bonus: Mapping[str, Any],
 ) -> tuple[int, str]:
     base_pct = int(rules["base_pct"])
-    try:
-        hist_bonus = max(-10, min(20, int(signed_in_bonus.get("has_rating_history", 8))))
-    except (TypeError, ValueError):
-        hist_bonus = 8
-    try:
-        follow_bonus = max(-10, min(20, int(signed_in_bonus.get("has_follows_or_pins", 6))))
-    except (TypeError, ValueError):
-        follow_bonus = 6
+
+    def _bonus(key: str, default: int) -> int:
+        try:
+            return max(-10, min(20, int(signed_in_bonus.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+
+    game_bonus = _bonus("has_game_history", 10)
+    hist_bonus = _bonus("has_rating_history", 6)
+    follow_bonus = _bonus("has_follows_or_pins", 6)
 
     reasons: list[str] = []
     pct = base_pct
-    if int(sig.get("rating_days") or 0) > 0:
-        days_n = int(sig["rating_days"])
-        pct += hist_bonus + min(15, max(0, (days_n - 1) * 4))
-        reasons.append(f"You played and rated games across {days_n} recent day{'s' if days_n != 1 else ''}.")
+    play_days = int(sig.get("play_days") or 0)
+    rating_days = int(sig.get("rating_days") or 0)
+    if play_days > 0:
+        pct += game_bonus + min(15, max(0, (play_days - 1) * 4))
+        reasons.append(f"You played on {play_days} recent day{'s' if play_days != 1 else ''}.")
+    if rating_days > 0:
+        pct += hist_bonus + (0 if play_days > 0 else min(10, max(0, (rating_days - 1) * 3)))
+        if play_days == 0:
+            reasons.append(f"You rated cards on {rating_days} recent day{'s' if rating_days != 1 else ''}.")
     if int(sig.get("follows") or 0) > 0 or int(sig.get("pins") or 0) > 0:
         pct += follow_bonus
-        reasons.append("You follow teams or pinned markets on your account.")
+        reasons.append("You follow teams or pinned topics.")
     if int(sig.get("predictions") or 0) > 0:
         pct += 4
-        reasons.append("You made predictions on Discover recently.")
+        reasons.append("You made picks on Discover recently.")
 
     basis = sanitize_basis_text(
         " ".join(reasons) if reasons else rules["base_basis"],
@@ -384,6 +444,122 @@ async def _upsert_user_forecast(
         existing.created_at = created_at
 
 
+async def _gather_14d_training_aggregates(
+    db: AsyncSession, *, target_day: date
+) -> tuple[int, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Aggregate 14-day settled outcome counts, morning grades, and funnel counts (totals only)."""
+    outcomes_start = target_day - timedelta(days=14)
+    settled_rows = (
+        await db.scalars(
+            select(GuessReturnUserForecast).where(
+                GuessReturnUserForecast.day_pt >= outcomes_start,
+                GuessReturnUserForecast.day_pt < target_day,
+                GuessReturnUserForecast.returned_next_day.is_not(None),
+            )
+        )
+    ).all()
+
+    def _has_signal(sig: Mapping[str, Any], key: str) -> bool:
+        if key == "has_game_history":
+            return int(sig.get("play_days") or 0) > 0
+        if key == "has_rating_history":
+            return int(sig.get("rating_days") or 0) > 0
+        if key == "has_follows_or_pins":
+            return (int(sig.get("follows") or 0) + int(sig.get("pins") or 0)) > 0
+        if key == "has_predictions":
+            return int(sig.get("predictions") or 0) > 0
+        return bool(sig.get(key))
+
+    tracked_signals = (
+        "has_game_history",
+        "has_rating_history",
+        "has_follows_or_pins",
+        "has_predictions",
+        "easy_finished",
+        "medium_finished",
+        "all_finished",
+        "rated_card",
+        "shared_link",
+        "joined_group",
+    )
+    signal_stats: dict[str, dict[str, dict[str, int]]] = {
+        k: {
+            "with_signal": {"n": 0, "returned": 0},
+            "without_signal": {"n": 0, "returned": 0},
+        }
+        for k in tracked_signals
+    }
+    total_settled = len(settled_rows)
+    total_returned = 0
+    for row in settled_rows:
+        returned = bool(row.returned_next_day)
+        if returned:
+            total_returned += 1
+        sig = row.signals_json if isinstance(row.signals_json, Mapping) else {}
+        for key in tracked_signals:
+            bucket = signal_stats[key]["with_signal" if _has_signal(sig, key) else "without_signal"]
+            bucket["n"] += 1
+            if returned:
+                bucket["returned"] += 1
+
+    signal_outcomes_14d: dict[str, Any] = {
+        "total_settled": total_settled,
+        "total_returned": total_returned,
+        "signals": {
+            k: v
+            for k, v in signal_stats.items()
+            if v["with_signal"]["n"] > 0 or total_settled > 0
+            if k.startswith("has_") or v["with_signal"]["n"] > 0
+        },
+    }
+
+    grade_rows = (
+        await db.scalars(
+            select(GuessReturnDailyGrade)
+            .where(
+                GuessReturnDailyGrade.day_pt >= outcomes_start,
+                GuessReturnDailyGrade.day_pt < target_day,
+                GuessReturnDailyGrade.model_brier.is_not(None),
+            )
+            .order_by(GuessReturnDailyGrade.day_pt.desc())
+            .limit(14)
+        )
+    ).all()
+    morning_grades_14d = [
+        {
+            "day": g.day_pt.isoformat(),
+            "n_graded": int(g.n_graded or 0),
+            "plain_rate_pct": int(g.plain_rate_pct or DEFAULT_PLAIN_RATE_PCT),
+            "model_brier": g.model_brier,
+            "plain_brier": g.plain_brier,
+        }
+        for g in grade_rows
+    ]
+
+    funnel_step_totals_14d: list[dict[str, Any]] = []
+    try:
+        funnel_rows = (
+            await db.execute(
+                text(
+                    "SELECT door, step, SUM(count) AS total FROM funnel_step_counters "
+                    "WHERE day_pt >= :start_day AND day_pt < :end_day GROUP BY door, step"
+                ),
+                {"start_day": outcomes_start, "end_day": target_day},
+            )
+        ).all()
+        funnel_step_totals_14d = [
+            {"door": str(door), "step": str(step), "total": int(total or 0)}
+            for door, step, total in sorted(funnel_rows, key=lambda r: (str(r[0]), str(r[1])))
+            if int(total or 0) > 0
+        ]
+    except (OperationalError, ProgrammingError):
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+
+    return total_settled, signal_outcomes_14d, morning_grades_14d, funnel_step_totals_14d
+
+
 async def run_nightly_return_forecast(
     db: AsyncSession,
     *,
@@ -426,21 +602,32 @@ async def run_nightly_return_forecast(
         else DEFAULT_PLAIN_RATE_PCT
     )
 
+    total_settled_14d, signal_outcomes_14d, morning_grades_14d, funnel_step_totals_14d = (
+        await _gather_14d_training_aggregates(db, target_day=target_day)
+    )
+
     rules = normalize_rules(None)
-    signed_in_bonus: dict[str, Any] = {"has_rating_history": 8, "has_follows_or_pins": 6}
+    signed_in_bonus: dict[str, Any] = {
+        "has_game_history": 10,
+        "has_rating_history": 6,
+        "has_follows_or_pins": 6,
+    }
     model_name = resolve_model(RETURN_FORECAST_TASK_NAME, today=now.date())
     prompt_tokens = 0
     completion_tokens = 0
     cost_usd = 0.0
-    status = "fallback_rules"
+    status = "no_outcomes_yet" if total_settled_14d == 0 else "fallback_rules"
 
-    if client is not None:
+    if total_settled_14d > 0 and client is not None:
         budget = JobBudget(cap_usd)
         messages = _build_nightly_prompt(
             target_day=target_day,
             plain_rate_pct=plain_rate_pct,
             daily_games_7d=daily_games_7d,
             daily_ratings_7d=daily_ratings_7d,
+            signal_outcomes_14d=signal_outcomes_14d,
+            morning_grades_14d=morning_grades_14d,
+            funnel_step_totals_14d=funnel_step_totals_14d,
         )
         try:
             chat_res = complete_chat_detailed(
@@ -512,6 +699,7 @@ async def run_nightly_return_forecast(
         "reason": status,
         "target_day": target_day.isoformat(),
         "status": status,
+        "settled_outcomes_14d": total_settled_14d,
         "users_written": users_written,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
@@ -526,7 +714,7 @@ async def run_morning_return_forecast_grade(
     graded_day: date,
     reference_time: datetime,
 ) -> dict[str, Any]:
-    """Settle `graded_day` forecasts against day+1 activity and update 14-day plain-rate comparison."""
+    """Settle `graded_day` forecasts against day+1 play/activity and prune rows > 60 days old."""
     now = reference_time if reference_time.tzinfo is not None else reference_time.replace(tzinfo=timezone.utc)
     next_day = graded_day + timedelta(days=1)
     next_start_utc, next_end_utc = _pt_day_utc_bounds(next_day)
@@ -539,6 +727,27 @@ async def run_morning_return_forecast_grade(
 
     returned_user_ids: set[int] = set()
     if forecasts:
+        played_uids = (
+            await db.scalars(
+                select(GuessReturnUserForecast.user_id).where(
+                    GuessReturnUserForecast.day_pt == next_day,
+                    GuessReturnUserForecast.played_at.is_not(None),
+                )
+            )
+        ).all()
+        returned_user_ids.update(int(u) for u in played_uids)
+
+        try:
+            piece4_uids = (
+                await db.execute(
+                    text("SELECT user_id FROM guess_user_plays WHERE day_pt = :next_day"),
+                    {"next_day": next_day},
+                )
+            ).all()
+            returned_user_ids.update(int(row[0]) for row in piece4_uids if row[0] is not None)
+        except (OperationalError, ProgrammingError):
+            pass
+
         r_uids = (
             await db.scalars(
                 select(GuessCardUserRating.user_id).where(GuessCardUserRating.day_pt == next_day)
@@ -644,6 +853,12 @@ async def run_morning_return_forecast_grade(
     existing_grade.trailing_14d_plain_brier = trailing_plain
     existing_grade.model_behind_plain_14d = behind_14d
 
+    retention_cutoff = graded_day - timedelta(days=RETURN_FORECAST_RETENTION_DAYS)
+    prune_res = await db.execute(
+        delete(GuessReturnUserForecast).where(GuessReturnUserForecast.day_pt < retention_cutoff)
+    )
+    pruned_rows = int(getattr(prune_res, "rowcount", 0) or 0)
+
     await db.commit()
     return {
         "terminal": "complete",
@@ -657,4 +872,5 @@ async def run_morning_return_forecast_grade(
         "model_beats_plain": model_beats,
         "trailing_14d_days": trailing_days,
         "model_behind_plain_14d": behind_14d,
+        "pruned_old_forecasts": pruned_rows,
     }

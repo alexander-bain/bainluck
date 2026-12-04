@@ -394,6 +394,8 @@ export interface GuessEvalSummaryInput {
     } | null;
     model_behind_plain_14d: boolean;
     daily_cap_usd: number;
+    signed_in_players_today?: number;
+    small_sample_threshold?: number;
   };
 }
 

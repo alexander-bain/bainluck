@@ -4090,6 +4090,9 @@ class GuessReturnUserForecast(Base):
         JSON().with_variant(JSONB(), "postgresql"), nullable=False
     )
     returned_next_day: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    played_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     settled_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

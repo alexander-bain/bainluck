@@ -48,12 +48,12 @@ export interface EvaluatedReturnForecast {
 
 const DEFAULT_RULES: ReturnForecastRules = {
   base_pct: 24,
-  base_basis: "Based on today's game and daily return patterns.",
+  base_basis: "Based on what you played today.",
   deltas: {
     easy_finished: { delta: 6, reason: "Finished the Easy cards." },
     medium_finished: { delta: 8, reason: "Finished Medium too." },
     all_finished: { delta: 12, reason: "Finished all 15 cards." },
-    rated_card: { delta: 5, reason: "Rated cards or lines." },
+    rated_card: { delta: 5, reason: "Shared your take on a card." },
     shared_link: { delta: 9, reason: "Sent a link to friends." },
     joined_group: { delta: 7, reason: "Played on a group board." },
   },
@@ -75,7 +75,7 @@ function clampPct(value: number, low = 5, high = 95): number {
 
 export function buildLocalSettlementLine(predictedPct: number, returned: boolean): string {
   const pct = clampPct(predictedPct, 1, 99);
-  return returned ? `We said ${pct}%. You came back.` : `We said ${pct}%. You missed that day.`;
+  return returned ? `We said ${pct}%. You came back.` : `We said ${pct}%. Back today.`;
 }
 
 function previousPtDay(dayIso: string): string | null {
@@ -195,5 +195,30 @@ export async function fetchReturnForecast(fallbackDay: string): Promise<ReturnFo
     };
   } catch {
     return defaultReturnForecastConfig(fallbackDay);
+  }
+}
+
+export async function recordReturnForecastPlayActivity(
+  dayPt: string,
+  stage: "started" | "easy_finished" | "all_finished",
+): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    const { hasStoredAccountSession } = await import("@/lib/adminAccountSession");
+    const { BACKEND_AUTH_KEY, getIdTokenAfterAuthReady } = await import("@/lib/firebase");
+    const { SIGNED_IN_MARKER } = await import("@/hooks/useAuth");
+    if (!hasStoredAccountSession(SIGNED_IN_MARKER, BACKEND_AUTH_KEY)) return;
+    const token = await getIdTokenAfterAuthReady();
+    if (!token) return;
+    await fetch(`${API_URL}/api/guess/return-forecast/activity`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ day_pt: dayPt, stage }),
+    });
+  } catch {
+    // Play activity sync is best-effort and never blocks gameplay.
   }
 }

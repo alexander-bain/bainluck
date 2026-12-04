@@ -209,10 +209,19 @@ export default function AdminEvalsStrip({
             </h3>
             <span className="text-[11px] text-text-secondary">
               {guessData.return_forecast_grades.latest_run
-                ? `Latest run ${guessData.return_forecast_grades.latest_run.day}: $${guessData.return_forecast_grades.latest_run.estimated_cost_usd.toFixed(4)} / $${guessData.return_forecast_grades.daily_cap_usd.toFixed(2)} cap`
+                ? `Latest run ${guessData.return_forecast_grades.latest_run.day} (${guessData.return_forecast_grades.latest_run.status}): $${guessData.return_forecast_grades.latest_run.estimated_cost_usd.toFixed(4)} / $${guessData.return_forecast_grades.daily_cap_usd.toFixed(2)} cap`
                 : `Cap $${guessData.return_forecast_grades.daily_cap_usd.toFixed(2)}/day`}
             </span>
           </div>
+          {typeof guessData.return_forecast_grades.signed_in_players_today === "number" && (
+            <p className="text-[11px] text-text-secondary" data-testid="return-forecast-signed-in-count">
+              Signed-in players queued to grade today: {guessData.return_forecast_grades.signed_in_players_today}
+              {guessData.return_forecast_grades.signed_in_players_today <
+              (guessData.return_forecast_grades.small_sample_threshold ?? 20)
+                ? " (small sample — handful of signed-in accounts so far)"
+                : ""}
+            </p>
+          )}
           {guessData.return_forecast_grades.model_behind_plain_14d && (
             <p className="text-xs font-semibold text-accent-danger" data-testid="return-forecast-14d-alert">
               Model trails the plain return rate over the trailing 14 graded days.
@@ -225,7 +234,7 @@ export default function AdminEvalsStrip({
               <thead>
                 <tr className="border-b border-surface-border text-text-muted">
                   <th className="py-1 pr-2 text-left font-medium">Day</th>
-                  <th className="py-1 pr-2 text-right font-medium">Graded</th>
+                  <th className="py-1 pr-2 text-right font-medium">Signed-In Graded</th>
                   <th className="py-1 pr-2 text-right font-medium">Actual</th>
                   <th className="py-1 pr-2 text-right font-medium">Plain Rate</th>
                   <th className="py-1 pr-2 text-right font-medium">Model Brier</th>
@@ -236,7 +245,12 @@ export default function AdminEvalsStrip({
                 {guessData.return_forecast_grades.days.slice(0, 7).map((row) => (
                   <tr key={row.day} className="border-b border-surface-border/60 text-text-primary">
                     <td className="py-1 pr-2 tabular-nums">{row.day}</td>
-                    <td className="py-1 pr-2 text-right tabular-nums">{row.n_graded}</td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.n_graded}
+                      {row.n_graded < (guessData.return_forecast_grades?.small_sample_threshold ?? 20) && (
+                        <span className="ml-1 text-[10px] text-text-secondary">(small sample)</span>
+                      )}
+                    </td>
                     <td className="py-1 pr-2 text-right tabular-nums">
                       {row.actual_return_rate != null ? `${Math.round(row.actual_return_rate * 100)}%` : "—"}
                     </td>

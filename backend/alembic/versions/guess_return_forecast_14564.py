@@ -55,6 +55,7 @@ def upgrade() -> None:
         sa.Column("basis_text", sa.String(length=240), nullable=False),
         sa.Column("signals_json", json_type, nullable=False),
         sa.Column("returned_next_day", sa.Boolean(), nullable=True),
+        sa.Column("played_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("settled_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "created_at",

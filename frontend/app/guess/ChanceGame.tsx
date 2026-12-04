@@ -109,6 +109,7 @@ import {
   defaultReturnForecastConfig,
   evaluateReturnForecast,
   fetchReturnForecast,
+  recordReturnForecastPlayActivity,
   resolveAndSaveLocalReturnSettlement,
   type ReturnForecastResponse,
 } from "@/lib/guess/returnForecast";
@@ -809,6 +810,7 @@ export default function ChanceGame({
   const [sharedReturnSignal, setSharedReturnSignal] = useState(false);
   const [localReturnSettlement, setLocalReturnSettlement] = useState<string | null>(null);
   const settledPackRef = useRef<string | null>(null);
+  const returnActivityRef = useRef<Set<string>>(new Set());
   // When the card in front of the current player was shown, to time the decision.
   const shownAt = useRef<{ at: string; time: number }>({ at: "", time: 0 });
   const savedKeysRef = useRef<Set<string>>(new Set());
@@ -886,6 +888,21 @@ export default function ChanceGame({
       }
     }
   }, [isLegacyPack, pack.id, liveReturnForecast.pct, liveReturnForecast.basis]);
+
+  useEffect(() => {
+    if (isLegacyPack) return;
+    const stages: Array<"started" | "easy_finished" | "all_finished"> = [];
+    if (doneCardsCount >= 1) stages.push("started");
+    if (doneCardsCount >= pack.perRound || game.phase === "round" || game.phase === "results") stages.push("easy_finished");
+    if (game.phase === "results" || doneCardsCount >= total) stages.push("all_finished");
+    for (const stage of stages) {
+      const key = `${pack.id}:${stage}`;
+      if (!returnActivityRef.current.has(key)) {
+        returnActivityRef.current.add(key);
+        void recordReturnForecastPlayActivity(pack.id, stage);
+      }
+    }
+  }, [isLegacyPack, pack.id, pack.perRound, total, doneCardsCount, game.phase]);
 
   const returnSettlementLine =
     returnConfig.mode === "account" && returnConfig.yesterday?.line

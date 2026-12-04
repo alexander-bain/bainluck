@@ -28,7 +28,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies.auth import get_optional_user
+from app.dependencies.auth import get_current_user, get_optional_user
 from app.models.models import (
     GuessCardRating,
     GuessCardUserRating,
@@ -42,6 +42,7 @@ from app.models.models import (
 from app.utils.guess_return_forecast import (
     DEFAULT_SESSION_RULES,
     MAX_RETURN_FORECAST_COST_USD_PER_DAY,
+    RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD,
     build_settlement_line,
     normalize_rules,
     sanitize_basis_text,
@@ -1138,6 +1139,7 @@ async def get_guess_admin_eval_summary(
     return_grades_rows: list[dict] = []
     latest_run_info: Optional[dict] = None
     model_behind_plain_14d = False
+    signed_in_players_today = 0
     try:
         grade_rows = (
             await db.scalars(
@@ -1147,6 +1149,14 @@ async def get_guess_admin_eval_summary(
                 .limit(14)
             )
         ).all()
+        signed_in_players_today = int(
+            await db.scalar(
+                select(func.count(GuessReturnUserForecast.id)).where(
+                    GuessReturnUserForecast.day_pt == target_end
+                )
+            )
+            or 0
+        )
         return_grades_rows = [
             {
                 "day": g.day_pt.isoformat(),
@@ -1202,6 +1212,8 @@ async def get_guess_admin_eval_summary(
             "latest_run": latest_run_info,
             "model_behind_plain_14d": model_behind_plain_14d,
             "daily_cap_usd": MAX_RETURN_FORECAST_COST_USD_PER_DAY,
+            "signed_in_players_today": signed_in_players_today,
+            "small_sample_threshold": RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD,
         },
         **summary,
     }
@@ -1285,3 +1297,65 @@ async def get_guess_return_forecast(
         "rules": rules,
         "yesterday": yesterday_payload,
     }
+
+
+class ReturnForecastActivityIn(BaseModel):
+    """Signed-in /guess play checkpoint so morning grading counts actual return to the game (#14564)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    day_pt: Optional[date] = None
+    stage: Literal["started", "easy_finished", "all_finished"] = "started"
+
+
+@router.post("/return-forecast/activity")
+async def record_guess_return_activity(
+    body: ReturnForecastActivityIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Mark a signed-in user as having started or finished today's /guess game."""
+    day = body.day_pt or today_pt()
+    if abs((day - today_pt()).days) > 1:
+        raise HTTPException(status_code=422, detail="day_pt out of range")
+    now = datetime.now(timezone.utc)
+    uid = int(current_user.id)
+
+    try:
+        existing = await db.scalar(
+            select(GuessReturnUserForecast).where(
+                GuessReturnUserForecast.user_id == uid,
+                GuessReturnUserForecast.day_pt == day,
+            )
+        )
+        if existing is None:
+            run_row = await db.scalar(
+                select(GuessReturnModelRun)
+                .where(GuessReturnModelRun.day_pt <= day)
+                .order_by(GuessReturnModelRun.day_pt.desc())
+                .limit(1)
+            )
+            rules = normalize_rules(run_row.rules_json if run_row and isinstance(run_row.rules_json, dict) else None)
+            db.add(
+                GuessReturnUserForecast(
+                    day_pt=day,
+                    user_id=uid,
+                    predicted_pct=int(rules["base_pct"]),
+                    basis_text=sanitize_basis_text(rules.get("base_basis")),
+                    signals_json={"play_days": 1, "stage": body.stage},
+                    played_at=now,
+                    created_at=now,
+                )
+            )
+        else:
+            existing.played_at = existing.played_at or now
+            sig = dict(existing.signals_json) if isinstance(existing.signals_json, dict) else {}
+            sig["stage"] = body.stage
+            sig["play_days"] = max(1, int(sig.get("play_days") or 0))
+            existing.signals_json = sig
+        await db.commit()
+    except (OperationalError, ProgrammingError):
+        await db.rollback()
+        return {"recorded": False}
+
+    return {"recorded": True, "day": day.isoformat(), "stage": body.stage}
