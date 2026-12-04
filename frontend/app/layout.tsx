@@ -72,8 +72,6 @@ export const metadata: Metadata = {
     "sports odds",
     "politics predictions",
     "economics forecasts",
-    "Kalshi",
-    "Polymarket",
     "calibration",
   ],
   // LAT-P278: `www`, not the apex. The apex 301s here, so an apex canonical was
@@ -119,7 +117,7 @@ const JSON_LD = {
   name: "Bain Luck",
   url: getSiteUrl(),
   description: SITE_DEFAULT_DESCRIPTION,
-  applicationCategory: "FinanceApplication",
+  applicationCategory: "ReferenceApplication",
   operatingSystem: "Web, iOS, macOS",
   offers: {
     "@type": "Offer",

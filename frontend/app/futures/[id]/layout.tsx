@@ -163,9 +163,9 @@ export async function generateMetadata({
   const binaryYesProbability = yesOutcome
     ? formatOpenShareProbability(yesOutcome.probability)
     : null;
-  const openBoardProbability = !isResolved
-    ? formatOpenShareProbability(leader?.probability) ?? probability
-    : probability;
+  const openBoardProbability = isResolved
+    ? probability
+    : formatOpenShareProbability(leader?.probability);
   // #6079 — the GRADE, not the hero. This line used to call `pickHeroOutcome`,
   // whose ungraded fallback is the price leader, so the title crowned whichever
   // row happened to be expensive when trading stopped: production 05:36Z,
@@ -237,7 +237,7 @@ export async function generateMetadata({
         : binaryYesNo && binaryYesProbability
           ? `${binaryYesProbability} chance. See the chance over time on Bain Luck.`
           : leader && openBoardProbability
-            ? `${boardSentence(outcomes, leader, openBoardProbability)} See every contender's chance on Bain Luck.`
+            ? `${boardSentence(outcomes, leader, openBoardProbability)} See the chance of each on Bain Luck.`
             : `${endShareSentence(market.name)} See this market translated into intuitive probabilities on Bain Luck.`
   );
   const url = buildShareUrl(`/futures/${market.id}`);

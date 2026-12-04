@@ -44,24 +44,22 @@ function findLeadingMarketSummary(
     marketMembers.push(m);
   }
 
-  for (const preferOpen of [true, false]) {
-    for (const m of marketMembers) {
-      const card = m.item.data as FeedFuturesData | undefined;
-      if (!card || !card.name) continue;
-      if (preferOpen && card.status === "resolved") continue;
-      const topOutcomes = [...(card.top_outcomes ?? [])].sort(
-        (a, b) => (b.probability ?? -1) - (a.probability ?? -1),
-      );
-      const leader = topOutcomes[0];
-      if (!leader?.name?.trim()) continue;
-      const percent = formatOpenShareProbability(leader.probability);
-      if (!percent) continue;
-      return {
-        leaderName: leader.name.trim(),
-        percent,
-        marketName: card.name.trim(),
-      };
-    }
+  for (const m of marketMembers) {
+    const card = m.item.data as FeedFuturesData | undefined;
+    if (!card || !card.name) continue;
+    if (card.status === "resolved") continue;
+    const topOutcomes = [...(card.top_outcomes ?? [])].sort(
+      (a, b) => (b.probability ?? -1) - (a.probability ?? -1),
+    );
+    const leader = topOutcomes[0];
+    if (!leader?.name?.trim()) continue;
+    const percent = formatOpenShareProbability(leader.probability);
+    if (!percent) continue;
+    return {
+      leaderName: leader.name.trim(),
+      percent,
+      marketName: card.name.trim(),
+    };
   }
 
   return null;

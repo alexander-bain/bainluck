@@ -108,7 +108,7 @@ describe("#14649 share previews", () => {
     }
   });
 
-  test("row 3: open multi-outcome futures preview uses contender copy and settled keeps won copy", async () => {
+  test("row 3: open multi-outcome futures preview uses See the chance of each, unpriced leader prints no percent, settled keeps won copy", async () => {
     mockJsonFetch({
       id: 66031970,
       name: "NBA MVP 2026-27",
@@ -122,11 +122,28 @@ describe("#14649 share previews", () => {
 
     const meta = await futuresMetadata({ params: Promise.resolve({ id: "66031970" }) });
     const expectedDesc =
-      "Nikola Jokic 42%, Shai Gilgeous-Alexander 31%, Luka Doncic 12%. See every contender's chance on Bain Luck.";
+      "Nikola Jokic 42%, Shai Gilgeous-Alexander 31%, Luka Doncic 12%. See the chance of each on Bain Luck.";
     expect(meta.description).toBe(expectedDesc);
     expect(meta.openGraph?.description).toBe(expectedDesc);
     expect(meta.twitter?.description).toBe(expectedDesc);
     assertAllowedVoice(expectedDesc);
+
+    // Open board whose leader has no probability takes no-leader branch and prints no %
+    for (const emptyProb of [null, 0] as const) {
+      mockJsonFetch({
+        id: 66031972,
+        name: "Next Oscar host?",
+        status: "open",
+        outcomes: [
+          { name: "Option A", probability: emptyProb },
+          { name: "Option B", probability: emptyProb },
+        ],
+      });
+      const noLeader = await futuresMetadata({ params: Promise.resolve({ id: "66031972" }) });
+      expect(noLeader.title).toBe("Next Oscar host?");
+      expect(noLeader.openGraph?.title).toBe("Next Oscar host? | Bain Luck");
+      expect(`${noLeader.openGraph?.title} ${noLeader.description}`).not.toMatch(/\d%/);
+    }
 
     // Settled keeps existing winner copy
     mockJsonFetch({
@@ -203,6 +220,65 @@ describe("#14649 share previews", () => {
     expect(ogProps.verdict).toBe(expected);
     assertAllowedVoice(expected);
 
+    // Collection holding only settled markets omits leader sentence and never prints >99%
+    const settledOscars = parseCollection(
+      {
+        ...rawOscars,
+        counts: { shown_count: 2, inventory_complete: true },
+        sections: [
+          {
+            class: "title",
+            count: 2,
+            members: [
+              {
+                type: "market",
+                id: 5869747,
+                event_id: null,
+                destination: {
+                  kind: "market",
+                  id: 5869747,
+                  web: "/futures/5869747",
+                  api: "/api/futures/5869747",
+                },
+                card: {
+                  id: 5869747,
+                  name: "Oscar Winner: Best Picture",
+                  sport: "entertainment",
+                  status: "resolved",
+                  top_outcomes: [{ id: 1, name: "Anora", probability: 1 }],
+                },
+              },
+              {
+                type: "market",
+                id: 5869748,
+                event_id: null,
+                destination: {
+                  kind: "market",
+                  id: 5869748,
+                  web: "/futures/5869748",
+                  api: "/api/futures/5869748",
+                },
+                card: {
+                  id: 5869748,
+                  name: "Oscar Winner: Best Director",
+                  sport: "entertainment",
+                  status: "resolved",
+                  top_outcomes: [{ id: 2, name: "Sean Baker", probability: 1 }],
+                },
+              },
+            ],
+          },
+        ],
+        member_count: 2,
+      },
+      "oscars-2027",
+    );
+    mockedFetchCollection.mockResolvedValue(settledOscars);
+    const settledColMeta = await collectionMetadata({ params: { slug: "oscars-2027" } });
+    expect(settledColMeta.description).toBe("Oscars 2027. 2 markets, each one clear percentage.");
+    expect(settledColMeta.description).not.toContain(">99%");
+    expect(settledColMeta.description).not.toContain("Anora");
+
     // Collection holding games keeps existing sentence
     mockedFetchCollection.mockResolvedValue(parseCollection(nflHub(), "nfl-2026-week-4"));
     const nflMeta = await collectionMetadata({ params: { slug: "nfl-2026-week-4" } });
@@ -227,6 +303,10 @@ describe("#14649 share previews", () => {
     expect(layoutSource).toContain("default: SITE_DEFAULT_TITLE");
     expect(layoutSource).toContain("description: SITE_DEFAULT_DESCRIPTION");
     expect(layoutSource).toContain("title: SITE_DEFAULT_TITLE");
+    expect(layoutSource).toContain('applicationCategory: "ReferenceApplication"');
+    expect(layoutSource).not.toContain("FinanceApplication");
+    expect(layoutSource).not.toContain('"Kalshi"');
+    expect(layoutSource).not.toContain('"Polymarket"');
     expect(layoutSource).not.toContain("Bain Luck — Prediction Market Discovery");
     expect(layoutSource).not.toContain("translates betting");
   });
