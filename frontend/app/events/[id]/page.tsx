@@ -92,7 +92,7 @@ import {
   liveHeroGamesLine,
 } from "@/lib/eventOutcome";
 import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
-import { resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
+import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
 const ChartSkeleton = () => <div className="animate-pulse h-48 bg-surface-card rounded-xl" />;
 const OddsChart = dynamic(() => import("@/components/OddsChart"), { ssr: false, loading: ChartSkeleton });
@@ -826,6 +826,14 @@ export default function EventPage({ params }: EventPageProps) {
 
   const stoppageLabel =
     isSuspended && !venueSettledSentence ? authorityStoppageLabel(event?.espn?.period) : null;
+  const endedWithoutResult = isEndedWithoutReportedResult({
+    isFinished,
+    isSuspended,
+    venueVoided,
+    venueSettledSentence,
+    stoppageLabel,
+    sourceStoppageLabel: sourceStoppage,
+  }, event?.venue_settled_result);
 
   // When the stream stops delivering, refetch ONCE. This does two jobs: it
   // settles the page on a number that came from the database rather than the
@@ -1823,9 +1831,20 @@ export default function EventPage({ params }: EventPageProps) {
         // #6158 — a late start opens "Since Start" at the observed first period.
         periodBoundaries,
         previewChartAt,
+        endedWithoutResult,
       ),
-    [historyData, chartTimeRange, event?.commence_time, event?.status, event?.sport, periodBoundaries, previewChartAt],
+    [historyData, chartTimeRange, event?.commence_time, event?.status, event?.sport, periodBoundaries, previewChartAt, endedWithoutResult],
   );
+  const lastChartReading = endedWithoutResult && sharedChartDomain ? (
+    <span className="text-[11px] text-text-muted">
+      Last point ·{" "}
+      <time dateTime={sharedChartDomain.end}>
+        {new Date(sharedChartDomain.end).toLocaleString("en-US", {
+          month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+        })}
+      </time>
+    </span>
+  ) : null;
 
   // ── #5720 — A RECORD IS NOT A SCORE, AND ON A STARTED GAME WITH NO SCORE A
   //    READER HAS NOTHING TO TELL THEM APART ────────────────────────────────
@@ -2560,7 +2579,7 @@ export default function EventPage({ params }: EventPageProps) {
   // #5459 — `onVisiblePoll`, NOT `showRefreshCountdown`. See its note: the age
   // badge is the admission that replaces the promise, so it must survive the
   // promise being withdrawn.
-  const showsAge = headerShowsAge({
+  const showsAge = !endedWithoutResult && headerShowsAge({
     isFinished,
     streamConnected,
     onVisiblePoll,
@@ -2576,7 +2595,7 @@ export default function EventPage({ params }: EventPageProps) {
 
   // #3802/#4861's ring, as one name — the header now composes it beside the age
   // badge instead of choosing between them.
-  const ringVisible = showRefreshCountdown && !feedStalled;
+  const ringVisible = !endedWithoutResult && showRefreshCountdown && !feedStalled;
 
   // #13511 — before kickoff, GET /api/events/{id} caches scheduled rows up to
   // 5 minutes (`_EVENT_DETAIL_DEFAULT_TTL = 300`) and pregame odds poll slowly.
@@ -2649,7 +2668,7 @@ export default function EventPage({ params }: EventPageProps) {
   );
   const ekgVisible = ekgDraws({ optIn: ekgOptIn, quoteEligible, isLive, terminalLabel: connectionTerminalLabel });
   // What the hero actually draws: the row below also refuses a finished match.
-  const ekgShowing = ekgVisible && !isFinished;
+  const ekgShowing = ekgVisible && !isFinished && !endedWithoutResult;
   // The warnings are the header badge's own `stale` branch, asked where that
   // badge would have drawn — never a threshold of this status's own (#4469).
   const ageAdmissionIsStale =
@@ -2678,9 +2697,9 @@ export default function EventPage({ params }: EventPageProps) {
   // finish shows only when this mount saw the match unfinished (or the badge
   // would have drawn): on a cold finished page the hero already says Final,
   // and L2-112 removed a second "Final" from this card at Alex's word.
-  const connectionStatusVisible = connectionTerminalLabel
+  const connectionStatusVisible = !endedWithoutResult && (connectionTerminalLabel
     ? connectionTrackerRef.current.sawUnfinished || showsAge
-    : quoteEligible || showsAge;
+    : quoteEligible || showsAge);
   const observationDelivery = resolvedProbability?.selectedProbabilitySource === "hero-blend"
     ? admittedPreviewProbability !== null ? "dnpl" as const : "committed" as const
     : "unknown" as const;
@@ -3268,6 +3287,7 @@ export default function EventPage({ params }: EventPageProps) {
             {/* #10200 — the page's one freshness answer now lives here, beside
                 the chart it describes: a state, never a ticker (#8336). */}
             {connectionStatusVisible && connectionStatus(true, connectionStatusQuiet)}
+            {lastChartReading}
             {/* L2-112 Item 1: chart-card "Final" removed — the hero phase badge +
                 winner chip already mark the game final (killed the "Final … Final"
                 dup Alex flagged). The fullscreen modal keeps its own label. */}
@@ -3345,6 +3365,7 @@ export default function EventPage({ params }: EventPageProps) {
               servedStatus={historyData?.status ?? undefined}
               eventId={eventId}
               eventStatus={event.status}
+              endedWithoutResult={endedWithoutResult}
               periodBoundaries={periodBoundaries}
               homeTeamColor={effectiveHomePrimary}
               awayTeamColor={effectiveAwayPrimary}
@@ -3371,7 +3392,7 @@ export default function EventPage({ params }: EventPageProps) {
             />
           )}
           {/* Game Play Card — shows score/period/play as user hovers the chart */}
-          {(effectivelyLive || isFinished || hasStarted) && historyData ? (
+          {!endedWithoutResult && (effectivelyLive || isFinished || hasStarted) && historyData ? (
             <GamePlayCard
               activePoint={activeChartPoint}
               homeTeam={event.home_team}
@@ -4044,6 +4065,7 @@ export default function EventPage({ params }: EventPageProps) {
                   readers: the card's copy, still mounted beneath, does the
                   announcing. */}
               {connectionStatusVisible && connectionStatus(false)}
+              {lastChartReading}
               {isFinished && !connectionStatusVisible && (
                 <div className="flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-text-muted" />
@@ -4079,6 +4101,7 @@ export default function EventPage({ params }: EventPageProps) {
               servedStatus={historyData?.status ?? undefined}
               eventId={eventId}
               eventStatus={event.status}
+              endedWithoutResult={endedWithoutResult}
               fillContainer
               periodBoundaries={periodBoundaries}
               homeTeamColor={effectiveHomePrimary}

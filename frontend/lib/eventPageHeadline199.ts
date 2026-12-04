@@ -879,6 +879,25 @@ export interface ResolveEventPageHeadline199Input {
   nowMs?: number;
 }
 
+const UNREPORTED_VENUE_RESULTS = new Set([
+  "settled by venue",
+  "ended by venue",
+  "settled",
+  "no result reported",
+]);
+
+export function isEndedWithoutReportedResult(
+  state: Pick<ResolveEventPageHeadline199Input,
+    "isFinished" | "isSuspended" | "venueVoided" | "venueSettledSentence" |
+    "stoppageLabel" | "sourceStoppageLabel">,
+  venueResult: string | null | undefined,
+): boolean {
+  if (state.isFinished || !state.isSuspended || state.venueVoided) return false;
+  if (!state.venueSettledSentence && (state.stoppageLabel || state.sourceStoppageLabel)) return false;
+  const verdict = venueResult?.trim().toLowerCase();
+  return !verdict || UNREPORTED_VENUE_RESULTS.has(verdict);
+}
+
 export function resolveEventPageHeadline199(
   input: ResolveEventPageHeadline199Input,
 ): HeadlineModel199 {
@@ -1762,8 +1781,9 @@ export function resolveEventPageHeadline199(
   }
 
   const isScoreless = isMMASport199(event.sport) || isBoxingSport199(event.sport);
+  const endedWithoutResult = isEndedWithoutReportedResult(input, event.venue_settled_result);
   const bothScoresPresent =
-    input.isFinished &&
+    (input.isFinished || endedWithoutResult) &&
     !isScoreless &&
     input.heroScorePairPresent &&
     !input.heroScoreIsStoppageFiller &&
@@ -1791,12 +1811,7 @@ export function resolveEventPageHeadline199(
   let homeFinalText = "";
   let extraMetaOutcome: string | null = null;
 
-  if (!input.isFinished || input.venueVoided) {
-    awayWon = null;
-    homeWon = null;
-    awayFinalText = "";
-    homeFinalText = "";
-  } else if (bothScoresPresent) {
+  if (bothScoresPresent && !input.venueVoided) {
     awayFinalText = String(input.bestAwayScore);
     homeFinalText = String(input.bestHomeScore);
     if (resolvedWinner === "away") {
@@ -1829,12 +1844,7 @@ export function resolveEventPageHeadline199(
     const rawVerdict = event.venue_settled_result?.trim();
     if (rawVerdict) {
       const lowerV = rawVerdict.toLowerCase();
-      if (
-        lowerV === "settled by venue" ||
-        lowerV === "ended by venue" ||
-        lowerV === "settled" ||
-        lowerV === "no result reported"
-      ) {
+      if (UNREPORTED_VENUE_RESULTS.has(lowerV)) {
         afterMetaText = `${leagueLabel} · Ended · no result reported`;
       } else {
         afterMetaText = `${leagueLabel} · Ended · ${sanitizeBannedWords199(rawVerdict)}`;
@@ -1863,7 +1873,7 @@ export function resolveEventPageHeadline199(
   const baseColumns: HeadlineColumnSpec199[] = [
     ...(tennisFinishedSlot?.columns ?? []),
     { role: "pregame", header: "Pregame" },
-    { role: "finalResult", header: "Final" },
+    endedWithoutResult ? { role: "score", header: "Last seen" } : { role: "finalResult", header: "Final" },
   ];
 
   const rows: HeadlineCompetitorRow199[] = [

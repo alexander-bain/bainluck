@@ -130,7 +130,7 @@ describe("#3459 — what the two screens do with it", () => {
     expect(resolved.homeProb).toBeCloseTo(0.5);
   });
 
-  test("ARM 4: the card says 'No price yet' rather than printing 50% — 50%", () => {
+  test("ARM 4: the card says 'No recent probability' rather than printing 50% — 50%", () => {
     const pt = computeLastChartPoint(NOTHING_KNOWN, null, null)!;
     const html = renderToStaticMarkup(
       <GamePlayCard
@@ -140,7 +140,7 @@ describe("#3459 — what the two screens do with it", () => {
         lastPoint={pt}
       />,
     );
-    expect(html).toContain("No price yet");
+    expect(html).toContain("No recent probability");
     // The exact string a reader saw on production, from either side.
     expect(html).not.toContain("50%");
   });
@@ -181,7 +181,7 @@ describe("#3459 — what the two screens do with it", () => {
       <GamePlayCard activePoint={null} homeTeam="Ram/Salisbury" awayTeam="Arribage/Olivetti" lastPoint={pt} />,
     );
     expect(card).toContain("62%");
-    expect(card).not.toContain("No price yet");
+    expect(card).not.toContain("No recent probability");
 
     const hero = renderToStaticMarkup(
       <EventHeroProbabilityPair homeProb={0.62} awayProb={0.38} homePct={62} awayPct={38} />,
