@@ -4095,12 +4095,13 @@ async def select_futures_chart_cache_candidates(
     # Call 121 #3: pre-build ahead of readers for large open markets opened in the
     # last 7 days and pinned futures markets (`UserPin`).
     if len(candidates) < limit:
+        open_status = "open"
         extra_ids: set[int] = set()
         recent_cutoff = now_utc - timedelta(days=7)
         recent_rows = (
             await db.execute(
                 select(FuturesMarket.id).where(
-                    FuturesMarket.status == "open",
+                    FuturesMarket.status == open_status,
                     FuturesMarket.created_at >= recent_cutoff,
                 )
             )
@@ -4115,7 +4116,7 @@ async def select_futures_chart_cache_candidates(
                     .join(FuturesMarket, FuturesMarket.id == UserPin.target_id)
                     .where(
                         UserPin.pin_type == "future",
-                        FuturesMarket.status == "open",
+                        FuturesMarket.status == open_status,
                     )
                 )
             ).all()

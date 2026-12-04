@@ -407,7 +407,7 @@ async def test_probability_timeline_miss_preserves_non_optional_ios_fields_on_sh
                 "actual_hours": hours,
                 "top": 10,
                 "bucket_seconds": 3600,
-                "timeline": [{"timestamp": "2026-12-03T00:00:00Z", "outcomes": {"Contender 1": 0.5}}],
+                "timeline": [{"timestamp": datetime.now(UTC).isoformat(), "outcomes": {"Contender 1": 0.5}}],
                 "outcomes": [{"id": 9001501, "name": "Contender 1", "current_probability": 0.5, "rank": 1}],
             }
 
