@@ -103,42 +103,95 @@ async def test_funnel_count_rejects_forbidden_fields(forbidden_key: str, forbidd
 
 
 @pytest.mark.asyncio
-async def test_funnel_count_rejects_hostile_versions_and_unknown_steps():
-    """Hostile IP/text app_version, unknown steps, and bad doors are refused 422."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        for bad_version in ("192.168.1.1", "2130706433", "alice", "Bearer token"):
-            resp = await client.post(
-                "/api/funnel/count",
-                json={
-                    "step": "arrived",
-                    "door": "G",
-                    "day_pt": "2026-12-04",
-                    "app_version": bad_version,
-                },
-            )
-            assert resp.status_code == 422
+async def test_funnel_count_rejects_out_of_bounds_inputs_and_writes_nothing():
+    """Off-day dates, tailed/non-3-part versions, count != 1, unknown steps, and bad doors fail 422 and write nothing."""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[FunnelStepCounter.__table__])
+    session_factory = sessionmaker(engine, expire_on_commit=False)
 
-        bad_step = await client.post(
-            "/api/funnel/count",
-            json={
-                "step": "typed_search_nba",
-                "door": "S",
-                "day_pt": "2026-12-04",
-                "app_version": "1.0.10",
-            },
-        )
-        assert bad_step.status_code == 422
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
 
-        bad_door = await client.post(
-            "/api/funnel/count",
-            json={
-                "step": "arrived",
-                "door": "Z",
-                "day_pt": "2026-12-04",
-                "app_version": "1.0.10",
-            },
-        )
-        assert bad_door.status_code == 422
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+    try:
+        with patch("app.main.init_db", new_callable=AsyncMock):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                for bad_version in (
+                    "192.168.1.1",
+                    "2130706433",
+                    "alice",
+                    "Bearer token",
+                    "1.0.10-beta1",
+                    "1.0",
+                    "other",
+                ):
+                    resp = await client.post(
+                        "/api/funnel/count",
+                        json={
+                            "step": "arrived",
+                            "door": "G",
+                            "day_pt": "2026-12-04",
+                            "app_version": bad_version,
+                            "count": 1,
+                        },
+                    )
+                    assert resp.status_code == 422
+
+                for bad_day in ("2026-12-02", "2026-12-06", "2099-01-01"):
+                    resp = await client.post(
+                        "/api/funnel/count",
+                        json={
+                            "step": "arrived",
+                            "door": "G",
+                            "day_pt": bad_day,
+                            "app_version": "web",
+                            "count": 1,
+                        },
+                    )
+                    assert resp.status_code == 422
+
+                for bad_count in (0, -1, 2, 50):
+                    resp = await client.post(
+                        "/api/funnel/count",
+                        json={
+                            "step": "arrived",
+                            "door": "G",
+                            "day_pt": "2026-12-04",
+                            "app_version": "web",
+                            "count": bad_count,
+                        },
+                    )
+                    assert resp.status_code == 422
+
+                bad_step = await client.post(
+                    "/api/funnel/count",
+                    json={
+                        "step": "typed_search_nba",
+                        "door": "S",
+                        "day_pt": "2026-12-04",
+                        "app_version": "1.0.10",
+                    },
+                )
+                assert bad_step.status_code == 422
+
+                bad_door = await client.post(
+                    "/api/funnel/count",
+                    json={
+                        "step": "arrived",
+                        "door": "Z",
+                        "day_pt": "2026-12-04",
+                        "app_version": "1.0.10",
+                    },
+                )
+                assert bad_door.status_code == 422
+
+        with session_factory() as session:
+            assert session.scalars(select(FunnelStepCounter)).all() == []
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -180,35 +233,77 @@ async def test_funnel_count_increments_aggregate_rows_without_per_request_rows()
                             {
                                 "step": "arrived",
                                 "door": "G",
-                                "day_pt": "2026-12-04",
+                                "day_pt": "2026-12-03",
                                 "app_version": "web",
-                                "count": 2,
+                                "count": 1,
                             },
                             {
                                 "step": "first_card_answered",
                                 "door": "G",
                                 "day_pt": "2026-12-04",
                                 "app_version": "web",
+                                "count": 1,
                             },
                             {
                                 "step": "arrived",
                                 "door": "E",
-                                "day_pt": "2026-12-04",
+                                "day_pt": "2026-12-05",
                                 "app_version": "1.0.10",
+                                "count": 1,
                             },
                         ]
                     },
                 )
                 assert r2.status_code == 202
-                assert r2.json() == {"accepted": 3, "incremented_total": 4}
+                assert r2.json() == {"accepted": 3, "incremented_total": 3}
+
+                # 12 versions per day cap: seed 10 more versions on 2026-12-04 (already has "web")
+                # then send 1.0.12 (12th) and 1.0.13 (overflows to "other").
+                for idx in range(1, 11):
+                    seed_resp = await client.post(
+                        "/api/funnel/count",
+                        json={
+                            "step": "arrived",
+                            "door": "S",
+                            "day_pt": "2026-12-04",
+                            "app_version": f"1.0.{idx}",
+                            "count": 1,
+                        },
+                    )
+                    assert seed_resp.status_code == 202
+                twelfth_resp = await client.post(
+                    "/api/funnel/count",
+                    json={
+                        "step": "arrived",
+                        "door": "S",
+                        "day_pt": "2026-12-04",
+                        "app_version": "1.0.12",
+                        "count": 1,
+                    },
+                )
+                assert twelfth_resp.status_code == 202
+                overflow_resp = await client.post(
+                    "/api/funnel/count",
+                    json={
+                        "step": "arrived",
+                        "door": "S",
+                        "day_pt": "2026-12-04",
+                        "app_version": "1.0.13",
+                        "count": 1,
+                    },
+                )
+                assert overflow_resp.status_code == 202
 
         with session_factory() as session:
             rows = list(session.scalars(select(FunnelStepCounter)).all())
-        assert len(rows) == 3
         counts = {(r.door, r.step, r.app_version, r.day_pt): r.count for r in rows}
-        assert counts[("G", "arrived", "web", date(2026, 12, 4))] == 3
+        assert counts[("G", "arrived", "web", date(2026, 12, 4))] == 1
+        assert counts[("G", "arrived", "web", date(2026, 12, 3))] == 1
         assert counts[("G", "first_card_answered", "web", date(2026, 12, 4))] == 1
-        assert counts[("E", "arrived", "1.0.10", date(2026, 12, 4))] == 1
+        assert counts[("E", "arrived", "1.0.10", date(2026, 12, 5))] == 1
+        assert counts[("S", "arrived", "1.0.12", date(2026, 12, 4))] == 1
+        assert ("S", "arrived", "1.0.13", date(2026, 12, 4)) not in counts
+        assert counts[("S", "arrived", "other", date(2026, 12, 4))] == 1
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

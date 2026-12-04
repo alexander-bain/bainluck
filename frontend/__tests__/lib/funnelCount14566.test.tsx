@@ -13,8 +13,10 @@ import {
   _resetFunnelQueueForTest,
   checkAndRecordFunnelReturn,
   flushFunnelCounts,
+  inferWebFunnelDoor,
   recordFirstFollowOnce,
   recordFunnelStep,
+  type WebFunnelDoor,
 } from "@/lib/funnelCount";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -42,13 +44,14 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
     useSWRMock.mockReset();
   });
 
-  it("sends only closed fields without cookies, consent, or gtag", async () => {
+  it("counts each step at most once per browser per door across mounts and days without cookies or gtag", async () => {
     // Explicit declined telemetry consent in storage must not block anonymous aggregate step counts.
     window.localStorage.setItem("bainluck_telemetry_consent_v1", "denied");
 
-    recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") });
-    recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:01:00Z") });
-    recordFunnelStep("G", "first_card_answered", { now: new Date("2026-12-04T20:02:00Z") });
+    // Two mounts on the same day count arrived once; a second day's play adds no first_card_answered.
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:01:00Z") })).toBe(false);
+    expect(recordFunnelStep("G", "first_card_answered", { now: new Date("2026-12-04T20:02:00Z") })).toBe(true);
     await flushFunnelCounts();
 
     const fetchMock = global.fetch as jest.Mock;
@@ -60,7 +63,7 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
 
     const parsed = JSON.parse(String(init.body));
     expect(parsed.items).toEqual([
-      { step: "arrived", door: "G", day_pt: "2026-12-04", app_version: "web", count: 2 },
+      { step: "arrived", door: "G", day_pt: "2026-12-04", app_version: "web", count: 1 },
       { step: "first_card_answered", door: "G", day_pt: "2026-12-04", app_version: "web", count: 1 },
     ]);
     for (const item of parsed.items as Record<string, unknown>[]) {
@@ -69,16 +72,46 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
         expect(item).not.toHaveProperty(banned);
       }
     }
+
+    // Second day play must not count first_card_answered or arrived again for door G.
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-05T20:00:00Z") })).toBe(false);
+    expect(recordFunnelStep("G", "first_card_answered", { now: new Date("2026-12-05T20:01:00Z") })).toBe(false);
+    await flushFunnelCounts();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // A separate door (E) still counts its own step once.
+    expect(recordFunnelStep("E", "arrived", { now: new Date("2026-12-05T20:02:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends G and E only from website and ignores door S", async () => {
+    expect(recordFunnelStep("S" as WebFunnelDoor, "arrived")).toBe(false);
+    await flushFunnelCounts();
+    expect(global.fetch).not.toHaveBeenCalled();
+
+    window.history.replaceState({}, "", "/discover");
+    expect(inferWebFunnelDoor()).toBeNull();
+    expect(recordFirstFollowOnce()).toBe(false);
+
+    window.history.replaceState({}, "", "/events/42");
+    expect(inferWebFunnelDoor()).toBeNull();
+
+    window.history.replaceState({}, "", "/events/42?utm_source=share");
+    expect(inferWebFunnelDoor()).toBe("E");
+
+    window.history.replaceState({}, "", "/guess");
+    expect(inferWebFunnelDoor()).toBe("G");
   });
 
   it("derives opened_next_day and opened_within_week once locally from first-open PT date", async () => {
     // Day 0: sets first open date without emitting a return step
-    checkAndRecordFunnelReturn("S", new Date("2026-12-01T20:00:00Z"));
+    checkAndRecordFunnelReturn("G", new Date("2026-12-01T20:00:00Z"));
     await flushFunnelCounts();
     expect(global.fetch).not.toHaveBeenCalled();
 
     // Day +1: emits opened_next_day and opened_within_week once
-    checkAndRecordFunnelReturn("S", new Date("2026-12-02T20:00:00Z"));
+    checkAndRecordFunnelReturn("G", new Date("2026-12-02T20:00:00Z"));
     await flushFunnelCounts();
     const fetchMock = global.fetch as jest.Mock;
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -89,7 +122,7 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
     ]);
 
     // Repeat check later in week: no duplicate emission
-    checkAndRecordFunnelReturn("S", new Date("2026-12-04T20:00:00Z"));
+    checkAndRecordFunnelReturn("G", new Date("2026-12-04T20:00:00Z"));
     await flushFunnelCounts();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -138,7 +171,7 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
     const html = host.innerHTML;
     expect(html).toContain("New-Person Funnel (7d, Anonymous Step Counts)");
     expect(html).toContain("Door G (/guess)");
-    expect(html).toContain("Door S (Store / Discover)");
+    expect(html).toContain("Door S (App Cold Open)");
     expect(html).toContain("Door E (Shared Link)");
     expect(html).toContain("24");
     expect(html).toContain("19");

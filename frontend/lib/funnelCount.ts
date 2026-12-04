@@ -11,6 +11,7 @@
  */
 
 export type FunnelDoor = "G" | "S" | "E";
+export type WebFunnelDoor = "G" | "E";
 
 export const FUNNEL_STEPS = [
   "arrived",
@@ -32,10 +33,10 @@ export type FunnelStep = (typeof FUNNEL_STEPS)[number];
 
 export interface FunnelCountPayloadItem {
   step: FunnelStep;
-  door: FunnelDoor;
+  door: WebFunnelDoor;
   day_pt: string;
   app_version: string;
-  count: number;
+  count: 1;
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -43,10 +44,16 @@ const WEB_APP_VERSION = "web";
 const FIRST_OPEN_PREFIX = "bl_608a_first_open_day_pt";
 const RETURN_BUCKETS_PREFIX = "bl_608a_sent_return_buckets";
 const FIRST_FOLLOW_FLAG = "bl_608a_first_follow_sent";
+const STEP_SENT_PREFIX = "bl_608a_step_sent";
 
 const pendingCounts = new Map<string, FunnelCountPayloadItem>();
+const recordedStepsInMemory = new Set<string>();
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let lifecycleBound = false;
+
+function isWebFunnelDoor(door: unknown): door is WebFunnelDoor {
+  return door === "G" || door === "E";
+}
 
 export function pacificTodayString(now: Date = new Date()): string {
   try {
@@ -105,7 +112,7 @@ export async function flushFunnelCounts(): Promise<void> {
   const body =
     items.length === 1
       ? JSON.stringify(items[0])
-      : JSON.stringify({ items: items.slice(0, 25) });
+      : JSON.stringify({ items: items.slice(0, 13) });
 
   try {
     await fetch(`${API_URL}/api/funnel/count`, {
@@ -121,19 +128,30 @@ export async function flushFunnelCounts(): Promise<void> {
 }
 
 export function recordFunnelStep(
-  door: FunnelDoor,
+  door: WebFunnelDoor,
   step: FunnelStep,
   opts?: { flushImmediately?: boolean; now?: Date },
-): void {
-  if (typeof window === "undefined") return;
+): boolean {
+  if (typeof window === "undefined" || !isWebFunnelDoor(door)) return false;
+
+  const stepFlagKey = `${STEP_SENT_PREFIX}_${door}_${step}`;
+  if (recordedStepsInMemory.has(stepFlagKey)) return false;
+  try {
+    if (window.localStorage?.getItem(stepFlagKey) === "1") {
+      recordedStepsInMemory.add(stepFlagKey);
+      return false;
+    }
+    window.localStorage?.setItem(stepFlagKey, "1");
+  } catch {
+    // Continue using in-memory set when storage is unavailable.
+  }
+  recordedStepsInMemory.add(stepFlagKey);
+
   bindLifecycleFlush();
 
   const day_pt = pacificTodayString(opts?.now);
-  const key = `${day_pt}|${door}|${step}|${WEB_APP_VERSION}`;
-  const existing = pendingCounts.get(key);
-  if (existing) {
-    existing.count = Math.min(50, existing.count + 1);
-  } else {
+  const key = `${door}|${step}`;
+  if (!pendingCounts.has(key)) {
     pendingCounts.set(key, {
       step,
       door,
@@ -145,7 +163,7 @@ export function recordFunnelStep(
 
   if (opts?.flushImmediately) {
     void flushFunnelCounts();
-    return;
+    return true;
   }
 
   if (flushTimer === null && !(typeof process !== "undefined" && process.env?.JEST_WORKER_ID)) {
@@ -153,10 +171,11 @@ export function recordFunnelStep(
       void flushFunnelCounts();
     }, 800);
   }
+  return true;
 }
 
-export function checkAndRecordFunnelReturn(door: FunnelDoor, now: Date = new Date()): void {
-  if (typeof window === "undefined" || !window.localStorage) return;
+export function checkAndRecordFunnelReturn(door: WebFunnelDoor, now: Date = new Date()): void {
+  if (typeof window === "undefined" || !window.localStorage || !isWebFunnelDoor(door)) return;
   const todayPt = pacificTodayString(now);
   const openStore = `${FIRST_OPEN_PREFIX}_${door}`;
   const bucketsStore = `${RETURN_BUCKETS_PREFIX}_${door}`;
@@ -194,8 +213,8 @@ export function checkAndRecordFunnelReturn(door: FunnelDoor, now: Date = new Dat
   }
 }
 
-export function inferWebFunnelDoor(): FunnelDoor {
-  if (typeof window === "undefined") return "S";
+export function inferWebFunnelDoor(): WebFunnelDoor | null {
+  if (typeof window === "undefined") return null;
   const pathname = window.location.pathname || "";
   if (pathname.startsWith("/guess")) return "G";
   if (pathname.startsWith("/events/")) {
@@ -208,24 +227,25 @@ export function inferWebFunnelDoor(): FunnelDoor {
       // Ignore query parse failures.
     }
   }
-  return "S";
+  return null;
 }
 
-export function recordFirstFollowOnce(door?: FunnelDoor): boolean {
+export function recordFirstFollowOnce(door?: WebFunnelDoor): boolean {
   if (typeof window === "undefined") return false;
   const activeDoor = door ?? inferWebFunnelDoor();
+  if (!isWebFunnelDoor(activeDoor)) return false;
   try {
     if (window.localStorage?.getItem(FIRST_FOLLOW_FLAG) === "1") return false;
     window.localStorage?.setItem(FIRST_FOLLOW_FLAG, "1");
   } catch {
-    // Continue even if storage is unavailable; worst case counts once for session.
+    // Continue even if storage is unavailable; step flag still guards in-memory.
   }
-  recordFunnelStep(activeDoor, "first_follow", { flushImmediately: true });
-  return true;
+  return recordFunnelStep(activeDoor, "first_follow", { flushImmediately: true });
 }
 
 export function _resetFunnelQueueForTest(): void {
   pendingCounts.clear();
+  recordedStepsInMemory.clear();
   if (flushTimer !== null) {
     clearTimeout(flushTimer);
     flushTimer = null;

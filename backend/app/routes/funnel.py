@@ -66,11 +66,9 @@ FunnelStep = Literal[
     "opened_within_week",
 ]
 
-_APP_VERSION_RE = re.compile(
-    r"^(?:web|[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,4})?(?:-[A-Za-z0-9._]{1,12})?)$"
-)
-_MIN_DAY = date(2025, 1, 1)
-_MAX_DAY = date(2099, 12, 31)
+_APP_VERSION_RE = re.compile(r"^(?:web|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})$")
+MAX_VERSIONS_PER_DAY = 12
+OVERFLOW_APP_VERSION = "other"
 
 router = APIRouter(prefix="/api/funnel", tags=["Funnel"])
 admin_router = APIRouter(prefix="/api/admin", tags=["Admin Funnel"])
@@ -89,13 +87,14 @@ class FunnelCountItem(BaseModel):
     door: FunnelDoor
     day_pt: date
     app_version: str = Field(min_length=1, max_length=32)
-    count: int = Field(default=1, ge=1, le=50)
+    count: int = Field(default=1, ge=1, le=1)
 
     @field_validator("day_pt")
     @classmethod
     def _validate_day(cls, value: date) -> date:
-        if value < _MIN_DAY or value > _MAX_DAY:
-            raise ValueError("day_pt out of supported range")
+        today = _today_pt()
+        if abs((value - today).days) > 1:
+            raise ValueError("day_pt must be within one day of today (Pacific)")
         return value
 
     @field_validator("app_version")
@@ -103,7 +102,7 @@ class FunnelCountItem(BaseModel):
     def _validate_app_version(cls, value: str) -> str:
         cleaned = value.strip()
         if not _APP_VERSION_RE.match(cleaned):
-            raise ValueError("app_version must be 'web' or a semver like '1.0.10'")
+            raise ValueError("app_version must be 'web' or three numeric parts like '1.0.10'")
         return cleaned
 
 
@@ -112,7 +111,7 @@ class FunnelCountBatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    items: List[FunnelCountItem] = Field(min_length=1, max_length=25)
+    items: List[FunnelCountItem] = Field(min_length=1, max_length=len(FUNNEL_STEPS))
 
 
 async def _upsert_counters(
@@ -185,9 +184,34 @@ async def increment_funnel_counter(
 ) -> Dict[str, Any]:
     """Increment aggregate funnel counters without persisting identity or request rows."""
     items = body.items if isinstance(body, FunnelCountBatch) else [body]
+    distinct_days = sorted({item.day_pt for item in items})
+    known_versions_by_day: Dict[date, set[str]] = {day: set() for day in distinct_days}
+
+    if distinct_days:
+        existing_pairs = (
+            await db.execute(
+                select(FunnelStepCounter.day_pt, FunnelStepCounter.app_version)
+                .where(
+                    FunnelStepCounter.day_pt.in_(distinct_days),
+                    FunnelStepCounter.app_version != OVERFLOW_APP_VERSION,
+                )
+                .distinct()
+            )
+        ).all()
+        for existing_day, existing_version in existing_pairs:
+            known_versions_by_day.setdefault(existing_day, set()).add(existing_version)
+
     totals: Dict[Tuple[date, str, str, str], int] = defaultdict(int)
     for item in items:
-        totals[(item.day_pt, item.door, item.step, item.app_version)] += item.count
+        known_for_day = known_versions_by_day.setdefault(item.day_pt, set())
+        if item.app_version in known_for_day:
+            stored_version = item.app_version
+        elif len(known_for_day) < MAX_VERSIONS_PER_DAY:
+            known_for_day.add(item.app_version)
+            stored_version = item.app_version
+        else:
+            stored_version = OVERFLOW_APP_VERSION
+        totals[(item.day_pt, item.door, item.step, stored_version)] += item.count
 
     await _upsert_counters(db, totals)
     try:

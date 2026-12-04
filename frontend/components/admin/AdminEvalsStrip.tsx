@@ -254,7 +254,7 @@ export function AdminLatencySampleSection({ secret }: { secret: string }) {
 
 const FUNNEL_DOOR_LABEL: Record<string, string> = {
   G: "Door G (/guess)",
-  S: "Door S (Store / Discover)",
+  S: "Door S (App Cold Open)",
   E: "Door E (Shared Link)",
 };
 
