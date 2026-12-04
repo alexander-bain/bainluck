@@ -104,15 +104,15 @@ async def test_return_ping_adds_to_counter_by_first_played_date_and_day_n():
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             r1 = await client.post(
                 "/api/guess/return-ping",
-                json={"first_played_date": "2025-11-10", "day_n": 0, "event": "daily_game_played"},
+                json={"first_played_date": "2025-11-10", "day_n": 5, "event": "daily_game_played"},
             )
             r2 = await client.post(
                 "/api/guess/return-ping",
-                json={"first_played_date": "2025-11-10", "day_n": 0, "event": "daily_game_played"},
+                json={"first_played_date": "2025-11-10", "day_n": 5, "event": "daily_game_played"},
             )
             r3 = await client.post(
                 "/api/guess/return-ping",
-                json={"first_played_date": "2025-11-10", "day_n": 5, "event": "daily_game_played"},
+                json={"first_played_date": "2025-11-14", "day_n": 1, "event": "daily_game_played"},
             )
             r4 = await client.post(
                 "/api/guess/return-ping",
@@ -127,8 +127,8 @@ async def test_return_ping_adds_to_counter_by_first_played_date_and_day_n():
         rows = db_sess.scalars(select(GuessReturnCount)).all()
         counts = {(r.first_played_date.isoformat(), r.day_n, r.event): r.count for r in rows}
         assert counts == {
-            ("2025-11-10", 0, "daily_game_played"): 2,
-            ("2025-11-10", 5, "daily_game_played"): 1,
+            ("2025-11-10", 5, "daily_game_played"): 2,
+            ("2025-11-14", 1, "daily_game_played"): 1,
             ("2025-11-15", 0, "daily_game_played"): 1,
         }
     finally:
@@ -227,6 +227,66 @@ async def test_return_ping_refuses_query_params_identity_headers_and_bad_values(
             assert r_future.status_code == 422
 
         assert db_sess.scalars(select(GuessReturnCount)).all() == []
+    finally:
+        app.dependency_overrides.clear()
+        db_sess.close()
+
+
+@pytest.mark.asyncio
+async def test_return_ping_refuses_day_n_not_matching_calendar_with_nothing_written():
+    _, db_sess, async_db = _setup_db()
+
+    async def _override():
+        yield async_db
+
+    app.dependency_overrides[get_db_rw] = _override
+    bad_payloads = [
+        {"first_played_date": "2025-11-14", "day_n": 400, "event": "daily_game_played"},
+        {"first_played_date": "2025-11-10", "day_n": 0, "event": "daily_game_played"},
+        {"first_played_date": "2025-11-10", "day_n": 3, "event": "daily_game_played"},
+        {"first_played_date": "2025-11-10", "day_n": 7, "event": "daily_game_played"},
+        {"first_played_date": "2025-11-15", "day_n": 2, "event": "daily_game_played"},
+    ]
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            for body in bad_payloads:
+                resp = await client.post("/api/guess/return-ping", json=body)
+                assert resp.status_code == 422, f"Expected 422 for {body}"
+
+        assert db_sess.scalars(select(GuessReturnCount)).all() == []
+    finally:
+        app.dependency_overrides.clear()
+        db_sess.close()
+
+
+@pytest.mark.asyncio
+async def test_return_ping_counts_yesterdays_ping_arriving_just_after_midnight():
+    _, db_sess, async_db = _setup_db()
+
+    async def _override():
+        yield async_db
+
+    app.dependency_overrides[get_db_rw] = _override
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_yesterday_start = await client.post(
+                "/api/guess/return-ping",
+                json={"first_played_date": "2025-11-14", "day_n": 0, "event": "daily_game_played"},
+            )
+            r_yesterday_day4 = await client.post(
+                "/api/guess/return-ping",
+                json={"first_played_date": "2025-11-10", "day_n": 4, "event": "daily_game_played"},
+            )
+
+        assert r_yesterday_start.status_code == 200 and r_yesterday_start.json() == {"ok": True}
+        assert r_yesterday_day4.status_code == 200 and r_yesterday_day4.json() == {"ok": True}
+
+        rows = db_sess.scalars(select(GuessReturnCount)).all()
+        counts = {(r.first_played_date.isoformat(), r.day_n, r.event): r.count for r in rows}
+        assert counts == {
+            ("2025-11-14", 0, "daily_game_played"): 1,
+            ("2025-11-10", 4, "daily_game_played"): 1,
+        }
     finally:
         app.dependency_overrides.clear()
         db_sess.close()

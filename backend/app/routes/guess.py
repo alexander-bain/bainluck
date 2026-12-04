@@ -1255,11 +1255,19 @@ async def record_guess_return_ping(
                 detail="Person- or device-identifying headers are not accepted on return-ping.",
             )
 
-    max_date = today_pt() + timedelta(days=1)
+    today = today_pt()
+    max_date = today + timedelta(days=1)
     if payload.first_played_date < _RETURN_PING_MIN_DATE or payload.first_played_date > max_date:
         raise HTTPException(
             status_code=422,
             detail="first_played_date is outside the valid window.",
+        )
+
+    expected_day_n = (today - payload.first_played_date).days
+    if abs(payload.day_n - expected_day_n) > 1:
+        raise HTTPException(
+            status_code=422,
+            detail="day_n must match today (Pacific) minus first_played_date, give or take one day.",
         )
 
     await _increment_return_count(
