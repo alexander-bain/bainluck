@@ -154,6 +154,17 @@ async def test_item2_music_and_grammys_diversifies_prefixes_across_top_5_rows() 
     four_kinds = _filter_card_benchmark_items(sample_items, rule, max_rows=5)
     assert len(four_kinds) == 4
     assert sum(1 for x in four_kinds if "Grammy" in x["title"]) == 1
+    # Unequal kinds (3 rows of one kind + 1 row of another) with limit 5 -> 1 and 1 (never 2 and 1)
+    unequal_two = [
+        {"market_id": 1, "title": "Grammy Winner: Album of the Year"},
+        {"market_id": 2, "title": "Grammy Winner: Best New Artist"},
+        {"market_id": 3, "title": "Grammy Winner: Song of the Year"},
+        {"market_id": 6, "title": "Billboard #1 Artist"},
+    ]
+    balanced_unequal = _filter_card_benchmark_items(unequal_two, rule, max_rows=5)
+    assert len(balanced_unequal) == 2
+    assert sum(1 for x in balanced_unequal if "Grammy" in x["title"]) == 1
+    assert sum(1 for x in balanced_unequal if "Billboard" in x["title"]) == 1
 
 
 @pytest.mark.asyncio
@@ -233,6 +244,9 @@ async def test_item4_critics_choice_vs_oscars_pairs_same_films_across_shows() ->
     assert mc["form_id"] == "paired_stage_bars"
     pms = res.paired_metric_set
     assert pms["stage_1_settled"] is False
+    assert res.sections[0]["visual_block"]["paired_metric_set"]["subtitle"] == (
+        "Each film's chance at the Critics Choice Awards, beside its chance at the Oscars."
+    )
     assert pms["stage_1_label"] == "Critics Choice"
     assert pms["stage_2_label"] == "Oscars"
     subjects = [e["subject"] for e in pms["entries"]]
@@ -259,6 +273,9 @@ async def test_item4_critics_choice_vs_oscars_pairs_same_films_across_shows() ->
     assert hasattr(res_settled, "paired_metric_set"), res_settled
     pms_s = res_settled.paired_metric_set
     assert pms_s["stage_1_settled"] is True
+    assert res_settled.sections[0]["visual_block"]["paired_metric_set"]["subtitle"] == (
+        "Who won at the Critics Choice Awards, beside each film's chance at the Oscars."
+    )
     by_subj = {e["subject"]: e for e in pms_s["entries"]}
     assert by_subj["You Can See Everything"]["stage_1_settled_state"] == "yes"
     assert by_subj["The Odyssey"]["stage_1_settled_state"] == "no"

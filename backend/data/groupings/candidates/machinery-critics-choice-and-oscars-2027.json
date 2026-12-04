@@ -57,6 +57,8 @@
           "stage_2_label": "Oscars",
           "stage_1_settled_yes_label": "Won",
           "stage_1_settled_no_label": "Did not win",
+          "subtitle": "Each film's chance at the Critics Choice Awards, beside its chance at the Oscars.",
+          "settled_subtitle": "Who won at the Critics Choice Awards, beside each film's chance at the Oscars.",
           "min_items": 2,
           "max_items": 8
         }

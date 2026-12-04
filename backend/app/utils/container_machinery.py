@@ -4543,9 +4543,9 @@ def _build_cross_show_paired_set(
     entries.sort(key=lambda e: (-float(e["stage_2_probability"]), -float(e["stage_1_probability"]), str(e["subject"]).casefold()))
 
     subtitle = (
-        f"Winners from {s1_label} paired beside {s2_label} chance"
+        str(query.get("settled_subtitle") or f"Winners from {s1_label} paired beside {s2_label} chance")
         if stage_1_settled
-        else f"{s1_label} chance paired beside {s2_label} chance"
+        else str(query.get("subtitle") or f"{s1_label} chance paired beside {s2_label} chance")
     )
     return {
         "set_id": str(query.get("set_id") or f"paired-{s1_id}-{s2_id}"),
@@ -4967,7 +4967,7 @@ def _filter_card_benchmark_items(
                 limit = max(1, int(rule.get("card_rows") or len(result)))
             except (TypeError, ValueError):
                 limit = len(result)
-        per_kind = max(1, limit // k)
+        per_kind = min(max(1, limit // k), min(len(buckets[b]) for b in order))
         diversified: list[Mapping[str, Any]] = []
         for _ in range(per_kind):
             for b in order:
