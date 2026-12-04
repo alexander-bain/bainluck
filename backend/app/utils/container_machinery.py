@@ -38,6 +38,7 @@ from app.utils.container_presentation import (
     event_destination,
     market_destination,
 )
+from app.utils.discover_image_policy import filter_refused_image_url
 from app.utils.draw_priced_winner import printable_away
 from app.utils.event_taxonomy import compute_event_tags
 from app.utils.graded_card import rendered_card_percents, rendered_duel_percents, rendered_percent
@@ -3931,7 +3932,7 @@ async def _load_snapshot_from_db(
                         volume_24h=getattr(fm, "volume_24h", None),
                         market_metadata=getattr(fm, "market_metadata", None),
                     ),
-                    "image_url": fm.image_url,
+                    "image_url": filter_refused_image_url(fm.image_url),
                     "llm_sport_category": fm.llm_sport_category,
                     "resolution_date": (
                         res_dt_raw.isoformat()

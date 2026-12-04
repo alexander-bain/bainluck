@@ -41,6 +41,7 @@ from app.services.futures_chart_cache import (
     response_scope_key,
 )
 from app.utils import futures_page_cache as _futures_page_cache
+from app.utils.discover_image_policy import filter_refused_image_url
 from app.utils import futures_price_screen, movement_pool, probability_to_american
 from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.futures_chart_budget import (
@@ -2705,7 +2706,7 @@ async def faceted_futures_search(
             "market_tags": market.market_tags or [],
             "top_outcomes": top3,
             "outcome_count": len(real_outcomes),
-            "image_url": market.image_url,
+            "image_url": filter_refused_image_url(market.image_url),
             "hook_description": market.hook_description,
         })
 
@@ -13543,7 +13544,7 @@ def _format_market_detail(
         # had prose. Machine-readable only — notice 34 keeps diagnostics off the
         # page, in a key like this, exactly as `prices_withheld` above.
         "hook_withheld": hook_withheld,
-        "image_url": market.image_url,
+        "image_url": filter_refused_image_url(market.image_url),
         # B7 (L2-91): up-link mesh — concept page + competition hub (null where none).
         "event_concept_key": event_concept_key,
         # #1541: the provider edition year of an odds_api board's current quotes,
