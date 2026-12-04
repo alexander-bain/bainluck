@@ -38,6 +38,7 @@ import {
 } from "@/lib/principalStorage";
 import { parseIds, serializeIds, mergeForMigration } from "@/lib/pinnedIds";
 import { trackPinItem } from "@/lib/analytics/followPin";
+import { notifyAnonymousFirstPin } from "@/lib/accountPitchMoments";
 
 export interface UsePinnedIdsResult {
   /** Array of pinned ids for the CURRENT owner (empty while identity resolves) */
@@ -202,6 +203,8 @@ export function usePinnedIds(
         addPin(pinType, id).catch((err) =>
           console.warn("Failed to sync pin to server:", err)
         );
+      } else if (scope.kind === "anonymous") {
+        notifyAnonymousFirstPin(pinType);
       }
       return true;
     },

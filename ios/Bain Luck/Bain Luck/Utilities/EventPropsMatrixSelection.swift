@@ -133,6 +133,7 @@ enum EventPropsMatrixLayout {
     /// #10236 — what a cell prints for a quote too old to be current: no
     /// number, never the dash (which means no price exists).
     static let staleCellText = "No update"
+    static let noRecentProbabilityText = "No recent probability"
 
     /// The legend for ``staleCellText``, printed once under a grid that has one.
     static let staleLegend = "No update: no new probability for over 30 minutes"
@@ -141,6 +142,7 @@ enum EventPropsMatrixLayout {
     /// grade, or the dash.
     static func cellText(_ row: DuringPropRow, now: Date) -> String {
         if let p = row.current.currentProbability(now: now) { return formatProbability(p) }
+        if row.current.hasNoRecentProbability { return noRecentProbabilityText }
         if row.current.isStale(now: now) { return staleCellText }
         if row.current.isActualOnly {
             switch row.result?.hit {
@@ -218,6 +220,8 @@ enum EventPropsMatrixLayout {
                 let noun = abs(points) == 1 ? "point" : "points"
                 parts.append("\(points > 0 ? "up" : "down") \(abs(points)) \(noun) since pregame")
             }
+        } else if row.current.hasNoRecentProbability {
+            parts.append(noRecentProbabilityText)
         } else if row.current.isStale(now: now) {
             // #10236: the old number is not spoken as a current chance.
             parts.append("no recent probability update")

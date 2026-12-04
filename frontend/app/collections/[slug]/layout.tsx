@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "@/lib/brandCopy";
+import { buildCollectionShareDescription } from "@/lib/collectionShareCopy";
 import { collectionPath } from "@/lib/collections";
 import { getSiteUrl } from "@/lib/siteUrl";
 import { loadServerCollection } from "./serverCollection";
@@ -18,9 +19,10 @@ export async function generateMetadata({ params }: CollectionPageProps): Promise
     const hub = await loadServerCollection(params.slug);
     if (hub) {
       if (hub.title) title = hub.title;
-      description = hub.state === "published"
-        ? hub.subtitle ?? `${hub.edition}. ${hub.note ? `${hub.note} ` : ""}Explore games, results and related markets.`
-        : hub.note ?? description;
+      description = buildCollectionShareDescription(hub, {
+        unavailableFallback: description,
+        gameDefaultSuffix: "Explore games, results and related markets.",
+      });
       unavailable = hub.state !== "published";
     }
   } else unavailable = true;

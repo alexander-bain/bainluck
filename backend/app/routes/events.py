@@ -141,7 +141,11 @@ from app.utils.event_rails import (
 from app.utils.lifecycle import EVENT_NOT_STARTED, served_event_status
 from app.utils.score_observation import score_observation_fields
 from app.utils.score_source_availability import score_source_unavailable_fields
-from app.utils.event_props_matrix import blend_mean, build_during_player_props
+from app.utils.event_props_matrix import (
+    blend_mean,
+    build_during_player_props,
+    live_prop_movements,
+)
 from app.utils.prop_expectation_actual import build_after_player_props
 from app.utils.event_question_matrix import (
     build_game_question_matrix,
@@ -29381,6 +29385,7 @@ async def _build_game_markets(
     # gate below must not disagree about "now" halfway down a long page build.
     _gm_now = datetime.now(timezone.utc)
     event_is_finished = _event_is_really_finished(event, _gm_now)
+    event_is_live = served_event_status(event.status, event.commence_time, _gm_now) == "live"
     # #6595 — the event side of the settlement gate, computed once beside the
     # clock it shares so no branch below can grade against a different event.
     # Every `_settled_grade_fields` call in this build carries it; see that
@@ -30053,13 +30058,29 @@ async def _build_game_markets(
                 for o in market_outcomes
             ]
         )
+        market_type = _classify_game_market(market.name, external_id=market.external_id)
+        empty_live_player_ids: set[int] = set()
+        if (
+            event_is_live
+            and market_type == "player_prop"
+            and market.source == "polymarket"
+            and market.status == "open"
+            and market.event_id in market_event_ids
+        ):
+            empty_live_player_ids = {
+                o.id for o in market_outcomes
+                if o.current_probability is None
+                and o.is_winner is not True
+                and o.resolution_source is None
+                and getattr(o, "current_yes_bid", None) == 0
+                and getattr(o, "current_yes_ask", None) == 1
+            }
         _team_total_proved_ids: set = set()
         if (
             _no_real_price
             and not _score_proved_ids
             and event_is_finished
-            and _classify_game_market(market.name, external_id=market.external_id)
-            == "team_total"
+            and market_type == "team_total"
         ):
             _team_total_proved_ids = {
                 o.id
@@ -30069,7 +30090,10 @@ async def _build_game_markets(
                     _settled_grade_fields(market, o, **_grade_ctx),
                 )
             }
-        if _no_real_price and not _score_proved_ids and not _team_total_proved_ids:
+        if (
+            _no_real_price and not _score_proved_ids and not _team_total_proved_ids
+            and not empty_live_player_ids
+        ):
             continue
         if _team_total_proved_ids:
             market_outcomes = [
@@ -30077,8 +30101,6 @@ async def _build_game_markets(
             ]
         if _PLACEHOLDER_TEAM_RE.search(market.name or ""):
             continue
-
-        market_type = _classify_game_market(market.name, external_id=market.external_id)
 
         # Determine period label ("1H", "2H", "1Q"–"4Q") for period markets.
         # Ticker is authoritative; fall back to name-based detection.
@@ -30344,7 +30366,8 @@ async def _build_game_markets(
                 if threshold is None:
                     threshold = market_threshold
                 prob = float(o.current_probability) if o.current_probability is not None else None
-                if prob is None:
+                empty_live_book = o.id in empty_live_player_ids
+                if prob is None and not empty_live_book:
                     continue
                 if _is_team_stat_line(market.name, o.name):
                     _append_other_market(market, o, prob, preserve_zero_prob=True)
@@ -30357,7 +30380,7 @@ async def _build_game_markets(
                     or re.match(r'^.+:\s*\d+\+', pp_name_lower)  # "Aaron Judge: 1+"
                 )
                 is_under = pp_name_lower.startswith("under") or pp_name_lower == "no"
-                over_prob = prob if is_over or not is_under else 1.0 - prob
+                over_prob = 1.0 - prob if prob is not None and is_under and not is_over else prob
 
                 # Try to extract player name and stat type from market name
                 # Market names look like "Boston at Atlanta: Trae Young Points"
@@ -30375,10 +30398,10 @@ async def _build_game_markets(
                 pp = {
                     "market_name": market.name,
                     "outcome_name": o.name,
-                    "observed_at": _observed(o),
+                    "observed_at": None if empty_live_book else _observed(o),
                     "contributor_outcome_ids": [o.id],
                     "threshold": threshold,
-                    "over_probability": round(over_prob, 4),
+                    "over_probability": round(over_prob, 4) if over_prob is not None else None,
                     "opening_over_probability": opening_over,
                     # #5509: see the team_total branch — a pin stamped after
                     # first pitch is in-play and falls through to the opening.
@@ -30388,6 +30411,7 @@ async def _build_game_markets(
                     # belong to the sibling leg, and THE SCRIPT prints this one's
                     # name beside them.
                     "_inverted": bool(is_under and not is_over),
+                    "_empty_live_player_book": empty_live_book,
                     "source": market.source,
                     "movement": round(float(o.current_probability) - _pp_op, 4)
                         if _pp_op is not None and o.current_probability is not None else None,
@@ -31374,9 +31398,7 @@ async def _build_game_markets(
     _during_prop_candidates: Optional[list[dict]] = None
     _after_prop_candidates: Optional[list[dict]] = None
     _pregame_mark_by_market_id: dict = {}
-    if served_event_status(
-        event.status, event.commence_time, datetime.now(timezone.utc)
-    ) == "live":
+    if event_is_live:
         _during_prop_candidates = deepcopy(player_props)
     elif event_is_finished:
         _after_prop_candidates = deepcopy(player_props)
@@ -31386,16 +31408,32 @@ async def _build_game_markets(
             if isinstance(_meta, dict) and _meta.get("pregame_mark") is not None:
                 _pregame_mark_by_market_id[_m.id] = _meta["pregame_mark"]
 
+    _live_prop_movements = None
+    if sport_key == "basketball_nba" and _during_prop_candidates:
+        _live_prop_movements = live_prop_movements(
+            _during_prop_candidates,
+            pregame_mark_by_market_id=_pregame_mark_by_market_id,
+            price_changed_at_by_outcome={
+                o.id: getattr(o, "price_changed_at", None) for o in outcomes
+            },
+            commence_time=event.commence_time,
+            is_pregame=_pregame_mark_is_pregame,
+        )
+
     # #14088: canonical standard NBA pairs use the already-typed count before
     # the price band or raw-threshold dedup. The comparison matrices keep their
     # original contributor rows from the copy above.
     from app.utils.game_prop_sources import blend_nba_prop_rows
 
+    # The grid can name an unavailable line. The older cards require a
+    # readable chance or a verdict to have something to display.
+    player_props = [row for row in player_props if not row.get("_empty_live_player_book")]
     player_props = blend_nba_prop_rows(
         player_props,
         markets=market_map,
         sport_key=sport_key,
         is_live=_during_prop_candidates is not None,
+        live_movements=_live_prop_movements,
     )
 
     # 9. Filter out boring player props where neither side is interesting
@@ -32154,6 +32192,7 @@ async def _build_game_markets(
                 home_team=event.home_team_name,
                 away_team=event.away_team_name,
                 sport_key=sport_key,
+                live_movements=_live_prop_movements,
             )
             if _during_prop_candidates is not None
             else None

@@ -1044,9 +1044,10 @@ const EXEMPT: Record<string, string[]> = {
   // argument, so it names them too. Ruling 138's `price` debt on this surface
   // is NOT exempt and stays in OWED.
   "app/calibration": ["venue-kalshi", "venue-polymarket"],
-  // "A legal disclosure of who we read data from has to name who we read data
-  // from. `/privacy` is exempt on its face." — ruling 141.
-  "app/privacy": ["venue-kalshi", "venue-polymarket"],
+  // Decision 630 (owner-approved verbatim /privacy copy): carries
+  // the same verbatim explainer sentence as `/about` ("thoughtfully blended
+  // from"), with venue names removed.
+  "app/privacy": ["blend"],
   // The owner's verbatim About copy (579, #14490) explains how Bain Luck
   // produces one number. It includes "thoughtfully blended from".
   "app/about": ["blend"],
@@ -1195,7 +1196,6 @@ const OWED: Record<string, string[]> = {
   // place, which is this map's own discipline: a debt entry that no longer
   // fires is dead, and the `no dead entries` test below is what enforces it.
   "app/calibration": ["price-family"],
-  "app/privacy": ["price-family"],
   "app/politics": ["price-family"],
   // "the price at the pump", "Gas price", "Inflation & Consumer Prices" —
   // ruling 138 explicitly SPARES these: they are prices of goods in the world,

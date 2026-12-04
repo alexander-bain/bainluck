@@ -237,6 +237,7 @@ def blend_nba_prop_rows(
     markets: Mapping[int, Any],
     sport_key: str | None,
     is_live: bool = False,
+    live_movements: Mapping[int, bool] | None = None,
 ) -> list[dict]:
     """Fold two standard NBA books on the existing full-game count predicate.
 
@@ -274,7 +275,7 @@ def blend_nba_prop_rows(
 
         current = pair
         if is_live and not proved:
-            current = recent_live_prop_readings(*pair)
+            current = recent_live_prop_readings(*pair, movements=live_movements)
             if len(current) == 1:
                 source_mark = fold_prop_source_marks(leg.get("source_mark") for leg in current)
 
