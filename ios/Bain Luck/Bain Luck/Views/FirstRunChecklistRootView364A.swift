@@ -155,13 +155,40 @@ final class FirstRunChecklistCoordinatorVM364A: ObservableObject {
         isLoading = content.discoverSets.isEmpty
         loadFailed = false
 
-        async let discItems: [FeedItem] = (try? await discoverLoader()) ?? []
-        async let sportsItems: [FeedItem] = (try? await sportsLoader()) ?? []
-        let (disc, sports) = await (discItems, sportsItems)
-        let combined = disc + sports
-        guard !combined.isEmpty else {
+        let discFetch = discoverLoader
+        let sportsFetch = sportsLoader
+        async let discTask: Result<[FeedItem], Error> = {
+            do { return .success(try await discFetch()) }
+            catch { return .failure(error) }
+        }()
+        async let sportsTask: Result<[FeedItem], Error> = {
+            do { return .success(try await sportsFetch()) }
+            catch { return .failure(error) }
+        }()
+        let (discResult, sportsResult) = await (discTask, sportsTask)
+
+        var succeeded = false
+        var combined: [FeedItem] = []
+        if case .success(let disc) = discResult {
+            succeeded = true
+            combined.append(contentsOf: disc)
+        }
+        if case .success(let sports) = sportsResult {
+            succeeded = true
+            combined.append(contentsOf: sports)
+        }
+
+        // #14653: a successful empty read is NOT a failure — leave loadFailed false
+        // so empty reads stay quiet instead of falsely saying "Couldn't load sets right now."
+        guard succeeded else {
             isLoading = false
             loadFailed = content.discoverSets.isEmpty
+            return
+        }
+
+        guard !combined.isEmpty else {
+            isLoading = false
+            loadFailed = false
             return
         }
 

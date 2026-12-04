@@ -38,10 +38,12 @@ from app.services.futures_chart_cache import (
     read_cached_chart_response,
     read_cached_market_rows as _read_cached_market_rows,
     read_cached_single_outcome_history as _read_cached_single_outcome_history,
-    response_scope_key,
+    resolve_response_scope_key,
 )
 from app.utils import futures_page_cache as _futures_page_cache
+from app.utils.discover_image_policy import filter_refused_image_url
 from app.utils import futures_price_screen, movement_pool, probability_to_american
+from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.futures_chart_budget import (
     BYPASS_OFF_PATH_CHART_GATE,
     CURRENT_CHART_DEADLINE,
@@ -2704,7 +2706,7 @@ async def faceted_futures_search(
             "market_tags": market.market_tags or [],
             "top_outcomes": top3,
             "outcome_count": len(real_outcomes),
-            "image_url": market.image_url,
+            "image_url": filter_refused_image_url(market.image_url),
             "hook_description": market.hook_description,
         })
 
@@ -8390,6 +8392,9 @@ async def _is_large_chart_off_path_candidate(
         ),
     )
     market = res.scalar_one_or_none()
+    if asyncio.iscoroutine(market):
+        market.close()
+        return False, None, None
     if market is None:
         return False, None, None
 
@@ -8441,6 +8446,7 @@ async def _serve_shorter_fallback_response(
     enqueued: bool,
     fallback_steps: tuple[int, ...],
     fallback_build_for_hours,
+    preparing: bool = True,
 ) -> Response:
     """Build and return a Call 121 HTTP 200 shorter chart + preparing metadata."""
     if not fallback_steps:
@@ -8466,22 +8472,24 @@ async def _serve_shorter_fallback_response(
         raise HTTPException(status_code=504, detail="Chart history timed out")
 
     served_hours = int(fallback_payload.get("actual_hours") or last_hours)
-    fallback_payload["preparing"] = True
-    fallback_payload["preparing_full_range"] = bool(full_range)
+    is_preparing = bool(preparing)
+    fallback_payload["preparing"] = is_preparing
+    fallback_payload["preparing_full_range"] = bool(full_range) if is_preparing else False
     if resp_scope is not None:
         fallback_payload["preparing_scope"] = resp_scope
     fallback_payload["requested_hours"] = int(hours)
     fallback_payload["served_hours"] = served_hours
-    fallback_payload["retry_after_seconds"] = 20
-    if route_kind == "hist":
-        existing_vh = fallback_payload.get("venue_history")
-        if isinstance(existing_vh, dict):
-            fallback_payload["venue_history"] = {**existing_vh, "fill": "requested"}
-        else:
-            fallback_payload["venue_history"] = {
-                "fill": "requested",
-                "status": "preparing",
-            }
+    if is_preparing:
+        fallback_payload["retry_after_seconds"] = 20
+        if route_kind == "hist":
+            existing_vh = fallback_payload.get("venue_history")
+            if isinstance(existing_vh, dict):
+                fallback_payload["venue_history"] = {**existing_vh, "fill": "requested"}
+            else:
+                fallback_payload["venue_history"] = {
+                    "fill": "requested",
+                    "status": "preparing",
+                }
 
     safe_route = "hist" if route_kind == "hist" else "tl"
     safe_range = "full" if full_range else "window"
@@ -8489,22 +8497,25 @@ async def _serve_shorter_fallback_response(
         getattr(market, "id", 0) or fallback_payload.get("market_id") or 0
     )
     logger.info(
-        "futures_chart_shorter_fallback route=%s market_id=%d range=%s served_hours=%d enqueued=%s",
+        "futures_chart_shorter_fallback route=%s market_id=%d range=%s served_hours=%d enqueued=%s preparing=%s",
         safe_route,
         safe_market_id,
         safe_range,
         int(served_hours),
         bool(enqueued),
+        is_preparing,
     )
+    headers = {
+        "X-Feed-Cache": "shorter-fallback",
+        "Cache-Control": "no-store",
+    }
+    if is_preparing:
+        headers["Retry-After"] = "20"
     return Response(
         content=_futures_page_cache._encode_body(fallback_payload),
         media_type="application/json",
         status_code=200,
-        headers={
-            "X-Feed-Cache": "shorter-fallback",
-            "Retry-After": "20",
-            "Cache-Control": "no-store",
-        },
+        headers=headers,
     )
 
 
@@ -8555,13 +8566,44 @@ async def _handle_chart_budget_fallback(
     full_range = wants_full_range(history_range)
     resp_scope: str | None = None
     enqueued = False
+    terminal_failed = False
     if cacheable_resp:
-        resp_scope = response_scope_key(
+        fallback_market = None
+        if (
+            not full_range
+            and hours > _SHORTER_FALLBACK_HOURS
+            and hours not in (720, 4320)
+            and hours < 8760
+            and hasattr(db, "execute")
+        ):
+            # Preserve full-range canonical scope parity for non-standard bare derived windows.
+            dl_token = _CURRENT_CHART_DEADLINE.set(new_chart_deadline(1_500))
+            try:
+                m_res = await db.execute(
+                    select(FuturesMarket.created_at).where(FuturesMarket.id == market_id)
+                )
+                m_created = m_res.scalar_one_or_none()
+                if asyncio.iscoroutine(m_created):
+                    m_created.close()
+                    m_created = None
+                if m_created is not None:
+                    fallback_market = SimpleNamespace(created_at=m_created)
+            except ChartBudgetExceeded:
+                if hasattr(db, "rollback"):
+                    await safe_rollback(db)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                _CURRENT_CHART_DEADLINE.reset(dl_token)
+
+        resp_scope = resolve_response_scope_key(
             route_kind,
             hours=hours,
             full_range=bool(full_range),
             top_n=top_n,
+            market=fallback_market,
         )
+        resp_res = None
         if hasattr(db, "execute"):
             dl_token = _CURRENT_CHART_DEADLINE.set(new_chart_deadline(1_500))
             try:
@@ -8587,7 +8629,12 @@ async def _handle_chart_budget_fallback(
                     page_cache_key=page_cache_key,
                     market=None,
                 )
-        enqueued = enqueue_futures_chart_cache_fill(market_id, resp_scope)
+        terminal_failed = bool(resp_res is not None and resp_res.terminal_failed)
+        enqueued = (
+            False
+            if terminal_failed
+            else enqueue_futures_chart_cache_fill(market_id, resp_scope)
+        )
 
     return await _serve_shorter_fallback_response(
         db=db,
@@ -8597,6 +8644,7 @@ async def _handle_chart_budget_fallback(
         full_range=bool(full_range),
         resp_scope=resp_scope,
         enqueued=enqueued,
+        preparing=not terminal_failed,
         fallback_steps=_shorter_fallback_steps(hours=hours, full_range=bool(full_range)),
         fallback_build_for_hours=fallback_build_for_hours,
     )
@@ -8622,6 +8670,34 @@ async def _serve_or_prepare_off_path_chart_response(
         return None
     full_range = wants_full_range(history_range)
     if not full_range and hours <= _SHORTER_FALLBACK_HOURS:
+        if not fresh:
+            return None
+        short_scope = resolve_response_scope_key(
+            route_kind, hours=hours, full_range=False, top_n=top_n
+        )
+        dl_token = _CURRENT_CHART_DEADLINE.set(new_chart_deadline(1_500))
+        try:
+            short_res = await read_cached_chart_response(
+                db,
+                market_id=market_id,
+                scope_key=short_scope,
+                enqueue_if_stale=True,
+                force_refresh=True,
+            )
+        except ChartBudgetExceeded:
+            await safe_rollback(db)
+            return None
+        finally:
+            _CURRENT_CHART_DEADLINE.reset(dl_token)
+        if short_res.hit and short_res.body_bytes and not short_res.stale:
+            return _response_from_cached_chart_read(
+                resp_res=short_res,
+                route_kind=route_kind,
+                full_range=False,
+                fresh=fresh,
+                page_cache_key=page_cache_key,
+                market=None,
+            )
         return None
 
     if not fresh:
@@ -8639,14 +8715,15 @@ async def _serve_or_prepare_off_path_chart_response(
             history_range=history_range,
             deadline=deadline,
         )
-        if not is_large or market is None:
+        if market is None:
             return None
 
-        resp_scope = response_scope_key(
+        resp_scope = resolve_response_scope_key(
             route_kind,
             hours=hours,
             full_range=bool(full_range),
             top_n=top_n,
+            market=market,
         )
         resp_res = await read_cached_chart_response(
             db,
@@ -8663,7 +8740,7 @@ async def _serve_or_prepare_off_path_chart_response(
     finally:
         _CURRENT_CHART_DEADLINE.reset(dl_token)
 
-    if resp_res.hit and resp_res.body_bytes:
+    if resp_res.hit and resp_res.body_bytes and (is_large or not resp_res.stale):
         return _response_from_cached_chart_read(
             resp_res=resp_res,
             route_kind=route_kind,
@@ -8673,9 +8750,16 @@ async def _serve_or_prepare_off_path_chart_response(
             market=market,
         )
 
-    # Call 121 #2 & #3: no kept response yet — enqueue off-path full build once and
-    # serve a real shorter recent window (< 1 s) with explicit range + preparing metadata.
-    enqueued = enqueue_futures_chart_cache_fill(market_id, resp_scope)
+    if not is_large:
+        return None
+
+    # Call 121 #2 & #3: no kept response yet — enqueue off-path full build once
+    # (unless failed 3x without dirty/fingerprint change) and serve shorter chart.
+    enqueued = (
+        False
+        if resp_res.terminal_failed
+        else enqueue_futures_chart_cache_fill(market_id, resp_scope)
+    )
     return await _serve_shorter_fallback_response(
         db=db,
         route_kind=route_kind,
@@ -8684,6 +8768,7 @@ async def _serve_or_prepare_off_path_chart_response(
         full_range=bool(full_range),
         resp_scope=resp_scope,
         enqueued=enqueued,
+        preparing=not resp_res.terminal_failed,
         fallback_steps=(_SHORTER_FALLBACK_HOURS, _SHORTER_FALLBACK_SECOND_STEP_HOURS, _SHORTER_FALLBACK_FINAL_STEP_HOURS),
         fallback_build_for_hours=fallback_build_for_hours,
     )
@@ -11844,7 +11929,7 @@ def _format_market_summary(market: FuturesMarket, source_count_map: dict = None)
     result = {
         "id": market.id,
         "name": market.name,
-        "sport": market.sport.key if market.sport else None,
+        "sport": resolved_futures_sport_key(market),
         # #6444 — see `_format_market_detail`; the summary serves the same field
         # to the same readers and must not disagree with the detail beside it.
         "sport_name": (
@@ -13412,6 +13497,7 @@ def _format_market_detail(
         except Exception:
             edition_instant = None
     edition_year = str(edition_instant.year) if edition_instant else None
+    resolved_sport_key = resolved_futures_sport_key(market)
     try:
         from app.utils.concept_links import (
             derive_market_category_page,
@@ -13441,7 +13527,7 @@ def _format_market_detail(
         # page. The frontend picks the first of concept/hub/category/sport that's set.
         category_page = derive_market_category_page(market.llm_sport_category)
         sport_page_key = derive_market_sport_page_key(
-            market.sport.key if market.sport else None,
+            resolved_sport_key,
             market.llm_sport_category,
         )
     except Exception:
@@ -13473,7 +13559,7 @@ def _format_market_detail(
             else clean_market_display_name(futures_reader_name(market))
         ),
         "description": market.description,
-        "sport": market.sport.key if market.sport else None,
+        "sport": resolved_sport_key,
         # #6444: `/api/futures/61182733` served `sport_name: "tennis_other"` —
         # the machine key printed where a league brand belongs. The web guards
         # this client-side (`servedSportNameIsRaw`), native does not, so the
@@ -13541,7 +13627,7 @@ def _format_market_detail(
         # had prose. Machine-readable only — notice 34 keeps diagnostics off the
         # page, in a key like this, exactly as `prices_withheld` above.
         "hook_withheld": hook_withheld,
-        "image_url": market.image_url,
+        "image_url": filter_refused_image_url(market.image_url),
         # B7 (L2-91): up-link mesh — concept page + competition hub (null where none).
         "event_concept_key": event_concept_key,
         # #1541: the provider edition year of an odds_api board's current quotes,

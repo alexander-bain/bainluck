@@ -6,7 +6,6 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -823,3 +822,584 @@ def test_no_market_id_86832_hardcode_in_route_or_cache_service():
 
     assert "86832" not in inspect.getsource(futures_route._is_large_chart_off_path_candidate)
     assert "86832" not in inspect.getsource(fcc.select_futures_chart_cache_candidates)
+
+
+@pytest.mark.anyio
+async def test_candidates_prewarm_client_windows_and_web_all_canonicalizes_to_full(monkeypatch):
+    """Fable Item 8: prewarm app/web windows & top counts + map web dynamic All onto full."""
+    engine, maker = await _sqlite_session_factory()
+    try:
+        monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: True)
+        now = datetime.now(UTC)
+
+        async def _forbid_inline(*_a, **_kw):
+            raise AssertionError("canonicalized web All hit must not build inline")
+
+        monkeypatch.setattr(futures_route, "get_futures_history", _forbid_inline)
+
+        async with maker() as db:
+            market_top, outcomes = await _seed_market(
+                db,
+                market_id=90060,
+                outcome_count=10,
+                created_at=now - timedelta(days=130),
+                with_snapshots=False,
+            )
+            fp = fcc.compute_market_fingerprint(
+                [o.id for o in outcomes], mutually_exclusive=True, source="kalshi"
+            )
+            # Dynamic web "All" (130d -> ceil(130*24 + 24) = 3144h) and fallback 8760h map to full.
+            assert (
+                fcc.resolve_response_scope_key(
+                    "hist", hours=3144, full_range=False, top_n=10, market=market_top, now=now
+                )
+                == "resp:hist:full:t10"
+            )
+            assert (
+                fcc.resolve_response_scope_key(
+                    "hist", hours=8760, full_range=False, top_n=10, market=market_top, now=now
+                )
+                == "resp:hist:full:t10"
+            )
+            # Fixed windows keep their exact scope keys.
+            assert (
+                fcc.resolve_response_scope_key(
+                    "hist", hours=720, full_range=False, top_n=10, market=market_top, now=now
+                )
+                == "resp:hist:h720:t10"
+            )
+            assert (
+                fcc.resolve_response_scope_key(
+                    "hist", hours=4320, full_range=False, top_n=50, market=market_top, now=now
+                )
+                == "resp:hist:h4320:t50"
+            )
+
+            # Seed a recent pinned market too for PREWARM_EXTRA_RESPONSE_SPECS.
+            await _seed_market(
+                db,
+                market_id=90069,
+                outcome_count=8,
+                created_at=now - timedelta(days=2),
+                with_snapshots=False,
+            )
+            cands = await fcc.select_futures_chart_cache_candidates(db, now=now, limit=50)
+            for expected_scope in (
+                "resp:hist:full:t10",
+                "resp:hist:full:t50",
+                "resp:hist:h4320:t50",
+                "resp:hist:h720:t10",
+                "resp:tl:h4320:t50",
+                "resp:tl:full:t10",
+                "resp:tl:full:t50",
+            ):
+                assert (90060, expected_scope) in cands
+            for extra_scope in (
+                "resp:hist:full:t10",
+                "resp:hist:h4320:t50",
+                "resp:tl:h4320:t50",
+                "resp:tl:full:t10",
+            ):
+                assert (90069, extra_scope) in cands
+
+            # Web dynamic All hits kept `resp:hist:full:t10` directly without falling back.
+            full_payload = {
+                "market_id": 90060,
+                "market_name": market_top.name,
+                "hours": 8760,
+                "actual_hours": 3120,
+                "built_at": now.isoformat(),
+                "outcomes": [{"outcome_id": outcomes[0].id, "name": "Contender 1", "history": []}],
+                "total_data_points": 312,
+            }
+            db.add(
+                FuturesChartCache(
+                    market_id=90060,
+                    scope_key="resp:hist:full:t10",
+                    schema_version=fcc.CHART_CACHE_SCHEMA_VERSION,
+                    market_fingerprint=fp,
+                    fill_status="ready",
+                    built_at=now,
+                    watermark_captured_at=now,
+                    tail_from=None,
+                    row_count=312,
+                    rows_zlib=fcc.encode_cached_response_bytes(full_payload),
+                    last_read_at=now,
+                    dirty=False,
+                )
+            )
+            await db.commit()
+
+            resp = await futures_route.get_futures_history_cached(
+                90060, outcome_id=None, hours=3144, top_n=10, champion=None, db=db, history_range=None, fresh=False
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("X-Feed-Cache") == "chart-store"
+            assert json.loads(resp.body)["total_data_points"] == 312
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_fresh_true_respects_min_age_floor_and_midsize_serves_kept_answer_first(monkeypatch):
+    """Fable Item 9 + mid-size kept-first: fresh=true skips rebuild under 5m & skips 3.5s inline work."""
+    engine, maker = await _sqlite_session_factory()
+    try:
+        monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: True)
+        enqueued: list[tuple[int, str]] = []
+        monkeypatch.setattr(
+            fcc,
+            "enqueue_futures_chart_cache_fill",
+            lambda mid, skey: enqueued.append((mid, skey)) or True,
+        )
+        monkeypatch.setattr(
+            futures_route,
+            "enqueue_futures_chart_cache_fill",
+            lambda mid, skey: enqueued.append((mid, skey)) or True,
+        )
+
+        async def _forbid_inline(*_a, **_kw):
+            raise AssertionError("kept response must serve before inline 3.5s build")
+
+        monkeypatch.setattr(futures_route, "get_futures_history", _forbid_inline)
+
+        async with maker() as db:
+            now = datetime.now(UTC)
+            recent_built = now - timedelta(seconds=60)
+            m_large, outs_large = await _seed_market(db, market_id=90061, outcome_count=14, with_snapshots=False)
+            fp_large = fcc.compute_market_fingerprint(
+                [o.id for o in outs_large], mutually_exclusive=True, source="kalshi"
+            )
+            m_mid, outs_mid = await _seed_market(db, market_id=90062, outcome_count=4, with_snapshots=False)
+            fp_mid = fcc.compute_market_fingerprint(
+                [o.id for o in outs_mid], mutually_exclusive=True, source="kalshi"
+            )
+
+            def _make_row(mid: int, skey: str, fp: str, built_at: datetime, pts: int):
+                return FuturesChartCache(
+                    market_id=mid,
+                    scope_key=skey,
+                    schema_version=fcc.CHART_CACHE_SCHEMA_VERSION,
+                    market_fingerprint=fp,
+                    fill_status="ready",
+                    built_at=built_at,
+                    watermark_captured_at=built_at,
+                    tail_from=None,
+                    row_count=pts,
+                    rows_zlib=fcc.encode_cached_response_bytes(
+                        {
+                            "market_id": mid,
+                            "market_name": f"M-{mid}",
+                            "hours": 168,
+                            "actual_hours": 168,
+                            "built_at": built_at.isoformat(),
+                            "outcomes": [],
+                            "total_data_points": pts,
+                        }
+                    ),
+                    last_read_at=built_at,
+                    dirty=False,
+                )
+
+            large_row = _make_row(90061, "resp:hist:full:t10", fp_large, recent_built, 777)
+            mid_168_row = _make_row(90062, "resp:hist:h168:t10", fp_mid, recent_built, 168)
+            mid_720_row = _make_row(90062, "resp:hist:h720:t10", fp_mid, recent_built, 720)
+            db.add_all([large_row, mid_168_row, mid_720_row])
+            await db.commit()
+
+            # Under 5-minute floor: fresh=True serves kept copy with ZERO enqueued rebuilds.
+            r_under = await futures_route.get_futures_history_cached(
+                90061, outcome_id=None, hours=168, top_n=10, champion=None, db=db, history_range="full", fresh=True
+            )
+            assert r_under.status_code == 200
+            assert r_under.headers.get("X-Feed-Cache") == "chart-store"
+            assert enqueued == []
+
+            # Mid-size market with kept answers at 168h and 720h: fresh=True serves kept copy immediately.
+            r_mid_168 = await futures_route.get_futures_history_cached(
+                90062, outcome_id=None, hours=168, top_n=10, champion=None, db=db, history_range=None, fresh=True
+            )
+            r_mid_720 = await futures_route.get_futures_history_cached(
+                90062, outcome_id=None, hours=720, top_n=10, champion=None, db=db, history_range=None, fresh=True
+            )
+            assert r_mid_168.status_code == 200
+            assert json.loads(r_mid_168.body)["total_data_points"] == 168
+            assert r_mid_720.status_code == 200
+            assert json.loads(r_mid_720.body)["total_data_points"] == 720
+            assert enqueued == []
+
+            # Past 5-minute floor: fresh=True triggers one background rebuild.
+            large_row.built_at = now - timedelta(seconds=fcc.RESPONSE_CACHE_FRESH_MIN_AGE_SECONDS + 15)
+            await db.commit()
+            r_over = await futures_route.get_futures_history_cached(
+                90061, outcome_id=None, hours=168, top_n=10, champion=None, db=db, history_range="full", fresh=True
+            )
+            assert r_over.status_code == 200
+            assert enqueued == [(90061, "resp:hist:full:t10")]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_midsize_stale_kept_defers_to_inline_build_and_falls_back_on_timeout(monkeypatch):
+    """Fable PR #14647 #1: non-large markets never serve stale kept copies ahead of inline builds."""
+    engine, maker = await _sqlite_session_factory()
+    try:
+        monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: True)
+        redis_locks: set[tuple[int, str]] = set()
+        enqueued: list[tuple[int, str]] = []
+
+        def _fake_enqueue(mid: int, skey: str) -> bool:
+            pair = (int(mid), str(skey))
+            if pair in redis_locks:
+                return False
+            redis_locks.add(pair)
+            enqueued.append(pair)
+            return True
+
+        monkeypatch.setattr(fcc, "enqueue_futures_chart_cache_fill", _fake_enqueue)
+        monkeypatch.setattr(futures_route, "enqueue_futures_chart_cache_fill", _fake_enqueue)
+
+        inline_calls: list[int] = []
+        should_timeout = False
+
+        async def _inline_or_timeout(*, market_id, hours, **_kwargs):
+            inline_calls.append(int(hours))
+            if should_timeout:
+                raise chart_budget.ChartBudgetExceeded("inline timed out")
+            return {
+                "market_id": market_id,
+                "market_name": f"M-{market_id}",
+                "hours": hours,
+                "actual_hours": hours,
+                "outcomes": [{"outcome_id": 900641, "name": "Contender 1", "history": []}],
+                "total_data_points": 999,
+            }
+
+        monkeypatch.setattr(futures_route, "get_futures_history", _inline_or_timeout)
+
+        async with maker() as db:
+            now = datetime.now(UTC)
+            stale_built = now - timedelta(hours=72)
+            _, outs_mid = await _seed_market(db, market_id=90064, outcome_count=4, with_snapshots=False)
+            fp_mid = fcc.compute_market_fingerprint(
+                [o.id for o in outs_mid], mutually_exclusive=True, source="kalshi"
+            )
+            _, outs_large = await _seed_market(db, market_id=90065, outcome_count=14, with_snapshots=False)
+            fp_large = fcc.compute_market_fingerprint(
+                [o.id for o in outs_large], mutually_exclusive=True, source="kalshi"
+            )
+
+            def _kept_row(mid: int, skey: str, fp: str, built_at: datetime, pts: int):
+                return FuturesChartCache(
+                    market_id=mid,
+                    scope_key=skey,
+                    schema_version=fcc.CHART_CACHE_SCHEMA_VERSION,
+                    market_fingerprint=fp,
+                    fill_status="ready",
+                    built_at=built_at,
+                    watermark_captured_at=built_at,
+                    tail_from=None,
+                    row_count=pts,
+                    rows_zlib=fcc.encode_cached_response_bytes(
+                        {
+                            "market_id": mid,
+                            "market_name": f"M-{mid}",
+                            "hours": 168,
+                            "actual_hours": 168,
+                            "built_at": built_at.isoformat(),
+                            "outcomes": [],
+                            "total_data_points": pts,
+                        }
+                    ),
+                    last_read_at=built_at,
+                    dirty=False,
+                )
+
+            db.add_all(
+                [
+                    _kept_row(90064, "resp:hist:h168:t10", fp_mid, stale_built, 168),
+                    _kept_row(90064, "resp:hist:h720:t10", fp_mid, stale_built, 720),
+                    _kept_row(90065, "resp:hist:h720:t10", fp_large, stale_built, 555),
+                ]
+            )
+            await db.commit()
+
+            # 1) Non-large + 72h stale kept + inline answers: all 3 cases run inline build & queue 1 rebuild.
+            for hrs, is_fresh, expected_scope in (
+                (168, True, "resp:hist:h168:t10"),
+                (720, True, "resp:hist:h720:t10"),
+                (720, False, "resp:hist:h720:t10"),
+            ):
+                redis_locks.clear()
+                enqueued.clear()
+                inline_calls.clear()
+                _futures_page_cache._reset_for_tests()
+                resp = await futures_route.get_futures_history_cached(
+                    90064, outcome_id=None, hours=hrs, top_n=10, champion=None, db=db, history_range=None, fresh=is_fresh
+                )
+                assert resp.status_code == 200
+                assert inline_calls == [hrs]
+                assert json.loads(resp.body)["total_data_points"] == 999
+                assert enqueued == [(90064, expected_scope)]
+
+            # 2) Non-large + 72h stale kept + inline times out: fallback serves stale kept & lock keeps 1 enqueue.
+            should_timeout = True
+            for hrs, is_fresh, expected_pts, expected_scope in (
+                (168, True, 168, "resp:hist:h168:t10"),
+                (720, False, 720, "resp:hist:h720:t10"),
+            ):
+                redis_locks.clear()
+                enqueued.clear()
+                inline_calls.clear()
+                _futures_page_cache._reset_for_tests()
+                resp = await futures_route.get_futures_history_cached(
+                    90064, outcome_id=None, hours=hrs, top_n=10, champion=None, db=db, history_range=None, fresh=is_fresh
+                )
+                assert resp.status_code == 200
+                assert inline_calls == [hrs]
+                assert resp.headers.get("X-Feed-Cache") == "chart-store-stale"
+                assert json.loads(resp.body)["total_data_points"] == expected_pts
+                assert enqueued == [(90064, expected_scope)]
+
+            # 3) Large market still serves 72h stale kept copy immediately without touching inline build.
+            inline_calls.clear()
+            redis_locks.clear()
+            enqueued.clear()
+            r_large = await futures_route.get_futures_history_cached(
+                90065, outcome_id=None, hours=720, top_n=10, champion=None, db=db, history_range=None, fresh=False
+            )
+            assert r_large.status_code == 200
+            assert r_large.headers.get("X-Feed-Cache") == "chart-store-stale"
+            assert json.loads(r_large.body)["total_data_points"] == 555
+            assert inline_calls == []
+            assert enqueued == [(90065, "resp:hist:h720:t10")]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_failed_scope_stops_reader_reenqueue_and_surfaced_loud_in_task_verdict(monkeypatch):
+    """Fable Item 10 + PR #14647 #2/#3: failed scopes report preparing=False and surface top 5 in verdict."""
+    from app.utils.task_verdict import PARTIAL, verdict_for
+
+    engine, maker = await _sqlite_session_factory()
+    try:
+        monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: True)
+        enqueued: list[tuple[int, str]] = []
+        monkeypatch.setattr(
+            fcc,
+            "enqueue_futures_chart_cache_fill",
+            lambda mid, skey: enqueued.append((mid, skey)) or True,
+        )
+        monkeypatch.setattr(
+            futures_route,
+            "enqueue_futures_chart_cache_fill",
+            lambda mid, skey: enqueued.append((mid, skey)) or True,
+        )
+
+        async def _short_or_timeout(*, market_id, hours, **_kwargs):
+            if market_id == 90066 and hours == 720:
+                raise chart_budget.ChartBudgetExceeded("inline timed out")
+            return {
+                "market_id": market_id,
+                "market_name": f"M-{market_id}",
+                "hours": hours,
+                "actual_hours": hours,
+                "outcomes": [{"outcome_id": 900631, "name": "Contender 1", "history": []}],
+                "total_data_points": 10,
+            }
+
+        monkeypatch.setattr(futures_route, "get_futures_history", _short_or_timeout)
+
+        async with maker() as db:
+            now = datetime.now(UTC)
+            _, outs = await _seed_market(db, market_id=90063, outcome_count=14, with_snapshots=False)
+            fp = fcc.compute_market_fingerprint(
+                [o.id for o in outs], mutually_exclusive=True, source="kalshi"
+            )
+            _, outs_mid = await _seed_market(db, market_id=90066, outcome_count=4, with_snapshots=False)
+            fp_mid = fcc.compute_market_fingerprint(
+                [o.id for o in outs_mid], mutually_exclusive=True, source="kalshi"
+            )
+            long_err = "RuntimeError: " + ("x" * 120)
+            failed_rows = [
+                FuturesChartCache(
+                    market_id=90063,
+                    scope_key="resp:hist:full:t10",
+                    schema_version=fcc.CHART_CACHE_SCHEMA_VERSION,
+                    market_fingerprint=fp,
+                    fill_status="failed",
+                    fill_fail_streak=fcc.MAX_FAIL_STREAK,
+                    last_fill_error=long_err,
+                    rows_zlib=b"",
+                    last_read_at=now,
+                    dirty=False,
+                ),
+                FuturesChartCache(
+                    market_id=90066,
+                    scope_key="resp:hist:h720:t10",
+                    schema_version=fcc.CHART_CACHE_SCHEMA_VERSION,
+                    market_fingerprint=fp_mid,
+                    fill_status="failed",
+                    fill_fail_streak=fcc.MAX_FAIL_STREAK,
+                    last_fill_error="RuntimeError: exceeded 3 tries",
+                    rows_zlib=b"",
+                    last_read_at=now,
+                    dirty=False,
+                ),
+            ]
+            # Seed 4 more failed scopes (6 total) to verify top-5 sample ordering and truncation.
+            for idx, mid_extra in enumerate((90067, 90068, 90069, 90070)):
+                await _seed_market(db, market_id=mid_extra, outcome_count=2, with_snapshots=False)
+                failed_rows.append(
+                    FuturesChartCache(
+                        market_id=mid_extra,
+                        scope_key=f"resp:tl:full:t{10 + idx}",
+                        schema_version=fcc.CHART_CACHE_SCHEMA_VERSION,
+                        market_fingerprint="fp-extra",
+                        fill_status="failed",
+                        fill_fail_streak=fcc.MAX_FAIL_STREAK,
+                        last_fill_error=f"TimeoutError: slice {idx} timed out",
+                        rows_zlib=b"",
+                        last_read_at=now,
+                        dirty=False,
+                    )
+                )
+            db.add_all(failed_rows)
+            await db.commit()
+
+            # Reader miss on failed scope must NOT enqueue another build and must report preparing=False.
+            resp = await futures_route.get_futures_history_cached(
+                90063, outcome_id=None, hours=168, top_n=10, champion=None, db=db, history_range="full", fresh=False
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("X-Feed-Cache") == "shorter-fallback"
+            assert "Retry-After" not in resp.headers
+            body = json.loads(resp.body)
+            assert body["preparing"] is False
+            assert body["served_hours"] == 168
+            assert "retry_after_seconds" not in body
+            assert enqueued == []
+
+            # Mid-size budget fallback on failed scope also reports preparing=False and skips re-enqueue.
+            resp_mid = await futures_route.get_futures_history_cached(
+                90066, outcome_id=None, hours=720, top_n=10, champion=None, db=db, history_range=None, fresh=False
+            )
+            assert resp_mid.status_code == 200
+            assert resp_mid.headers.get("X-Feed-Cache") == "shorter-fallback"
+            assert "Retry-After" not in resp_mid.headers
+            body_mid = json.loads(resp_mid.body)
+            assert body_mid["preparing"] is False
+            assert body_mid["served_hours"] == 168
+            assert "retry_after_seconds" not in body_mid
+            assert enqueued == []
+
+            # Standing failed scopes must surface top 5 samples + non-green verdict.
+            summary = await fcc.maintain_futures_chart_cache_async(db, now=now, max_fills=0)
+            assert summary["standing_failed_scopes"] == 6
+            assert summary["terminal"] == "partial"
+            samples = summary["standing_failed_samples"]
+            assert len(samples) == 5
+            assert [s["market_id"] for s in samples] == [90063, 90066, 90067, 90068, 90069]
+            assert samples[0]["scope_key"] == "resp:hist:full:t10"
+            assert len(samples[0]["last_error"]) == 80
+            assert samples[0]["last_error"] == long_err[:80]
+            verdict = verdict_for("maintain_futures_chart_cache", summary)
+            assert verdict.authoritative is True
+            assert verdict.verdict == PARTIAL
+
+            # Once marked dirty, reader re-enqueues once and reports preparing=True again.
+            failed_rows[0].dirty = True
+            await db.commit()
+            resp2 = await futures_route.get_futures_history_cached(
+                90063, outcome_id=None, hours=168, top_n=10, champion=None, db=db, history_range="full", fresh=False
+            )
+            assert resp2.status_code == 200
+            assert json.loads(resp2.body)["preparing"] is True
+            assert enqueued == [(90063, "resp:hist:full:t10")]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_budget_fallback_names_same_full_scope_for_bare_derived_window(monkeypatch):
+    """Fable PR #14647 #4: bare derived All window resolves same scope on both paths."""
+    engine, maker = await _sqlite_session_factory()
+    try:
+        monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: True)
+        enqueued: list[tuple[int, str]] = []
+        monkeypatch.setattr(
+            fcc,
+            "enqueue_futures_chart_cache_fill",
+            lambda mid, skey: enqueued.append((mid, skey)) or True,
+        )
+        monkeypatch.setattr(
+            futures_route,
+            "enqueue_futures_chart_cache_fill",
+            lambda mid, skey: enqueued.append((mid, skey)) or True,
+        )
+
+        async def _timeout_long(*, market_id, hours, **_kwargs):
+            if hours == 2200:
+                raise chart_budget.ChartBudgetExceeded("inline timed out")
+            return {
+                "market_id": market_id,
+                "market_name": f"M-{market_id}",
+                "hours": hours,
+                "actual_hours": hours,
+                "outcomes": [{"outcome_id": 900711, "name": "Contender 1", "history": []}],
+                "total_data_points": 50,
+            }
+
+        monkeypatch.setattr(futures_route, "get_futures_history", _timeout_long)
+
+        async with maker() as db:
+            now = datetime.now(UTC)
+            m, outs = await _seed_market(db, market_id=90071, outcome_count=4, with_snapshots=False)
+            m.created_at = now - timedelta(days=90)
+            await db.commit()
+
+            fp = fcc.compute_market_fingerprint(
+                [o.id for o in outs], mutually_exclusive=True, source="kalshi"
+            )
+            stale_built = now - timedelta(hours=4)
+            # Stored under `resp:hist:full:t10`; non-large market + stale means off-path defers to inline,
+            # inline times out at 2200h without `range=full`, and fallback MUST resolve the same `resp:hist:full:t10`.
+            db.add(
+                FuturesChartCache(
+                    market_id=90071,
+                    scope_key="resp:hist:full:t10",
+                    schema_version=fcc.CHART_CACHE_SCHEMA_VERSION,
+                    market_fingerprint=fp,
+                    fill_status="ready",
+                    built_at=stale_built,
+                    watermark_captured_at=stale_built,
+                    tail_from=None,
+                    row_count=77,
+                    rows_zlib=fcc.encode_cached_response_bytes(
+                        {
+                            "market_id": 90071,
+                            "market_name": m.name,
+                            "hours": 2200,
+                            "actual_hours": 2160,
+                            "built_at": stale_built.isoformat(),
+                            "outcomes": [],
+                            "total_data_points": 77,
+                        }
+                    ),
+                    last_read_at=stale_built,
+                    dirty=False,
+                )
+            )
+            await db.commit()
+
+            resp = await futures_route.get_futures_history_cached(
+                90071, outcome_id=None, hours=2200, top_n=10, champion=None, db=db, history_range=None, fresh=False
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("X-Feed-Cache") == "chart-store-stale"
+            assert json.loads(resp.body)["total_data_points"] == 77
+            assert enqueued == [(90071, "resp:hist:full:t10"), (90071, "resp:hist:full:t10")]
+    finally:
+        engine.dispose()

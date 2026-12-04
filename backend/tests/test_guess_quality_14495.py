@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import re
 from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, patch
 
@@ -66,7 +66,21 @@ def _sample_frozen_pack(code: str = "g14495") -> dict:
     }
 
 
-def _contains_forbidden_keys_or_values(obj, forbidden_values: set[str]) -> list[str]:
+def _is_iso_datetime(value: str) -> bool:
+    if len(value) < 10 or not any(sep in value for sep in ("T", "t", " ", ":")):
+        return False
+    try:
+        datetime.fromisoformat(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _contains_forbidden_keys_or_values(
+    obj,
+    forbidden_values: set[str],
+    forbidden_ids: set[int] | None = None,
+) -> list[str]:
     forbidden_keys = {
         "nickname",
         "nickname_lower",
@@ -83,16 +97,65 @@ def _contains_forbidden_keys_or_values(obj, forbidden_values: set[str]) -> list[
         for k, v in obj.items():
             if str(k) in forbidden_keys:
                 hits.append(f"key:{k}")
-            hits.extend(_contains_forbidden_keys_or_values(v, forbidden_values))
+            hits.extend(
+                _contains_forbidden_keys_or_values(v, forbidden_values, forbidden_ids)
+            )
     elif isinstance(obj, list):
         for item in obj:
-            hits.extend(_contains_forbidden_keys_or_values(item, forbidden_values))
+            hits.extend(
+                _contains_forbidden_keys_or_values(
+                    item, forbidden_values, forbidden_ids
+                )
+            )
+    elif isinstance(obj, int) and not isinstance(obj, bool):
+        if forbidden_ids and obj in forbidden_ids:
+            hits.append(f"id:{obj}")
     elif isinstance(obj, str):
         low = obj.lower()
         for val in forbidden_values:
             if val.lower() in low:
                 hits.append(f"val:{val}")
+        if forbidden_ids and not _is_iso_datetime(obj):
+            for fid in forbidden_ids:
+                if re.search(rf"(?<!\d){re.escape(str(fid))}(?!\d)", obj):
+                    hits.append(f"id_str:{fid}")
     return hits
+
+
+def test_forbidden_leak_checker_ignores_generated_at_clock_but_catches_ids():
+    assert (
+        _contains_forbidden_keys_or_values(
+            {
+                "generated_at": "2026-12-05T16:55:06.402364+00:00",
+                "captured_at": "2026-12-05T16:55:06.402364+00:00",
+                "note": "ticket 13645",
+                "rows": [],
+            },
+            {"ownerprivate"},
+            forbidden_ids={364, 901},
+        )
+        == []
+    )
+    assert _contains_forbidden_keys_or_values(
+        {"note": "acct 364"},
+        set(),
+        forbidden_ids={364, 901},
+    ) == ["id_str:364"]
+    assert _contains_forbidden_keys_or_values(
+        {"rows": [{"x": 364}]},
+        set(),
+        forbidden_ids={364, 901},
+    ) == ["id:364"]
+    assert _contains_forbidden_keys_or_values(
+        {"rows": [{"x": "acct 901"}]},
+        set(),
+        forbidden_ids={364, 901},
+    ) == ["id_str:901"]
+    assert _contains_forbidden_keys_or_values(
+        {"user_id": 1},
+        set(),
+        forbidden_ids={364, 901},
+    ) == ["key:user_id"]
 
 
 @pytest.fixture
@@ -439,11 +502,11 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
     assert body["summary"]["owner_ratings_total"] == 2
 
     leaks = _contains_forbidden_keys_or_values(
-        body, {"ownerprivate", "helperprivate", "uid-owner", "uid-helper"}
+        body,
+        {"ownerprivate", "helperprivate", "uid-owner", "uid-helper"},
+        forbidden_ids={364, 901},
     )
     assert leaks == []
-    raw_text = json.dumps(body)
-    assert "364" not in raw_text and "901" not in raw_text
 
 
 @pytest.mark.asyncio

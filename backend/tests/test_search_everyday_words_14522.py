@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import random
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -534,3 +535,585 @@ class TestPersonNameMatchesLeadContenderFields14522:
             expanded,
         )
         assert [m.id for m in ranked] == [24014885, 112810, 60481098]
+
+    def test_judge_production_shape_with_traded_decided_tier5_impeachment_last_leads_with_cover_athlete(
+        self,
+    ):
+        expanded = _expand("judge")
+        thin_confirmations = [
+            _market(
+                69150169,
+                "New Senate confirms a Trump Cabinet or federal judge nominee by...?",
+                tier=2,
+                volume=4_500.0,
+                cat="politics",
+                outcomes=[("January 31, 2027", 0.115, None), ("June 30, 2027", 0.365, None)],
+            ),
+            _market(
+                70150730,
+                "How many federal judges will be confirmed in 2027?",
+                tier=2,
+                volume=4_200.0,
+                cat="politics",
+                outcomes=[("At least 1", 0.73, None), ("At least 3", 0.65, None)],
+            ),
+            _market(
+                70160335,
+                "Will the Senate confirm James Sullivan as a federal judge?",
+                tier=2,
+                volume=4_000.0,
+                cat="politics",
+                outcomes=[("Yes", 0.765, None)],
+            ),
+            _market(
+                70150719,
+                "When will the new Senate first confirm a federal judge?",
+                tier=2,
+                volume=3_800.0,
+                cat="politics",
+                outcomes=[("Before Mar 1, 2027", 0.08, None), ("Before Jul 1, 2027", 0.435, None)],
+            ),
+            _market(
+                69157379,
+                "Will the new Senate confirm a Trump Cabinet or federal judge nominee by January 31, 2027?",
+                tier=2,
+                volume=3_500.0,
+                cat="game_prop",
+                outcomes=[("No", 0.885, None), ("Yes", 0.115, None)],
+            ),
+            _market(
+                69157380,
+                "Will the new Senate confirm a Trump Cabinet or federal judge nominee by March 31, 2027?",
+                tier=2,
+                volume=3_200.0,
+                cat="game_prop",
+                outcomes=[("No", 0.85, None), ("Yes", 0.15, None)],
+            ),
+            _market(
+                69157381,
+                "Will the new Senate confirm a Trump Cabinet or federal judge nominee by June 30, 2027?",
+                tier=2,
+                volume=3_000.0,
+                cat="game_prop",
+                outcomes=[("No", 0.635, None), ("Yes", 0.365, None)],
+            ),
+            _market(
+                70160365,
+                "How many federal judges will be confirmed in Dec 2026?",
+                tier=2,
+                volume=2_800.0,
+                cat="politics",
+                outcomes=[("At least 3", 0.965, None), ("At least 10", 0.945, None)],
+            ),
+        ]
+        impeach = _market(
+            112810,
+            "Will the House impeach a federal judge this year?",
+            tier=5,
+            volume=50_000.0,
+            cat="politics",
+            outcomes=[("Yes", 0.006, None)],
+        )
+        show_cover = _market(
+            24014885,
+            "MLB The Show 27: Cover Athlete",
+            tier=5,
+            volume=21_820.0,
+            cat="championship",
+            outcomes=[("Ben Rice", 0.555, None), ("Bryan Woo", 0.535, None), ("Aaron Judge", 0.075, None)],
+        )
+
+        assert events_route._anchors_contender_jump(impeach, expanded) is False
+        ranked = events_route._rerank_search_futures(
+            thin_confirmations + [impeach, show_cover],
+            expanded,
+        )
+        assert ranked[0].id == 24014885
+        assert [m.id for m in ranked[:4]] == [24014885, 69150169, 70150730, 70160335]
+
+        ta_pool = thin_confirmations + [impeach]
+        assert events_route._window_cut_contender_armed(
+            ta_pool[:5], ta_pool, len(ta_pool), expanded
+        ) is True
+        ta_after = events_route._insert_window_cut_contender(
+            ta_pool[:5], [show_cover], expanded, lambda m: str(m.id)
+        )
+        assert [m.id for m in ta_after[:4]] == [24014885, 69150169, 70150730, 70160335]
+
+    def test_altman_production_shape_keeps_tier2_decided_ceo_anchor_on_both_routes(self):
+        expanded = _expand("altman")
+        name_matches, outcome_only = self._altman_pool(person_of_year_volume=5_000.0)
+        ceo_market = next(m for m in name_matches if m.id == 109477)
+        assert events_route._anchors_contender_jump(ceo_market, expanded) is True
+
+        ranked = events_route._rerank_search_futures(
+            outcome_only + list(reversed(name_matches)),
+            expanded,
+        )
+        assert [m.id for m in ranked[:3]] == [65521676, 69998029, 109477]
+        assert ranked[3] in outcome_only
+        assert (
+            events_route._window_cut_contender_armed(
+                ranked[:5], ranked, len(ranked), expanded
+            )
+            is False
+        )
+
+
+class TestLebronDecidedOneTickStability14522:
+    @staticmethod
+    def _lebron_pool(leader_prob: float):
+        next_team = _market(
+            60473179,
+            "LeBron James Next Team",
+            tier=5,
+            volume=500_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[
+                ("Philadelphia", leader_prob, None),
+                ("Retires / No Team", round(max(0.005, 0.99 - leader_prob), 4), None),
+                ("Charlotte", None, None),
+            ],
+        )
+        retirement = _market(
+            28143258,
+            "LeBron James: Retirement",
+            tier=5,
+            volume=250_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[
+                ("Before the 2029-30 season", 0.90, None),
+                ("Before the 2028-29 season", 0.805, None),
+            ],
+        )
+        majority_owner = _market(
+            172,
+            "Will LeBron James be a majority owner of a men's NBA team before 2030?",
+            tier=5,
+            volume=90_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.10, None)],
+        )
+        super_bowl = _market(
+            69998023,
+            "Will LeBron James attend Super Bowl LXI?",
+            tier=1,
+            volume=60_000.0,
+            cat="other",
+            event_id=None,
+            outcomes=[("No", 0.65, None), ("Yes", 0.35, None)],
+        )
+        presidential_yes_no = _market(
+            58336022,
+            "Will LeBron James announce a presidential run before 2028?",
+            tier=2,
+            volume=40_000.0,
+            cat="politics",
+            event_id=None,
+            outcomes=[("No", 0.9245, None), ("Yes", 0.0755, None)],
+        )
+        assists_prop = _market(
+            74181133,
+            "LeBron James: Assists O/U 7.5",
+            tier=5,
+            volume=35_000.0,
+            cat="game_prop",
+            event_id=9901,
+            outcomes=[("Under", 0.53, None), ("Over", 0.47, None)],
+        )
+        steals_prop = _market(
+            74181193,
+            "LeBron James: Steals O/U 2.5",
+            tier=5,
+            volume=30_000.0,
+            cat="game_prop",
+            event_id=9901,
+            outcomes=[("Under", 0.905, None), ("Over", 0.095, None)],
+        )
+        avg_25_ppg = _market(
+            68875744,
+            "Will LeBron James average 25+ PPG in the 2026-27 NBA regular season?",
+            tier=5,
+            volume=38_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("No", 0.945, None), ("Yes", 0.055, None)],
+        )
+        presidential_field = _market(
+            58335992,
+            "Who will announce Presidential run before 2028?",
+            tier=2,
+            volume=1_000_000.0,
+            cat="politics",
+            event_id=None,
+            outcomes=[("Ro Khanna", 0.946, None), ("LeBron James", 0.0755, None)],
+        )
+        return [
+            steals_prop,
+            assists_prop,
+            presidential_field,
+            avg_25_ppg,
+            presidential_yes_no,
+            super_bowl,
+            majority_owner,
+            retirement,
+            next_team,
+        ]
+
+    def test_lebron_next_team_at_945_leads_first(self):
+        expanded = _expand("lebron")
+        ranked = events_route._rerank_search_futures(
+            self._lebron_pool(0.945),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        assert [m.id for m in ranked[:5]] == [60473179, 28143258, 172, 69998023, 68875744]
+
+    def test_lebron_one_tick_to_950_moves_one_slot_never_seven_and_stays_ahead_of_game_props(self):
+        expanded = _expand("lebron")
+        ranked_945 = events_route._rerank_search_futures(
+            self._lebron_pool(0.945),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        ranked_950 = events_route._rerank_search_futures(
+            self._lebron_pool(0.950),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        pos_945 = [m.id for m in ranked_945].index(60473179)
+        pos_950 = [m.id for m in ranked_950].index(60473179)
+        assert pos_945 == 0
+        assert pos_950 == 1
+        assert [m.id for m in ranked_950[:5]] == [28143258, 60473179, 172, 69998023, 68875744]
+
+    def test_lebron_strong_band_at_960_and_970_stays_top_4_while_foregone_990_yields_all(self):
+        expanded = _expand("lebron")
+        ranked_960 = events_route._rerank_search_futures(
+            self._lebron_pool(0.960),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        ranked_970 = events_route._rerank_search_futures(
+            self._lebron_pool(0.970),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        ranked_990 = events_route._rerank_search_futures(
+            self._lebron_pool(0.990),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        ids_960 = [m.id for m in ranked_960]
+        ids_970 = [m.id for m in ranked_970]
+        ids_990 = [m.id for m in ranked_990]
+        ranked_990_no_sport = events_route._rerank_search_futures(
+            self._lebron_pool(0.990),
+            expanded,
+            resolved_sport_category=None,
+        )
+        ids_990_no_sport = [m.id for m in ranked_990_no_sport]
+        assert ids_960.index(60473179) == 3
+        assert ids_970.index(60473179) == 3
+        assert ids_970.index(60473179) < ids_970.index(74181133) < ids_970.index(74181193)
+        # Band 3 foregone (99%) yields behind all 4 open sport-aligned name matches,
+        # and without sport-demotion yields behind all 7 open name matches (including props).
+        assert ids_990.index(60473179) == 4
+        assert ids_990.index(68875744) < ids_990.index(60473179)
+        assert ids_990_no_sport.index(74181193) < ids_990_no_sport.index(60473179)
+        assert ids_990_no_sport.index(60473179) == 7
+
+    def test_foregone_non_game_yields_behind_open_game_market_8726(self):
+        foregone_season = _market(
+            82001,
+            "Season Winner",
+            tier=2,
+            volume=500_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.99, None), ("No", 0.01, None)],
+        )
+        open_event = _market(
+            82002,
+            "Game Roster / Event Market",
+            tier=2,
+            volume=100_000.0,
+            cat="basketball",
+            event_id=9901,
+            outcomes=[("Yes", 0.55, None), ("No", 0.45, None)],
+        )
+        out = events_route._decided_boards_last([foregone_season, open_event])
+        assert [m.id for m in out] == [82002, 82001]
+
+    def test_borderline_band_yields_at_most_one_open_regardless_of_event_id(self):
+        borderline = _market(
+            83001,
+            "Borderline Market",
+            tier=2,
+            volume=500_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.955, None), ("No", 0.045, None)],
+        )
+        open_ev_1 = _market(
+            83002,
+            "Open Event 1",
+            tier=2,
+            volume=200_000.0,
+            cat="basketball",
+            event_id=9901,
+            outcomes=[("Yes", 0.60, None), ("No", 0.40, None)],
+        )
+        open_ev_2 = _market(
+            83003,
+            "Open Event 2",
+            tier=2,
+            volume=150_000.0,
+            cat="basketball",
+            event_id=9901,
+            outcomes=[("Yes", 0.55, None), ("No", 0.45, None)],
+        )
+        open_non = _market(
+            83004,
+            "Open Non-Event",
+            tier=2,
+            volume=100_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.50, None), ("No", 0.50, None)],
+        )
+        out = events_route._decided_boards_last(
+            [borderline, open_ev_1, open_ev_2, open_non]
+        )
+        assert [m.id for m in out] == [83002, 83001, 83003, 83004]
+
+    def test_prop_only_query_keeps_contested_before_decided(self):
+        expanded = _expand("lebron assists")
+        open_prop = _market(
+            74181133,
+            "LeBron James: Assists O/U 7.5",
+            tier=5,
+            volume=35_000.0,
+            cat="game_prop",
+            event_id=9901,
+            outcomes=[("Under", 0.53, None), ("Over", 0.47, None)],
+        )
+        decided_prop = _market(
+            74181134,
+            "LeBron James: Assists O/U 4.5",
+            tier=5,
+            volume=80_000.0,
+            cat="game_prop",
+            event_id=9901,
+            outcomes=[("Over", 0.99, None), ("Under", 0.01, None)],
+        )
+        ranked = events_route._rerank_search_futures([decided_prop, open_prop], expanded)
+        assert [m.id for m in ranked] == [74181133, 74181134]
+
+    def test_contested_game_line_higher_volume_keeps_lead_over_lower_volume_season_market(self):
+        expanded = _expand("lakers")
+        tonight_line = _market(
+            81001,
+            "Lakers vs Nuggets Moneyline",
+            tier=2,
+            volume=250_000.0,
+            cat="basketball",
+            event_id=9902,
+            outcomes=[("Lakers", 0.58, None), ("Nuggets", 0.42, None)],
+        )
+        season_market = _market(
+            81002,
+            "Lakers Make Playoffs 2027?",
+            tier=2,
+            volume=50_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.72, None), ("No", 0.28, None)],
+        )
+        ranked = events_route._rerank_search_futures([season_market, tonight_line], expanded)
+        assert [m.id for m in ranked] == [81001, 81002]
+
+
+def _old_decided_boards_last(markets: list) -> list:
+    if len(markets) < 2:
+        return markets
+    decided = [events_route._search_board_is_decided(m) for m in markets]
+    if not any(decided) or all(decided):
+        return markets
+    return [m for m, d in zip(markets, decided) if not d] + [
+        m for m, d in zip(markets, decided) if d
+    ]
+
+
+class TestDecidedBoardsLastProperties14522:
+    @staticmethod
+    def _rand_market(mid: int, band: int, event_id: int | None):
+        probs_by_band = {
+            0: 0.60,
+            1: 0.955,
+            2: 0.970,
+            3: 0.990,
+        }
+        p = probs_by_band[band]
+        return _market(
+            mid,
+            f"Market {mid}",
+            tier=2,
+            volume=float(100_000 - mid),
+            cat="basketball",
+            event_id=event_id,
+            outcomes=[("Yes", p, None), ("No", round(max(0.005, 1.0 - p), 4), None)],
+        )
+
+    def test_property_a_contested_relative_order_is_identical_before_and_after(self):
+        rng = random.Random(14522)
+        for trial in range(300):
+            n = rng.randint(2, 15)
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 0, 1, 2, 3]),
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            out = events_route._decided_boards_last(list(markets))
+            in_contested = [
+                m.id for m in markets if events_route._search_board_decided_band(m) == 0
+            ]
+            out_contested = [
+                m.id for m in out if events_route._search_board_decided_band(m) == 0
+            ]
+            assert out_contested == in_contested
+
+    def test_property_b_no_decided_market_ends_lower_than_old_rule(self):
+        rng = random.Random(14522 + 1)
+        # Single-decided random lists: index(d) never exceeds old index(d).
+        for trial in range(300):
+            n = rng.randint(2, 15)
+            d_pos = rng.randrange(n)
+            d_band = rng.choice([1, 2, 3])
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    d_band if i == d_pos else 0,
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            d_id = markets[d_pos].id
+            old_ids = [m.id for m in _old_decided_boards_last(list(markets))]
+            new_ids = [m.id for m in events_route._decided_boards_last(list(markets))]
+            assert new_ids.index(d_id) <= old_ids.index(d_id)
+
+        # Multi-decided random lists: every decided market precedes at least as many
+        # trailing open markets (never falls behind more open markets than old rule).
+        for trial in range(300, 600):
+            n = rng.randint(2, 15)
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 0, 1, 2, 3]),
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            old_out = _old_decided_boards_last(list(markets))
+            new_out = events_route._decided_boards_last(list(markets))
+            for m in markets:
+                if events_route._search_board_decided_band(m) == 0:
+                    continue
+                old_open_before = sum(
+                    1
+                    for x in old_out[: old_out.index(m)]
+                    if events_route._search_board_decided_band(x) == 0
+                )
+                new_open_before = sum(
+                    1
+                    for x in new_out[: new_out.index(m)]
+                    if events_route._search_board_decided_band(x) == 0
+                )
+                assert new_open_before <= old_open_before
+
+    def test_property_c_foregone_markets_end_behind_all_open_on_any_mixed_list(self):
+        rng = random.Random(14522 + 2)
+        for trial in range(300):
+            n = rng.randint(2, 15)
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 3]),
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            old_ids = [m.id for m in _old_decided_boards_last(list(markets))]
+            new_ids = [m.id for m in events_route._decided_boards_last(list(markets))]
+            assert new_ids == old_ids
+
+        # On arbitrary full-band mixed lists (bands 0/1/2/3, mixed event_id),
+        # every foregone market (band 3) still trails all open markets and
+        # preserves incoming order among foregone markets.
+        for trial in range(300, 600):
+            n = rng.randint(2, 15)
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 0, 1, 2, 3]),
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            out = events_route._decided_boards_last(list(markets))
+            total_open = sum(
+                1 for m in markets if events_route._search_board_decided_band(m) == 0
+            )
+            in_foregone = [
+                m.id for m in markets if events_route._search_board_decided_band(m) == 3
+            ]
+            out_foregone = [
+                m.id for m in out if events_route._search_board_decided_band(m) == 3
+            ]
+            assert out_foregone == in_foregone
+            for m in markets:
+                if events_route._search_board_decided_band(m) != 3:
+                    continue
+                open_before_out = sum(
+                    1
+                    for x in out[: out.index(m)]
+                    if events_route._search_board_decided_band(x) == 0
+                )
+                assert open_before_out == total_open
+
+    def test_property_d_decided_market_never_yields_past_its_band_cap(self):
+        rng = random.Random(14522 + 3)
+        for trial in range(600):
+            n = rng.randint(2, 15)
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 0, 1, 2, 3]),
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            out = events_route._decided_boards_last(list(markets))
+            for idx, m in enumerate(markets):
+                band = events_route._search_board_decided_band(m)
+                if band not in (1, 2):
+                    continue
+                cap = events_route._DECIDED_BAND_YIELD_CAP[band]
+                assert cap is not None
+                trailing_open_ids = {
+                    x.id
+                    for x in markets[idx + 1 :]
+                    if events_route._search_board_decided_band(x) == 0
+                }
+                passed_trailing = sum(
+                    1 for x in out[: out.index(m)] if x.id in trailing_open_ids
+                )
+                assert passed_trailing <= cap
+                assert passed_trailing == min(cap, len(trailing_open_ids))

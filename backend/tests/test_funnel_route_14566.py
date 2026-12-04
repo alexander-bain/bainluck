@@ -384,6 +384,10 @@ async def test_funnel_summary_requires_admin_and_returns_door_breakdown(monkeypa
                 assert doors["G"]["totals"]["arrived"] == 15
                 assert doors["S"]["totals"]["first_follow"] == 3
                 assert doors["E"]["totals"]["arrived"] == 0
+                campaigns = {c["campaign"]: c for c in payload["campaigns"]}
+                assert set(campaigns.keys()) == {"family", "friends", "post1", "post2", "none"}
+                assert campaigns["none"]["totals"]["arrived"] == 15
+                assert campaigns["none"]["totals"]["first_follow"] == 3
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
@@ -392,3 +396,51 @@ async def test_funnel_summary_requires_admin_and_returns_door_breakdown(monkeypa
 def test_funnel_count_is_not_rate_limit_exempt():
     """Public funnel POST must remain under global IP rate limiting."""
     assert not _is_exempt("/api/funnel/count")
+
+
+@pytest.mark.asyncio
+async def test_funnel_count_normalizes_campaigns_and_splits_summary(monkeypatch):
+    """617: A — allowed campaigns stay separated while unknown/blank collapse to 'none'."""
+    monkeypatch.setenv("ADMIN_SECRET", "top-secret-admin-value-for-test-only-12345")
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "alex@bainluck.com")
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[FunnelStepCounter.__table__])
+    session_factory = sessionmaker(engine, expire_on_commit=False)
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    from app.routes import funnel as funnel_route
+
+    app.dependency_overrides[get_db_rw] = _override_db
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[funnel_route.admin_account_identity] = lambda: MagicMock(
+        id=1, email="alex@bainluck.com"
+    )
+    try:
+        with patch("app.main.init_db", new_callable=AsyncMock):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                r = await client.post(
+                    "/api/funnel/count",
+                    json={
+                        "items": [
+                            {"step": "arrived", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "campaign": "family", "count": 1},
+                            {"step": "arrived", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "campaign": "POST2", "count": 1},
+                            {"step": "arrived", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "campaign": "unexpected-tag", "count": 1},
+                            {"step": "arrived", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "campaign": "  ", "count": 1},
+                        ]
+                    },
+                )
+                assert r.status_code == 202
+                summary = await client.get(
+                    "/api/admin/funnel-summary?days=1&end_day=2026-12-04",
+                    headers={"Authorization": "Bearer top-secret-admin-value-for-test-only-12345"},
+                )
+                assert summary.status_code == 200
+                by_c = {c["campaign"]: c["totals"]["arrived"] for c in summary.json()["campaigns"]}
+                assert by_c == {"family": 1, "friends": 0, "post1": 0, "post2": 1, "none": 2}
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

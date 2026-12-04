@@ -33,6 +33,9 @@ logger = logging.getLogger(__name__)
 _PT_TZ = ZoneInfo("America/Los_Angeles")
 
 FUNNEL_DOORS: Tuple[str, ...] = ("G", "S", "E")
+FUNNEL_CAMPAIGNS: Tuple[str, ...] = ("family", "friends", "post1", "post2", "none")
+ALLOWED_FUNNEL_CAMPAIGNS = frozenset(FUNNEL_CAMPAIGNS)
+DEFAULT_FUNNEL_CAMPAIGN = "none"
 FUNNEL_STEPS: Tuple[str, ...] = (
     "arrived",
     "first_card_answered",
@@ -79,7 +82,7 @@ def _today_pt() -> date:
 
 
 class FunnelCountItem(BaseModel):
-    """Single anonymous funnel increment carrying ONLY closed fields (608: A)."""
+    """Single anonymous funnel increment carrying ONLY closed fields (608: A, 617: A)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -87,7 +90,17 @@ class FunnelCountItem(BaseModel):
     door: FunnelDoor
     day_pt: date
     app_version: str = Field(min_length=1, max_length=32)
+    campaign: str = Field(default=DEFAULT_FUNNEL_CAMPAIGN, min_length=1, max_length=16)
     count: int = Field(default=1, ge=1, le=1)
+
+    @field_validator("campaign", mode="before")
+    @classmethod
+    def _normalize_campaign(cls, value: Any) -> str:
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            if cleaned in ALLOWED_FUNNEL_CAMPAIGNS:
+                return cleaned
+        return DEFAULT_FUNNEL_CAMPAIGN
 
     @field_validator("day_pt")
     @classmethod
@@ -116,22 +129,23 @@ class FunnelCountBatch(BaseModel):
 
 async def _upsert_counters(
     db: AsyncSession,
-    totals: Dict[Tuple[date, str, str, str], int],
+    totals: Dict[Tuple[date, str, str, str, str], int],
 ) -> None:
     bind = db.get_bind()
     dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
 
-    for (day_pt, door, step, app_version), delta in totals.items():
+    for (day_pt, door, step, app_version, campaign), delta in totals.items():
         if dialect_name == "postgresql":
             stmt = pg_insert(FunnelStepCounter).values(
                 day_pt=day_pt,
                 door=door,
                 step=step,
                 app_version=app_version,
+                campaign=campaign,
                 count=delta,
             )
             stmt = stmt.on_conflict_do_update(
-                index_elements=["day_pt", "door", "step", "app_version"],
+                index_elements=["day_pt", "door", "step", "app_version", "campaign"],
                 set_={
                     "count": FunnelStepCounter.count + stmt.excluded.count,
                     "updated_at": func.now(),
@@ -144,10 +158,11 @@ async def _upsert_counters(
                 door=door,
                 step=step,
                 app_version=app_version,
+                campaign=campaign,
                 count=delta,
             )
             stmt = stmt.on_conflict_do_update(
-                index_elements=["day_pt", "door", "step", "app_version"],
+                index_elements=["day_pt", "door", "step", "app_version", "campaign"],
                 set_={
                     "count": FunnelStepCounter.count + stmt.excluded.count,
                     "updated_at": func.now(),
@@ -161,6 +176,7 @@ async def _upsert_counters(
                     FunnelStepCounter.door == door,
                     FunnelStepCounter.step == step,
                     FunnelStepCounter.app_version == app_version,
+                    FunnelStepCounter.campaign == campaign,
                 )
             )
             if existing is None:
@@ -170,6 +186,7 @@ async def _upsert_counters(
                         door=door,
                         step=step,
                         app_version=app_version,
+                        campaign=campaign,
                         count=delta,
                     )
                 )
@@ -201,7 +218,7 @@ async def increment_funnel_counter(
         for existing_day, existing_version in existing_pairs:
             known_versions_by_day.setdefault(existing_day, set()).add(existing_version)
 
-    totals: Dict[Tuple[date, str, str, str], int] = defaultdict(int)
+    totals: Dict[Tuple[date, str, str, str, str], int] = defaultdict(int)
     for item in items:
         known_for_day = known_versions_by_day.setdefault(item.day_pt, set())
         if item.app_version in known_for_day:
@@ -211,7 +228,7 @@ async def increment_funnel_counter(
             stored_version = item.app_version
         else:
             stored_version = OVERFLOW_APP_VERSION
-        totals[(item.day_pt, item.door, item.step, stored_version)] += item.count
+        totals[(item.day_pt, item.door, item.step, stored_version, item.campaign)] += item.count
 
     await _upsert_counters(db, totals)
     try:
@@ -277,6 +294,9 @@ async def get_funnel_summary(
     by_door_totals: Dict[str, Dict[str, int]] = {
         door: {step: 0 for step in FUNNEL_STEPS} for door in FUNNEL_DOORS
     }
+    by_campaign_totals: Dict[str, Dict[str, int]] = {
+        campaign: {step: 0 for step in FUNNEL_STEPS} for campaign in FUNNEL_CAMPAIGNS
+    }
 
     for row in rows:
         if row.door not in by_door_day_step or row.step not in FUNNEL_STEPS:
@@ -286,6 +306,10 @@ async def get_funnel_summary(
         if day_map is not None:
             day_map[row.step] = day_map.get(row.step, 0) + value
         by_door_totals[row.door][row.step] = by_door_totals[row.door].get(row.step, 0) + value
+        campaign_key = row.campaign if row.campaign in by_campaign_totals else DEFAULT_FUNNEL_CAMPAIGN
+        by_campaign_totals[campaign_key][row.step] = (
+            by_campaign_totals[campaign_key].get(row.step, 0) + value
+        )
 
     doors_payload = [
         {
@@ -301,6 +325,13 @@ async def get_funnel_summary(
         }
         for door in FUNNEL_DOORS
     ]
+    campaigns_payload = [
+        {
+            "campaign": campaign,
+            "totals": by_campaign_totals[campaign],
+        }
+        for campaign in FUNNEL_CAMPAIGNS
+    ]
 
     return {
         "window_days": days,
@@ -310,4 +341,5 @@ async def get_funnel_summary(
         "error": error,
         "steps": list(FUNNEL_STEPS),
         "doors": doors_payload,
+        "campaigns": campaigns_payload,
     }

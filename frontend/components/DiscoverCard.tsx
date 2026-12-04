@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from "react";
 import { discoverCardForm } from "@/lib/discoverCardForm";
+import type { DiscoverFeedbackKind } from "@/lib/discoverFeedbackGate";
 import { useRouter } from "next/navigation";
 import { ThumbsUp, ThumbsDown } from "lucide-react";
 import { trackEvent } from "@/lib/analytics";
@@ -54,13 +55,12 @@ interface DiscoverCardProps {
     noun: string;
   };
   /**
-   * #9643 — asked before a like, unlike or dismiss (swipe or button) records
-   * anything. `false` refuses it: no liked state, no local profile write, no
-   * server interaction, no `onDismiss`. The page answers from auth state
-   * (`lib/discoverFeedbackGate.ts`) and opens the sign-in invitation itself.
-   * Absent ⇒ every attempt proceeds, exactly as before.
+   * #9643 / Call 133 — asked before a like or dismiss records anything.
+   * `false` refuses recording (no liked state, no local profile write, no server
+   * interaction); for a dismiss while signed out, `onDismiss` still runs so
+   * the page hides the card for this visit on-device only.
    */
-  onFeedbackAttempt?: () => boolean;
+  onFeedbackAttempt?: (kind?: DiscoverFeedbackKind) => boolean;
   nowIso?: string;
   timeZone?: string;
 }
@@ -90,7 +90,7 @@ export default function DiscoverCard({ groupedItem, onDismiss, positionIndex, sh
 
 // ── Single Card Wrapper (handles swipe + analytics delegation) ──
 
-function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFor, onFeedbackAttempt, nowIso, timeZone }: { item: FeedItem; onDismiss?: () => void; positionIndex?: number; showProbabilityHint?: boolean; pinFor?: DiscoverCardProps["pinFor"]; onFeedbackAttempt?: () => boolean; nowIso?: string; timeZone?: string }) {
+function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFor, onFeedbackAttempt, nowIso, timeZone }: { item: FeedItem; onDismiss?: () => void; positionIndex?: number; showProbabilityHint?: boolean; pinFor?: DiscoverCardProps["pinFor"]; onFeedbackAttempt?: (kind?: DiscoverFeedbackKind) => boolean; nowIso?: string; timeZone?: string }) {
   const router = useRouter();
   const [liked, setLiked] = useState(false);
   const trending = isTrending(item);
@@ -108,26 +108,30 @@ function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFo
     sendDiscoverInteraction(analytics, action, positionIndex);
   }, [analytics, positionIndex]);
 
-  // #9643 — the one gate for every preference write below. Taps, shares and
+  // #9643 / Call 133 — the one gate for every preference write below. Taps, shares and
   // context toggles do not pass through it.
-  const mayRecordFeedback = useCallback(() => onFeedbackAttempt?.() ?? true, [onFeedbackAttempt]);
+  const mayRecordFeedback = useCallback(
+    (kind: DiscoverFeedbackKind) => onFeedbackAttempt?.(kind) ?? true,
+    [onFeedbackAttempt],
+  );
 
   const setLikedWithTracking = useCallback((next: boolean) => {
-    if (!mayRecordFeedback()) return;
+    if (!mayRecordFeedback("like")) return;
     setLiked(next);
     trackAction(next ? "like" : "like_undo");
   }, [mayRecordFeedback, trackAction]);
 
   const handleLike = useCallback(() => setLikedWithTracking(true), [setLikedWithTracking]);
   const handleSwipeLike = useCallback(() => {
-    if (!mayRecordFeedback()) return;
+    if (!mayRecordFeedback("like")) return;
     setLiked(true);
     trackAction("like");
     onDismiss?.();
   }, [mayRecordFeedback, onDismiss, trackAction]);
   const handleLessLike = useCallback(() => {
-    if (!mayRecordFeedback()) return;
-    trackAction("unlike");
+    if (mayRecordFeedback("dismiss")) {
+      trackAction("unlike");
+    }
     onDismiss?.();
   }, [mayRecordFeedback, onDismiss, trackAction]);
   // L2-175 Item 1: whole-card tap navigation. The card hero is not a link, so a

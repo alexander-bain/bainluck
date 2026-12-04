@@ -113,18 +113,21 @@ export default function OnboardingPage() {
   const [locationTeams, setLocationTeams] = useState<SelectedTeam[]>([]);
   const [selectedLocation, setSelectedLocation] = useState<string | null>(null);
   const [locationSearching, setLocationSearching] = useState(false);
+  const [locationSearchError, setLocationSearchError] = useState(false);
 
   // Step 2: Follow (favorite teams, any location)
   const [followQuery, setFollowQuery] = useState("");
   const [followResults, setFollowResults] = useState<TeamSearchResult[]>([]);
   const [followTeams, setFollowTeams] = useState<SelectedTeam[]>([]);
   const [followSearching, setFollowSearching] = useState(false);
+  const [followSearchError, setFollowSearchError] = useState(false);
 
   // Step 3: Alma maters
   const [schoolQuery, setSchoolQuery] = useState("");
   const [schoolResults, setSchoolResults] = useState<TeamSearchResult[]>([]);
   const [almaMaterTeams, setAlmaMaterTeams] = useState<SelectedTeam[]>([]);
   const [schoolSearching, setSchoolSearching] = useState(false);
+  const [schoolSearchError, setSchoolSearchError] = useState(false);
 
   // Step 4: Sport affinities
   const [sportAffinities, setSportAffinities] = useState<Record<string, SportLevel>>(
@@ -136,6 +139,7 @@ export default function OnboardingPage() {
   const [rivalResults, setRivalResults] = useState<TeamSearchResult[]>([]);
   const [rivalTeams, setRivalTeams] = useState<SelectedTeam[]>([]);
   const [rivalSearching, setRivalSearching] = useState(false);
+  const [rivalSearchError, setRivalSearchError] = useState(false);
 
   // Submission state
   const [submitting, setSubmitting] = useState(false);
@@ -252,38 +256,58 @@ export default function OnboardingPage() {
 
   const locationDebounce = useRef<ReturnType<typeof setTimeout>>();
 
-  const handleLocationSearch = useCallback((value: string) => {
-    setLocationQuery(value);
-    setSelectedLocation(null);
-    setLocationTeams([]);
-
-    if (locationDebounce.current) clearTimeout(locationDebounce.current);
-
-    if (value.length < 2) return;
-
+  const runLocationSearch = useCallback(async (value: string) => {
+    setLocationSearchError(false);
     setLocationSearching(true);
-    locationDebounce.current = setTimeout(async () => {
-      try {
-        const results = await searchTeamsByLocation(value);
-        // Group by location and show as toggleable chips
-        const teams: SelectedTeam[] = results.map((t) => ({
-          id: t.id,
-          name: t.name,
-          sport_key: t.sport_key,
-          logo_url: t.logo_url,
-          selected: true, // All on by default
-        }));
-        setLocationTeams(teams);
-        if (results.length > 0 && results[0].location) {
-          setSelectedLocation(results[0].location);
-        }
-      } catch {
-        // silently fail
-      } finally {
-        setLocationSearching(false);
+    try {
+      const results = await searchTeamsByLocation(value);
+      // Group by location and show as toggleable chips
+      const teams: SelectedTeam[] = results.map((t) => ({
+        id: t.id,
+        name: t.name,
+        sport_key: t.sport_key,
+        logo_url: t.logo_url,
+        selected: true, // All on by default
+      }));
+      setLocationTeams(teams);
+      if (results.length > 0 && results[0].location) {
+        setSelectedLocation(results[0].location);
       }
-    }, 300);
+    } catch {
+      setLocationTeams([]);
+      setLocationSearchError(true);
+    } finally {
+      setLocationSearching(false);
+    }
   }, []);
+
+  const handleLocationSearch = useCallback(
+    (value: string) => {
+      setLocationQuery(value);
+      setSelectedLocation(null);
+      setLocationTeams([]);
+      setLocationSearchError(false);
+
+      if (locationDebounce.current) clearTimeout(locationDebounce.current);
+
+      if (value.length < 2) {
+        setLocationSearching(false);
+        return;
+      }
+
+      setLocationSearching(true);
+      locationDebounce.current = setTimeout(() => {
+        void runLocationSearch(value);
+      }, 300);
+    },
+    [runLocationSearch]
+  );
+
+  const retryLocationSearch = useCallback(() => {
+    if (locationDebounce.current) clearTimeout(locationDebounce.current);
+    if (locationQuery.length < 2) return;
+    void runLocationSearch(locationQuery);
+  }, [locationQuery, runLocationSearch]);
 
   const toggleLocationTeam = (teamId: number) => {
     setLocationTeams((prev) =>
@@ -300,11 +324,13 @@ export default function OnboardingPage() {
   const handleFollowSearch = useCallback(
     (value: string) => {
       setFollowQuery(value);
+      setFollowSearchError(false);
 
       if (followDebounce.current) clearTimeout(followDebounce.current);
 
       if (value.length < 2) {
         setFollowResults([]);
+        setFollowSearching(false);
         return;
       }
 
@@ -321,7 +347,8 @@ export default function OnboardingPage() {
             results.filter((t) => !localIds.has(t.id) && !followIds.has(t.id))
           );
         } catch {
-          // silently fail
+          setFollowResults([]);
+          setFollowSearchError(true);
         } finally {
           setFollowSearching(false);
         }
@@ -359,11 +386,13 @@ export default function OnboardingPage() {
 
   const handleSchoolSearch = useCallback((value: string) => {
     setSchoolQuery(value);
+    setSchoolSearchError(false);
 
     if (schoolDebounce.current) clearTimeout(schoolDebounce.current);
 
     if (value.length < 2) {
       setSchoolResults([]);
+      setSchoolSearching(false);
       return;
     }
 
@@ -381,7 +410,8 @@ export default function OnboardingPage() {
         const selectedIds = new Set(almaMaterTeams.map((t) => t.id));
         setSchoolResults(collegeResults.filter((t) => !selectedIds.has(t.id)));
       } catch {
-        // silently fail
+        setSchoolResults([]);
+        setSchoolSearchError(true);
       } finally {
         setSchoolSearching(false);
       }
@@ -418,11 +448,13 @@ export default function OnboardingPage() {
 
   const handleRivalSearch = useCallback((value: string) => {
     setRivalQuery(value);
+    setRivalSearchError(false);
 
     if (rivalDebounce.current) clearTimeout(rivalDebounce.current);
 
     if (value.length < 2) {
       setRivalResults([]);
+      setRivalSearching(false);
       return;
     }
 
@@ -433,7 +465,8 @@ export default function OnboardingPage() {
         const selectedIds = new Set(rivalTeams.map((t) => t.id));
         setRivalResults(results.filter((t) => !selectedIds.has(t.id)));
       } catch {
-        // silently fail
+        setRivalResults([]);
+        setRivalSearchError(true);
       } finally {
         setRivalSearching(false);
       }
@@ -661,6 +694,8 @@ export default function OnboardingPage() {
             onToggle={toggleLocationTeam}
             searching={locationSearching}
             selectedLocation={selectedLocation}
+            searchError={locationSearchError}
+            onRetry={retryLocationSearch}
           />
         )}
 
@@ -673,6 +708,7 @@ export default function OnboardingPage() {
             onAdd={addFollowTeam}
             onRemove={removeFollowTeam}
             searching={followSearching}
+            searchError={followSearchError}
           />
         )}
 
@@ -685,6 +721,7 @@ export default function OnboardingPage() {
             onAdd={addAlmaMater}
             onRemove={removeAlmaMater}
             searching={schoolSearching}
+            searchError={schoolSearchError}
           />
         )}
 
@@ -706,6 +743,7 @@ export default function OnboardingPage() {
             onAdd={addRival}
             onRemove={removeRival}
             searching={rivalSearching}
+            searchError={rivalSearchError}
           />
         )}
 
@@ -774,6 +812,8 @@ function StepLocation({
   onToggle,
   searching,
   selectedLocation,
+  searchError,
+  onRetry,
 }: {
   query: string;
   onSearch: (q: string) => void;
@@ -781,6 +821,8 @@ function StepLocation({
   onToggle: (teamId: number) => void;
   searching: boolean;
   selectedLocation: string | null;
+  searchError: boolean;
+  onRetry: () => void;
 }) {
   return (
     <div>
@@ -848,7 +890,21 @@ function StepLocation({
         </div>
       )}
 
-      {query.length >= 2 && !searching && teams.length === 0 && (
+      {query.length >= 2 && !searching && searchError && (
+        <div className="mt-4 flex items-center gap-3" data-testid="location-search-error">
+          <p className="text-sm text-text-primary">Couldn&apos;t search right now.</p>
+          <button
+            type="button"
+            onClick={onRetry}
+            data-testid="location-search-retry"
+            className="text-sm font-semibold text-accent-brand hover:underline"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+
+      {query.length >= 2 && !searching && !searchError && teams.length === 0 && (
         <p className="text-sm text-text-secondary mt-4">
           No teams found for &quot;{query}&quot;. Try a major city name, abbreviation, or nickname.
         </p>
@@ -865,6 +921,7 @@ function StepFollow({
   onAdd,
   onRemove,
   searching,
+  searchError,
 }: {
   query: string;
   onSearch: (q: string) => void;
@@ -873,6 +930,7 @@ function StepFollow({
   onAdd: (team: TeamSearchResult) => void;
   onRemove: (teamId: number) => void;
   searching: boolean;
+  searchError: boolean;
 }) {
   return (
     <div>
@@ -919,6 +977,12 @@ function StepFollow({
       </div>
 
       {searching && <p className="text-xs text-text-secondary mt-3">Searching...</p>}
+
+      {!searching && searchError && (
+        <p className="text-xs text-text-secondary mt-3" data-testid="follow-search-error">
+          Couldn&apos;t load suggestions.
+        </p>
+      )}
 
       {/* Selected teams */}
       {selected.length > 0 && (
@@ -969,6 +1033,7 @@ function StepAlmaMaters({
   onAdd,
   onRemove,
   searching,
+  searchError,
 }: {
   query: string;
   onSearch: (q: string) => void;
@@ -977,6 +1042,7 @@ function StepAlmaMaters({
   onAdd: (team: TeamSearchResult) => void;
   onRemove: (teamId: number) => void;
   searching: boolean;
+  searchError: boolean;
 }) {
   return (
     <div>
@@ -1020,6 +1086,12 @@ function StepAlmaMaters({
       </div>
 
       {searching && <p className="text-xs text-text-secondary mt-3">Searching...</p>}
+
+      {!searching && searchError && (
+        <p className="text-xs text-text-secondary mt-3" data-testid="school-search-error">
+          Couldn&apos;t load suggestions.
+        </p>
+      )}
 
       {/* Selected schools */}
       {selected.length > 0 && (
@@ -1222,6 +1294,7 @@ function StepRivals({
   onAdd,
   onRemove,
   searching,
+  searchError,
 }: {
   query: string;
   onSearch: (q: string) => void;
@@ -1230,6 +1303,7 @@ function StepRivals({
   onAdd: (team: TeamSearchResult) => void;
   onRemove: (teamId: number) => void;
   searching: boolean;
+  searchError: boolean;
 }) {
   return (
     <div>
@@ -1273,6 +1347,12 @@ function StepRivals({
       </div>
 
       {searching && <p className="text-xs text-text-secondary mt-3">Searching...</p>}
+
+      {!searching && searchError && (
+        <p className="text-xs text-text-secondary mt-3" data-testid="rival-search-error">
+          Couldn&apos;t load suggestions.
+        </p>
+      )}
 
       {/* Selected rivals */}
       {selected.length > 0 && (

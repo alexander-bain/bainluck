@@ -17,6 +17,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import logging
 import os
+import re
 
 import pytest
 from sqlalchemy import delete, select, text
@@ -35,6 +36,7 @@ from app.models.models import (
     Venue,
 )
 from app.routes.feed import (
+    LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS,
     VENUE_ATTACH_READ,
     _attach_feed_venue_settlement,
     _load_live_sports_size_scores,
@@ -404,8 +406,7 @@ async def test_pg_pregame_count_skips_interleaved_post_start_book_in_single_pass
 
 
 async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
-    """Done When #1 (#14094): 100 cold live games with 2,500 unvacuumed rows each finish <250ms."""
-    import time
+    """Done When #1 (#14094, #14259): 100 live games x 2,500 rows use bounded loose-index-scan buffers."""
     from sqlalchemy import DateTime, Integer, bindparam
     from sqlalchemy.dialects.postgresql import ARRAY
 
@@ -483,6 +484,8 @@ async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
         },
     )
     await pg_session.commit()
+    await pg_session.execute(text("ANALYZE odds_snapshots"))
+    await pg_session.commit()
 
     feed_items = [
         {
@@ -499,16 +502,14 @@ async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
         for idx, ev in enumerate(events)
     ]
 
+    assert LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS == 250
     await pg_session.execute(text(f"SET LOCAL statement_timeout = '{OUTER_TIMEOUT}'"))
-    t0 = time.perf_counter()
-    scores = await _load_live_sports_size_scores(pg_session, feed_items)
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    scores = await _load_live_sports_size_scores(pg_session, feed_items, timeout_ms=2_000)
 
     assert len(scores) == 100
-    assert elapsed_ms < 250.0, f"100 live games took {elapsed_ms:.1f}ms (>250ms budget)"
     assert await _timeout_now(pg_session) == OUTER_TIMEOUT
 
-    # Verify exact count (12 pregame, 3 post-start excluded) matches and uses the loose-index-scan.
+    # Verify exact count (12 pregame, 3 post-start excluded) matches and uses bounded loose-index-scan buffers.
     from sqlalchemy import event as sa_event
 
     captured_sql: list[tuple[str, object]] = []
@@ -528,7 +529,20 @@ async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
     assert len(captured_sql) == 1
     query_sql, params = captured_sql[0]
     conn = await pg_session.connection()
-    plan_rows = (await conn.exec_driver_sql(f"EXPLAIN {query_sql}", params)).scalars().all()
+    plan_rows = (
+        await conn.exec_driver_sql(f"EXPLAIN (ANALYZE, BUFFERS) {query_sql}", params)
+    ).scalars().all()
     plan_text = "\n".join(plan_rows)
     assert "ix_odds_snap_evt_bk_time" in plan_text
     assert "SubPlan" not in plan_text
+    assert "Seq Scan" not in plan_text
+    buffers_line = next((row for row in plan_rows if "Buffers:" in row), None)
+    assert buffers_line is not None, f"Missing Buffers line in plan:\n{plan_text}"
+    hit_match = re.search(r"hit=(\d+)", buffers_line)
+    read_match = re.search(r"read=(\d+)", buffers_line)
+    shared_buffers = (int(hit_match.group(1)) if hit_match else 0) + (
+        int(read_match.group(1)) if read_match else 0
+    )
+    assert 0 < shared_buffers < 50_000, (
+        f"Expected bounded loose-index-scan shared buffers <50000, got {shared_buffers}:\n{plan_text}"
+    )

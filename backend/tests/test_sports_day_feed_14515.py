@@ -1065,3 +1065,73 @@ def test_worker_ready_enqueues_sports_day_prewarm_only_on_discover_base_lane(mon
     finally:
         released_evt.set()
     assert finished_evt.wait(2)
+
+
+def test_run_sports_day_boot_prewarm_uses_25s_deadline(monkeypatch):
+    import app.tasks as tasks_mod
+    import app.tasks.precompute_category_pages as pcp
+
+    seen_deadlines: list[float] = []
+
+    async def _fake_prewarm(*, deadline_s: float):
+        seen_deadlines.append(deadline_s)
+        return {"outcome": "ok", "terminal": "complete", "warmed": 8, "failed": 0}
+
+    monkeypatch.setattr(pcp, "_prewarm_sports_day_upcoming", _fake_prewarm)
+    tasks_mod._run_sports_day_boot_prewarm()
+    assert seen_deadlines == [25.0]
+
+
+@pytest.mark.asyncio
+async def test_card_projected_pair_skips_db_savepoint_when_preloaded_has_recent_lines(monkeypatch):
+    from app.utils import card_projected_pair as cpp
+    from app.utils import recent_line_readings as rl
+
+    now = datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(rl, "_utcnow", lambda: now)
+    monkeypatch.setattr(cpp, "card_projection_cache_enabled", lambda: False)
+
+    class _NoSavepointDB:
+        def __init__(self):
+            self.savepoints = 0
+
+        def begin_nested(self):
+            self.savepoints += 1
+            raise AssertionError("savepoint should not open when preloaded snapshots satisfy lines")
+
+    preloaded = {
+        42: [
+            SimpleNamespace(
+                id=1,
+                event_id=42,
+                bookmaker="draftkings",
+                home_spread=-3.5,
+                over_under=224.5,
+                projected_home_score=113.8,
+                projected_away_score=110.2,
+                captured_at=now - timedelta(minutes=5),
+                valid_until=None,
+            )
+        ]
+    }
+    cards = [
+        {
+            "id": 42,
+            "stored_status": "scheduled",
+            "served_status": "scheduled",
+            "commence_time": now + timedelta(hours=2),
+            "sport_key": "basketball_nba",
+            "live_boundary_at": now + timedelta(hours=2),
+            "period": None,
+            "state_changed_at": None,
+        }
+    ]
+    db = _NoSavepointDB()
+    out = await cpp.read_card_projected_pairs_bounded(
+        db,
+        cards,
+        timeout_ms=1500,
+        preloaded_snapshots_by_event=preloaded,
+    )
+    assert db.savepoints == 0
+    assert 42 in out

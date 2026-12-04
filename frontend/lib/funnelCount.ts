@@ -1,10 +1,12 @@
 /**
- * Anonymous aggregate new-person funnel counter client (#14566, Ruling 608: A).
+ * Anonymous aggregate new-person funnel counter client (#14566, Rulings 608: A, 617: A).
  *
  * Intentionally isolated from `@/lib/analytics` and `gtag`:
- * - Sends ONLY closed `{ step, door, day_pt, app_version, count }` increments.
+ * - Sends ONLY closed `{ step, door, day_pt, app_version, campaign, count }` increments.
  * - Never sends account IDs, device IDs, session IDs, IP headers, cookies,
  *   card IDs, or guesses (`credentials: "omit"`).
+ * - Parses `?c=<name>` against the closed campaign set (`family`, `friends`,
+ *   `post1`, `post2`, else `"none"`).
  * - Coalesces in-session increments and flushes at step boundaries and unload.
  * - Computes `opened_next_day` / `opened_within_week` locally from the
  *   first-open Pacific calendar date stored on device (`569: A`).
@@ -12,6 +14,18 @@
 
 export type FunnelDoor = "G" | "S" | "E";
 export type WebFunnelDoor = "G" | "E";
+
+export const FUNNEL_CAMPAIGNS = [
+  "family",
+  "friends",
+  "post1",
+  "post2",
+  "none",
+] as const;
+
+export type FunnelCampaign = (typeof FUNNEL_CAMPAIGNS)[number];
+
+const ALLOWED_FUNNEL_CAMPAIGNS = new Set<string>(FUNNEL_CAMPAIGNS);
 
 export const FUNNEL_STEPS = [
   "arrived",
@@ -36,6 +50,7 @@ export interface FunnelCountPayloadItem {
   door: WebFunnelDoor;
   day_pt: string;
   app_version: string;
+  campaign: FunnelCampaign;
   count: 1;
 }
 
@@ -45,6 +60,7 @@ const FIRST_OPEN_PREFIX = "bl_608a_first_open_day_pt";
 const RETURN_BUCKETS_PREFIX = "bl_608a_sent_return_buckets";
 const FIRST_FOLLOW_FLAG = "bl_608a_first_follow_sent";
 const STEP_SENT_PREFIX = "bl_608a_step_sent";
+const SESSION_CAMPAIGN_KEY = "bl_617a_campaign";
 
 const pendingCounts = new Map<string, FunnelCountPayloadItem>();
 const recordedStepsInMemory = new Set<string>();
@@ -53,6 +69,38 @@ let lifecycleBound = false;
 
 function isWebFunnelDoor(door: unknown): door is WebFunnelDoor {
   return door === "G" || door === "E";
+}
+
+export function parseFunnelCampaign(raw: string | null | undefined): FunnelCampaign {
+  if (typeof raw !== "string") return "none";
+  const cleaned = raw.trim().toLowerCase();
+  if (ALLOWED_FUNNEL_CAMPAIGNS.has(cleaned)) {
+    return cleaned as FunnelCampaign;
+  }
+  return "none";
+}
+
+export function resolveWebFunnelCampaign(override?: string | null): FunnelCampaign {
+  if (override !== undefined) {
+    return parseFunnelCampaign(override);
+  }
+  if (typeof window === "undefined") return "none";
+  try {
+    const params = new URLSearchParams(window.location.search || "");
+    const rawParam = params.get("c");
+    if (rawParam !== null) {
+      const parsed = parseFunnelCampaign(rawParam);
+      if (parsed !== "none") {
+        window.sessionStorage?.setItem(SESSION_CAMPAIGN_KEY, parsed);
+      } else {
+        window.sessionStorage?.removeItem(SESSION_CAMPAIGN_KEY);
+      }
+      return parsed;
+    }
+    return parseFunnelCampaign(window.sessionStorage?.getItem(SESSION_CAMPAIGN_KEY));
+  } catch {
+    return "none";
+  }
 }
 
 export function pacificTodayString(now: Date = new Date()): string {
@@ -130,7 +178,7 @@ export async function flushFunnelCounts(): Promise<void> {
 export function recordFunnelStep(
   door: WebFunnelDoor,
   step: FunnelStep,
-  opts?: { flushImmediately?: boolean; now?: Date },
+  opts?: { flushImmediately?: boolean; now?: Date; campaign?: string | null },
 ): boolean {
   if (typeof window === "undefined" || !isWebFunnelDoor(door)) return false;
 
@@ -150,13 +198,15 @@ export function recordFunnelStep(
   bindLifecycleFlush();
 
   const day_pt = pacificTodayString(opts?.now);
-  const key = `${door}|${step}`;
+  const campaign = resolveWebFunnelCampaign(opts?.campaign);
+  const key = `${door}|${step}|${campaign}`;
   if (!pendingCounts.has(key)) {
     pendingCounts.set(key, {
       step,
       door,
       day_pt,
       app_version: WEB_APP_VERSION,
+      campaign,
       count: 1,
     });
   }
@@ -230,7 +280,10 @@ export function inferWebFunnelDoor(): WebFunnelDoor | null {
   return null;
 }
 
-export function recordFirstFollowOnce(door?: WebFunnelDoor): boolean {
+export function recordFirstFollowOnce(
+  door?: WebFunnelDoor,
+  campaign?: string | null,
+): boolean {
   if (typeof window === "undefined") return false;
   const activeDoor = door ?? inferWebFunnelDoor();
   if (!isWebFunnelDoor(activeDoor)) return false;
@@ -240,7 +293,10 @@ export function recordFirstFollowOnce(door?: WebFunnelDoor): boolean {
   } catch {
     // Continue even if storage is unavailable; step flag still guards in-memory.
   }
-  return recordFunnelStep(activeDoor, "first_follow", { flushImmediately: true });
+  return recordFunnelStep(activeDoor, "first_follow", {
+    flushImmediately: true,
+    campaign,
+  });
 }
 
 export function _resetFunnelQueueForTest(): void {

@@ -133,6 +133,7 @@ struct PreferencesView: View {
     #endif
     #endif
     @State private var activeOnboardingSheet: PreferencesOnboardingDestination14217? = nil
+    @State private var showSignInSheet = false
     @State private var showDeleteConfirmation = false
     @State private var isDeletingAccount = false
     /// Set when deletion SUCCEEDS. The reader is told in words that the
@@ -267,6 +268,10 @@ struct PreferencesView: View {
                 Task { await authManager.refreshProfile() }
             }
         }
+        .sheet(isPresented: $showSignInSheet) {
+            MyStuffView()
+                .environmentObject(authManager)
+        }
         // Both alerts hang off the whole screen, not off the Delete Account
         // button: deleting flips `isAuthenticated`, which removes that button
         // from the hierarchy, and an alert attached to it would go with it.
@@ -308,6 +313,8 @@ struct PreferencesView: View {
                         ownerGroupingMachinerySection
                         teamsSection
                         interestsSection
+                    } else {
+                        signedOutInterestsSection
                     }
                     notificationsSection
                     #if os(iOS)
@@ -555,40 +562,58 @@ struct PreferencesView: View {
     }
 
     private func teamCard(_ item: FavoriteItem) -> some View {
-        HStack(spacing: 12) {
-            TeamLogoView(
-                url: item.logoUrl,
-                teamName: item.teamName,
-                color: .accentColor,
-                size: 36
-            )
+        let logo = TeamLogoView(
+            url: item.logoUrl,
+            teamName: item.teamName,
+            color: .accentColor,
+            size: 36
+        )
+        let labels = VStack(alignment: .leading, spacing: 2) {
+            Text(item.teamName)
+                .font(.subheadline)
+                .fontWeight(.medium)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.teamName)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
+            if let sport = item.sportKey {
+                Text(sportDisplayName(for: sport))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        let removeButton = Button(role: .destructive) {
+            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
+                viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
+            }
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.secondary.opacity(0.5))
+                .font(.system(size: 18))
+        }
+        .buttonStyle(.plain)
 
-                if let sport = item.sportKey {
-                    Text(sportDisplayName(for: sport))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                // Give long team names full card width at AX sizes so words
+                // wrap on spaces instead of hyphenating mid-word beside logo + ×.
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        logo
+                        Spacer(minLength: 8)
+                        removeButton
+                    }
+                    labels
+                }
+            } else {
+                HStack(spacing: 12) {
+                    logo
+                    labels
+                    Spacer(minLength: 8)
+                    removeButton
                 }
             }
-
-            Spacer()
-
-            Button(role: .destructive) {
-                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
-                    viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
-                }
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary.opacity(0.5))
-                    .font(.system(size: 18))
-            }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -624,6 +649,42 @@ struct PreferencesView: View {
     // MARK: - Interests Section
 
     static let interestsExplanationCopy14221 = "More or less of each on Discover. Nothing is hidden."
+    static let signedOutInterestsCopy14603 = "Sign in to choose More, Less, or Hide for each sport on Discover."
+
+    private var signedOutInterestsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionHeader(
+                emoji: "\u{2728}", // sparkles
+                title: "Your Interests",
+                count: nil
+            )
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text(Self.signedOutInterestsCopy14603)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    showSignInSheet = true
+                } label: {
+                    Text("Sign in")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(Color.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+            .padding(.horizontal)
+        }
+    }
 
     private var interestsSection: some View {
         VStack(alignment: .leading, spacing: 12) {

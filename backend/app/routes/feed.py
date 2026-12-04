@@ -263,8 +263,10 @@ from app.utils.feed_quality_debug import (
 from app.utils.discover_image_policy import (
     apply_discover_image_policy_in_place,
     dedup_discover_tournament_items,
+    filter_refused_image_url,
     sanitize_feed_response_images,
 )
+from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.feed_cache import (
     FEED_LAST_GOOD_MAX_AGE_LIVE_SECONDS,
     FEED_PREWARM_KEY_SCOPE_KEY,
@@ -567,6 +569,9 @@ _DISCOVER_ACTIONS = {
     "context_expand",
     "context_collapse",
 }
+# Decision 612 / Call 133: signed-out visitors never write likes or dismissals
+# against a session code; only signed-in users teach Discover.
+_SIGNED_IN_ONLY_DISCOVER_ACTIONS = frozenset({"like", "like_undo", "unlike", "dismiss"})
 #: The actions that mean "I do not want this card". Both clients send `unlike`
 #: for the dismissal swipe — web's `"dismiss"` string is only the swipe-overlay
 #: LABEL (`DiscoverCard.tsx:159`), and its tracked action is `unlike`
@@ -1072,6 +1077,8 @@ async def record_discover_interactions(
         action = _normalize_discover_value(
             event.action, _DISCOVER_ACTIONS, "impression"
         )
+        if user_id is None and action in _SIGNED_IN_ONLY_DISCOVER_ACTIONS:
+            continue
         item_type = _normalize_discover_value(
             event.item_type, _DISCOVER_ITEM_TYPES, "futures"
         )
@@ -1117,6 +1124,9 @@ async def record_discover_interactions(
                 ),
             )
         )
+
+    if not rows:
+        return {"status": "ok", "recorded": 0}
 
     maybe_add = db.add_all(rows)
     if inspect.isawaitable(maybe_add):
@@ -8873,7 +8883,7 @@ async def _attach_missing_ground_truth_traces(
                     row.resolution_date.isoformat() if row.resolution_date else None
                 ),
                 "hook_description": row.hook_description,
-                "image_url": row.image_url,
+                "image_url": filter_refused_image_url(row.image_url),
             }
             for row in result.all()
         ]
@@ -11995,7 +12005,7 @@ def _score_market_trace(
         sport_category=market.llm_sport_category,
         outcome_team_ids=[o.team_id for o in market.outcomes if o.team_id is not None],
         futures_market_id=market.id,
-        sport_key=market.sport.key if market.sport else None,
+        sport_key=resolved_futures_sport_key(market),
         outcome_names=[o.name for o in market.outcomes if o.name],
     )
     final_score = min(98, int(explanation_score * p_result.multiplier))
@@ -15548,7 +15558,7 @@ async def _score_sports_mode_futures(
                 if _comm and _comm < now - timedelta(days=6):
                     continue
             if my_teams_only:
-                _m_sport_key = _m.sport.key if getattr(_m, "sport", None) else None
+                _m_sport_key = _m.sport.key if _m.sport else None
                 if _m_sport_key and _m_sport_key not in MY_STUFF_ALLOWED_SPORT_KEYS:
                     continue
                 if not _m_sport_key and getattr(_m, "llm_sport_category", None):
@@ -16350,10 +16360,11 @@ async def _score_sports_mode_futures(
             market=market,
         )
 
+        _resolved_sport_key = resolved_futures_sport_key(market)
         futures_data = {
             "id": market.id,
             "name": display_name,
-            "sport": market.sport.key if market.sport else None,
+            "sport": _resolved_sport_key,
             "sport_name": market.sport.name if market.sport else None,
             "llm_sport_category": _effective_llm_category,
             "mutually_exclusive": _market_exclusivity(market),
@@ -16395,7 +16406,7 @@ async def _score_sports_mode_futures(
             "group_id": market.group_id,
             "group_type": market.group_type,
             "discover_card": discover_card,
-            "image_url": market.image_url,
+            "image_url": filter_refused_image_url(market.image_url),
             # LAT-P195 (#2614): true raster size, so the client can build a
             # `srcset` from the pixels the photo HAS instead of the conservative
             # lower bound the URL can prove. Null means "not measured yet" and
@@ -16504,8 +16515,8 @@ async def _score_sports_mode_futures(
             "outcome_team_ids": [int(tid) for tid in outcome_team_ids_for_p],
             "futures_market_id": int(market.id),
             "sport_key": (
-                str(market.sport.key)
-                if market.sport and market.sport.key is not None
+                str(_resolved_sport_key)
+                if _resolved_sport_key is not None
                 else None
             ),
             "outcome_names": [str(n) for n in outcome_names],
@@ -18393,6 +18404,7 @@ async def _score_futures(
                 highlight_result.reasons.extend(f"quality:{r}" for r in quality.reasons)
 
             # Apply personalization multiplier
+            _resolved_market_sport_key = resolved_futures_sport_key(market)
             outcome_team_ids = [o.team_id for o in market.outcomes if o.team_id is not None]
 
             # my_teams_only: skip futures that don't involve the user's teams
@@ -18550,7 +18562,7 @@ async def _score_futures(
                 sport_category=market.llm_sport_category,
                 outcome_team_ids=outcome_team_ids,
                 futures_market_id=market.id,
-                sport_key=market.sport.key if market.sport else None,
+                sport_key=_resolved_market_sport_key,
                 outcome_names=outcome_names,
                 feature_tokens=list(_pers_feature_tokens)
                 + list(
@@ -18714,7 +18726,7 @@ async def _score_futures(
             futures_data = {
                 "id": market.id,
                 "name": display_name,
-                "sport": market.sport.key if market.sport else None,
+                "sport": _resolved_market_sport_key,
                 "sport_name": market.sport.name if market.sport else None,
                 "llm_sport_category": effective_llm_category,
                 "mutually_exclusive": _market_exclusivity(market),
@@ -18748,7 +18760,7 @@ async def _score_futures(
                 "group_id": market.group_id,
                 "group_type": market.group_type,
                 "discover_card": discover_card,
-                "image_url": market.image_url,
+                "image_url": filter_refused_image_url(market.image_url),
                 # LAT-P195 (#2614): see the sibling serializer. Both surfaces
                 # carry it or the Sports hero silently keeps the old ladder.
                 "image_width": getattr(market, "image_width", None),

@@ -29,6 +29,8 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date("2026-12-04T20:00:00Z") });
     window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
     _resetFunnelQueueForTest();
     delete (window as { gtag?: unknown }).gtag;
     global.fetch = jest.fn().mockResolvedValue({
@@ -63,11 +65,11 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
 
     const parsed = JSON.parse(String(init.body));
     expect(parsed.items).toEqual([
-      { step: "arrived", door: "G", day_pt: "2026-12-04", app_version: "web", count: 1 },
-      { step: "first_card_answered", door: "G", day_pt: "2026-12-04", app_version: "web", count: 1 },
+      { step: "arrived", door: "G", day_pt: "2026-12-04", app_version: "web", campaign: "none", count: 1 },
+      { step: "first_card_answered", door: "G", day_pt: "2026-12-04", app_version: "web", campaign: "none", count: 1 },
     ]);
     for (const item of parsed.items as Record<string, unknown>[]) {
-      expect(Object.keys(item).sort()).toEqual(["app_version", "count", "day_pt", "door", "step"]);
+      expect(Object.keys(item).sort()).toEqual(["app_version", "campaign", "count", "day_pt", "door", "step"]);
       for (const banned of ["user_id", "device_id", "session_id", "card_id", "answer", "group_code"]) {
         expect(item).not.toHaveProperty(banned);
       }
@@ -139,8 +141,37 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
       door: "E",
       day_pt: "2026-12-04",
       app_version: "web",
+      campaign: "none",
       count: 1,
     });
+  });
+
+  it("parses ?c=<name> for Decision 617: A campaigns and collapses unknown values to none", async () => {
+    window.history.replaceState({}, "", "/guess?c=Family");
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    // Navigating internally drops ?c= from query string but preserves session campaign without cookies.
+    window.history.replaceState({}, "", "/discover");
+    expect(recordFirstFollowOnce("E")).toBe(true);
+    await flushFunnelCounts();
+
+    const fetchMock = global.fetch as jest.Mock;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(body.items.map((item: { campaign: string }) => item.campaign)).toEqual([
+      "family",
+      "family",
+    ]);
+
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    _resetFunnelQueueForTest();
+    fetchMock.mockClear();
+
+    window.history.replaceState({}, "", "/guess?c=arbitrary-tag");
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    const fallbackBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(fallbackBody.campaign).toBe("none");
   });
 
   it("renders morning funnel summary table per door in AdminFunnelSummarySection", async () => {

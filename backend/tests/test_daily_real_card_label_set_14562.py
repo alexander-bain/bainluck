@@ -96,12 +96,10 @@ def _make_discover_slate(day_iso: str, *, cats: list[str] | None = None) -> Rank
 
 
 def _setup_db(*, add_categories_column: bool = True):
+    _ = add_categories_column
     engine = create_engine("sqlite:///:memory:")
     for tbl in (User.__table__, RankingSlateSnapshot.__table__, RankingGrade.__table__):
         tbl.create(engine)
-    if add_categories_column:
-        with engine.begin() as conn:
-            conn.exec_driver_sql("ALTER TABLE users ADD COLUMN label_allowed_categories TEXT")
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     sync_db = SessionLocal()
 
@@ -371,42 +369,6 @@ async def test_owner_category_limit_enforced_across_daily_and_static_batches(
                 for c in daily_label_set.extract_item_categories(item)
             }
             assert len(all_cats) > 2
-    finally:
-        app.dependency_overrides.clear()
-        sync_db.close()
-
-
-@pytest.mark.asyncio
-async def test_access_levels_graceful_before_migration_column_exists(monkeypatch) -> None:
-    """Before PR #14574 migration merges, reads succeed cleanly (None) and writes fail loudly with 409."""
-    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=False)
-    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-a": helper_a})
-    try:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
-        ) as client:
-            r_list = await client.get(
-                "/api/admin/access-levels",
-                headers={"Authorization": "Bearer tok-owner"},
-            )
-            assert r_list.status_code == 200
-            assert all(a["label_allowed_categories"] is None for a in r_list.json()["accounts"])
-
-            # Role-only updates still succeed before migration
-            r_role = await client.put(
-                f"/api/admin/access-levels/{helper_a.id}",
-                headers={"Authorization": "Bearer tok-owner"},
-                json={"access_level": "labeler"},
-            )
-            assert r_role.status_code == 200
-
-            # Category update fails cleanly with 409 until column exists
-            r_cat = await client.put(
-                f"/api/admin/access-levels/{helper_a.id}",
-                headers={"Authorization": "Bearer tok-owner"},
-                json={"label_allowed_categories": ["sports"]},
-            )
-            assert r_cat.status_code == 409
     finally:
         app.dependency_overrides.clear()
         sync_db.close()

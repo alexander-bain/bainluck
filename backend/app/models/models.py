@@ -674,6 +674,10 @@ class User(Base):
     access_level: Mapped[str] = mapped_column(
         String(16), nullable=False, default="reader", server_default="reader"
     )
+    # #14562 (604: A): optional owner-set category restriction list for a helper account.
+    label_allowed_categories: Mapped[Optional[list[str]]] = mapped_column(
+        JSONB, nullable=True
+    )
 
     # Relationships
     favorites: Mapped[list["UserFavorite"]] = relationship(back_populates="user")
@@ -4053,6 +4057,29 @@ class GuessCardUserRating(Base):
     )
 
 
+class GuessReturnCount(Base):
+    """Aggregate daily-game return counter (#14505 Piece 3, 569: A).
+
+    Stores ONLY `(first_played_date, day_n, event)` and integer `count` — zero
+    user, account, device, install, IP, or session columns.
+    """
+
+    __tablename__ = "guess_return_counts"
+
+    first_played_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    day_n: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event: Mapped[str] = mapped_column(String(64), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("day_n >= 0", name="ck_guess_return_counts_day_n_nonneg"),
+        CheckConstraint("count >= 0", name="ck_guess_return_counts_count_nonneg"),
+    )
+
+
 class CuFactLabel(Base):
     """Human fact-labeling and blind dual-rater agreement record (#13900).
 
@@ -4166,9 +4193,9 @@ class FuturesChartCache(Base):
 
 
 class FunnelStepCounter(Base):
-    """Aggregate anonymous funnel step counts per door/day/version (#14566, Ruling 608: A).
+    """Aggregate anonymous funnel step counts per door/day/version/campaign (#14566, 608: A, 617: A).
 
-    Stores ONLY daily aggregate integer counts keyed by (day_pt, door, step, app_version).
+    Stores ONLY daily aggregate integer counts keyed by (day_pt, door, step, app_version, campaign).
     Never stores user_id, device_id, session_id, IP address, or per-request rows.
     """
 
@@ -4178,6 +4205,9 @@ class FunnelStepCounter(Base):
     door: Mapped[str] = mapped_column(String(8), primary_key=True)
     step: Mapped[str] = mapped_column(String(48), primary_key=True)
     app_version: Mapped[str] = mapped_column(String(32), primary_key=True)
+    campaign: Mapped[str] = mapped_column(
+        String(16), primary_key=True, default="none", server_default="none"
+    )
     count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )

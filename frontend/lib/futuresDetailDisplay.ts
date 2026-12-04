@@ -788,12 +788,24 @@ const BOARD_PREFIX_LEADING = /^[\s:;,\-–—|·/]+/;
  * as a bug in the hero, and it was still leaking via metadata). Live markets keep
  * "<leader> <prob>% - <market>". Pure so it's unit-tested.
  */
+export function isBinaryYesNoMarket(
+  outcomes: readonly { name?: string | null }[] | null | undefined,
+): boolean {
+  if (!outcomes || outcomes.length === 0 || outcomes.length > 2) return false;
+  const normalized = outcomes.map((o) => (o.name ?? "").trim().toLowerCase());
+  return (
+    normalized.includes("yes") &&
+    normalized.every((name) => name === "yes" || name === "no")
+  );
+}
+
 export function futuresTitleText(opts: {
   marketName: string;
   isResolved: boolean;
   winnerName?: string | null;
   leaderName?: string | null;
   probabilityLabel?: string | null;
+  isBinaryYesNo?: boolean;
 }): string {
   // #6079 — RESOLVED IS A TERMINAL BRANCH, not a preference for the winner form.
   // It used to fall through when nothing was graded, so narrowing the "won" test
@@ -804,6 +816,9 @@ export function futuresTitleText(opts: {
   // name stands alone; the RESOLVED pill in the picture carries the state.
   if (opts.isResolved) {
     return opts.winnerName ? `${opts.winnerName} won - ${opts.marketName}` : opts.marketName;
+  }
+  if (opts.isBinaryYesNo && opts.probabilityLabel) {
+    return `${opts.probabilityLabel} chance: ${opts.marketName}`;
   }
   if (opts.leaderName && opts.probabilityLabel) {
     return `${opts.leaderName} ${opts.probabilityLabel} - ${opts.marketName}`;

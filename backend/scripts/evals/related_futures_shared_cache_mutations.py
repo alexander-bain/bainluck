@@ -90,7 +90,7 @@ MUTANTS: list[tuple[str, pathlib.Path, str, str, str]] = [
         "M1",
         ROUTE,
         "never read the shared slot — every worker rebuilds, the pre-ship defect",
-        """    body, state = rfc.read(event_id)
+        """    body, state = await asyncio.to_thread(rfc.read, event_id)
     if state == "live" and body is not None:""",
         """    body, state = None, "miss"
     if state == "live" and body is not None:""",
@@ -149,8 +149,9 @@ MUTANTS: list[tuple[str, pathlib.Path, str, str, str]] = [
         "M7",
         ROUTE,
         "store the raw dict — a datetime round-trips as a different string shape",
-        """    enveloped = jsonable_encoder(
-        rfc.stamp(response, source_status=source_status, lifecycle_watermark=watermark)
+        """    enveloped = await asyncio.to_thread(
+        jsonable_encoder,
+        rfc.stamp(response, source_status=source_status, lifecycle_watermark=watermark),
     )""",
         """    enveloped = rfc.stamp(
         response, source_status=source_status, lifecycle_watermark=watermark

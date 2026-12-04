@@ -213,17 +213,6 @@ struct LeagueGridView: View {
         let upcoming = viewModel.upcomingGames
         let recent = viewModel.recentGames
 
-        if viewModel.loadingMarkets && viewModel.leagueMarkets == nil {
-            Section {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("Loading games…")
-                        .font(.subheadline)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                }
-            }
-        }
-
         if !live.isEmpty {
             gameSection(
                 title: EventState.liveSectionTitle(hasSuspended: viewModel.liveHasSuspended),
