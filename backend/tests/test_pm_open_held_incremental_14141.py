@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time as _stdlib_time
 
 import pytest
 from sqlalchemy import Boolean, ForeignKey, Integer, String, create_engine, select
@@ -285,9 +286,8 @@ async def test_held_refresh_runs_incremental_without_full_catalog_scan(monkeypat
             await asyncio.sleep(0.005)
         # Second held page
         held.markets.add(HELD_2)
-        while rig.held_open_reads < 2:
+        while rig.held_open_reads < 2 or len(seen_maps) < 2:
             await asyncio.sleep(0.005)
-        await asyncio.sleep(0.05)
         stop.set()
         return await consumer
 
@@ -301,10 +301,24 @@ async def test_held_refresh_runs_incremental_without_full_catalog_scan(monkeypat
     assert stats["open_contract_assets"] == 4
 
 
+def _fake_monotonic_module(clock: list[float]):
+    """Build a module-like shim overriding only ``task.time.monotonic``."""
+
+    class _FakeTime:
+        def __getattr__(self, name):
+            return getattr(_stdlib_time, name)
+
+        @staticmethod
+        def monotonic() -> float:
+            return clock[0]
+
+    return _FakeTime()
+
+
 @pytest.mark.asyncio
 async def test_full_refresh_runs_after_timer_despite_held_refreshes(monkeypatch):
     """Continuous quick held refreshes must never push the full-refresh timer back."""
-    stream_ids = list(range(100, 125))
+    stream_ids = [100, 101]
     stream_rows = [
         (mid, [f"s{mid}Y", f"s{mid}N"], None, None, None, None, None)
         for mid in stream_ids
@@ -325,29 +339,41 @@ async def test_full_refresh_runs_after_timer_despite_held_refreshes(monkeypatch)
     rig.held_rows = [(mid, None) for mid in stream_ids]
     held = Held()
     stop = asyncio.Event()
+    clock = [1000.0]
+    monkeypatch.setattr(task, "time", _fake_monotonic_module(clock))
     monkeypatch.setattr(open_mod, "OPEN_SCOPE_PRESENCE_CHECK_S", 0.005)
-    monkeypatch.setattr(open_mod, "OPEN_SCOPE_EARLY_REFRESH_MIN_S", 0.01)
+    monkeypatch.setattr(open_mod, "OPEN_SCOPE_EARLY_REFRESH_MIN_S", 0.0)
+
+    quick_handovers = 0
+    real_refreeze = ws_gc.refreeze_long_lived
+
+    def capture_refreeze(arm, *, full=True):
+        nonlocal quick_handovers
+        if not full and rig.open_reads == 1 and rig.held_open_reads >= 1:
+            quick_handovers += 1
+            if quick_handovers == 1:
+                clock[0] = 1015.0
+            elif quick_handovers >= 2:
+                clock[0] = 1040.0
+        return real_refreeze(arm, full=full)
+
+    monkeypatch.setattr(ws_gc, "refreeze_long_lived", capture_refreeze)
 
     async def run():
         _arm(monkeypatch, rig, "slate", presence=held)
         monkeypatch.setattr("app.tasks.pm_hot_props.hot_market_ids", set)
-        monkeypatch.setattr(task, "SUBSCRIPTION_REFRESH_SECONDS", 0.35)
+        monkeypatch.setattr(task, "SUBSCRIPTION_REFRESH_SECONDS", 35.0)
         consumer = asyncio.ensure_future(task._run_polymarket_ws_consumer(stop=stop))
         while rig.seed_reads < 1 or rig.open_reads < 1 or held.reads == 0:
             await asyncio.sleep(0.005)
-        await asyncio.sleep(0.02)
-        # Stream held pages well below SUBSCRIPTION_REFRESH_SECONDS (0.35s).
-        # If quick refreshes reset next_full_refresh_at, rig.open_reads stays 1.
-        for mid in stream_ids:
-            if rig.open_reads >= 2:
-                break
-            before = rig.held_open_reads
-            held.markets.add(mid)
-            while rig.held_open_reads == before and rig.open_reads < 2:
-                await asyncio.sleep(0.005)
-            if rig.open_reads >= 2:
-                break
-            await asyncio.sleep(0.025)
+        held.markets.add(stream_ids[0])
+        while quick_handovers < 1:
+            await asyncio.sleep(0.005)
+        held.markets.add(stream_ids[1])
+        while quick_handovers < 2:
+            await asyncio.sleep(0.005)
+        while rig.open_reads < 2:
+            await asyncio.sleep(0.005)
         stop.set()
         return await consumer
 
@@ -372,8 +398,10 @@ async def test_incremental_held_refresh_preserves_event_bridge_matching_full_ref
     rig.held_rows = [(HELD_2, None)]
     held = Held()
     stop = asyncio.Event()
-    monkeypatch.setattr(open_mod, "OPEN_SCOPE_PRESENCE_CHECK_S", 0.01)
-    monkeypatch.setattr(open_mod, "OPEN_SCOPE_EARLY_REFRESH_MIN_S", 0.01)
+    clock = [1000.0]
+    monkeypatch.setattr(task, "time", _fake_monotonic_module(clock))
+    monkeypatch.setattr(open_mod, "OPEN_SCOPE_PRESENCE_CHECK_S", 0.005)
+    monkeypatch.setattr(open_mod, "OPEN_SCOPE_EARLY_REFRESH_MIN_S", 0.0)
 
     snapshots = []
     real_refreeze = ws_gc.refreeze_long_lived
@@ -391,6 +419,9 @@ async def test_incremental_held_refresh_preserves_event_bridge_matching_full_ref
                         local["stats"]["open_contract_bridged_events"],
                     )
                 )
+            if rig.open_reads == 1 and rig.held_open_reads >= 1:
+                # Quick held handover is captured; expire the 35s deadline deterministically.
+                clock[0] = 1040.0
         return real_refreeze(arm, full=full)
 
     monkeypatch.setattr(ws_gc, "refreeze_long_lived", capture_refreeze)
@@ -398,16 +429,12 @@ async def test_incremental_held_refresh_preserves_event_bridge_matching_full_ref
     async def run():
         _arm(monkeypatch, rig, "slate", presence=held)
         monkeypatch.setattr("app.tasks.pm_hot_props.hot_market_ids", set)
-        monkeypatch.setattr(task, "SUBSCRIPTION_REFRESH_SECONDS", 0.25)
+        monkeypatch.setattr(task, "SUBSCRIPTION_REFRESH_SECONDS", 35.0)
         consumer = asyncio.ensure_future(task._run_polymarket_ws_consumer(stop=stop))
         while rig.seed_reads < 1 or rig.open_reads < 1 or held.reads == 0:
             await asyncio.sleep(0.005)
-        await asyncio.sleep(0.02)
         held.markets.add(HELD_2)
-        deadline = asyncio.get_running_loop().time() + 10.0
-        while rig.open_reads < 2 and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(0.01)
-        while len(snapshots) < 2 and asyncio.get_running_loop().time() < deadline:
+        while rig.open_reads < 2 or len(snapshots) < 2:
             await asyncio.sleep(0.005)
         stop.set()
         return await consumer
@@ -546,9 +573,8 @@ async def test_incremental_held_read_failure_retains_installed_catalog(monkeypat
         await asyncio.sleep(0.03)
         rig.held_open_error = RuntimeError("db timeout")
         held.markets.add(HELD_2)
-        while rig.held_open_reads < 1:
+        while rig.held_open_reads < 1 or "open" not in captured_after_failure:
             await asyncio.sleep(0.005)
-        await asyncio.sleep(0.03)
         stop.set()
         return await consumer
 
