@@ -4096,19 +4096,25 @@ def _demote_narrower_scope(name_matches: list, low: list[tuple[str, str]]) -> li
     return out
 
 
-#: #8726: a leg priced at or beyond these reads as a foregone answer on a card
-#: (`97%`, `>99%`, `2%`). A board with EVERY printed leg out here has no open
-#: question left in it.
+#: #8726 / #14522: three graduated decided bands replace a single hard cliff at
+#: 95%. Every leg at/beyond 95% (<=5%) moves softly at first (yielding at most
+#: 1 open board), strongly leaning (96%/4%) yields at most 3 open boards,
+#: and foregone (98%/2%) yields behind all open boards.
 _SEARCH_DECIDED_HIGH = 0.95
 _SEARCH_DECIDED_LOW = 0.05
+_SEARCH_DECIDED_STRONG_HIGH = 0.96
+_SEARCH_DECIDED_STRONG_LOW = 0.04
+_SEARCH_DECIDED_FOREGONE_HIGH = 0.98
+_SEARCH_DECIDED_FOREGONE_LOW = 0.02
+_DECIDED_BAND_YIELD_CAP: dict[int, int | None] = {1: 1, 2: 3, 3: None}
 
 
-def _search_board_is_decided(market) -> bool:
-    """#8726: every leg this board prints sits within 5 points of an extreme.
+def _search_board_decided_band(market) -> int:
+    """#8726 / #14522: 0 = contested, 1 = borderline (>=95%), 2 = strong (>=96%), 3 = foregone (>=98%).
 
     Only printed legs vote (`_outcome_prints_a_price`, the predicate the card
     itself prints by), so a dash-only leg neither decides nor contests. A board
-    printing no leg at all is not decided: we cannot say, so it keeps its place.
+    printing no leg at all is contested (0): we cannot say, so it keeps its place.
     """
     printed = []
     for o in getattr(market, "outcomes", None) or []:
@@ -4117,36 +4123,59 @@ def _search_board_is_decided(market) -> bool:
         try:
             printed.append(float(o.current_probability))
         except (TypeError, ValueError):
-            return False
-    return bool(printed) and all(
-        p >= _SEARCH_DECIDED_HIGH or p <= _SEARCH_DECIDED_LOW for p in printed
-    )
+            return 0
+    if not printed:
+        return 0
+    if all(p >= _SEARCH_DECIDED_FOREGONE_HIGH or p <= _SEARCH_DECIDED_FOREGONE_LOW for p in printed):
+        return 3
+    if all(p >= _SEARCH_DECIDED_STRONG_HIGH or p <= _SEARCH_DECIDED_STRONG_LOW for p in printed):
+        return 2
+    if all(p >= _SEARCH_DECIDED_HIGH or p <= _SEARCH_DECIDED_LOW for p in printed):
+        return 1
+    return 0
+
+
+def _search_board_is_decided(market) -> bool:
+    """#8726: every leg this board prints sits within 5 points of an extreme."""
+    return _search_board_decided_band(market) > 0
 
 
 def _decided_boards_last(markets: list) -> list:
-    """#8726: inside one partition, a board with a contested leg leads a decided one.
+    """#8726 / #14522: plain graduated decided bands (1 / 3 / all).
 
-    `?q=presidents cup` (production 2026-09-25, during round 2) led with
-    `Golfers to compete in the Presidents Cup this year`: Kalshi
-    KXPGACOMPETE-PRESCUP26SEP, 20 legs at 0.965-0.995 or 0.01-0.02, its teams
-    named weeks earlier. `Presidents Cup Winner` (Team USA 85.5%) came second,
-    because the volume sort reads LIFETIME volume (109k against 67k) and nothing
-    asked whether a board still has a question in it. The feed has refused this
-    class since #1004 (`is_locked_near_certain`); search had no equivalent.
-
-    A stable partition like its siblings: nothing is dropped here, each group
-    keeps its incoming order, and a list with no decided board or no contested
-    one comes back untouched. The page is still sliced downstream, so a decided
-    board CAN fall off page one, the same exposure `_demote_wrong_sport` names.
+    - Contested markets (`band == 0`) keep their exact incoming relative order.
+    - Borderline/strong/foregone decided markets (`band` 1/2/3) yield at most
+      1 / 3 / all trailing open markets. Foregone markets (`band == 3`) yield
+      behind every open market, matching the original #8726 tail rule.
     """
-    if len(markets) < 2:
+    n = len(markets)
+    if n < 2:
         return markets
-    decided = [_search_board_is_decided(m) for m in markets]
-    if not any(decided) or all(decided):
+    bands = [_search_board_decided_band(m) for m in markets]
+    if all(b == 0 for b in bands) or all(b > 0 for b in bands):
         return markets
-    return [m for m, d in zip(markets, decided) if not d] + [
-        m for m, d in zip(markets, decided) if d
-    ]
+
+    open_after = [0] * n
+    trailing_open = 0
+    for idx in range(n - 1, -1, -1):
+        open_after[idx] = trailing_open
+        if bands[idx] == 0:
+            trailing_open += 1
+
+    open_before = 0
+    keyed = []
+    for idx, (m, band) in enumerate(zip(markets, bands)):
+        if band == 0:
+            keyed.append((open_before, 0, idx, m))
+            open_before += 1
+        else:
+            cap = _DECIDED_BAND_YIELD_CAP[band]
+            yield_cnt = open_after[idx] if cap is None else min(cap, open_after[idx])
+            slot = open_before + yield_cnt - 1
+            keyed.append((slot, 1, idx, m))
+
+    keyed.sort(key=lambda t: (t[0], t[1], t[2]))
+    return [m for _, _, _, m in keyed]
 
 
 def _name_words(text: str | None) -> list[str]:
