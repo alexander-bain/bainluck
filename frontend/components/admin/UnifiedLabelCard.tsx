@@ -1,6 +1,7 @@
 "use client";
 
 import { QuietFillPercentBox } from "@/components/discover/QuietFillPercentBox";
+import { BELOW_ONE_PERCENT } from "@/lib/probabilityDisplay";
 import {
   type ClaimTruthCardData,
   type ComparePairCardData,
@@ -142,7 +143,7 @@ function KeepFixDropBody({ card }: { card: KeepFixDropCardData }) {
 }
 
 function formatCardPercent(percent: number): string {
-  return percent < 1 ? "<1%" : `${percent}%`;
+  return percent < 1 ? BELOW_ONE_PERCENT : `${percent}%`;
 }
 
 function DiscoverReaderCard({
