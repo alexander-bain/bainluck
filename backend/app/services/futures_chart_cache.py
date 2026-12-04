@@ -12,6 +12,7 @@ ONLY and never deletes or modifies rows in ``futures_odds_snapshots`` (ruling 51
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -80,9 +81,26 @@ LARGE_CHART_OUTCOME_THRESHOLD = 12
 LARGE_CHART_ROW_THRESHOLD = 25_000
 LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD = 6
 RESPONSE_CACHE_REFRESH_SECONDS = 1800
+RESPONSE_CACHE_FRESH_MIN_AGE_SECONDS = 300
 RESPONSE_CACHE_STALE_GRACE_SECONDS = 86_400
 RESPONSE_WORKER_TIMEOUT_MS = 60_000
 PREWARM_TOP_LARGE_RESPONSES = 15
+_CANONICAL_FIXED_RESPONSE_HOURS: frozenset[int] = frozenset({720, 4320})
+PREWARM_RESPONSE_SPECS: tuple[tuple[str, int | None, bool, int], ...] = (
+    ("hist", None, True, 10),    # Web /futures/[id] range=full and derived "all"
+    ("hist", None, True, 50),    # Explicit range=full&top_n=50
+    ("hist", 4320, False, 50),   # iOS EvolutionChartView & Web EvolutionView 6M/Season
+    ("hist", 720, False, 10),    # Web /futures/[id] 1M chip
+    ("tl", 4320, False, 50),     # iOS EvolutionChartView 6M/Season timeline
+    ("tl", None, True, 10),      # /probability-timeline?range=full default
+    ("tl", None, True, 50),      # /probability-timeline?range=full&top=50
+)
+PREWARM_EXTRA_RESPONSE_SPECS: tuple[tuple[str, int | None, bool, int], ...] = (
+    ("hist", None, True, 10),
+    ("hist", 4320, False, 50),
+    ("tl", 4320, False, 50),
+    ("tl", None, True, 10),
+)
 
 # Staleness, refresh & stopping bounds.
 STALE_BYPASS_HOURS = 48
@@ -166,6 +184,8 @@ class CachedResponseReadResult:
     stale: bool = False
     fill_status: str | None = None
     built_at: datetime | None = None
+    enqueued: bool = False
+    terminal_failed: bool = False
 
 
 @dataclass(slots=True)
@@ -261,6 +281,36 @@ def response_scope_key(
     top_val = max(1, min(int(top_n or 10), 50))
     window = "full" if full_range else f"h{int(hours or 168)}"
     return f"resp:{rk}:{window}:t{top_val}"
+
+
+def resolve_response_scope_key(
+    route_kind: str,
+    *,
+    hours: int | None = None,
+    full_range: bool = False,
+    top_n: int = 10,
+    market: Any | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Map client chart windows (including Web's derived ``all`` hours) onto canonical ``resp:*`` keys."""
+    if full_range:
+        return response_scope_key(route_kind, full_range=True, top_n=top_n)
+    if (
+        hours is not None
+        and hours > 168
+        and hours not in _CANONICAL_FIXED_RESPONSE_HOURS
+    ):
+        created_at = getattr(market, "created_at", None) if market is not None else None
+        if hours >= 8760:
+            return response_scope_key(route_kind, full_range=True, top_n=top_n)
+        if created_at is not None:
+            now_utc = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+            age_hours = (now_utc - ensure_utc(created_at)).total_seconds() / 3600.0
+            if age_hours >= 0 and hours >= age_hours:
+                return response_scope_key(route_kind, full_range=True, top_n=top_n)
+    return response_scope_key(
+        route_kind, hours=hours, full_range=False, top_n=top_n
+    )
 
 
 def parse_scope_key(scope_key: str) -> ParsedScope:
@@ -2295,6 +2345,9 @@ async def read_cached_chart_response(
             ),
         )
         row = res.scalar_one_or_none()
+        if asyncio.iscoroutine(row):
+            row.close()
+            return CachedResponseReadResult(hit=False, reason="cache_unavailable")
     except ChartBudgetExceeded:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -2308,10 +2361,15 @@ async def read_cached_chart_response(
             hit=False, reason="schema_mismatch", fill_status=row.fill_status
         )
     if row.fill_status != "ready" or not row.rows_zlib:
+        fp_mismatch = fingerprint is not None and row.market_fingerprint != fingerprint
+        is_terminal_failed = (
+            row.fill_status == "failed" and not bool(row.dirty) and not fp_mismatch
+        )
         return CachedResponseReadResult(
             hit=False,
             reason=f"status:{row.fill_status}",
             fill_status=row.fill_status,
+            terminal_failed=is_terminal_failed,
         )
 
     try:
@@ -2346,8 +2404,14 @@ async def read_cached_chart_response(
         or fp_mismatch
         or (not settled_grace and age_s > RESPONSE_CACHE_REFRESH_SECONDS)
     )
-    if enqueue_if_stale and (stale or force_refresh):
-        enqueue_futures_chart_cache_fill(int(market_id), str(scope_key))
+    fresh_eligible = (
+        force_refresh
+        and not settled_grace
+        and (bool(row.dirty) or fp_mismatch or age_s >= RESPONSE_CACHE_FRESH_MIN_AGE_SECONDS)
+    )
+    did_enqueue = False
+    if enqueue_if_stale and (stale or fresh_eligible):
+        did_enqueue = enqueue_futures_chart_cache_fill(int(market_id), str(scope_key))
 
     record_chart_cache_read(int(market_id), str(scope_key), now_utc)
     return CachedResponseReadResult(
@@ -2357,6 +2421,7 @@ async def read_cached_chart_response(
         stale=stale,
         fill_status=row.fill_status,
         built_at=built_at_utc,
+        enqueued=did_enqueue,
     )
 
 
@@ -2859,6 +2924,14 @@ async def _fill_response_cache_scope_async(
         new_status = "failed" if new_streak >= MAX_FAIL_STREAK else "partial"
         failed_permanently = int(new_status == "failed")
         err_msg = f"{type(exc).__name__}: {str(exc)[:400]}"
+        if failed_permanently:
+            logger.error(
+                "futures_chart_cache: resp scope permanently failed after %d tries market=%s scope=%s: %s",
+                new_streak,
+                target_market_id,
+                scope_key,
+                err_msg,
+            )
         await _upsert_cache_row(
             db,
             market_id=target_market_id,
@@ -2932,12 +3005,15 @@ async def _fill_response_cache_scope_async(
             msg = f"response compressed payload {len(blob)} bytes exceeded {MAX_RESPONSE_ZLIB_BYTES}"
         else:
             msg = f"response raw payload exceeded {MAX_RESPONSE_RAW_BYTES} bytes"
-        logger.warning("futures_chart_cache resp skip market=%s scope=%s: %s", target_market_id, scope_key, msg)
         keep_existing = (
             existing is not None
             and existing.fill_status == "ready"
             and bool(existing.rows_zlib)
         )
+        if keep_existing:
+            logger.warning("futures_chart_cache resp skip market=%s scope=%s: %s", target_market_id, scope_key, msg)
+        else:
+            logger.error("futures_chart_cache resp permanently failed market=%s scope=%s: %s", target_market_id, scope_key, msg)
         await _upsert_cache_row(
             db,
             market_id=target_market_id,
@@ -4106,8 +4182,10 @@ async def select_futures_chart_cache_candidates(
                 and count_by_market.get(m.id, 0) >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD
             ):
                 large_resp_prewarmed += 1
-                for rk in ("hist", "tl"):
-                    rskey = response_scope_key(rk, full_range=True, top_n=10)
+                for rk, h_val, fr_flag, tn_val in PREWARM_RESPONSE_SPECS:
+                    rskey = response_scope_key(
+                        rk, hours=h_val, full_range=fr_flag, top_n=tn_val
+                    )
                     if (m.id, rskey) not in existing_top_keys:
                         _add(m.id, rskey)
             if len(candidates) >= limit:
@@ -4196,8 +4274,10 @@ async def select_futures_chart_cache_candidates(
                 ).all()
             }
             for mid in large_extra:
-                for rk in ("hist", "tl"):
-                    rskey = response_scope_key(rk, full_range=True, top_n=10)
+                for rk, h_val, fr_flag, tn_val in PREWARM_EXTRA_RESPONSE_SPECS:
+                    rskey = response_scope_key(
+                        rk, hours=h_val, full_range=fr_flag, top_n=tn_val
+                    )
                     if (mid, rskey) not in existing_extra_keys:
                         _add(mid, rskey)
                 if len(candidates) >= limit:
@@ -4502,10 +4582,31 @@ async def maintain_futures_chart_cache_async(
         table_rows = int(counts_row[0] or 0) if counts_row else 0
         table_bytes = int(counts_row[1] or 0) if counts_row else 0
 
+    standing_failed_scopes = int(
+        (
+            await db.execute(
+                select(func.count(FuturesChartCache.market_id)).where(
+                    FuturesChartCache.fill_status == "failed"
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    if standing_failed_scopes > 0:
+        logger.error(
+            "futures_chart_cache: %d scope(s) in standing failed state (fail_streak >= %d)",
+            standing_failed_scopes,
+            MAX_FAIL_STREAK,
+        )
+
     if fills_started > 0 and fills_finished == 0 and scopes_failed_after_3_tries > 0:
         terminal = "failed"
         status = "failed"
-    elif had_partial_or_budget_stop or scopes_failed_after_3_tries > 0:
+    elif (
+        had_partial_or_budget_stop
+        or scopes_failed_after_3_tries > 0
+        or standing_failed_scopes > 0
+    ):
         terminal = "partial"
         status = "partial"
     else:
@@ -4521,6 +4622,7 @@ async def maintain_futures_chart_cache_async(
         "slices_completed": slices_completed,
         "fills_timed_out": fills_timed_out,
         "scopes_failed_after_3_tries": scopes_failed_after_3_tries,
+        "standing_failed_scopes": standing_failed_scopes,
         "evicted_cache_rows": evicted_cache_rows,
         "db_statement_seconds": round(db_statement_seconds, 3),
         "table_rows": table_rows,
