@@ -12,5 +12,12 @@
     "added": "2026-12-03",
     "expires": "2026-12-10",
     "reason": "Failed on #14484 backend-tests (3) (run 47204639664, 1.905s vs 1.5s), passed on rerun, untouched by PR (Ruling 241: A)"
+  },
+  {
+    "nodeid": "tests/integration/test_live_writers_observation_order_8910_pg.py::TestSocketStampWaitsOnThePollsLock::test_ce5_the_decision_is_taken_at_the_commit_not_before_the_wait",
+    "issue": 14355,
+    "added": "2026-12-04",
+    "expires": "2026-12-11",
+    "reason": "Failed on unrelated PR #14580 across runs 47282824853 and 47289120673 (attempts 1 & 2): socket guarded UPDATE missed poll row lock window under CI load (Ruling 241: A)"
   }
 ]
