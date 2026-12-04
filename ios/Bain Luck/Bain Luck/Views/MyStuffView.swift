@@ -565,11 +565,12 @@ struct MyStuffView: View {
         .onAppear {
             vm.setHasPins(hasPins)
             AnalyticsService.trackScreen(name: "my_stuff", type: "my_stuff")
-            checklistStore.syncFollowCount(followManager.subjects.count, markFollowCompleted: !followManager.subjects.isEmpty)
+            let nonSetCount = followManager.nonFirstRunSetFollowCount14488
+            checklistStore.syncFollowCount(nonSetCount, markFollowCompleted: nonSetCount > 0)
             checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
             checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
         }
-        .onChange(of: followManager.subjects.count) { _, newCount in
+        .onChange(of: followManager.nonFirstRunSetFollowCount14488) { _, newCount in
             checklistStore.syncFollowCount(newCount, markFollowCompleted: newCount > 0)
         }
         .onChange(of: authManager.isAuthenticated) { _, authed in

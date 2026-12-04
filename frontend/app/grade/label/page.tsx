@@ -50,20 +50,26 @@ export default function UnifiedLabelPage() {
   }, []);
 
   return (
-    <AdminAuthProvider>
+    <AdminAuthProvider minLevel="labeler">
       <UnifiedLabelSession />
     </AdminAuthProvider>
   );
 }
 
 function UnifiedLabelSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, displayName, accessLevel, clearSecret } = useAdminAuth();
+  const isAccountLabeler = mode === "account";
+  const accountDisplayName =
+    (displayName || "").trim() || (email ? email.split("@")[0] : "") || "Helper";
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string>("label-claim-v1");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
+  const effectiveExpert = isAccountLabeler
+    ? accessLevel === "admin" || accessLevel === "owner"
+    : expert;
   const [grader, setGrader] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>("intro");
   const [exampleIdx, setExampleIdx] = useState(0);
@@ -88,6 +94,10 @@ function UnifiedLabelSession() {
     if (fromUrl) setSelectedBatchId(fromUrl);
   }, []);
 
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [stage, exampleIdx, itemIdx]);
+
   const loadBatches = useCallback(
     async (graderName: string | null) => {
       setLoading(true);
@@ -95,7 +105,7 @@ function UnifiedLabelSession() {
         const res = await adminFetchJSON<UnifiedBatchListResponse>(
           batchesPath(),
           secret,
-          labelRequestInit(graderName),
+          labelRequestInit(isAccountLabeler ? null : graderName),
         );
         setBatches(res.batches);
         if (res.batches.length && !res.batches.some((b) => b.batch_id === selectedBatchId)) {
@@ -111,7 +121,7 @@ function UnifiedLabelSession() {
         setLoading(false);
       }
     },
-    [secret, clearSecret, selectedBatchId],
+    [secret, clearSecret, selectedBatchId, isAccountLabeler],
   );
 
   useEffect(() => {
@@ -124,7 +134,7 @@ function UnifiedLabelSession() {
         const res = await adminFetchJSON<UnifiedLabelSummaryResponse>(
           batchSummaryPath(batchId),
           secret,
-          labelRequestInit(graderName),
+          labelRequestInit(isAccountLabeler ? null : graderName),
         );
         setSummary(res);
       } catch (e: unknown) {
@@ -134,17 +144,21 @@ function UnifiedLabelSession() {
         });
       }
     },
-    [secret, clearSecret],
+    [secret, clearSecret, isAccountLabeler],
   );
 
   const startBatch = useCallback(
     async (targetStage: "examples" | "batch") => {
-      const cleanName = normalizeLabelerName(nameInput);
+      const cleanName = isAccountLabeler
+        ? accountDisplayName
+        : normalizeLabelerName(nameInput);
       if (!cleanName) return;
-      try {
-        localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
-      } catch {
-        // storage unavailable
+      if (!isAccountLabeler) {
+        try {
+          localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
+        } catch {
+          // storage unavailable
+        }
       }
       setError(null);
       setLoading(true);
@@ -155,7 +169,7 @@ function UnifiedLabelSession() {
         const detail = await adminFetchJSON<UnifiedBatchDetailResponse>(
           batchDetailPath(selectedBatchId),
           secret,
-          labelRequestInit(cleanName),
+          labelRequestInit(isAccountLabeler ? null : cleanName),
         );
         setBatchDetail(detail);
         setExampleIdx(0);
@@ -176,7 +190,7 @@ function UnifiedLabelSession() {
         setLoading(false);
       }
     },
-    [nameInput, selectedBatchId, secret, clearSecret, loadSummary],
+    [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, loadSummary],
   );
 
   const finishExamples = () => {
@@ -202,20 +216,23 @@ function UnifiedLabelSession() {
       setError(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
+        const payloadBody: Record<string, unknown> = {
+          batch_id: batchDetail.batch_id,
+          expert: effectiveExpert,
+          position: item.position,
+          item_key: item.item_key,
+          answer,
+          note: note.trim() || null,
+        };
+        if (!isAccountLabeler) {
+          payloadBody.grader = grader;
+        }
         const res = await saveWithOneRetry(
           () =>
             adminFetch("/api/admin/ranking/label/answers", secret, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                batch_id: batchDetail.batch_id,
-                grader,
-                expert,
-                position: item.position,
-                item_key: item.item_key,
-                answer,
-                note: note.trim() || null,
-              }),
+              body: JSON.stringify(payloadBody),
             }),
           sleep,
           startWait,
@@ -246,7 +263,7 @@ function UnifiedLabelSession() {
         setSaving(false);
       }
     },
-    [batchDetail, grader, saving, itemIdx, expert, note, secret, startWait, clearNotice, clearSecret, loadSummary],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, note, secret, startWait, clearNotice, clearSecret, loadSummary],
   );
 
   useEffect(() => {
@@ -264,7 +281,11 @@ function UnifiedLabelSession() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [stage, batchDetail, submitAnswer]);
 
-  const cleanName = normalizeLabelerName(nameInput);
+  const cleanName = isAccountLabeler
+    ? accountDisplayName
+    : normalizeLabelerName(nameInput);
+  const showAdminFooterLinks =
+    !isAccountLabeler || accessLevel === "admin" || accessLevel === "owner";
   const selectedBatchMeta = batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const alreadyDidExamples = Boolean(
     selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id],
@@ -272,7 +293,7 @@ function UnifiedLabelSession() {
 
   if (loading && stage === "intro" && batches.length === 0) {
     return (
-      <Shell>
+      <Shell showAdminFooterLinks={showAdminFooterLinks}>
         <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
       </Shell>
     );
@@ -280,7 +301,7 @@ function UnifiedLabelSession() {
 
   if (stage === "intro") {
     return (
-      <Shell>
+      <Shell showAdminFooterLinks={showAdminFooterLinks}>
         <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Quick Phone Labeling
@@ -293,30 +314,40 @@ function UnifiedLabelSession() {
             Start with 5 quick practice examples that explain the rules as you tap.
           </p>
 
-          <label className="mt-4 block text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-            Your name
-          </label>
-          <input
-            aria-label="Your name"
-            className="mt-1.5 w-full rounded-lg border border-surface-border bg-surface-deep px-3 py-2.5 text-base text-text-primary"
-            placeholder="First name or handle"
-            value={nameInput}
-            maxLength={40}
-            onChange={(e) => setNameInput(e.target.value)}
-          />
+          {isAccountLabeler ? (
+            <div className="mt-4 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2.5 text-xs text-text-secondary-strong">
+              Signed in as{" "}
+              <strong className="font-semibold text-text-primary">{accountDisplayName}</strong>
+              {" "}— your answers are recorded to your account automatically.
+            </div>
+          ) : (
+            <>
+              <label className="mt-4 block text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                Your name
+              </label>
+              <input
+                aria-label="Your name"
+                className="mt-1.5 w-full rounded-lg border border-surface-border bg-surface-deep px-3 py-2.5 text-base text-text-primary"
+                placeholder="First name or handle"
+                value={nameInput}
+                maxLength={40}
+                onChange={(e) => setNameInput(e.target.value)}
+              />
 
-          <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-secondary-strong">
-            <input
-              type="checkbox"
-              className="mt-0.5"
-              checked={expert}
-              onChange={(e) => setExpert(e.target.checked)}
-            />
-            <span>
-              <strong className="font-semibold text-text-primary">Owner / gold reviewer</strong>
-              {" "}— leave unchecked for helper runs so your answers stay in their own helper pool.
-            </span>
-          </label>
+              <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-secondary-strong">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={expert}
+                  onChange={(e) => setExpert(e.target.checked)}
+                />
+                <span>
+                  <strong className="font-semibold text-text-primary">Owner / gold reviewer</strong>
+                  {" "}— leave unchecked for helper runs so your answers stay in their own helper pool.
+                </span>
+              </label>
+            </>
+          )}
 
           <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Choose a question style
@@ -337,8 +368,8 @@ function UnifiedLabelSession() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-text-primary">{b.title}</span>
-                    <span className="rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
-                      {b.example_count} ex · {b.total_items} cards
+                    <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
+                      {b.example_count} examples · {b.total_items} cards
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-text-secondary-strong">{b.short_label}</p>
@@ -353,7 +384,7 @@ function UnifiedLabelSession() {
             onClick={() => void startBatch("examples")}
             className="mt-5 w-full min-h-[52px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
           >
-            Start 5 worked examples
+            Start 5 practice examples
           </button>
 
           {alreadyDidExamples && (
@@ -385,7 +416,7 @@ function UnifiedLabelSession() {
     const correctChoice = batchDetail.choices.find((c) => c.value === ex.correct_answer);
 
     return (
-      <Shell>
+      <Shell showAdminFooterLinks={showAdminFooterLinks}>
         <div className="mb-3 flex items-center justify-between text-xs text-text-secondary-strong">
           <span>
             Practice {exampleIdx + 1} of {batchDetail.examples.length}
@@ -459,7 +490,7 @@ function UnifiedLabelSession() {
     const item = batchDetail.items[itemIdx];
     if (!item) {
       return (
-        <Shell>
+        <Shell showAdminFooterLinks={showAdminFooterLinks}>
           <p className="text-sm text-text-secondary-strong">Loading summary…</p>
         </Shell>
       );
@@ -469,13 +500,15 @@ function UnifiedLabelSession() {
     const progressPct = Math.round(((itemIdx + 1) / Math.max(1, total)) * 100);
 
     return (
-      <Shell>
+      <Shell showAdminFooterLinks={showAdminFooterLinks}>
         <div className="mb-2 flex items-center justify-between text-xs text-text-secondary-strong">
           <span>
             {grader} · Card {itemIdx + 1} of {total}
           </span>
           <span>
-            {sessionSaved} saved{expert ? " · gold" : " · helper"}
+            {isAccountLabeler
+              ? `${sessionSaved} saved`
+              : `${sessionSaved} saved${effectiveExpert ? " · gold" : " · helper"}`}
           </span>
         </div>
 
@@ -488,7 +521,7 @@ function UnifiedLabelSession() {
 
         <details className="mb-3 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary-strong">
           <summary className="cursor-pointer font-semibold text-text-primary">
-            How this batch works ({batchDetail.title})
+            How to answer
           </summary>
           <ul className="mt-1.5 space-y-1">
             {batchDetail.instructions.map((line) => (
@@ -531,7 +564,7 @@ function UnifiedLabelSession() {
   }
 
   return (
-    <Shell>
+    <Shell showAdminFooterLinks={showAdminFooterLinks}>
       <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
           Batch Complete
@@ -569,7 +602,9 @@ function UnifiedLabelSession() {
             <p className="text-xs leading-relaxed text-text-secondary-strong">
               {summary.grader_expert
                 ? "Saved under owner / gold answers."
-                : "Saved in the separate helper pool (never mixed into owner gold)."}
+                : isAccountLabeler
+                  ? "Your answers are saved to your account."
+                  : "Saved in the separate helper pool (never mixed into owner gold)."}
             </p>
           </div>
         )}
@@ -585,16 +620,18 @@ function UnifiedLabelSession() {
           >
             Choose another question style
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setGrader(null);
-              setStage("intro");
-            }}
-            className="w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-secondary-strong"
-          >
-            Switch labeler
-          </button>
+          {!isAccountLabeler && (
+            <button
+              type="button"
+              onClick={() => {
+                setGrader(null);
+                setStage("intro");
+              }}
+              className="w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-secondary-strong"
+            >
+              Switch labeler
+            </button>
+          )}
         </div>
         {error && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
       </div>
@@ -616,9 +653,10 @@ function ChoiceButton({
   return (
     <button
       type="button"
+      aria-pressed={false}
       disabled={disabled}
       onClick={onClick}
-      className="flex w-full min-h-[56px] items-center justify-between gap-3 rounded-xl border border-surface-border bg-surface-card px-4 py-3 text-left shadow-sm transition-colors hover:bg-surface-elevated active:bg-surface-elevated disabled:opacity-50"
+      className="flex w-full min-h-[56px] items-center justify-between gap-3 rounded-xl border border-surface-border bg-surface-card px-4 py-3 text-left shadow-sm transition-colors [@media(hover:hover)]:hover:bg-surface-elevated active:bg-surface-elevated disabled:opacity-50"
     >
       <div>
         <div className="text-base font-semibold text-text-primary">{choice.label}</div>
@@ -633,24 +671,32 @@ function ChoiceButton({
   );
 }
 
-function Shell({ children }: { children: React.ReactNode }) {
+function Shell({
+  children,
+  showAdminFooterLinks = false,
+}: {
+  children: React.ReactNode;
+  showAdminFooterLinks?: boolean;
+}) {
   return (
     <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-24">
       <div className="mx-auto max-w-md">
         {children}
-        <p className="mt-6 text-center text-xs text-text-muted">
-          <Link href="/grade" className="hover:underline">
-            Morning card grade
-          </Link>
-          {" · "}
-          <Link href="/grade/pair" className="hover:underline">
-            Side-by-side pair
-          </Link>
-          {" · "}
-          <Link href="/grade/groupings" className="hover:underline">
-            Groupings
-          </Link>
-        </p>
+        {showAdminFooterLinks && (
+          <p className="mt-6 text-center text-xs text-text-muted">
+            <Link href="/grade" className="hover:underline">
+              Morning card grade
+            </Link>
+            {" · "}
+            <Link href="/grade/pair" className="hover:underline">
+              Side-by-side pair
+            </Link>
+            {" · "}
+            <Link href="/grade/groupings" className="hover:underline">
+              Groupings
+            </Link>
+          </p>
+        )}
       </div>
     </div>
   );

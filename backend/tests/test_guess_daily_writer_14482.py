@@ -1125,3 +1125,92 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
     )
     assert res["terminal"] == "failed"
     assert captured_kwargs.get("second_look_client") is sentinel_sl_client
+
+
+@pytest.mark.asyncio
+async def test_truncated_answer_reports_answer_cut_off_not_bad_cards(caplog, monkeypatch):
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    # Truncated Anthropic response: partial card missing `context` and `emoji`
+    truncated_card = {
+        "kind": "chance",
+        "topic": "Sports",
+        "prompt": "Will Boston finish top two?",
+        "short": "Boston finishes top two",
+        "source": {"market_id": 900001, "outcome_name": "Yes"},
+    }
+    truncated_anthropic_client = SimpleNamespace(
+        messages=SimpleNamespace(
+            create=lambda **kwargs: SimpleNamespace(
+                stop_reason="max_tokens",
+                content=[SimpleNamespace(type="text", text=json.dumps({"cards": [truncated_card]}))],
+                usage=SimpleNamespace(input_tokens=2000, output_tokens=6000),
+            )
+        )
+    )
+    with caplog.at_level("WARNING", logger="app.utils.guess_daily_writer"):
+        day_entry, metrics = await write_guess_daily_day(
+            target_day=date(2026, 12, 6),
+            candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+            market_details=details,
+            played_fps=set(),
+            reference_time=now,
+            client=truncated_anthropic_client,
+            max_calls=1,
+            today=date(2026, 12, 5),
+        )
+    assert day_entry is None
+    assert metrics["truncated_calls"] == 1
+    assert metrics["stopped_reason"] == "answer cut off"
+    assert metrics["rejections"].get("answer cut off") == 1
+    assert "missing_copy_field" not in metrics["rejections"]
+    assert "invalid_kind" not in metrics["rejections"]
+    assert any("guess_daily_writer_answer_cut_off" in rec.getMessage() for rec in caplog.records)
+
+    # Truncated OpenAI response with no salvageable complete card also records "answer cut off"
+    monkeypatch.setenv("LLM_MODEL_GUESS_DAILY_WRITER", "gpt-4o-mini")
+    truncated_openai_client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **kwargs: SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason="length",
+                            message=SimpleNamespace(content='{"cards":[{"kind":"side"'),
+                        )
+                    ],
+                    usage=SimpleNamespace(prompt_tokens=2000, completion_tokens=6000),
+                )
+            )
+        )
+    )
+    caplog.clear()
+    day_entry_oa, metrics_oa = await write_guess_daily_day(
+        target_day=date(2026, 12, 6),
+        candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=truncated_openai_client,
+        max_calls=1,
+        today=date(2026, 12, 5),
+    )
+    assert day_entry_oa is None
+    assert metrics_oa["truncated_calls"] == 1
+    assert metrics_oa["stopped_reason"] == "answer cut off"
+    assert metrics_oa["rejections"].get("answer cut off") == 1
+
+
+def test_writer_prompt_names_all_required_schema_fields():
+    from app.utils.guess_daily_writer import _build_writer_messages
+
+    for step_key in ("easy", "medium", "hard"):
+        msgs = _build_writer_messages(
+            target_day=date(2026, 12, 6),
+            target_step=step_key,
+            needed_count=7,
+            candidates=[{"id": 1, "t": "Sports", "q": "Sample market", "end": None, "o": [["Yes", 70]]}],
+        )
+        sys_txt = msgs[0]["content"]
+        for req_key in ('"kind"', '"topic"', '"prompt"', '"short"', '"context"', '"emoji"'):
+            assert req_key in sys_txt, f"missing {req_key} in {step_key} prompt"

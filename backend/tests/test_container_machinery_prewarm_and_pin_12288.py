@@ -125,11 +125,11 @@ async def test_prewarm_machinery_roundups_noop_when_off_and_warms_parallel_when_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "false")
-    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "false")
     off_res = await _prewarm_machinery_roundups()
     assert off_res["outcome"] == "disabled"
 
-    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
     saved = dict(ROUNDUP_PRODUCERS)
     warmed_slugs: list[str] = []
 
@@ -555,7 +555,7 @@ async def test_live_machinery_republish_on_30s_rail_keeps_live_slates_warm_and_f
     )
 
     monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "false")
-    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "false")
 
     class _FakeSyncRedis:
         def __init__(self, hashes: dict, existing: set[str]):
@@ -576,7 +576,7 @@ async def test_live_machinery_republish_on_30s_rail_keeps_live_slates_warm_and_f
     assert off_res["outcome"] == "disabled"
     assert rc_off.calls == 0
 
-    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
     saved = dict(ROUNDUP_PRODUCERS)
     call_order: list[tuple[str, ...]] = []
 
@@ -2969,7 +2969,8 @@ async def test_prewarm_machinery_warms_public_then_preview_without_publishing_pr
             label="test",
         )
         assert pub_res.get("outcome") == "ok"
-        assert pub_res.get("groupings") == 1
+        # Under 572: C (#14353), warm proposed (stage="preview") groupings ride alongside public groupings.
+        assert pub_res.get("groupings") == 2
         published_raw = fake_rc.store.get(pub_res["cache_key"])
         assert published_raw is not None
         published_slugs = [
@@ -2977,7 +2978,7 @@ async def test_prewarm_machinery_warms_public_then_preview_without_publishing_pr
             for it in json.loads(published_raw)["items"]
         ]
         assert "machinery-fed-and-macro" in published_slugs
-        assert "machinery-who-gets-engaged" not in published_slugs
+        assert "machinery-who-gets-engaged" in published_slugs
     finally:
         ROUNDUP_PRODUCERS.clear()
         ROUNDUP_PRODUCERS.update(saved)

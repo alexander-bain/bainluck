@@ -45,7 +45,7 @@ WRITER_TASK_NAME = "guess_daily_writer"
 MAX_WRITER_CALLS_PER_NIGHT = 4
 MAX_WRITER_TOKENS_PER_NIGHT = 24_000
 MAX_WRITER_COST_USD_PER_NIGHT = 0.25
-WRITER_MAX_OUTPUT_TOKENS = 2500
+WRITER_MAX_OUTPUT_TOKENS = 6000
 WRITER_TEMPERATURE = 0.4
 MAX_CANDIDATES_PER_TOPIC = 12
 SECOND_LOOK_MAX_OUTPUT_TOKENS = 900
@@ -776,32 +776,37 @@ def _build_writer_messages(
 ) -> list[dict[str, str]]:
     step_guidance = {
         "easy": (
-            'Write ONLY "easy" step cards: 3-4 `"side"` cards (`source: {market_id, outcome_name}`, '
-            '`extras: [emoji1, emoji2]`, answer clearly above 58% or below 42%) and 2-3 `"versus"` cards '
-            '(`options: [{market_id, outcome_name, label, short, emoji}, ...]`, gap >= 8 pts, prompt `"Which is more likely?"`).'
+            'Write ONLY "easy" step cards: 4 `"side"` cards (source `{market_id, outcome_name}` — '
+            'MUST include BOTH at least 2 cards clearly above 58% AND at least 2 cards clearly below 42%) '
+            'and 3 `"versus"` cards (2 `options` from different markets with >= 8 pts gap, `prompt`: `"Which is more likely?"`). '
+            'Examples: '
+            '{"kind":"side","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🏀","extras":["🔥","🏆"],"source":{"market_id":1,"outcome_name":"Yes"}} '
+            'or {"kind":"versus","topic":"Stars","prompt":"Which is more likely?","short":"...","context":"One crisp sentence.","emoji":"🎬","options":[{"market_id":2,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎬"},{"market_id":3,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎤"}]}.'
         ),
         "medium": (
-            'Write ONLY "medium" step cards: 3-4 `"four"` cards (`source: {market_id, outcome_name}`, '
-            '`extras: [emoji1, emoji2]`) and 2-3 `"leader"` cards (4 distinct outcomes of one multi-outcome '
-            '`market_id`, `options: [{outcome_name, label, short, emoji}, ...]`).'
+            'Write ONLY "medium" step cards: 3-4 `"four"` cards (source `{market_id, outcome_name}`) '
+            'and 2-3 `"leader"` cards (top-level `market_id` + 4 distinct `options` from that market). '
+            'Examples: '
+            '{"kind":"four","topic":"Odd stuff","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"📈","extras":["📊","💼"],"source":{"market_id":1,"outcome_name":"Yes"}} '
+            'or {"kind":"leader","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🏆","market_id":4,"options":[{"outcome_name":"A","label":"...","short":"...","emoji":"🥇"},{"outcome_name":"B","label":"...","short":"...","emoji":"🥈"},{"outcome_name":"C","label":"...","short":"...","emoji":"🥉"},{"outcome_name":"D","label":"...","short":"...","emoji":"🏅"}]}.'
         ),
         "hard": (
-            'Write ONLY "hard" step cards: `"chance"` cards (`source: {market_id, outcome_name}`, '
-            '`extras: [emoji1, emoji2]`, `roastHigh`, `roastLow`).'
+            'Write ONLY "hard" step cards: `"chance"` cards (`source: {market_id, outcome_name}`, `roastHigh`, `roastLow`). '
+            'Example: {"kind":"chance","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🎯","extras":["🔥","👀"],"source":{"market_id":1,"outcome_name":"Yes"},"roastHigh":"... {g} ...","roastLow":"... {n} ..."}.'
         ),
     }[target_step]
     system_prompt = (
         "You write original, witty, plain-English prediction cards for Bain Luck's daily /guess game.\n"
-        "Return strict JSON ONLY (no markdown fences, no commentary): {\"cards\": [ ... ]}.\n"
+        'Return compact strict JSON ONLY (no markdown fences, no commentary): {"cards":[...]}.\n'
         "Rules:\n"
         f"1. Step focus: {step_guidance}\n"
-        '2. Topics MUST be one of: "Sports", "Stars", "Odd stuff". Balance across all 3 topics using candidate field `t`.\n'
-        "3. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market question), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n"
+        '2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n'
+        "3. Balance across all 3 topics using candidate field `t`. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market title), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n"
         "4. TRUTH rules (strictly enforced in code):\n"
         "   - Use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for versus/leader), or key words from `q` for Yes/No.\n"
         "   - NEVER invent a month or year deadline; mention a month or year ONLY if `end` is non-null and matches that exact month and year.\n"
-        "5. Copy rules: <= 110 chars for `prompt` and `short`; NO jargon (no implied probability, american odds, moneyline, vig, kalshi, polymarket, sportsbook, parlay).\n"
-        '6. Roast rules for `chance`: use `{n}`/`{g}` and card subject words; NEVER end a roast on "world says" or "world said".\n'
+        "5. NO jargon (never use: implied probability, american odds, moneyline, vig, juice, parlay, kalshi, polymarket, sportsbook, betting market, prediction market, futures market).\n"
+        '6. Roast rules for `chance`: BOTH `roastHigh` AND `roastLow` MUST each repeat at least one exact 4+ letter keyword from `prompt`/`short`, include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n'
         "7. Include original comparison (`versus` / `leader`) cards; do not repeat `already_accepted_market_ids`."
     )
     user_payload: dict[str, Any] = {
@@ -979,6 +984,20 @@ async def load_candidate_markets_for_writer(
         if mid in details and res_dt is not None and not details[mid].get("resolution_date"):
             details[mid]["resolution_date"] = res_dt.isoformat()
     return candidates, details
+
+
+def _response_stop_reason(resp: Any) -> Optional[str]:
+    choices = getattr(resp, "choices", None) or []
+    if choices:
+        finish = getattr(choices[0], "finish_reason", None)
+        return str(finish) if finish is not None else None
+    stop = getattr(resp, "stop_reason", None)
+    return str(stop) if stop is not None else None
+
+
+def _is_response_truncated(resp: Any) -> bool:
+    reason = (_response_stop_reason(resp) or "").strip().lower()
+    return reason in ("max_tokens", "length")
 
 
 def _extract_response_text(resp: Any) -> str:
@@ -1298,6 +1317,7 @@ async def write_guess_daily_day(
             candidate_pool_per_topic[t] += 1
 
     llm_calls = 0
+    truncated_calls = 0
     second_look_calls = 0
     second_look_checked = 0
     second_look_refused = 0
@@ -1389,9 +1409,25 @@ async def write_guess_daily_day(
             estimated_cost_usd += chat_res.cost_usd
 
         content = _extract_response_text(resp)
+        stop_reason = _response_stop_reason(resp)
+        truncated = _is_response_truncated(resp)
+        if truncated:
+            truncated_calls += 1
+            logger.warning(
+                "guess_daily_writer_answer_cut_off day=%s step=%s stop_reason=%s output_tokens=%d",
+                target_day.isoformat(),
+                target_step,
+                stop_reason or "max_tokens",
+                c_tok,
+            )
+        extracted_cards = _extract_json_cards(content)
+        cutoff_reported_this_call = False
+        if truncated and not extracted_cards:
+            rejection_counts["answer cut off"] = rejection_counts.get("answer cut off", 0) + 1
+            cutoff_reported_this_call = True
         batch_seen_fps = set(accepted_fps)
         pending_batch: list[tuple[str, dict[str, Any], str, str]] = []
-        for raw_card in _extract_json_cards(content):
+        for raw_card in extracted_cards:
             card = copy.deepcopy(dict(raw_card))
             kind = str(card.get("kind") or "")
             step_key = (
@@ -1400,13 +1436,16 @@ async def write_guess_daily_day(
                 else ("medium" if kind in ("four", "leader") else ("hard" if kind == "chance" else ""))
             )
             if not step_key:
-                rejection_counts["invalid_kind"] = rejection_counts.get("invalid_kind", 0) + 1
+                r_missing = "answer cut off" if truncated else "invalid_kind"
+                rejection_counts[r_missing] = rejection_counts.get(r_missing, 0) + 1
+                if r_missing == "answer cut off":
+                    cutoff_reported_this_call = True
                 _log_writer_card(
                     target_day,
                     status="refused",
                     step="unknown",
                     card=card,
-                    reason="invalid_kind",
+                    reason=r_missing,
                 )
                 continue
             claim_fp = card_claim_fingerprint(card)
@@ -1427,6 +1466,9 @@ async def write_guess_daily_day(
                 pending_batch.append((step_key, card, claim_fp, tmpl_fp))
             else:
                 r = reasons[0] if reasons else "rejected"
+                if truncated and r in ("invalid_kind", "missing_copy_field", "missing_roast_line"):
+                    r = "answer cut off"
+                    cutoff_reported_this_call = True
                 rejection_counts[r] = rejection_counts.get(r, 0) + 1
                 _log_writer_card(
                     target_day,
@@ -1435,6 +1477,8 @@ async def write_guess_daily_day(
                     card=card,
                     reason=r,
                 )
+        if truncated and not cutoff_reported_this_call:
+            rejection_counts["answer cut off"] = rejection_counts.get("answer cut off", 0) + 1
 
         if pending_batch:
             if not second_look_enabled:
@@ -1548,6 +1592,8 @@ async def write_guess_daily_day(
         market_details=market_details,
         reference_time=reference_time,
     )
+    if day_entry is None and stopped_reason is None and truncated_calls > 0:
+        stopped_reason = "answer cut off"
     restatement_share, our_count, total_primaries = (
         compute_restatement_share(day_entry) if day_entry is not None else (1.0, 0, 0)
     )
@@ -1578,6 +1624,7 @@ async def write_guess_daily_day(
 
     metrics = {
         "llm_calls": llm_calls,
+        "truncated_calls": truncated_calls,
         "second_look_calls": second_look_calls,
         "second_look_checked": second_look_checked,
         "second_look_refused": second_look_refused,

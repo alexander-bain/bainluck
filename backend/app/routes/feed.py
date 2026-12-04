@@ -54,6 +54,10 @@ from app.dependencies.auth import get_optional_user
 # inside a function body, so there is no import-time cycle to break, and a lazy
 # import here would buy nothing while hiding the dependency from the reader.
 from app.routes.futures import withheld_price_outcome_ids_for_markets
+from app.utils.futures_verified_title import (
+    SUPER_BOWL_2027_BOARD_ID,
+    SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
+)
 # Admission bounds for the shared candidate base live WITH the base (they exist
 # to bound its Redis key + process-local map), so there is one definition.
 from app.utils import candidate_base as _cb_limits
@@ -6147,7 +6151,7 @@ async def get_feed(
                         now=_request_now,
                         include_machinery=True,
                         machinery_only=True,
-                        include_preview=_include_machinery_preview,
+                        include_preview=_include_machinery_preview or _include_machinery_feed,
                         apply_opening_mix=bool(_opening_seating),
                         defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
@@ -7602,7 +7606,7 @@ async def get_feed(
                     ),
                     include_machinery=True,
                     machinery_only=True,
-                    include_preview=_include_machinery_preview,
+                    include_preview=_include_machinery_preview or _include_machinery_feed,
                     apply_opening_mix=bool(_opening_seating),
                     defer_odd_from_first_three=_defer_odd_for_new_reader,
                 )
@@ -15932,7 +15936,12 @@ async def _score_sports_mode_futures(
         # printed legs are needed. `price_observed_at` below has to be the age of
         # exactly THESE rows, and two slices that happen to agree today are how a
         # later edit to one of them dates a card by a leg it stopped printing.
-        printed_outcomes = card_outcomes[:CARD_PRICE_AGE_LEG_COUNT]
+        preview_limit = (
+            SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
+            if market.id == SUPER_BOWL_2027_BOARD_ID
+            else CARD_PRICE_AGE_LEG_COUNT
+        )
+        printed_outcomes = card_outcomes[:preview_limit]
         top_outcomes_data = [
             {
                 "id": o.id,
@@ -16259,6 +16268,11 @@ async def _score_sports_mode_futures(
             # hero stamped 20s and nothing on it said so.
             "price_observed_at": _card_price_observed_at(printed_outcomes),
             "top_outcomes": top_outcomes_data,
+            **(
+                {"preview_outcome_limit": preview_limit}
+                if market.id == SUPER_BOWL_2027_BOARD_ID
+                else {}
+            ),
             **({"full_field_rendered": True} if _full_field_rendered else {}),
             # #2088: served even when null — null is "checked, and they do total
             # 100", which is a different fact from the key being absent (a payload

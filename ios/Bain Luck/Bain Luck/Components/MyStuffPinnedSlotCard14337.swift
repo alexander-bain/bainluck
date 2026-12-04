@@ -18,7 +18,7 @@ struct MyStuffPinnedSlotCard14337: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var slotHeight: CGFloat {
-        MyStuffPinnedSlotLayout14337.slotHeight(for: pin.type, dynamicTypeSize: dynamicTypeSize)
+        MyStuffPinnedSlotLayout14337.slotHeight(for: pin, dynamicTypeSize: dynamicTypeSize)
     }
 
     var body: some View {
@@ -47,13 +47,20 @@ struct MyStuffPinnedSlotCard14337: View {
                 Button {
                     onOpenMarket(futures.id)
                 } label: {
-                    marketSlotBody(futures)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    Group {
+                        if MyStuffPinnedSlotLayout14337.usesExpandedMarketPreview(for: pin),
+                           futures.previewOutcomeLimit != nil {
+                            FuturesCardView(futures: futures)
+                        } else {
+                            marketSlotBody(futures)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
 
