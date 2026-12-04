@@ -25,6 +25,7 @@ from app.models.models import (
     GuessCardUserRating,
     OscarsPoolMember,
     PredictionChallenge,
+    RankingGrade,
     SearchQueryLog,
     User,
     UserFavorite,
@@ -856,6 +857,14 @@ async def delete_account(
         await db.execute(
             sa_update(model).where(column == user_id).values(**blanked)
         )
+    # #14679 follow-up: helper ranking grades store `"user:<uid>"` as a plain string
+    # grader identifier (no FK to users.id). Preserve the grade while erasing who
+    # submitted it so account deletion leaves zero person link behind.
+    await db.execute(
+        sa_update(RankingGrade)
+        .where(RankingGrade.grader == f"user:{user_id}")
+        .values(grader="deleted_user")
+    )
 
     # The ORM object is now stale. `expunge` RAISES on an instance that is not
     # in this session, and whether it is depends on FastAPI handing
