@@ -99,24 +99,19 @@ export function TelemetryPreferences() {
         Privacy &amp; analytics
       </h2>
 
-      <p aria-live="polite" className="text-sm text-text-secondary leading-relaxed">
+      <p aria-live="polite" className="text-sm text-text-primary leading-relaxed">
         {status}
       </p>
 
-      <p className="mt-2 text-xs text-text-muted leading-relaxed">
-        These measure which pages are used. We never send marketing or
-        advertising signals. Turning analytics off reloads this page so the
-        scripts that are already running are unloaded, not just hidden.
+      <p className="mt-2 text-sm text-text-primary leading-relaxed">
+        We count how Bain Luck is used so we can make it better. The detailed
+        kind of measuring is on only if you say yes, and you can switch it off.
       </p>
 
-      <p className="mt-2 text-xs text-text-muted leading-relaxed">
-        Two things this switch does not turn off, both from Vercel: Speed
-        Insights, which reports how fast a page rendered, and Web Analytics,
-        which counts visits. Neither sets a cookie, reads anything from your
-        browser or carries an identifier, so both run on every visit —
-        including this one if analytics is off. They are how we know the site
-        is slow, or that anyone came at all, for real visitors rather than only
-        for the ones who opted in.
+      <p className="mt-2 text-sm text-text-primary leading-relaxed">
+        Our web host measures how fast each page loaded and counts visits by
+        page, country and kind of device. Neither sets a cookie, reads anything
+        from your browser or can recognize you on your next visit.
       </p>
 
       <div className="mt-4 flex flex-row gap-2 sm:gap-3">
@@ -148,10 +143,13 @@ export function TelemetryPreferences() {
         </button>
       </div>
 
-      <p className="mt-3 text-xs text-text-muted">
-        More detail in our{' '}
-        <a href="/privacy" className="underline hover:text-text-secondary">
-          Privacy Policy
+      <p className="mt-3 text-sm text-text-primary">
+        More detail on our{" "}
+        <a
+          href="/privacy"
+          className="text-accent-brand underline hover:text-text-secondary"
+        >
+          Privacy page
         </a>
         .
       </p>

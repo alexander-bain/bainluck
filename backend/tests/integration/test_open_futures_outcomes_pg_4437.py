@@ -344,7 +344,13 @@ async def test_poll_reads_new_legs_once_even_after_the_maintainer_copies_them(ri
             )).all()
 
         assert fast == legacy
-        assert sum(row[-2] == new_leg.id for row in fast) == 1
+        # The outcome id's place in a row, counted from the FRONT, per venue.
+        # Counted from the back it moved when #14551 appended two columns to the
+        # Polymarket select (kickoff_prop_name, stored_end_passed), and this
+        # assertion then compared a market's name with an id and found none.
+        leg_at = {"kalshi": 1, "polymarket": 2}[venue]
+        assert all(isinstance(row[leg_at], int) for row in fast)
+        assert sum(row[leg_at] == new_leg.id for row in fast) == 1
 
 
 @pytest.mark.parametrize("settle_after_lookup", [False, True])

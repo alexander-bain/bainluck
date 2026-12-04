@@ -2,7 +2,7 @@
 // here) moved to `lib/siteUrl.ts` so the site names ONE host. A share link is
 // the single most load-bearing caller — it is the URL a stranger actually
 // receives — so it must not be the one that still says the apex.
-import { formatProbabilityPercent } from "./probabilityDisplay";
+import { ABOVE_NINETY_NINE_PERCENT, formatProbabilityPercent } from "./probabilityDisplay";
 import { getSiteUrl } from "./siteUrl";
 
 export type ShareContentType = "event" | "futures" | "grid";
@@ -114,6 +114,27 @@ export function formatShareProbability(probability: number | null | undefined): 
     return null;
   }
   return formatProbabilityPercent(probability);
+}
+
+/**
+ * Format a share probability on an OPEN market (#14649):
+ * never prints exact 100% or 0% on a still-open market.
+ */
+export function formatOpenShareProbability(
+  probability: number | null | undefined,
+): string | null {
+  if (
+    probability === null ||
+    probability === undefined ||
+    !Number.isFinite(probability) ||
+    probability <= 0
+  ) {
+    return null;
+  }
+  if (probability >= 1) {
+    return ABOVE_NINETY_NINE_PERCENT;
+  }
+  return formatShareProbability(probability);
 }
 
 /**

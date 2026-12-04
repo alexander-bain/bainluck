@@ -65,6 +65,7 @@ enum EventAtlasGolfTournament11666 {
         var hasMakeCutMarket: Bool = false
         var failedMarketSlots: Set<String> = []
         var winnerTimelineFailed: Bool = false
+        var liveLeaderboardFailed: Bool = false
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.winnerMarket?.id == rhs.winnerMarket?.id
@@ -80,6 +81,7 @@ enum EventAtlasGolfTournament11666 {
                 && lhs.hasMakeCutMarket == rhs.hasMakeCutMarket
                 && lhs.failedMarketSlots == rhs.failedMarketSlots
                 && lhs.winnerTimelineFailed == rhs.winnerTimelineFailed
+                && lhs.liveLeaderboardFailed == rhs.liveLeaderboardFailed
         }
     }
 
@@ -1125,6 +1127,8 @@ enum EventAtlasGolfTournament11666 {
 struct EventAtlasGolfTournamentSection11666: View {
     let presentation: GolfTournamentPresentation
     let atlasData: EventAtlasGolfTournament11666.TournamentAtlasData
+    var retryingLiveLeaderboard: Bool = false
+    var onRetryLiveLeaderboard: (() -> Void)? = nil
     var now: Date = Date()
 
     @State private var selectedGolferName: String? = nil
@@ -1197,6 +1201,9 @@ struct EventAtlasGolfTournamentSection11666: View {
                 contenders: headlineContenders,
                 closingRound: atlasData.closingRound,
                 liveLeaderboard: atlasData.liveLeaderboard,
+                liveLeaderboardFailed: atlasData.liveLeaderboardFailed,
+                retryingLiveLeaderboard: retryingLiveLeaderboard,
+                onRetryLiveLeaderboard: onRetryLiveLeaderboard,
                 phase: finishInput.phase,
                 onOpenFullField: { showFullFieldSheet = true },
                 onOpenDetails: {
@@ -1305,6 +1312,9 @@ struct EventAtlasGolfHeadlineCardView192A: View {
     let contenders: [EventAtlasGolfTournament11666.JourneyContender]
     let closingRound: EventAtlasGolfTournament11666.ClosingRoundCard?
     var liveLeaderboard: EventAtlasGolfTournament11666.LiveLeaderboardCard? = nil
+    var liveLeaderboardFailed: Bool = false
+    var retryingLiveLeaderboard: Bool = false
+    var onRetryLiveLeaderboard: (() -> Void)? = nil
     let phase: GolfFinishPhase10868
     let onOpenFullField: () -> Void
     let onOpenDetails: () -> Void
@@ -1372,6 +1382,10 @@ struct EventAtlasGolfHeadlineCardView192A: View {
                     golferHeadlineRow(contender, rank: idx + 1)
                 }
             }
+            if phase == .recorded, liveLeaderboard == nil, liveLeaderboardFailed {
+                Divider()
+                liveLeaderboardRetryRow
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -1382,6 +1396,57 @@ struct EventAtlasGolfHeadlineCardView192A: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("golf.atlas.headlineCard192A")
+    }
+
+    @ViewBuilder
+    private var liveLeaderboardRetryRow: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Couldn't load live leaderboard.")
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let onRetryLiveLeaderboard {
+                        Button(action: onRetryLiveLeaderboard) {
+                            if retryingLiveLeaderboard {
+                                ProgressView()
+                            } else {
+                                Text("Try again")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(retryingLiveLeaderboard)
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text("Couldn't load live leaderboard.")
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    if let onRetryLiveLeaderboard {
+                        Button(action: onRetryLiveLeaderboard) {
+                            if retryingLiveLeaderboard {
+                                ProgressView()
+                            } else {
+                                Text("Try again")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(retryingLiveLeaderboard)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+        .accessibilityIdentifier("golf.atlas.liveLeaderboard.failedRow")
+        .noteReviewPromptTrouble12304()
     }
 
     @ViewBuilder

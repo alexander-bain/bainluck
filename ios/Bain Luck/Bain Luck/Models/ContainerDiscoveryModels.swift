@@ -49,6 +49,10 @@ nonisolated struct ContainerDiscoveryRequest: Sendable {
         "final", "completed", "closed", "resolved", "settled", "finished"
     ]
 
+    private static let nonLeagueAdmissibleKinds: Set<String> = [
+        "theme_continuing", "theme_edition", "provider_event", "midterms"
+    ]
+
     private static func parseWindowEnd(_ raw: String?) -> Date? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
@@ -59,6 +63,31 @@ nonisolated struct ContainerDiscoveryRequest: Sendable {
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
         return plain.date(from: raw)
+    }
+
+    /// #14657 — admits published non-league/evergreen collections returned by
+    /// Search (`theme_continuing`, `theme_edition`, `midterms`, `provider_event`)
+    /// while continuing to refuse sports-league editions with missing league/season
+    /// or unknown/unfinished state.
+    static func isValidNonLeagueCollection(_ card: ContainerHubCollection, asOf now: Date = Date()) -> Bool {
+        guard nonLeagueAdmissibleKinds.contains(card.edition.kind) else { return false }
+        if card.edition.kind == "midterms" {
+            guard card.slug == "midterms-2026" else { return false }
+        } else if card.edition.league != nil || card.edition.season != nil {
+            return false
+        }
+        let normalizedStatus = (card.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let windowEnd = parseWindowEnd(card.windowEnd), windowEnd < now {
+            return false
+        }
+        return card.canOpen
+            && card.id > 0
+            && card.revision >= 1
+            && !finishedStatuses.contains(normalizedStatus)
+            && !card.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && card.gameCount >= 0
+            && card.questionCount >= 0
+            && (card.gameCount > 0 || card.questionCount > 0)
     }
 
     /// The producer remains the publication authority. These checks refuse a

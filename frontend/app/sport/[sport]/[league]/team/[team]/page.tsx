@@ -32,6 +32,7 @@ import { TeamPropFamilies } from "@/components/TeamPropFamilies";
 import { TeamFutureRow } from "@/components/TeamFutureRow";
 import { useTeamOutcomeStream } from "@/hooks/useTeamOutcomeStream";
 import { useTeamChampionshipStream } from "@/hooks/useTeamChampionshipStream";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 
 const NO_FUTURES: TeamFutureItem[] = [];
 const NO_CHAMPIONSHIP_PATH: ChampionshipPathEntry[] = [];
@@ -48,6 +49,8 @@ export default function TeamPage() {
 
   const [data, setData] = useState<TeamPageResponse | null>(null);
   const [grid, setGrid] = useState<ChampionshipGridResponse | null>(null);
+  const [gridError, setGridError] = useState(false);
+  const [gridRetryKey, setGridRetryKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // The slug the page ACTUALLY resolved to (#5852): the URL's, or its
@@ -67,6 +70,7 @@ export default function TeamPage() {
     setLoading(true);
     setError(null);
     setGrid(null);
+    setGridError(false);
     setResolvedSlug(teamSlug);
     resolveTeamForRoute(teamSlug, sport, league, fetchTeamPage)
       .then((result) => {
@@ -92,19 +96,29 @@ export default function TeamPage() {
   useEffect(() => {
     const sportKey = data?.team?.sport_key;
     const gridSlug = sportKeyToGridSlug(sportKey);
-    if (!gridSlug) return;
+    if (!gridSlug) {
+      setGridError(false);
+      return;
+    }
     let cancelled = false;
+    setGridError(false);
     fetchChampionshipGrid(gridSlug)
       .then((result) => {
-        if (!cancelled) setGrid(result);
+        if (!cancelled) {
+          setGrid(result);
+          setGridError(false);
+        }
       })
       .catch(() => {
-        if (!cancelled) setGrid(null);
+        if (!cancelled) {
+          setGrid(null);
+          setGridError(true);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [data?.team?.sport_key]);
+  }, [data?.team?.sport_key, gridRetryKey]);
 
   // Prop families (L2-167) plus the roster coverage they were found under
   // (#2311), keyed on the resolved slug; see the hook for the reset contract.
@@ -439,6 +453,18 @@ export default function TeamPage() {
 
       {/* Division Race — rivals × (Division / Playoffs / Champion), team highlighted. */}
       {race && <TeamDivisionRace race={race} teamColor={team.primary_color} />}
+      {!race && gridError && (
+        <section className="mb-8">
+          <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">
+            Division Race
+          </h2>
+          <FailedReadNotice
+            compact
+            message="Couldn't load."
+            onRetry={() => setGridRetryKey((n) => n + 1)}
+          />
+        </section>
+      )}
 
       {/* Prop Races — cohort-compare cards (Next Team, awards, ladders). Renders
           nothing on sparse teams (component hides when no >=2-entity family),

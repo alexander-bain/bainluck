@@ -25,7 +25,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import AccountPitchCard from "@/components/AccountPitchCard";
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import BainLuckMark from "@/components/BainLuckMark";
+import { dismissMoment, isMomentDismissed } from "@/lib/accountPitchMoments";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { BACKEND_AUTH_KEY } from "@/lib/firebase";
@@ -846,6 +849,10 @@ export default function ChanceGame({
   const coin = useMemo(() => coinEntry(pack), [pack]);
   const dailyCheckIn = useMemo(() => dailyCheckInForPack(pack.id), [pack.id]);
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
+  const auth = useOptionalAuthContext();
+  const [pitchDismissed, setPitchDismissed] = useState<boolean>(() =>
+    isMomentDismissed("first_guess_finish"),
+  );
 
   useEffect(() => {
     setCheckInState(loadDailyCheckInState(pack.id, dailyCheckIn));
@@ -1694,7 +1701,7 @@ export default function ChanceGame({
             <p className="mt-2 text-sm text-text-secondary" data-testid="name-board-notice">
               {isLegacyPack
                 ? "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
-                : `One name to play alone. Add more to pass one phone around. Your name and score stay on ${dayPossessive} public board. A nickname is fine.`}
+                : `No name needed. Add one to be on ${dayPossessive} public board, or add several to pass one phone around. A nickname is fine.`}
             </p>
             {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
               <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
@@ -2341,6 +2348,19 @@ export default function ChanceGame({
             }
           />
         </section>
+
+        {auth && !auth.isLoading && !auth.isAuthenticated && !pitchDismissed && (
+          <AccountPitchCard
+            moment="first_guess_finish"
+            testId="guess-account-pitch"
+            onSignInGoogle={auth.signInWithGoogle}
+            onSignInApple={auth.signInWithApple}
+            onDismiss={() => {
+              dismissMoment("first_guess_finish");
+              setPitchDismissed(true);
+            }}
+          />
+        )}
 
         <section className={PANEL} data-testid="fun-vote">
           <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>
