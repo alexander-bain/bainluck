@@ -635,7 +635,10 @@ class _KalshiPriceOwner:
         try:
             async with get_task_session() as session:
                 if not final_drain:
-                    await session.execute(SET_LOCK_TIMEOUT_SQL)
+                    await session.execute(
+                        SET_LOCK_TIMEOUT_SQL,
+                        {"ms": lock_timeout_value(PRICE_PHASE_LOCK_TIMEOUT_MS)},
+                    )
                 for market_id, offers in sorted(by_market.items()):
                     observations = await record_kalshi_ask_ceilings(
                         session, market_id, offers, observed_at=datetime.now(timezone.utc),
