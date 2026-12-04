@@ -657,3 +657,182 @@ class TestPersonNameMatchesLeadContenderFields14522:
             )
             is False
         )
+
+
+class TestLebronDecidedOneTickStability14522:
+    @staticmethod
+    def _lebron_pool(leader_prob: float):
+        next_team = _market(
+            60473179,
+            "LeBron James Next Team",
+            tier=5,
+            volume=500_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[
+                ("Philadelphia", leader_prob, None),
+                ("Retires / No Team", round(max(0.005, 0.99 - leader_prob), 4), None),
+                ("Charlotte", None, None),
+            ],
+        )
+        retirement = _market(
+            28143258,
+            "LeBron James: Retirement",
+            tier=5,
+            volume=250_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[
+                ("Before the 2029-30 season", 0.90, None),
+                ("Before the 2028-29 season", 0.805, None),
+            ],
+        )
+        majority_owner = _market(
+            172,
+            "Will LeBron James be a majority owner of a men's NBA team before 2030?",
+            tier=5,
+            volume=90_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.10, None)],
+        )
+        super_bowl = _market(
+            69998023,
+            "Will LeBron James attend Super Bowl LXI?",
+            tier=1,
+            volume=60_000.0,
+            cat="other",
+            event_id=None,
+            outcomes=[("No", 0.65, None), ("Yes", 0.35, None)],
+        )
+        presidential_yes_no = _market(
+            58336022,
+            "Will LeBron James announce a presidential run before 2028?",
+            tier=2,
+            volume=40_000.0,
+            cat="politics",
+            event_id=None,
+            outcomes=[("No", 0.9245, None), ("Yes", 0.0755, None)],
+        )
+        assists_prop = _market(
+            74181133,
+            "LeBron James: Assists O/U 7.5",
+            tier=5,
+            volume=35_000.0,
+            cat="game_prop",
+            event_id=9901,
+            outcomes=[("Under", 0.53, None), ("Over", 0.47, None)],
+        )
+        steals_prop = _market(
+            74181193,
+            "LeBron James: Steals O/U 2.5",
+            tier=5,
+            volume=30_000.0,
+            cat="game_prop",
+            event_id=9901,
+            outcomes=[("Under", 0.905, None), ("Over", 0.095, None)],
+        )
+        avg_25_ppg = _market(
+            68875744,
+            "Will LeBron James average 25+ PPG in the 2026-27 NBA regular season?",
+            tier=5,
+            volume=20_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("No", 0.945, None), ("Yes", 0.055, None)],
+        )
+        presidential_field = _market(
+            58335992,
+            "Who will announce Presidential run before 2028?",
+            tier=2,
+            volume=1_000_000.0,
+            cat="politics",
+            event_id=None,
+            outcomes=[("Ro Khanna", 0.946, None), ("LeBron James", 0.0755, None)],
+        )
+        return [
+            steals_prop,
+            assists_prop,
+            presidential_field,
+            avg_25_ppg,
+            presidential_yes_no,
+            super_bowl,
+            majority_owner,
+            retirement,
+            next_team,
+        ]
+
+    def test_lebron_next_team_at_945_leads_first(self):
+        expanded = _expand("lebron")
+        ranked = events_route._rerank_search_futures(
+            self._lebron_pool(0.945),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        assert [m.id for m in ranked[:5]] == [60473179, 28143258, 172, 69998023, 68875744]
+
+    def test_lebron_one_tick_to_950_moves_one_slot_never_seven_and_stays_ahead_of_game_props(self):
+        expanded = _expand("lebron")
+        ranked_945 = events_route._rerank_search_futures(
+            self._lebron_pool(0.945),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        ranked_950 = events_route._rerank_search_futures(
+            self._lebron_pool(0.950),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        pos_945 = [m.id for m in ranked_945].index(60473179)
+        pos_950 = [m.id for m in ranked_950].index(60473179)
+        assert pos_945 == 0
+        assert pos_950 == 1
+        assert [m.id for m in ranked_950[:5]] == [28143258, 60473179, 172, 69998023, 68875744]
+
+    def test_lebron_deeply_decided_at_970_or_990_still_leads_single_game_props(self):
+        expanded = _expand("lebron")
+        ranked_960 = events_route._rerank_search_futures(
+            self._lebron_pool(0.960),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        ranked_970 = events_route._rerank_search_futures(
+            self._lebron_pool(0.970),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        ranked_990 = events_route._rerank_search_futures(
+            self._lebron_pool(0.990),
+            expanded,
+            resolved_sport_category="basketball",
+        )
+        ids_960 = [m.id for m in ranked_960]
+        ids_970 = [m.id for m in ranked_970]
+        ids_990 = [m.id for m in ranked_990]
+        assert ids_960.index(60473179) == 3
+        assert ids_970.index(60473179) == 3
+        assert ids_970.index(60473179) < ids_970.index(74181133) < ids_970.index(74181193)
+        assert ids_990.index(60473179) < ids_990.index(74181133) < ids_990.index(74181193)
+
+    def test_prop_only_query_keeps_contested_before_decided(self):
+        expanded = _expand("lebron assists")
+        open_prop = _market(
+            74181133,
+            "LeBron James: Assists O/U 7.5",
+            tier=5,
+            volume=35_000.0,
+            cat="game_prop",
+            event_id=9901,
+            outcomes=[("Under", 0.53, None), ("Over", 0.47, None)],
+        )
+        decided_prop = _market(
+            74181134,
+            "LeBron James: Assists O/U 4.5",
+            tier=5,
+            volume=80_000.0,
+            cat="game_prop",
+            event_id=9901,
+            outcomes=[("Over", 0.99, None), ("Under", 0.01, None)],
+        )
+        ranked = events_route._rerank_search_futures([decided_prop, open_prop], expanded)
+        assert [m.id for m in ranked] == [74181133, 74181134]
