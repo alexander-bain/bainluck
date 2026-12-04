@@ -4,15 +4,16 @@ import { join } from "path";
 const FRONTEND = join(__dirname, "..");
 
 describe("#14341 website layout-shift guards (/preferences, /categories/[slug], /search)", () => {
-  it("/preferences reserves the Sign-in card space while authLoading is true so Privacy & analytics stays put", () => {
+  it("/preferences reserves the Interests sign-in slot while authLoading is true and omits the duplicate second sign-in card", () => {
     const src = readFileSync(join(FRONTEND, "app/preferences/page.tsx"), "utf8");
-    expect(src).toContain('data-testid="preferences-auth-skeleton"');
-    const skeletonIdx = src.indexOf('data-testid="preferences-auth-skeleton"');
-    const signInIdx = src.indexOf("Sign in to sync across devices");
+    expect(src).toContain('data-testid="interests-auth-skeleton"');
+    const skeletonIdx = src.indexOf('data-testid="interests-auth-skeleton"');
+    const signInIdx = src.indexOf('data-testid="interests-signed-out-prompt"');
     const telemetryIdx = src.indexOf("<TelemetryPreferences />");
     expect(skeletonIdx).toBeGreaterThan(-1);
     expect(signInIdx).toBeGreaterThan(skeletonIdx);
     expect(telemetryIdx).toBeGreaterThan(signInIdx);
+    expect(src).not.toContain("Sign in to sync across devices");
   });
 
   it("/categories/[slug] gives the h1 wrapper min-w-0 flex-1 so header stats do not widen h1", () => {
