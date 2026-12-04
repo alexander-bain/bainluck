@@ -12,10 +12,18 @@ export interface LabelChoiceSpec {
   hint: string;
 }
 
+export interface ReaderCardRow {
+  label: string;
+  percent?: number | null;
+  display_value?: string | null;
+}
+
+export type ReaderCardLayout = "binary" | "rows" | "bare";
+
 export interface ClaimTruthCardData {
   market_id: number;
   title: string;
-  source: string;
+  source?: string;
   category: string;
   date_line: string;
   outcomes: string[];
@@ -26,13 +34,19 @@ export interface ClaimTruthCardData {
 
 export interface ComparePairSide {
   label: string;
+  category?: string;
+  eyebrow_date?: string;
   title: string;
-  subtitle: string;
-  bullets: string[];
+  headline?: string | null;
+  layout?: ReaderCardLayout;
+  preview_rows?: ReaderCardRow[];
+  footer_note?: string | null;
+  subtitle?: string;
+  bullets?: string[];
 }
 
 export interface ComparePairCardData {
-  context_line: string;
+  context_line?: string;
   card_a: ComparePairSide;
   card_b: ComparePairSide;
   what_to_check: string[];
@@ -41,12 +55,15 @@ export interface ComparePairCardData {
 export interface KeepFixDropCardData {
   title: string;
   headline: string | null;
-  source: string;
+  source?: string;
   category: string;
   date_line: string;
-  probability_text: string | null;
+  layout?: ReaderCardLayout;
+  preview_rows?: ReaderCardRow[];
+  footer_note?: string | null;
+  probability_text?: string | null;
   outcomes: string[];
-  issue_context: string;
+  issue_context?: string;
   what_to_check: string[];
 }
 

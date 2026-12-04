@@ -23,16 +23,27 @@ jest.mock("@/hooks", () => ({
   useEngagementTime: (arg: unknown) => mockEngagementTime(arg),
 }));
 
+let mockAuthState: {
+  secret: string;
+  mode: "secret" | "account";
+  email: string | null;
+  displayName: string | null;
+  accessLevel: "reader" | "labeler" | "admin" | "owner" | null;
+  clearSecret: jest.Mock;
+} = {
+  secret: "test-secret-000",
+  mode: "secret",
+  email: null,
+  displayName: null,
+  accessLevel: null,
+  clearSecret: jest.fn(),
+};
+
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) =>
     React.createElement(React.Fragment, null, children),
-  useAdminAuth: () => ({
-    secret: "test-secret-000",
-    mode: "secret",
-    email: null,
-    clearSecret: jest.fn(),
-  }),
+  useAdminAuth: () => mockAuthState,
 }));
 
 import UnifiedLabelPage from "@/app/grade/label/page";
@@ -55,12 +66,45 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
     mockEngagementTime.mockClear();
   });
 
-  test("registers all three GA4 hooks before any conditional return and renders shell cleanly", () => {
-    const html = renderToStaticMarkup(React.createElement(UnifiedLabelPage));
+  test("registers all three GA4 hooks before any conditional return and hides admin links from labeler accounts", () => {
+    mockAuthState = {
+      secret: "tok-labeler",
+      mode: "account",
+      email: "jordan@example.com",
+      displayName: "Jordan",
+      accessLevel: "labeler",
+      clearSecret: jest.fn(),
+    };
+    const labelerHtml = renderToStaticMarkup(React.createElement(UnifiedLabelPage));
     expect(mockPageTracking).toHaveBeenCalledWith({ pageType: "admin_grade" });
     expect(mockScrollDepth).toHaveBeenCalledWith({ pageType: "admin_grade" });
     expect(mockEngagementTime).toHaveBeenCalledWith({ pageType: "admin_grade" });
-    expect(html).toContain("Loading labeling set");
+    expect(labelerHtml).toContain("Loading labeling set");
+    expect(labelerHtml).not.toContain("/grade/pair");
+    expect(labelerHtml).not.toContain("/grade/groupings");
+    expect(labelerHtml).not.toContain("Morning card grade");
+
+    mockAuthState = {
+      secret: "tok-admin",
+      mode: "account",
+      email: "admin@example.com",
+      displayName: "Admin",
+      accessLevel: "admin",
+      clearSecret: jest.fn(),
+    };
+    const adminHtml = renderToStaticMarkup(React.createElement(UnifiedLabelPage));
+    expect(adminHtml).toContain("Morning card grade");
+    expect(adminHtml).toContain("/grade/pair");
+    expect(adminHtml).toContain("/grade/groupings");
+
+    const labelPageSrc = fs.readFileSync(
+      path.resolve(__dirname, "../../app/grade/label/page.tsx"),
+      "utf-8",
+    );
+    expect(labelPageSrc).toContain("examples ·");
+    expect(labelPageSrc).not.toContain("ex ·");
+    expect(labelPageSrc).toContain("aria-pressed={false}");
+    expect(labelPageSrc).toContain("[@media(hover:hover)]:hover:bg-surface-elevated");
   });
 
   test("uses light-mode design tokens only (no dark classes or raw hex)", () => {
@@ -79,7 +123,7 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
     }
   });
 
-  test("UnifiedLabelCard renders all three question kinds with inline context", () => {
+  test("UnifiedLabelCard renders all three question kinds as real phone reader cards without internal notes", () => {
     const claimHtml = renderToStaticMarkup(
       React.createElement(UnifiedLabelCard, {
         kind: "claim_truth",
@@ -87,55 +131,86 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
         card: {
           market_id: 72770923,
           title: "Amazon (AMZN) closes above ___ on Jan 15, 2025?",
-          source: "Polymarket",
+          source: "",
           category: "Economics",
           date_line: "Resolves Jan 15, 2025",
           outcomes: ["$240", "$245"],
           rules_note: "Single-day close threshold.",
           claim_text: "Belongs under US.",
-          what_to_check: ["Named company in title?"],
+          what_to_check: ["Check if one company is named in the title."],
         },
       }),
     );
     expect(claimHtml).toContain("Claim to check");
-    expect(claimHtml).toContain("What to check");
+    expect(claimHtml).toContain("Check if one company is named in the title.");
     expect(claimHtml).toContain("Amazon (AMZN) closes above");
 
     const compareHtml = renderToStaticMarkup(
       React.createElement(UnifiedLabelCard, {
         kind: "compare_pair",
-        prompt: "Which card is clearer?",
+        prompt: "Which framing helps a casual football fan more?",
         card: {
-          context_line: "Grouped NHL race",
-          card_a: { label: "Card A", title: "100+ points race", subtitle: "Hockey", bullets: ["Connor McDavid · 74%"] },
-          card_b: { label: "Card B", title: "Two tiny props", subtitle: "Split", bullets: ["72 separate cards"] },
-          what_to_check: ["Easier on phone?"],
+          context_line: "internal-note-should-not-render",
+          card_a: {
+            label: "Card A",
+            category: "College Football",
+            eyebrow_date: "2026 Season",
+            title: "Alabama 2026 Regular Season Wins",
+            layout: "rows",
+            preview_rows: [
+              { label: "10 or more wins", percent: 58 },
+              { label: "9 or more wins", percent: 76 },
+            ],
+          },
+          card_b: {
+            label: "Card B",
+            category: "College Football",
+            eyebrow_date: "2026 Season",
+            title: "College Football: 2026 Regular Season Wins",
+            layout: "rows",
+            preview_rows: [
+              { label: "Alabama · 10+ wins", percent: 58 },
+              { label: "Washington · 8+ wins", percent: 44 },
+            ],
+            footer_note: "+ 28 more teams",
+          },
+          what_to_check: ["Check which card is easier to understand at a glance on a phone."],
         },
       }),
     );
     expect(compareHtml).toContain("Card A");
     expect(compareHtml).toContain("Card B");
-    expect(compareHtml).toContain("100+ points race");
+    expect(compareHtml).toContain("Alabama 2026 Regular Season Wins");
+    expect(compareHtml).toContain("quiet-fill-percent-box");
+    expect(compareHtml).toContain("+ 28 more teams");
+    expect(compareHtml).not.toContain("internal-note-should-not-render");
 
     const triageHtml = renderToStaticMarkup(
       React.createElement(UnifiedLabelCard, {
         kind: "keep_fix_drop",
-        prompt: "Keep, fix, or drop?",
+        prompt: "Should a reader see this card as-is, fix a detail, or drop it?",
         card: {
-          title: "Spain General Election Winner",
-          headline: "PSOE leads at 98%",
-          source: "Kalshi + Polymarket",
-          category: "Politics",
-          date_line: "Jan 15, 2025",
-          probability_text: "98% leader",
-          outcomes: ["PSOE (98%)"],
-          issue_context: "Both sources agree.",
-          what_to_check: ["Clear for casual readers?"],
+          title: "Will Boston Bruins advance to the Second Round of the 2027 Stanley Cup Playoffs?",
+          headline: "Up 39 points since Sep 18",
+          source: "internal-venue-should-not-render",
+          category: "Hockey",
+          date_line: "May 5, 2027",
+          layout: "binary",
+          preview_rows: [
+            { label: "Yes", percent: 52 },
+            { label: "No", percent: 48 },
+          ],
+          outcomes: ["Yes", "No"],
+          issue_context: "internal-context-should-not-render",
+          what_to_check: ["Check if the headline makes sense alongside 52% Yes."],
         },
       }),
     );
-    expect(triageHtml).toContain("PSOE leads at 98%");
-    expect(triageHtml).toContain("Both sources agree.");
+    expect(triageHtml).toContain("Up 39 points since Sep 18");
+    expect(triageHtml).toContain("Yes 52%");
+    expect(triageHtml).toContain("No 48%");
+    expect(triageHtml).not.toContain("internal-venue-should-not-render");
+    expect(triageHtml).not.toContain("internal-context-should-not-render");
   });
 
   test("pure helpers format peer agreement, check feedback, URLs, and 429 retry cleanly", async () => {
