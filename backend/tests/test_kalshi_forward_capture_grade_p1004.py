@@ -46,6 +46,7 @@ module there is part of adding a grader.
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 import re
 from pathlib import Path
 
@@ -366,20 +367,28 @@ def _executable_lines(path: Path) -> list[str]:
     return out
 
 
-def _venue_rung_writers(root: Path) -> dict[str, list[str]]:
-    """Every module under ``app/`` that WRITES the venue-settlement rung."""
-    found: dict[str, list[str]] = {}
+@lru_cache(maxsize=4)
+def _venue_rung_writers_cached(root_str: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    root = Path(root_str)
+    found: list[tuple[str, tuple[str, ...]]] = []
     for path in sorted(root.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
-        hits = [
+        if VENUE_SETTLEMENT_SOURCE not in path.read_text():
+            continue
+        hits = tuple(
             line.strip()
             for line in _executable_lines(path)
             if _RUNG_WRITE_RE.search(line) and not _RUNG_READ_CONTEXT_RE.search(line)
-        ]
+        )
         if hits:
-            found[path.relative_to(root.parent).as_posix()] = hits
-    return found
+            found.append((path.relative_to(root.parent).as_posix(), hits))
+    return tuple(found)
+
+
+def _venue_rung_writers(root: Path) -> dict[str, list[str]]:
+    """Every module under ``app/`` that WRITES the venue-settlement rung."""
+    return {k: list(v) for k, v in _venue_rung_writers_cached(str(root))}
 
 
 class TestTheGraderListIsDiscoveredNotDeclared:
