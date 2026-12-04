@@ -113,7 +113,18 @@ nonisolated enum FilmBoxOfficeCard14555 {
     /// 592: A headline pill reads "40% chance".
     static func chancePillText(percent: Int) -> String {
         let clamped = max(0, min(100, percent))
-        return "\(clamped)% chance"
+        return clamped == 0 ? "<1% chance" : "\(clamped)% chance"
+    }
+
+    /// Open-market column percents print `"<1%"` instead of `"0%"` when a range sits at zero.
+    static func columnPercentText(_ percent: Int) -> String {
+        let clamped = max(0, min(100, percent))
+        return clamped == 0 ? "<1%" : "\(clamped)%"
+    }
+
+    static func spokenPercentText(_ percent: Int) -> String {
+        let clamped = max(0, min(100, percent))
+        return clamped == 0 ? "under 1 percent" : "\(clamped) percent"
     }
 
     static func ordinalWeekendLabel(_ n: Int) -> String {
@@ -205,4 +216,29 @@ nonisolated enum FilmBoxOfficeCard14555 {
         violentNightOpeningWeekendFixture,
         behemothOpeningWeekendFixture,
     ]
+
+    /// Seven-range open-market fixture matching live box-office markets where two
+    /// tail ranges read 0 (`"<1%"`), used for 7-column rendering and tap-readout verification.
+    static let sevenRangeOpenMarketFixture = FilmBoxOfficeCardData14555(
+        id: "fixture-seven-range-open-market",
+        filmTitle: "Sleepers",
+        shortPillTitle: "Sleepers",
+        weekendNumber: 1,
+        regionSubtitle: "US & Canada",
+        categoryTag: "ENTERTAINMENT",
+        posterMonogram: "SL",
+        posterPalette: .slateIndigo,
+        summaryHeading: "Most likely opening total",
+        mostLikelyRangeLabel: "4m–5m",
+        mostLikelyPercent: 31,
+        ranges: [
+            FilmBoxOfficeRange14555(label: "<2m", percent: 0),
+            FilmBoxOfficeRange14555(label: "2m–3m", percent: 14),
+            FilmBoxOfficeRange14555(label: "3m–4m", percent: 26),
+            FilmBoxOfficeRange14555(label: "4m–5m", percent: 31, isLeader: true),
+            FilmBoxOfficeRange14555(label: "5m–6m", percent: 19),
+            FilmBoxOfficeRange14555(label: "6m–7m", percent: 10),
+            FilmBoxOfficeRange14555(label: "7m+", percent: 0),
+        ]
+    )
 }

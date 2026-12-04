@@ -121,6 +121,50 @@ final class FilmBoxOfficeCard14555Tests: XCTestCase {
         XCTAssertFalse(largestText.contains("..."), "No ellipsis truncation at xxxLarge: \(largestText)")
     }
 
+    func testSevenColumnOpenMarketUsesUnderOnePercentAndEndsPlusLeaderLabels() throws {
+        XCTAssertEqual(FilmBoxOfficeCard14555.columnPercentText(0), "<1%")
+        XCTAssertEqual(FilmBoxOfficeCard14555.columnPercentText(14), "14%")
+        XCTAssertEqual(FilmBoxOfficeCard14555.chancePillText(percent: 0), "<1% chance")
+
+        let seven = FilmBoxOfficeCard14555.sevenRangeOpenMarketFixture
+        XCTAssertEqual(seven.ranges.count, 7)
+
+        let defaultImg = try renderCard390Light(data: seven, typeSize: .large, height: 470)
+        let defaultText = try recognizeText(in: defaultImg)
+        XCTAssertTrue(defaultText.contains("<1%"), "Open-market 0% range must print <1%: \(defaultText)")
+        XCTAssertFalse(defaultText.contains(" 0%"), "Open-market 0% range must never print 0%: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("14%"), "Expected 14% column: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("26%"), "Expected 26% column: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("31%"), "Expected leader 31% column: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("19%"), "Expected 19% column: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("10%"), "Expected 10% column: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("<2m"), "Expected left end label <2m: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("4m") && defaultText.contains("5m"), "Expected leader label 4m–5m: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("7m+"), "Expected right end label 7m+: \(defaultText)")
+        XCTAssertFalse(defaultText.contains("..."), "Seven-column card must not truncate: \(defaultText)")
+
+        let largestImg = try renderCard390Light(data: seven, typeSize: .xxxLarge, height: 670)
+        let largestText = try recognizeText(in: largestImg)
+        XCTAssertTrue(largestText.contains("<1%"), "Expected <1% at xxxLarge: \(largestText)")
+        XCTAssertTrue(largestText.contains("31%"), "Expected leader 31% at xxxLarge: \(largestText)")
+        XCTAssertTrue(largestText.contains("<2m"), "Expected left end label <2m at xxxLarge: \(largestText)")
+        XCTAssertTrue(largestText.contains("7m+"), "Expected right end label 7m+ at xxxLarge: \(largestText)")
+        XCTAssertFalse(largestText.contains("..."), "No ellipsis on 7-column card at xxxLarge: \(largestText)")
+
+        let env = ProcessInfo.processInfo.environment
+        if let outDir = env["RENDER_14555_SEVEN_DIR"] ?? env["TEST_RUNNER_RENDER_14555_SEVEN_DIR"],
+           !outDir.isEmpty {
+            let dir = URL(fileURLWithPath: outDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try XCTUnwrap(defaultImg.pngData()).write(
+                to: dir.appendingPathComponent("14555-7col-light-default-390.png")
+            )
+            try XCTUnwrap(largestImg.pngData()).write(
+                to: dir.appendingPathComponent("14555-7col-light-largest-390.png")
+            )
+        }
+    }
+
     func testRenders14555BuiltCardPicturesWhenRequested() throws {
         let env = ProcessInfo.processInfo.environment
         guard let outDir = env["RENDER_14555_BUILD_DIR"] ?? env["TEST_RUNNER_RENDER_14555_BUILD_DIR"],
