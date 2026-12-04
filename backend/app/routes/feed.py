@@ -13994,6 +13994,26 @@ async def _score_events(
             from app.utils.proven_duplicates import folded_card_numbers_batch
             from app.utils.unified_game_read import load_unified_game_reads
 
+            _stage_timer = None
+            if timing_records is not None:
+                from contextlib import contextmanager
+
+                @contextmanager
+                def _stage_timer(stage_name: str):
+                    st_started = time.perf_counter()
+                    try:
+                        yield
+                    finally:
+                        timing_records.append(
+                            {
+                                "stage": f"events.ugr.{stage_name}",
+                                "ms": round((time.perf_counter() - st_started) * 1000, 2),
+                                "elapsed_ms": round(
+                                    (time.perf_counter() - _ev_timing_started) * 1000, 2
+                                ),
+                            }
+                        )
+
             _unified_feed = await load_unified_game_reads(
                 db,
                 events,
@@ -14002,6 +14022,7 @@ async def _score_events(
                 include_same_league_external=True,
                 include_odds=True,
                 fold_card_fn=folded_card_numbers_batch,
+                stage_timer_fn=_stage_timer,
                 fault_tolerant_external=True,
                 fault_tolerant_odds=True,
                 now=now,
@@ -21143,7 +21164,34 @@ async def get_sports_day_feed(
         sports_day_ttl_seconds,
     )
 
+    from fastapi.params import Param as _FastAPIParam
+
+    if isinstance(tz, _FastAPIParam):
+        tz = tz.default
+    if isinstance(utc_offset_minutes, _FastAPIParam):
+        utc_offset_minutes = utc_offset_minutes.default
+    if isinstance(tz_offset_minutes, _FastAPIParam):
+        tz_offset_minutes = tz_offset_minutes.default
+    if isinstance(sport, _FastAPIParam):
+        sport = sport.default
+
     started_at = time.perf_counter()
+    timing_records: list[dict[str, float | str]] = []
+    timing_prev = started_at
+
+    def _mark_sd_stage(stage: str) -> None:
+        nonlocal timing_prev
+        timing_prev = _record_feed_timing(timing_records, started_at, timing_prev, stage)
+
+    def _set_sd_stage_headers() -> None:
+        stages = _summarize_feed_stages(timing_records)
+        if stages:
+            top = sorted(
+                stages.items(),
+                key=lambda kv: kv[1] if isinstance(kv[1], (int, float)) else 0.0,
+                reverse=True,
+            )[:10]
+            response.headers["X-Feed-Stages"] = ",".join(f"{s}={ms}" for s, ms in top)[:900]
     if (
         tz is None
         and utc_offset_minutes is not None
@@ -21240,6 +21288,7 @@ async def get_sports_day_feed(
             limit=cap,
         )
         raw_events = list((await db.execute(stmt)).scalars().all())
+        _mark_sd_stage("sports_day.candidate_query")
         truncated = len(raw_events) > cap
         events = raw_events[:cap]
         candidate_count = len(events)
@@ -21261,11 +21310,16 @@ async def get_sports_day_feed(
                 sport_filter=clean_sport,
                 ctx=PersonalizationContext(),
                 sports_mode=True,
+                timing_records=timing_records,
+                timing_started_at=started_at,
                 day_events=events,
             )
+            timing_prev = time.perf_counter()
             if window.day_kind in ("past", "today") and scored_items:
                 await _attach_feed_venue_settlement(db, scored_items, now)
+                _mark_sd_stage("sports_day.settlement")
             scored_items = publish_sports_day_items(scored_items, _publish_feed_item)
+            _mark_sd_stage("sports_day.publish")
 
         if len(scored_items) < candidate_count:
             scored_ids: set[int] = set()
@@ -21318,6 +21372,20 @@ async def get_sports_day_feed(
 
         _set_feed_cache_status(response, "miss")
         _set_feed_timing_header(response, started_at)
+        _set_sd_stage_headers()
+        total_ms = round((time.perf_counter() - started_at) * 1000, 2)
+        if total_ms >= 1000.0:
+            logger.warning(
+                "sports_day_slow_build day=%s day_kind=%s tz=%s candidates=%d returned=%d prewarm=%s total_ms=%s stages=%s",
+                window.day_iso,
+                window.day_kind,
+                window.timezone_label,
+                candidate_count,
+                len(scored_items),
+                force_rebuild,
+                total_ms,
+                _summarize_feed_stages(timing_records),
+            )
         return payload
     except BaseException as exc:
         _rc.finish_build(cache_key, sf_future, exc=exc)

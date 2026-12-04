@@ -604,6 +604,7 @@ class TestEnforcementScope:
             # #14482 / 574: A: daily /guess nightly writer and morning freeze.
             "write_guess_daily_cards",
             "guess_daily_maintenance",
+            "precompute_discover_candidate_base",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):
@@ -733,3 +734,54 @@ class TestRaiseIfFailedVerdict:
 
         verdict = raise_if_failed_verdict("espn_sync", {"terminal": "failed"})
         assert verdict.verdict == UNKNOWN
+
+    def test_sports_day_prewarm_zero_filled_is_loud_failed_even_if_claimed_complete(self):
+        """#14515: a pass where every attempted Sports-day key failed is FAILED, never GREEN."""
+        v_all_failed = verdict_for(
+            "precompute_discover_candidate_base",
+            {
+                "terminal": "complete",
+                "sports_day": {"outcome": "failed", "warmed": 0, "skipped": 0, "failed": 8},
+            },
+        )
+        assert v_all_failed.verdict == FAILED
+        assert v_all_failed.authoritative is True
+        assert v_all_failed.blocks_success is True
+        assert "sports_day_zero_filled" in v_all_failed.reason
+
+        v_skipped_plus_failed = verdict_for(
+            "precompute_discover_candidate_base",
+            {
+                "terminal": "complete",
+                "sports_day": {"outcome": "partial", "warmed": 0, "skipped": 3, "failed": 5},
+            },
+        )
+        assert v_skipped_plus_failed.verdict == FAILED
+
+        v_partial = verdict_for(
+            "precompute_discover_candidate_base",
+            {
+                "terminal": "complete",
+                "sports_day": {"outcome": "partial", "warmed": 2, "skipped": 0, "failed": 1},
+            },
+        )
+        assert v_partial.verdict == PARTIAL
+        assert v_partial.blocks_success is True
+
+        v_all_warm = verdict_for(
+            "precompute_discover_candidate_base",
+            {
+                "terminal": "complete",
+                "sports_day": {"outcome": "ok", "warmed": 0, "skipped": 8, "failed": 0},
+            },
+        )
+        assert v_all_warm.verdict == COMPLETE
+
+        v_ok = verdict_for(
+            "precompute_discover_candidate_base",
+            {
+                "terminal": "complete",
+                "sports_day": {"outcome": "ok", "warmed": 8, "skipped": 0, "failed": 0},
+            },
+        )
+        assert v_ok.verdict == COMPLETE
