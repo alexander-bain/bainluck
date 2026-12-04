@@ -400,8 +400,7 @@ export default function SportsPage() {
     sharedAnonEligibleRef.current = false;
     const current = interests[category] ?? 0;
     const next = stepUp(current);
-    if (next !== current) {
-      setInterest(category, next);
+    if (next !== current && setInterest(category, next) !== false) {
       showToast(`Showing more ${category}`);
     }
   }, [interests, setInterest, showToast]);
@@ -410,8 +409,7 @@ export default function SportsPage() {
     sharedAnonEligibleRef.current = false;
     const current = interests[category] ?? 0;
     const next = stepDown(current);
-    if (next !== current) {
-      setInterest(category, next);
+    if (next !== current && setInterest(category, next) !== false) {
       showToast(`Showing less ${category}`);
     }
   }, [interests, setInterest, showToast]);
