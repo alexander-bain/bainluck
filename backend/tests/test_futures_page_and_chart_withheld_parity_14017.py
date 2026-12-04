@@ -23,6 +23,14 @@ import pytest
 
 from app.routes import futures as futures_route
 from app.utils.futures_verified_title import Refusal
+from tests.test_futures_verified_title_9387 import _at as freeze_time
+
+
+@pytest.fixture
+def rain_book_observed_at():
+    observed_at = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
+    with freeze_time(observed_at + timedelta(minutes=2)):
+        yield observed_at
 
 
 class _Result:
@@ -828,9 +836,9 @@ class TestUnscaledOneWinnerRenderedPercent14017:
 
     @pytest.mark.parametrize("representation", ["source", "verified_title"])
     async def test_independent_rain_market_shows_only_fresh_one_cent_bounds(
-        self, monkeypatch, representation
+        self, monkeypatch, representation, rain_book_observed_at
     ):
-        observed = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
+        observed = rain_book_observed_at
         market = _market([
             _outcome(1, "Trenton", None, yes_bid=0, yes_ask=0.01, last_updated=observed),
             _outcome(2, "Columbus", None, yes_bid=0, yes_ask=0.005, last_updated=observed),
@@ -880,8 +888,10 @@ class TestUnscaledOneWinnerRenderedPercent14017:
         assert _detail_by_name(raw)["Trenton"] is None
         assert market.outcomes[0].current_probability is None
 
-    async def test_independent_one_cent_ask_on_unobserved_board_stays_withheld(self, monkeypatch):
-        observed = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
+    async def test_independent_one_cent_ask_on_unobserved_board_stays_withheld(
+        self, monkeypatch, rain_book_observed_at
+    ):
+        observed = rain_book_observed_at
         market = _market([
             _outcome(1, "Trenton", None, yes_bid=0, yes_ask=0.01, last_updated=observed),
             _outcome(2, "Dallas", 0.995, yes_bid=0.99, yes_ask=1, last_updated=observed),
