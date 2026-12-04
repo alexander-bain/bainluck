@@ -828,6 +828,28 @@ struct FuturesDetailView: View {
                 }
             }
 
+            let pricedDisplayedCount = displayed.filter {
+                if case .price = FuturesDetailRowValue.of(
+                    $0, marketStatus: market.status, marketSource: market.source
+                ) {
+                    return true
+                }
+                return false
+            }.count
+            if MarketChanceLabel14518.showsOutcomeColumnHeading(
+                pricedOutcomeCount: pricedDisplayedCount,
+                isResolved: market.status == "resolved"
+            ) {
+                HStack {
+                    Spacer(minLength: 0)
+                    Text(MarketChanceLabel14518.outcomeColumnHeading)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+
             ForEach(Array(displayed.enumerated()), id: \.element.id) { index, outcome in
                 outcomeRow(
                     outcome,

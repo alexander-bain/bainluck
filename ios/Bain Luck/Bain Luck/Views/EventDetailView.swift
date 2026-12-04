@@ -217,8 +217,18 @@ struct EventDetailView: View {
               let hs = event.homeScore, let as_ = event.awayScore else { return nil }
         // #4880 — this joined the raw pair with no guard at all, so the title
         // read "… • 25' 25'" on every live soccer match.
-        let state = PeriodLabel.liveStatusText(
-            period: event.espn?.period, gameClock: event.espn?.gameClock) ?? ""
+        let isEndedNoResult = EventState.isEndedWithoutResult(
+            event.status,
+            commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
+            venueSettled: event.venueSettled,
+            venueClosedNoWinner: event.venueClosedNoWinner,
+            authorityPeriod: event.espn?.period,
+            now: displayNow()
+        )
+        let state = isEndedNoResult
+            ? "Last seen"
+            : (PeriodLabel.liveStatusText(period: event.espn?.period, gameClock: event.espn?.gameClock) ?? "")
         return EventNavTitle.rungs(
             away: event.awayTeam, home: event.homeTeam,
             awayScore: as_, homeScore: hs,
@@ -578,6 +588,15 @@ struct EventDetailView: View {
             let chartBlock = stackBoundary12278 {
                 VStack(spacing: 0) {
                     TimelineView(.periodic(from: .now, by: 60)) { tick in
+                        let endedNoResult = EventState.isEndedWithoutResult(
+                            event.status,
+                            commenceTime: event.commenceTime?.asDate,
+                            sportKey: event.sport,
+                            venueSettled: event.venueSettled,
+                            venueClosedNoWinner: event.venueClosedNoWinner,
+                            authorityPeriod: event.espn?.period,
+                            now: displayNow(tick.date)
+                        )
                         OddsChartView(eventId: event.id, teamColors: teamColors(event),
                                      commenceTime: event.commenceTime, status: event.status,
                                      // #6381 — so the empty state stops saying
@@ -590,6 +609,8 @@ struct EventDetailView: View {
                                      homeTeamAbbrev: event.homeTeamData?.abbreviation,
                                      awayTeamAbbrev: event.awayTeamData?.abbreviation,
                                      sportKey: event.sport,
+                                     venueClosedNoWinner: event.venueClosedNoWinner == true,
+                                     authorityPeriod: event.espn?.period,
                                      // #9483 tennis (Design C3) — the scoreboard,
                                      // for the full-size header's result line.
                                      homeScore: event.homeScore,
@@ -606,21 +627,23 @@ struct EventDetailView: View {
                                      // #9436 — the hero's own number, for the
                                      // dot on the end of the line. #10090: the
                                      // number the hero prints, preview included.
-                                     liveEdge: LiveEdgeReading.current(in: vm.headline(event)),
+                                     liveEdge: endedNoResult ? nil : LiveEdgeReading.current(in: vm.headline(event)),
                                      // #9483 Argon P1 — the edge, its number and the ring
                                      // are live only while the headline calls this quote
                                      // current, on its own clock: the tick ages them out
                                      // with no new price. A started game the venue has
                                      // already settled is a verdict, never a live quote,
                                      // whatever its status still says. #10090 decision J:
+                                     // whatever its status still says. #10090 decision J:
                                      // aged by a confirmation of the shown price too.
-                                     quoteIsCurrent: EventHeadlinePhase9483.isCurrent(
-                                         status: event.status, commenceTime: event.commenceTime?.asDate,
-                                         isOpeningLine: event.currentOdds.map {
-                                             OpeningLineHero.resolve($0, for: event).isOpeningLine } ?? false,
-                                         observedAt: vm.displayedProbabilityAgeClock(event),
-                                         deliveryInterrupted: vm.liveUpdateStatus == .interrupted,
-                                         now: displayNow(tick.date))
+                                     quoteIsCurrent: !endedNoResult
+                                         && EventHeadlinePhase9483.isCurrent(
+                                             status: event.status, commenceTime: event.commenceTime?.asDate,
+                                             isOpeningLine: event.currentOdds.map {
+                                                 OpeningLineHero.resolve($0, for: event).isOpeningLine } ?? false,
+                                             observedAt: vm.displayedProbabilityAgeClock(event),
+                                             deliveryInterrupted: vm.liveUpdateStatus == .interrupted,
+                                             now: displayNow(tick.date))
                                          && !EventState.showsVenueSettledVerdict(
                                              event.status, venueSettled: event.venueSettled,
                                              commenceTime: event.commenceTime?.asDate, now: displayNow(tick.date)),
@@ -644,7 +667,7 @@ struct EventDetailView: View {
                                      // edge reaches the same moment it does.
                                      // #10090: plus a displayed preview, at its
                                      // observation time, never stored.
-                                     liveFrames: vm.chartFrames(event),
+                                     liveFrames: endedNoResult ? [] : vm.chartFrames(event),
                                      // #925 — the scrub readout rides INSIDE the
                                      // chart, above its plot, so the finger on
                                      // the chart and the text it rewrites are on

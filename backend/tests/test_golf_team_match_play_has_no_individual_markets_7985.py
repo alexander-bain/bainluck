@@ -421,6 +421,7 @@ def served(monkeypatch):
 
     monkeypatch.setattr(golf_route, "_get_golf_schedule", _no_schedule)
     monkeypatch.setattr(golf_route, "_fetch_24h_snapshots", _no_snapshots)
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: None)
 
     async def _run(markets=None):
         if markets is None:

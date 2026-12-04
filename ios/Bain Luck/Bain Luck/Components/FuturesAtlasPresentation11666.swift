@@ -641,8 +641,20 @@ enum FuturesAtlasPresentation11666 {
             return "Medal & Podium Outlook"
         case "poker", "wsop":
             return "Bracelet & Table Field"
-        case "entertainment", "awards", "oscars":
+        case "awards", "oscars":
             return "Ceremony & Release Outlook"
+        case "entertainment":
+            let ceremonyOrReleaseWords = [
+                "oscar", "academy award", "grammy", "emmy", "tony", "golden globe",
+                "bafta", "sag award", "box office", "opening weekend", "gross",
+                "album", "movie", "film", "soundtrack", "billboard", "chart",
+                "release", "premiere", "award", "ceremony", "best picture",
+                "best actor", "best actress", "best director", "best song",
+                "nobel", "pulitzer", "booker",
+            ]
+            return ceremonyOrReleaseWords.contains(where: { lowerTitle.contains($0) })
+                ? "Ceremony & Release Outlook"
+                : nil
         case "economics", "finance", "macro", "earnings":
             let isEarnings = lowerTitle.contains("earnings")
                 || lowerTitle.contains("revenue")
@@ -1017,7 +1029,7 @@ enum FuturesAtlasPresentation11666 {
             && (lower.contains("champion") || lower.contains("winner") || lower.contains("title")) {
             return "Title Odds History"
         }
-        return "Odds History"
+        return "Chance over time"
     }
 
     nonisolated static func chartFooterCaption192A(
@@ -1343,6 +1355,23 @@ struct FuturesAtlasHeadlineCard192A: View {
             }
 
             VStack(spacing: 6) {
+                let pricedHeadlineCount = headlineRows.filter {
+                    if case .chance = $0.displayValue { return true }
+                    return false
+                }.count
+                if MarketChanceLabel14518.showsOutcomeColumnHeading(
+                    pricedOutcomeCount: pricedHeadlineCount,
+                    isResolved: header.isResolved
+                ) {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Text(MarketChanceLabel14518.outcomeColumnHeading)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                }
                 ForEach(Array(headlineRows.enumerated()), id: \.element.id) { idx, row in
                     contenderHeadlineRow(row, index: idx)
                     if idx < headlineRows.count - 1 {

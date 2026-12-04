@@ -309,6 +309,17 @@ final class EventDetailViewModel: ObservableObject {
     private var acceptedPushCount = 0
 
     var liveUpdateStatus: LiveUpdateStatus {
+        if let current = event,
+           EventState.isEndedWithoutResult(
+               current.status,
+               commenceTime: current.commenceTime?.asDate,
+               sportKey: current.sport,
+               venueSettled: current.venueSettled,
+               venueClosedNoWinner: current.venueClosedNoWinner,
+               authorityPeriod: current.espn?.period
+           ) {
+            return .hidden
+        }
         if pricePairRefreshFailed && EventPriceStreaming.isEligible(event?.status) { return .interrupted }
         // #10090 decision J — a confirmation of the number on screen ends
         // "Waiting for update" on a page that opened already holding it.

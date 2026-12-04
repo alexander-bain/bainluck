@@ -161,7 +161,7 @@ final class NavigationCoordinator: ObservableObject {
             return ("my_stuff", "my_stuff")
         case "preferences":
             return ("preferences", "preferences")
-        case "weather", "economics", "politics", "entertainment", "calibration", "about", "bug-report":
+        case "weather", "economics", "politics", "entertainment", "calibration", "about", "what-a-percentage-means", "bug-report":
             let slug = head.replacingOccurrences(of: "-", with: "_")
             return (slug, slug)
         case "daily", "challenge":
@@ -424,8 +424,9 @@ final class NavigationCoordinator: ObservableObject {
             }
             return true
 
-        case "about":
-            // `Route.about` and `AboutView` have both existed since L2-144 and
+        case "about", "what-a-percentage-means":
+            // `Route.about` and `AboutView` open directly at the folded
+            // `"What a percentage means"` first section (#14343).
             // are reached by hand from three places (My Stuff, Preferences,
             // Browse) — but no link could open them, so the screen could not be
             // photographed and had never been walked before a submission. Same

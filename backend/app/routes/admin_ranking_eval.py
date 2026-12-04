@@ -69,6 +69,7 @@ from app.utils.unified_labeling import (
     build_batch_payload,
     decode_label_grade,
     get_batch_spec,
+    build_owner_label_results,
     get_mixed_batch_items,
     list_batches_payload,
     summarize_batch_rows,
@@ -3232,5 +3233,53 @@ async def get_unified_label_summary(
         grader=clean_grader or None,
         include_all_labelers=include_all_labelers,
     )
+
+
+@router.get("/label/results")
+async def get_unified_label_results(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Owner-only readout of all helpers' set metrics and per-card answers (#14559)."""
+    from app.models.models import User
+    from app.routes.admin_utils import require_owner_account
+    from app.utils.unified_labeling import UNIFIED_LABEL_BATCHES
+
+    require_owner_account(request)
+    rows = (
+        await db.execute(
+            select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
+        )
+    ).scalars().all()
+
+    grouped: dict[str, list[Any]] = {bid: [] for bid in UNIFIED_LABEL_BATCHES}
+    for row in rows:
+        bid = str(row.slate_id or "")
+        if bid in grouped:
+            grouped[bid].append(row)
+
+    rows_by_batch = {bid: latest_grades(batch_rows) for bid, batch_rows in grouped.items()}
+
+    user_ids: set[int] = set()
+    for decoded_rows in rows_by_batch.values():
+        for entry in decoded_rows:
+            g = str(entry.get("grader") or "")
+            if g.startswith("user:"):
+                raw_uid = g.removeprefix("user:")
+                if raw_uid.isdigit():
+                    user_ids.add(int(raw_uid))
+
+    user_labels: dict[str, str] = {}
+    if user_ids:
+        user_rows = (
+            await db.execute(
+                select(User.id, User.display_name, User.email).where(User.id.in_(user_ids))
+            )
+        ).all()
+        for uid, display_name, email in user_rows:
+            clean_label = str(display_name or "").strip() or str(email or "").strip() or f"user:{uid}"
+            user_labels[f"user:{uid}"] = clean_label
+
+    return build_owner_label_results(rows_by_batch, user_labels=user_labels)
 
 

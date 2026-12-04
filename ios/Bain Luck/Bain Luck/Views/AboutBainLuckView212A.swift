@@ -1,10 +1,17 @@
 import SwiftUI
 
-/// Worked 64% percentage explainer (`#14225`, Decision `536: A`).
+/// Worked 64% percentage explainer folded into the top of `AboutView` (`#14343`; formerly standalone `#14225` / `536: A`).
 ///
-/// Reuses `AboutCopy12672.examplePercent` while holding no About-screen copy.
+/// Legacy `AboutBainLuckView212A` callers now open `AboutView` directly at this first section.
 /// Publishes NO unverified calibration outcome counts or error figures (ruling D137 / #7580).
 struct AboutBainLuckView212A: View {
+    var body: some View {
+        AboutView()
+    }
+}
+
+/// First section of `AboutView` ("What a percentage means", `#14343`), preserving the worked `64%` card verbatim.
+struct WhatAPercentageMeansSection: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -29,19 +36,15 @@ struct AboutBainLuckView212A: View {
     ]
 
     var body: some View {
-        ScrollView {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("What a percentage means")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
             workedExampleCard
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 28)
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity)
         }
-        .background(DS.surface)
-        .navigationTitle("What a percentage means")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .accessibilityIdentifier("about-what-a-percentage-means")
     }
 
     private var workedExampleCard: some View {
