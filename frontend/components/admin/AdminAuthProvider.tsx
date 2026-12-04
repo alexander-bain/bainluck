@@ -19,8 +19,11 @@ import {
   type AdminAuthMode,
 } from "@/lib/adminAuthState";
 import {
+  accessLevelMeets,
   hasStoredAccountSession,
-  probeAdminAccount,
+  probeAccessSession,
+  type AdminAccessLevel,
+  type AdminRequiredLevel,
 } from "@/lib/adminAccountSession";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import { BACKEND_AUTH_KEY } from "@/lib/firebase";
@@ -35,17 +38,10 @@ interface AdminAuthContextValue {
   mode: AdminAuthMode;
   /** The signed-in admin's email as the SERVER resolved it, or null. Display only. */
   email: string | null;
-  /**
-   * #6024: drop the credential this tab is holding and go back to the prompt.
-   *
-   * A secret is accepted into state on nothing but being non-empty — the server
-   * is the only judge, and it judges on the first real request. Until this
-   * existed there was no way back from a wrong one: every page 403'd, the
-   * dashboard called it Critical, and the only recovery was knowing that a
-   * reload clears in-memory state. Now the 403 itself offers the way back.
-   *
-   * `rejected` marks the prompt so it says why it is showing.
-   */
+  /** Resolved display name for the signed-in account, or null. Display only. */
+  displayName?: string | null;
+  /** Resolved server access level (`reader`..`owner` or `token`), if known. */
+  accessLevel?: AdminAccessLevel | null;
   clearSecret: (opts?: { rejected?: boolean }) => void;
 }
 
@@ -57,7 +53,13 @@ export function useAdminAuth(): AdminAuthContextValue {
   return ctx;
 }
 
-export default function AdminAuthProvider({ children }: { children: ReactNode }) {
+export default function AdminAuthProvider({
+  children,
+  minLevel = "admin",
+}: {
+  children: ReactNode;
+  minLevel?: AdminRequiredLevel;
+}) {
   const [auth, setAuth] = useState(ADMIN_AUTH_INITIAL);
   const [checking, setChecking] = useState(true);
 
@@ -108,15 +110,22 @@ export default function AdminAuthProvider({ children }: { children: ReactNode })
     let cancelled = false;
     (async () => {
       try {
-        const session = await probeAdminAccount({
+        const session = await probeAccessSession({
           hasStoredSession: () =>
             hasStoredAccountSession(SIGNED_IN_MARKER, BACKEND_AUTH_KEY),
           getToken: async () =>
             (await import("@/lib/firebase")).getIdTokenAfterAuthReady(),
-          whoami: (token) => adminFetchJSON("/api/admin/whoami", token),
+          whoami: (token) => adminFetchJSON("/api/admin/access-levels/me", token),
         });
-        if (!cancelled && session) {
-          setAuth(adminAuthAccount(session.token, session.email));
+        if (!cancelled && session && accessLevelMeets(session.accessLevel, minLevel)) {
+          setAuth(
+            adminAuthAccount(
+              session.token,
+              session.email,
+              session.accessLevel,
+              session.displayName ?? null
+            )
+          );
         }
       } finally {
         // ALWAYS, on every path. `checking` renders "Loading admin..." and
@@ -133,7 +142,7 @@ export default function AdminAuthProvider({ children }: { children: ReactNode })
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [minLevel]);
 
   // #5952: keep the account token fresh. A Firebase ID token expires in an
   // hour and /admin is a tab that stays open all day; without this the
@@ -191,6 +200,8 @@ export default function AdminAuthProvider({ children }: { children: ReactNode })
         secret: auth.secret,
         mode: auth.mode,
         email: auth.email,
+        displayName: auth.displayName ?? null,
+        accessLevel: auth.accessLevel ?? null,
         clearSecret,
       }}
     >
