@@ -8070,7 +8070,7 @@ def _run_sports_day_boot_prewarm() -> None:
         from app.tasks.precompute_category_pages import _prewarm_sports_day_upcoming
         from app.utils.task_verdict import FAILED, verdict_for
 
-        summary = asyncio.run(_prewarm_sports_day_upcoming(deadline_s=15.0))
+        summary = asyncio.run(_prewarm_sports_day_upcoming(deadline_s=25.0))
         if isinstance(summary, dict):
             verdict = verdict_for(
                 "precompute_discover_candidate_base",
