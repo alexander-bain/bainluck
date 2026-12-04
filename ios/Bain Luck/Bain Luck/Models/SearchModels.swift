@@ -457,7 +457,7 @@ nonisolated struct TrendingSearchesResponse: Decodable, Sendable {
 }
 
 /// Single trending query and its usage count.
-nonisolated struct TrendingQuery: Decodable, Identifiable, Sendable {
+nonisolated struct TrendingQuery: Codable, Equatable, Identifiable, Sendable {
     let query: String
     let count: Int
     var id: String { query }
