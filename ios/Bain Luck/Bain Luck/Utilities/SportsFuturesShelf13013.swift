@@ -59,13 +59,17 @@ enum SportsFuturesShelf13013 {
 
     /// `256: B` — Futures lead `"All"` ONLY on a quiet day with no live games and
     /// nothing starting within 6 hours; on any game night they sit in Block 4 at the end.
+    /// 256: B + 584: B + #14633: the Futures shelf may lead ONLY on a day with
+    /// zero games (`live`, `upcoming`, and `finished` are all empty). Whenever any
+    /// game is on the day, games come first and the shelf is omitted.
     nonisolated static func shelfLeads(
         live: [FeedItem],
         upcoming: [FeedItem],
+        finished: [FeedItem] = [],
         now: Date
     ) -> Bool {
-        guard live.isEmpty else { return false }
-        return partitionUpcoming(upcoming, now: now).withinSixHours.isEmpty
+        _ = now
+        return live.isEmpty && upcoming.isEmpty && finished.isEmpty
     }
 
     nonisolated static func shelfCards(
