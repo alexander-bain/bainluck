@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 
+import { selfCanonical } from "@/lib/routeMetadata";
+
 export const metadata: Metadata = {
+  ...selfCanonical("/privacy"),
   title: "Privacy",
-  alternates: { canonical: "/privacy" },
 };
 
 export default function PrivacyLayout({
