@@ -242,8 +242,12 @@ jobs:
             if [ "$ANCESTOR" = true ]; then
               FLOOR_EXEMPT="$(python3 scripts/heavy_sync_decision.py floor-exempt --from "$HEAVY_LIVE" --to "$MAIN_LIVE")"
             fi
+            SCHEDULE_CHANGED=""
+            if [ "$ANCESTOR" = true ]; then
+              SCHEDULE_CHANGED="$(python3 scripts/heavy_sync_decision.py schedule-changed --from "$HEAVY_LIVE" --to "$MAIN_LIVE")"
+            fi
             HEAVY_RELEASES_24H="$(python3 scripts/heavy_sync_decision.py releases-24h --app bainluck-heavy)"
-            echo "floor exempt: ${FLOOR_EXEMPT:-<no>}; heavy releases in 24 h: ${HEAVY_RELEASES_24H:-<unreadable>}"
+            echo "floor exempt: ${FLOOR_EXEMPT:-<no>}; schedule changed: ${SCHEDULE_CHANGED:-<no>}; heavy releases in 24 h: ${HEAVY_RELEASES_24H:-<unreadable>}"
           }
 
           read_facts
@@ -258,6 +262,7 @@ jobs:
             local notice
             local floor_exempt="${FLOOR_EXEMPT:-}"
             local releases_24h="${HEAVY_RELEASES_24H:-}"
+            local sched_changed="${SCHEDULE_CHANGED:-}"
             notice="$(python3 scripts/heavy_sync_decision.py schedule-hold-notice \
               --from "$HEAVY_LIVE" \
               --to "$MAIN_LIVE" \
@@ -265,11 +270,46 @@ jobs:
               --heavy-release-age-min "${HEAVY_AGE_MIN:-}" \
               --floor-exempt "$floor_exempt" \
               --heavy-releases-24h "$releases_24h" \
+              --schedule-changed "$sched_changed" \
               2>/dev/null || true)"
             if [ -z "$notice" ]; then
               return 0
             fi
             local marker="<!-- heavy-schedule-hold:${HEAVY_LIVE:0:10}:${MAIN_LIVE:0:10} -->"
+            local issue="${NOW_ISSUE:-}"
+            if [ -z "$issue" ] && [ -f .github/now-lines-issue.txt ]; then
+              issue="$(tr -d '[:space:]' < .github/now-lines-issue.txt)"
+            fi
+            issue="${issue:-14274}"
+            local since_iso
+            since_iso="$(python3 -c "from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(hours=4)).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
+            local existing=""
+            existing="$(gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/issues/${issue}/comments?since=${since_iso}&per_page=100" \
+              --jq '.[].body' 2>/dev/null || true)"
+            if printf '%s' "$existing" | grep -qF "$marker"; then
+              return 0
+            fi
+            printf '%s\n' "$notice" | gh api "repos/${GITHUB_REPOSITORY}/issues/${issue}/comments" -X POST -F body=@- >/dev/null 2>&1 || true
+          }
+
+          # 611: B (#14549) — when a beat_schedule change pushes past the 12/day cap, post one
+          # deduped notice on #14274 using the same 4h paginated dedup as #14576.
+          notify_schedule_cap_override() {
+            if [ "${ANCESTOR:-}" != true ] || [ "${SCHEDULE_CHANGED:-}" != true ] || [ -z "${MAIN_LIVE:-}" ] || [ -z "${HEAVY_LIVE:-}" ]; then
+              return 0
+            fi
+            local releases_24h="${HEAVY_RELEASES_24H:-}"
+            local notice
+            notice="$(python3 scripts/heavy_sync_decision.py schedule-cap-override-notice \
+              --from "$HEAVY_LIVE" \
+              --to "$MAIN_LIVE" \
+              --heavy-releases-24h "$releases_24h" \
+              2>/dev/null || true)"
+            if [ -z "$notice" ]; then
+              return 0
+            fi
+            local marker="<!-- heavy-schedule-cap-override:${HEAVY_LIVE:0:10}:${MAIN_LIVE:0:10} -->"
             local issue="${NOW_ISSUE:-}"
             if [ -z "$issue" ] && [ -f .github/now-lines-issue.txt ]; then
               issue="$(tr -d '[:space:]' < .github/now-lines-issue.txt)"
@@ -348,6 +388,7 @@ jobs:
             --heavy-release-age-min "${HEAVY_AGE_MIN:-}" \
             --floor-exempt "${FLOOR_EXEMPT:-}" \
             --heavy-releases-24h "${HEAVY_RELEASES_24H:-}" \
+            --schedule-changed "${SCHEDULE_CHANGED:-}" \
             $DISPATCH_FLAG)"
           # A wait that did not parse is not a licence to sleep (gotcha #54: the
           # VALUE, not the exit code) — anything but digits becomes 0, and 0 is
@@ -368,6 +409,7 @@ jobs:
             --heavy-release-age-min "${HEAVY_AGE_MIN:-}" \
             --floor-exempt "${FLOOR_EXEMPT:-}" \
             --heavy-releases-24h "${HEAVY_RELEASES_24H:-}" \
+            --schedule-changed "${SCHEDULE_CHANGED:-}" \
             $DISPATCH_FLAG)"
           DECISION=$?
           set -e
@@ -666,6 +708,7 @@ jobs:
               --heavy-release-age-min "${HEAVY_AGE_MIN:-}" \
               --floor-exempt "${FLOOR_EXEMPT:-}" \
               --heavy-releases-24h "${HEAVY_RELEASES_24H:-}" \
+              --schedule-changed "${SCHEDULE_CHANGED:-}" \
               $DISPATCH_FLAG)"
             REDECISION=$?
             set -e
@@ -711,6 +754,7 @@ jobs:
             echo "::error::Heroku refused or failed the bainluck-heavy release."
             exit 1
           fi
+          type notify_schedule_cap_override >/dev/null 2>&1 && notify_schedule_cap_override
 
           # #5722 — ASK THE RELEASE RECORD, NOT THE GIT REF.
           #
