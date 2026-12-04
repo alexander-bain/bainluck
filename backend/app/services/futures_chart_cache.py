@@ -20,9 +20,15 @@ import zlib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 
 import os
+
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover - fallback when optional wheel absent
+    _orjson = None
 
 from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -63,9 +69,20 @@ CHART_CACHE_SCHEMA_VERSION = 1
 # Retention & byte ceilings (reported verbatim to owner on Order #3 PR).
 MAX_SCOPES_CEILING = 2500
 MAX_PAYLOAD_BYTES_CEILING = 256 * 1024 * 1024  # 256 MiB compressed (< 512 MiB relation)
-MAX_SINGLE_ROW_ZLIB_BYTES = 4 * 1024 * 1024    # 4 MiB safety cap per cached scope
+MAX_SINGLE_ROW_ZLIB_BYTES = 4 * 1024 * 1024    # 4 MiB safety cap per raw prefix scope
+MAX_RESPONSE_ZLIB_BYTES = 2 * 1024 * 1024      # 2 MiB compressed cap (~2x worst-case response)
+MAX_RESPONSE_RAW_BYTES = 16 * 1024 * 1024      # 16 MiB decompressed cap (~2x top-50 response)
 MAX_MARKET_SCOPE_ROWS = 250_000
 EVICTION_MAX_IDLE_DAYS = 30
+
+# Off-request-path pre-built response thresholds & staleness (#14540).
+LARGE_CHART_OUTCOME_THRESHOLD = 12
+LARGE_CHART_ROW_THRESHOLD = 25_000
+LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD = 6
+RESPONSE_CACHE_REFRESH_SECONDS = 1800
+RESPONSE_CACHE_STALE_GRACE_SECONDS = 86_400
+RESPONSE_WORKER_TIMEOUT_MS = 60_000
+PREWARM_TOP_LARGE_RESPONSES = 15
 
 # Staleness, refresh & stopping bounds.
 STALE_BYPASS_HOURS = 48
@@ -131,10 +148,24 @@ def is_chart_cache_enabled() -> bool:
 class ParsedScope:
     """Decoded structured scope parsed from ``futures_chart_cache.scope_key``."""
 
-    scope_type: str  # "outcome" | "market"
+    scope_type: str  # "outcome" | "market" | "response"
     outcome_id: int | None
     hours: int | None
     full_range: bool
+    route_kind: str | None = None
+    top_n: int | None = None
+
+
+@dataclass(slots=True)
+class CachedResponseReadResult:
+    """Result from attempting an off-request-path pre-built chart response read."""
+
+    hit: bool
+    reason: str
+    body_bytes: bytes | None = None
+    stale: bool = False
+    fill_status: str | None = None
+    built_at: datetime | None = None
 
 
 @dataclass(slots=True)
@@ -216,8 +247,24 @@ def market_scope_key(*, hours: int | None = None, full_range: bool = False) -> s
     return f"market:h{int(hours or 168)}"
 
 
+def response_scope_key(
+    route_kind: str,
+    *,
+    hours: int | None = None,
+    full_range: bool = False,
+    top_n: int = 10,
+) -> str:
+    """Canonical ``scope_key`` (<= 48 chars) for a pre-built chart HTTP response."""
+    rk = str(route_kind or "").strip().lower()
+    if rk not in {"hist", "tl"}:
+        raise ValueError(f"Unsupported response route_kind: {route_kind!r}")
+    top_val = max(1, min(int(top_n or 10), 50))
+    window = "full" if full_range else f"h{int(hours or 168)}"
+    return f"resp:{rk}:{window}:t{top_val}"
+
+
 def parse_scope_key(scope_key: str) -> ParsedScope:
-    """Parse ``outcome:{oid}:h{hours}``, ``market:h{hours}``, or ``market:full``."""
+    """Parse ``outcome:{oid}:h{hours}``, ``market:*``, or ``resp:*`` scopes."""
     raw = str(scope_key or "").strip()
     if raw == "market:full":
         return ParsedScope(scope_type="market", outcome_id=None, hours=None, full_range=True)
@@ -237,6 +284,37 @@ def parse_scope_key(scope_key: str) -> ParsedScope:
                     outcome_id=oid,
                     hours=hours,
                     full_range=False,
+                )
+    if raw.startswith("resp:"):
+        parts = raw.split(":")
+        if (
+            len(parts) == 4
+            and parts[1] in {"hist", "tl"}
+            and parts[3].startswith("t")
+        ):
+            top_val = int(parts[3][1:])
+            if top_val <= 0:
+                raise ValueError(f"Invalid response top_n in {scope_key!r}")
+            if parts[2] == "full":
+                return ParsedScope(
+                    scope_type="response",
+                    outcome_id=None,
+                    hours=None,
+                    full_range=True,
+                    route_kind=parts[1],
+                    top_n=top_val,
+                )
+            if parts[2].startswith("h"):
+                hours = int(parts[2][1:])
+                if hours <= 0:
+                    raise ValueError(f"Invalid response hours in {scope_key!r}")
+                return ParsedScope(
+                    scope_type="response",
+                    outcome_id=None,
+                    hours=hours,
+                    full_range=False,
+                    route_kind=parts[1],
+                    top_n=top_val,
                 )
     raise ValueError(f"Unsupported futures_chart_cache scope_key: {scope_key!r}")
 
@@ -318,6 +396,46 @@ def _tuple_to_point(raw: Sequence[Any]) -> FoldedSnapshotPoint:
     )
 
 
+def _json_default(obj: Any) -> Any:
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    if isinstance(obj, Decimal):
+        return float(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def encode_cached_response_bytes(payload: Mapping[str, Any]) -> bytes:
+    """Serialize a pre-built futures chart HTTP response into zlib-compressed JSON."""
+    if _orjson is not None:
+        raw = _orjson.dumps(
+            payload,
+            default=_json_default,
+            option=_orjson.OPT_NON_STR_KEYS,
+        )
+    else:
+        raw = json.dumps(
+            payload,
+            default=_json_default,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    return zlib.compress(raw, level=6)
+
+
+def decode_cached_response_bytes(blob: bytes | None) -> bytes:
+    """Decompress stored UTF-8 HTTP response JSON bytes without re-parsing."""
+    if not blob:
+        return b""
+    decomp = zlib.decompressobj()
+    raw = decomp.decompress(blob, MAX_RESPONSE_RAW_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_RAW_BYTES or decomp.unconsumed_tail:
+        raise ValueError(
+            f"cached response exceeded raw size cap ({MAX_RESPONSE_RAW_BYTES} bytes)"
+        )
+    if not decomp.eof:
+        raise zlib.error("incomplete zlib stream")
+    return raw + decomp.flush()
+
+
 def encode_cached_rows_payload(
     rows: Sequence[Any] | Iterable[Any],
     *,
@@ -359,10 +477,12 @@ def encode_cached_rows_payload(
         }
     if omit_over_sum_cap:
         doc["omit_over_sum_cap"] = True
-    return zlib.compress(
-        json.dumps(doc, separators=(",", ":")).encode("utf-8"),
-        level=6,
+    raw = (
+        _orjson.dumps(doc)
+        if _orjson is not None
+        else json.dumps(doc, separators=(",", ":")).encode("utf-8")
     )
+    return zlib.compress(raw, level=6)
 
 
 def decode_cached_rows_payload(blob: bytes | None) -> CachedRowsPayload:
@@ -376,7 +496,8 @@ def decode_cached_rows_payload(blob: bytes | None) -> CachedRowsPayload:
             fold_sig=None,
             global_extremes=None,
         )
-    doc = json.loads(zlib.decompress(blob).decode("utf-8"))
+    raw_bytes = zlib.decompress(blob)
+    doc = _orjson.loads(raw_bytes) if _orjson is not None else json.loads(raw_bytes.decode("utf-8"))
     rows = [_tuple_to_point(raw) for raw in (doc.get("rows") or ())]
     target_ts = [us_to_dt(int(us)) for us in (doc.get("target_ts_us") or ())]
     raw_sig = doc.get("fold_sig")
@@ -2148,6 +2269,97 @@ async def read_cached_market_rows(
     return MarketRowsCacheReadResult(hit=True, reason="hit", rows=merged)
 
 
+async def read_cached_chart_response(
+    db: AsyncSession,
+    *,
+    market_id: int,
+    scope_key: str,
+    fingerprint: str | None = None,
+    market: Any | None = None,
+    enqueue_if_stale: bool = True,
+    force_refresh: bool = False,
+    now: datetime | None = None,
+) -> CachedResponseReadResult:
+    """Read a pre-built ``resp:*`` HTTP JSON body from ``futures_chart_cache`` (<15 ms)."""
+    if not is_chart_cache_enabled():
+        return CachedResponseReadResult(hit=False, reason="disabled")
+    now_utc = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+    try:
+        res = await run_budgeted_db_call(
+            db,
+            lambda: db.execute(
+                select(FuturesChartCache).where(
+                    FuturesChartCache.market_id == int(market_id),
+                    FuturesChartCache.scope_key == str(scope_key),
+                )
+            ),
+        )
+        row = res.scalar_one_or_none()
+    except ChartBudgetExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("futures_chart_cache resp read skipped (%s)", exc)
+        return CachedResponseReadResult(hit=False, reason="cache_unavailable")
+
+    if row is None:
+        return CachedResponseReadResult(hit=False, reason="miss")
+    if row.schema_version != CHART_CACHE_SCHEMA_VERSION:
+        return CachedResponseReadResult(
+            hit=False, reason="schema_mismatch", fill_status=row.fill_status
+        )
+    if row.fill_status != "ready" or not row.rows_zlib:
+        return CachedResponseReadResult(
+            hit=False,
+            reason=f"status:{row.fill_status}",
+            fill_status=row.fill_status,
+        )
+
+    try:
+        body_bytes = decode_cached_response_bytes(row.rows_zlib)
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            "futures_chart_cache: corrupt resp blob market_id=%d (%s); scheduling rebuild",
+            int(row.market_id),
+            type(exc).__name__,
+        )
+        if enqueue_if_stale:
+            enqueue_futures_chart_cache_fill(int(market_id), str(scope_key))
+        return CachedResponseReadResult(hit=False, reason="decode_error")
+
+    if not body_bytes:
+        return CachedResponseReadResult(hit=False, reason="empty_body")
+
+    built_at_utc = ensure_utc(row.built_at) if row.built_at is not None else None
+    settled_grace = (
+        market is not None
+        and built_at_utc is not None
+        and market_is_settled_past_grace(market, built_at_utc, now=now_utc)
+    )
+    age_s = (
+        (now_utc - built_at_utc).total_seconds()
+        if built_at_utc is not None
+        else float("inf")
+    )
+    fp_mismatch = fingerprint is not None and row.market_fingerprint != fingerprint
+    stale = (
+        bool(row.dirty)
+        or fp_mismatch
+        or (not settled_grace and age_s > RESPONSE_CACHE_REFRESH_SECONDS)
+    )
+    if enqueue_if_stale and (stale or force_refresh):
+        enqueue_futures_chart_cache_fill(int(market_id), str(scope_key))
+
+    record_chart_cache_read(int(market_id), str(scope_key), now_utc)
+    return CachedResponseReadResult(
+        hit=True,
+        reason="stale" if stale else "hit",
+        body_bytes=body_bytes,
+        stale=stale,
+        fill_status=row.fill_status,
+        built_at=built_at_utc,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Resumable slice fill walker & LRU/byte eviction
 # ---------------------------------------------------------------------------
@@ -2577,6 +2789,232 @@ async def _execute_single_outcome_slice(
     return kept_rows, target_ts_set, updated_carry
 
 
+async def _fill_response_cache_scope_async(
+    db: AsyncSession,
+    *,
+    market: FuturesMarket,
+    scope_key: str,
+    parsed: ParsedScope,
+    fingerprint: str,
+    existing: FuturesChartCache | None,
+    now_utc: datetime,
+    worker_timeout_ms: int = RESPONSE_WORKER_TIMEOUT_MS,
+) -> dict[str, Any]:
+    """Build and persist a pre-computed ``resp:*`` HTTP JSON body on ``worker-background``."""
+    from app.routes.futures import get_futures_history, get_probability_timeline
+    from app.utils.futures_chart_budget import (
+        BYPASS_OFF_PATH_CHART_GATE,
+        CURRENT_CHART_DEADLINE,
+        new_chart_deadline,
+    )
+    from app.utils.futures_verified_title import SOURCE as REPRESENTATION_SOURCE
+
+    t0 = time.monotonic()
+    target_market_id = int(market.id)
+    top_val = int(parsed.top_n or 10)
+    hours_val = int(parsed.hours or (4320 if parsed.full_range else 168))
+    history_range = "full" if parsed.full_range else None
+    preserved_last_read = (
+        ensure_utc(existing.last_read_at)
+        if existing and existing.last_read_at is not None
+        else now_utc
+    )
+
+    gate_tok = BYPASS_OFF_PATH_CHART_GATE.set(True)
+    dl_tok = CURRENT_CHART_DEADLINE.set(new_chart_deadline(int(worker_timeout_ms)))
+    try:
+        if parsed.route_kind == "hist":
+            payload = await get_futures_history(
+                market_id=target_market_id,
+                outcome_id=None,
+                hours=hours_val,
+                top_n=top_val,
+                champion=None,
+                db=db,
+                history_range=history_range,
+            )
+        elif parsed.route_kind == "tl":
+            payload = await get_probability_timeline(
+                market_id=target_market_id,
+                top=top_val,
+                hours=hours_val,
+                db=db,
+                representation=REPRESENTATION_SOURCE,
+                history_range=history_range,
+            )
+        else:
+            raise ValueError(f"Unsupported response route_kind: {parsed.route_kind!r}")
+    except Exception as exc:  # noqa: BLE001
+        await db.rollback()
+        cur_row = (
+            await db.execute(
+                select(FuturesChartCache).where(
+                    FuturesChartCache.market_id == target_market_id,
+                    FuturesChartCache.scope_key == scope_key,
+                )
+            )
+        ).scalar_one_or_none()
+        prev_streak = int(cur_row.fill_fail_streak or 0) if cur_row else 0
+        new_streak = prev_streak + 1
+        new_status = "failed" if new_streak >= MAX_FAIL_STREAK else "partial"
+        failed_permanently = int(new_status == "failed")
+        err_msg = f"{type(exc).__name__}: {str(exc)[:400]}"
+        await _upsert_cache_row(
+            db,
+            market_id=target_market_id,
+            scope_key=scope_key,
+            values={
+                "schema_version": CHART_CACHE_SCHEMA_VERSION,
+                "market_fingerprint": fingerprint,
+                "window_cutoff": None,
+                "fill_status": (
+                    cur_row.fill_status
+                    if (cur_row is not None and cur_row.fill_status == "ready" and cur_row.rows_zlib)
+                    else new_status
+                ),
+                "fill_cursor_at": now_utc,
+                "fill_fail_streak": new_streak,
+                "last_fill_error": err_msg,
+                "watermark_captured_at": cur_row.watermark_captured_at if cur_row else None,
+                "tail_from": None,
+                "row_count": int(cur_row.row_count or 0) if cur_row else 0,
+                "rows_zlib": cur_row.rows_zlib if (cur_row is not None and cur_row.rows_zlib) else b"",
+                "carry_state_zlib": None,
+                "built_at": cur_row.built_at if cur_row else None,
+                "last_read_at": preserved_last_read,
+                "dirty": True if failed_permanently == 0 else False,
+                "fold_sig_text": None,
+            },
+        )
+        await db.commit()
+        return {
+            "terminal": "failed" if failed_permanently else "partial",
+            "status": "failed" if failed_permanently else "partial",
+            "reason": "response_build_failed",
+            "error": err_msg,
+            "market_id": target_market_id,
+            "scope_key": scope_key,
+            "slices_completed": 0,
+            "fills_timed_out": int("timeout" in err_msg.lower() or "504" in err_msg),
+            "scopes_failed_after_3_tries": failed_permanently,
+            "db_statement_seconds": round(time.monotonic() - t0, 3),
+        }
+    finally:
+        CURRENT_CHART_DEADLINE.reset(dl_tok)
+        BYPASS_OFF_PATH_CHART_GATE.reset(gate_tok)
+
+    if not isinstance(payload, Mapping) or payload.get("preparing"):
+        return {
+            "terminal": "partial",
+            "status": "partial",
+            "reason": "unexpected_preparing_payload",
+            "market_id": target_market_id,
+            "scope_key": scope_key,
+            "slices_completed": 0,
+            "fills_timed_out": 0,
+            "scopes_failed_after_3_tries": 0,
+            "db_statement_seconds": round(time.monotonic() - t0, 3),
+        }
+
+    payload_out = dict(payload)
+    payload_out.setdefault("built_at", now_utc.isoformat())
+    blob = encode_cached_response_bytes(payload_out)
+    raw_exceeded = False
+    if len(blob) <= MAX_RESPONSE_ZLIB_BYTES:
+        try:
+            decomp = zlib.decompressobj()
+            probe = decomp.decompress(blob, MAX_RESPONSE_RAW_BYTES + 1)
+            raw_exceeded = len(probe) > MAX_RESPONSE_RAW_BYTES or bool(decomp.unconsumed_tail)
+        except Exception:  # noqa: BLE001
+            raw_exceeded = False
+    if len(blob) > MAX_RESPONSE_ZLIB_BYTES or raw_exceeded:
+        if len(blob) > MAX_RESPONSE_ZLIB_BYTES:
+            msg = f"response compressed payload {len(blob)} bytes exceeded {MAX_RESPONSE_ZLIB_BYTES}"
+        else:
+            msg = f"response raw payload exceeded {MAX_RESPONSE_RAW_BYTES} bytes"
+        logger.warning("futures_chart_cache resp skip market=%s scope=%s: %s", target_market_id, scope_key, msg)
+        keep_existing = (
+            existing is not None
+            and existing.fill_status == "ready"
+            and bool(existing.rows_zlib)
+        )
+        await _upsert_cache_row(
+            db,
+            market_id=target_market_id,
+            scope_key=scope_key,
+            values={
+                "schema_version": CHART_CACHE_SCHEMA_VERSION,
+                "market_fingerprint": fingerprint,
+                "window_cutoff": None,
+                "fill_status": existing.fill_status if keep_existing else "failed",
+                "fill_cursor_at": now_utc,
+                "fill_fail_streak": MAX_FAIL_STREAK,
+                "last_fill_error": msg,
+                "watermark_captured_at": existing.watermark_captured_at if keep_existing else None,
+                "tail_from": None,
+                "row_count": int(existing.row_count or 0) if keep_existing else 0,
+                "rows_zlib": existing.rows_zlib if keep_existing else b"",
+                "carry_state_zlib": None,
+                "built_at": existing.built_at if keep_existing else None,
+                "last_read_at": preserved_last_read,
+                "dirty": False,
+                "fold_sig_text": None,
+            },
+        )
+        await db.commit()
+        return {
+            "terminal": "failed",
+            "status": "failed",
+            "reason": "response_payload_too_large",
+            "error": msg,
+            "market_id": target_market_id,
+            "scope_key": scope_key,
+            "slices_completed": 0,
+            "fills_timed_out": 0,
+            "scopes_failed_after_3_tries": 1,
+            "db_statement_seconds": round(time.monotonic() - t0, 3),
+        }
+
+    row_count = int(payload.get("total_data_points") or len(payload.get("timeline") or []))
+    await _upsert_cache_row(
+        db,
+        market_id=target_market_id,
+        scope_key=scope_key,
+        values={
+            "schema_version": CHART_CACHE_SCHEMA_VERSION,
+            "market_fingerprint": fingerprint,
+            "window_cutoff": None,
+            "fill_status": "ready",
+            "fill_cursor_at": now_utc,
+            "fill_fail_streak": 0,
+            "last_fill_error": None,
+            "watermark_captured_at": now_utc,
+            "tail_from": None,
+            "row_count": row_count,
+            "rows_zlib": blob,
+            "carry_state_zlib": None,
+            "built_at": now_utc,
+            "last_read_at": preserved_last_read,
+            "dirty": False,
+            "fold_sig_text": None,
+        },
+    )
+    await db.commit()
+    return {
+        "terminal": "complete",
+        "status": "ok",
+        "market_id": target_market_id,
+        "scope_key": scope_key,
+        "slices_completed": 1,
+        "fills_timed_out": 0,
+        "scopes_failed_after_3_tries": 0,
+        "db_statement_seconds": round(time.monotonic() - t0, 3),
+        "elapsed_seconds": round(time.monotonic() - t0, 3),
+        "row_count": row_count,
+        "payload_bytes": len(blob),
+    }
+
+
 async def fill_futures_chart_cache_scope_async(
     db: AsyncSession,
     market_id: int,
@@ -2660,6 +3098,17 @@ async def fill_futures_chart_cache_scope_async(
             )
         )
     ).scalar_one_or_none()
+
+    if parsed.scope_type == "response":
+        return await _fill_response_cache_scope_async(
+            db,
+            market=market,
+            scope_key=scope_key,
+            parsed=parsed,
+            fingerprint=fingerprint,
+            existing=existing,
+            now_utc=now_utc,
+        )
 
     if not all_oids:
         tail_from = bin_start_utc(now_utc, 3600)
@@ -3387,6 +3836,20 @@ async def fill_futures_chart_cache_scope_async(
             expected_row_version += 1
         break
 
+    if parsed.scope_type == "market":
+        await db.execute(
+            update(FuturesChartCache)
+            .where(
+                FuturesChartCache.market_id == target_market_id,
+                FuturesChartCache.scope_key.startswith("resp:"),
+                FuturesChartCache.fill_status == "ready",
+                FuturesChartCache.dirty.is_(False),
+            )
+            .values(dirty=True)
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+
     return {
         "terminal": "complete",
         "status": "ok",
@@ -3420,7 +3883,9 @@ async def enforce_futures_chart_cache_limits(
     evicted = 0
 
     stale_res = await db.execute(
-        delete(FuturesChartCache).where(FuturesChartCache.last_read_at < idle_cutoff)
+        delete(FuturesChartCache)
+        .where(FuturesChartCache.last_read_at < idle_cutoff)
+        .execution_options(synchronize_session=False)
     )
     evicted += int(stale_res.rowcount or 0)
 
@@ -3511,6 +3976,7 @@ async def select_futures_chart_cache_candidates(
     """
     now_utc = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     refresh_cutoff = now_utc - timedelta(hours=REFRESH_AGE_HOURS)
+    resp_refresh_cutoff = now_utc - timedelta(seconds=RESPONSE_CACHE_REFRESH_SECONDS)
 
     candidates: list[tuple[int, str]] = []
     seen: set[tuple[int, str]] = set()
@@ -3543,12 +4009,12 @@ async def select_futures_chart_cache_candidates(
     for cache_row, market in cached_rows:
         if cache_row.fill_status != "ready":
             continue
-        if market_is_settled_past_grace(market, cache_row.watermark_captured_at, now=now_utc):
+        is_resp = str(cache_row.scope_key or "").startswith("resp:")
+        ref_ts = cache_row.built_at if is_resp else cache_row.watermark_captured_at
+        if market_is_settled_past_grace(market, ref_ts, now=now_utc):
             continue
-        if (
-            cache_row.watermark_captured_at is None
-            or ensure_utc(cache_row.watermark_captured_at) < refresh_cutoff
-        ):
+        cutoff_for_row = resp_refresh_cutoff if is_resp else refresh_cutoff
+        if ref_ts is None or ensure_utc(ref_ts) < cutoff_for_row:
             _add(cache_row.market_id, cache_row.scope_key)
             if len(candidates) >= limit:
                 return candidates
@@ -3619,10 +4085,14 @@ async def select_futures_chart_cache_candidates(
             )
         ).all()
         leader_by_market: dict[int, int] = {}
+        count_by_market: dict[int, int] = {}
         for mid, oid in top_leader_rows:
-            if int(mid) not in leader_by_market:
-                leader_by_market[int(mid)] = int(oid)
+            imid = int(mid)
+            count_by_market[imid] = count_by_market.get(imid, 0) + 1
+            if imid not in leader_by_market:
+                leader_by_market[imid] = int(oid)
 
+        large_resp_prewarmed = 0
         for m in scored_markets:
             mskey = market_scope_key(hours=4320, full_range=False)
             if (m.id, mskey) not in existing_top_keys:
@@ -3631,8 +4101,107 @@ async def select_futures_chart_cache_candidates(
                 oskey = single_outcome_scope_key(leader_by_market[m.id], 4320)
                 if (m.id, oskey) not in existing_top_keys:
                     _add(m.id, oskey)
+            if (
+                large_resp_prewarmed < PREWARM_TOP_LARGE_RESPONSES
+                and count_by_market.get(m.id, 0) >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD
+            ):
+                large_resp_prewarmed += 1
+                for rk in ("hist", "tl"):
+                    rskey = response_scope_key(rk, full_range=True, top_n=10)
+                    if (m.id, rskey) not in existing_top_keys:
+                        _add(m.id, rskey)
             if len(candidates) >= limit:
-                break
+                return candidates[:limit]
+
+    # Call 121 #3: pre-build ahead of readers for large open markets opened in the
+    # last 7 days and pinned futures markets (`UserPin`) via DB-side JOIN/HAVING/LIMIT.
+    if len(candidates) < limit:
+        open_status = "open"
+        recent_cutoff = now_utc - timedelta(days=7)
+        recent_limit = max(limit * 2, PREWARM_TOP_LARGE_RESPONSES * 2)
+        large_extra: list[int] = []
+        seen_extra: set[int] = set()
+
+        recent_large_rows = (
+            await db.execute(
+                select(FuturesMarket.id)
+                .join(FuturesOutcome, FuturesOutcome.market_id == FuturesMarket.id)
+                .where(
+                    FuturesMarket.status == open_status,
+                    FuturesMarket.created_at >= recent_cutoff,
+                )
+                .group_by(FuturesMarket.id)
+                .having(
+                    func.count(FuturesOutcome.id)
+                    >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD
+                )
+                .order_by(func.count(FuturesOutcome.id).desc(), FuturesMarket.id.desc())
+                .limit(recent_limit)
+            )
+        ).all()
+        for r in recent_large_rows:
+            if r and r[0] is not None:
+                mid = int(r[0])
+                if mid not in seen_extra:
+                    seen_extra.add(mid)
+                    large_extra.append(mid)
+
+        try:
+            from app.models.models import UserPin
+
+            pin_large_stmt = (
+                select(FuturesMarket.id)
+                .join(UserPin, UserPin.target_id == FuturesMarket.id)
+                .join(FuturesOutcome, FuturesOutcome.market_id == FuturesMarket.id)
+                .where(
+                    UserPin.pin_type == "future",
+                    FuturesMarket.status == open_status,
+                )
+                .group_by(FuturesMarket.id)
+                .having(
+                    func.count(FuturesOutcome.id)
+                    >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD
+                )
+                .order_by(func.count(FuturesOutcome.id).desc(), FuturesMarket.id.desc())
+                .limit(recent_limit)
+            )
+            if hasattr(db, "begin_nested"):
+                async with db.begin_nested():
+                    pin_rows = (await db.execute(pin_large_stmt)).all()
+            else:
+                pin_rows = (await db.execute(pin_large_stmt)).all()
+            for r in pin_rows:
+                if r and r[0] is not None:
+                    mid = int(r[0])
+                    if mid not in seen_extra:
+                        seen_extra.add(mid)
+                        large_extra.append(mid)
+        except Exception as exc:  # noqa: BLE001 — optional in slim test fixtures without user_pins
+            logger.warning(
+                "futures_chart_cache: user_pins prewarm query failed (%s)",
+                type(exc).__name__,
+            )
+
+        large_extra = large_extra[:recent_limit]
+        if large_extra:
+            existing_extra_keys = {
+                (int(mid), str(skey))
+                for mid, skey in (
+                    await db.execute(
+                        select(FuturesChartCache.market_id, FuturesChartCache.scope_key).where(
+                            FuturesChartCache.market_id.in_(large_extra),
+                            FuturesChartCache.scope_key.startswith("resp:"),
+                        )
+                    )
+                ).all()
+            }
+            for mid in large_extra:
+                for rk in ("hist", "tl"):
+                    rskey = response_scope_key(rk, full_range=True, top_n=10)
+                    if (mid, rskey) not in existing_extra_keys:
+                        _add(mid, rskey)
+                if len(candidates) >= limit:
+                    return candidates[:limit]
 
     return candidates[:limit]
 
@@ -3745,6 +4314,7 @@ async def _select_out_of_step_cache_scopes(
                 FuturesChartCache.fill_status == "ready",
                 FuturesChartCache.dirty.is_(False),
                 FuturesChartCache.tail_from.is_not(None),
+                ~FuturesChartCache.scope_key.startswith("resp:"),
             )
             .order_by(FuturesChartCache.last_read_at.desc())
             .limit(limit)
@@ -3813,6 +4383,8 @@ async def _select_out_of_step_cache_scopes(
         try:
             parsed = parse_scope_key(skey)
         except ValueError:
+            continue
+        if parsed.scope_type == "response":
             continue
         prefix_start = (
             None

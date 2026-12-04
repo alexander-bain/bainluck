@@ -101,6 +101,7 @@ def expand_folded_snapshot_rows(
     step_floor_seconds: float | None = None,
     max_points_per_run: int = 360,
     align_interior_to_grid: bool = False,
+    deadline: float | None = None,
 ) -> list[Any]:
     """Expand multi-reading folded keeper rows into explicit points through ``valid_until``.
 
@@ -108,6 +109,10 @@ def expand_folded_snapshot_rows(
     calling this helper more than once on already-expanded output is a fast-path
     no-op.
     """
+    from app.utils.futures_chart_budget import remaining_budget_ms
+
+    if deadline is not None:
+        remaining_budget_ms(deadline)
     row_list = list(rows)
     if not row_list:
         return []
@@ -126,7 +131,9 @@ def expand_folded_snapshot_rows(
     expanded: list[Any] = []
     cap_points = max(2, int(max_points_per_run))
 
-    for stream_rows in by_stream.values():
+    for stream_idx, stream_rows in enumerate(by_stream.values()):
+        if deadline is not None and (stream_idx & 63) == 0:
+            remaining_budget_ms(deadline)
         stream_rows.sort(key=_row_sort_key)
         # Deduplicate identical (captured_at, id) when straddling/window fetches overlap.
         deduped: list[Any] = []
