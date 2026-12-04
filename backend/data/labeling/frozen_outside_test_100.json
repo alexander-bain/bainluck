@@ -1,0 +1,3920 @@
+{
+  "version": 1,
+  "batch_id": "label-outside-test-100-v1",
+  "items": [
+    {
+      "item_key": "futures:113658",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Katy Perry and Justin Trudeau engaged by end of 2026?",
+        "headline": "Down 19 points since Feb 18",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 7
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:109316",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will Elon Musk buy a major sports team before 2027?",
+        "headline": "Down 10 points since Feb 18",
+        "source": "",
+        "category": "Culture",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 1
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71609185",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will Marvell (MRVL) beat quarterly earnings?",
+        "headline": "Resolving within a month",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 55
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:5455924",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will China invade Taiwan by December 31, 2027?",
+        "headline": "Down 15.5 points since Mar 17",
+        "source": "",
+        "category": "geopolitics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 9
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71397282",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Next GPT Sol (6.3+) released by January 31?",
+        "headline": null,
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "February 28",
+            "percent": 85
+          },
+          {
+            "label": "January 31",
+            "percent": 61
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "February 28",
+          "January 31"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70471845",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Next Gemini Hydrogen (4.1+) released by December 15, 2026?",
+        "headline": "Resolving within a month",
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 24",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 91
+          },
+          {
+            "label": "Yes",
+            "percent": 9
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:86832",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "NFL Super Bowl Winner",
+        "headline": "San Francisco 49ers lead at 16%, up 12.1 points since Feb 15",
+        "source": "",
+        "category": "NFL",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "San Francisco 49ers",
+            "percent": 16
+          },
+          {
+            "label": "Buffalo Bills",
+            "percent": 14
+          },
+          {
+            "label": "Chicago Bears",
+            "percent": 9
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "San Francisco 49ers",
+          "Buffalo Bills",
+          "Chicago Bears"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71196159",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Eurovision 2027: Jury Winner",
+        "headline": "Ukraine leads at 12%",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Ukraine",
+            "percent": 12
+          },
+          {
+            "label": "United Kingdom",
+            "percent": 11
+          },
+          {
+            "label": "Canada",
+            "percent": 11
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Ukraine",
+          "United Kingdom",
+          "Canada"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:108237",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Next James Bond film: Artist performing the James Bond Theme",
+        "headline": "Raye leads at 42%",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Raye",
+            "percent": 42
+          },
+          {
+            "label": "Olivia Dean",
+            "percent": 24
+          },
+          {
+            "label": "Dua Lipa",
+            "percent": 14
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Raye",
+          "Olivia Dean",
+          "Dua Lipa"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71589078",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will MicroStrategy (MSTR) hit (HIGH) $95 Week of November 23 2026?",
+        "headline": "Up 21 points today",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 24",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 85
+          },
+          {
+            "label": "Yes",
+            "percent": 15
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:108273",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will SpaceX land anything successfully on Mars before 2030?",
+        "headline": "Down 4 points since Feb 18",
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 26
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:61380674",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will Boston Bruins advance to the Second Round of the 2027 Stanley Cup Playoffs?",
+        "headline": "Up 39.5 points since Sep 18",
+        "source": "",
+        "category": "hockey",
+        "date_line": "As it looked Nov 24",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 51
+          },
+          {
+            "label": "Yes",
+            "percent": 49
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:22979758",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will Anthropic's valuation hit (HIGH) $1.75T by December 31?",
+        "headline": null,
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 24",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 86
+          },
+          {
+            "label": "Yes",
+            "percent": 14
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70732799",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Next Prime Minister of Spain?",
+        "headline": "Resolving soon: Alberto N\u00fa\u00f1ez Feij\u00f3o leads at 88%",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Alberto N\u00fa\u00f1ez Feij\u00f3o",
+            "percent": 88
+          },
+          {
+            "label": "Pedro S\u00e1nchez",
+            "percent": 11
+          },
+          {
+            "label": "Carlos Cuerpo",
+            "percent": 1
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Alberto N\u00fa\u00f1ez Feij\u00f3o",
+          "Pedro S\u00e1nchez",
+          "Carlos Cuerpo"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:112897",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Presidential Election Winner 2028",
+        "headline": "Jon Ossoff leads at 17%",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Jon Ossoff",
+            "percent": 17
+          },
+          {
+            "label": "JD Vance",
+            "percent": 13
+          },
+          {
+            "label": "Alexandria Ocasio-Cortez",
+            "percent": 11
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Jon Ossoff",
+          "JD Vance",
+          "Alexandria Ocasio-Cortez"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:72074017",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Natural Gas Up or Down - November 24, 11:00AM-11:15AM ET",
+        "headline": "Up and Down at 50%",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Up",
+            "percent": 50
+          },
+          {
+            "label": "Down",
+            "percent": 50
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Up",
+          "Down"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70106024",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Venezuela election scheduled by June 30, 2027?",
+        "headline": "Down 11 points today",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 58
+          },
+          {
+            "label": "Yes",
+            "percent": 42
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71984171",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will the average Ornn H100 rental price in December 2026 be above $3.10?",
+        "headline": "Down 1.5 points since Nov 22",
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 24",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 70
+          },
+          {
+            "label": "Yes",
+            "percent": 30
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:109435",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will the U.S. confirm that aliens exist?",
+        "headline": null,
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Before Jan 20, 2029",
+            "percent": 18
+          },
+          {
+            "label": "Before Jan 1, 2028",
+            "percent": 14
+          },
+          {
+            "label": "Before Jan 1, 2027",
+            "percent": 2
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Before Jan 20, 2029",
+          "Before Jan 1, 2028",
+          "Before Jan 1, 2027"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60495674",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Hasan Piker arrested in 2026?",
+        "headline": null,
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 4
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:72081870",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "WTI Crude Oil Up or Down - November 24, 12:00PM-12:15PM ET",
+        "headline": "Down and Up at 50%",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Down",
+            "percent": 50
+          },
+          {
+            "label": "Up",
+            "percent": 50
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Down",
+          "Up"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:27467306",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "TIME Person of the Year 2026",
+        "headline": "James Talarico leads at 27%",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "James Talarico",
+            "percent": 27
+          },
+          {
+            "label": "Zohran Mamdani",
+            "percent": 20
+          },
+          {
+            "label": "Abdul El-Sayed",
+            "percent": 19
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "James Talarico",
+          "Zohran Mamdani",
+          "Abdul El-Sayed"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:64391070",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Spain General Election Winner",
+        "headline": "Resolving soon: PSOE leads at 98%",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "PSOE",
+            "percent": 98
+          },
+          {
+            "label": "Vox",
+            "percent": 2
+          },
+          {
+            "label": "Broad Front (FA)",
+            "percent": 0
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "PSOE",
+          "Vox",
+          "Broad Front (FA)"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:108339",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will Trump go on SNL during his second term?",
+        "headline": "Down 3.5 points since Feb 18",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 15
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:231",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "College Football ACC Championship Winner",
+        "headline": "Miami (FL) leads; resolves within a month",
+        "source": "",
+        "category": "football",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Miami (FL)",
+            "percent": 61
+          },
+          {
+            "label": "Wake Forest",
+            "percent": 39
+          },
+          {
+            "label": "Clemson",
+            "percent": 0
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Miami (FL)",
+          "Wake Forest",
+          "Clemson"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60481087",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "Dancing with the Stars Season 35 \u00b7 Winner",
+        "headline": "Ezra Frech leads at 47%",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Ezra Frech",
+            "percent": 47
+          },
+          {
+            "label": "Amber Glenn",
+            "percent": 26
+          },
+          {
+            "label": "Connor Wood",
+            "percent": 17
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Ezra Frech",
+          "Amber Glenn",
+          "Connor Wood"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:113355",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Highest grossing movie in 2026?",
+        "headline": "Spider-Man: Brand New Day leads at 90%",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Spider-Man: Brand New Day",
+            "percent": 90
+          },
+          {
+            "label": "Avengers: Doomsday",
+            "percent": 10
+          },
+          {
+            "label": "The Hunger Games: Sunrise on the Reaping",
+            "percent": 0
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Spider-Man: Brand New Day",
+          "Avengers: Doomsday",
+          "The Hunger Games: Sunrise on the Reaping"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "tournament:cme_group_tour_championship_womens",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "CME Group Tour Championship",
+        "headline": "Live",
+        "source": "",
+        "category": "Golf",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Jeeno Thitikul",
+            "percent": 22
+          },
+          {
+            "label": "Hae-Ran Ryu",
+            "percent": 10
+          },
+          {
+            "label": "Nelly Korda",
+            "percent": 9
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Jeeno Thitikul",
+          "Hae-Ran Ryu",
+          "Nelly Korda"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70502669",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "PGA Tour: The RSM Classic Winner",
+        "headline": "Daniel Berger leads at 9%",
+        "source": "",
+        "category": "golf",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Daniel Berger",
+            "percent": 9
+          },
+          {
+            "label": "Chris Kirk",
+            "percent": 8
+          },
+          {
+            "label": "Keith Mitchell",
+            "percent": 7
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Daniel Berger",
+          "Chris Kirk",
+          "Keith Mitchell"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:109596",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Best AI at the end of 2026?",
+        "headline": "Gemini leads at 76%",
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Gemini",
+            "percent": 76
+          },
+          {
+            "label": "Claude",
+            "percent": 19
+          },
+          {
+            "label": "ChatGPT",
+            "percent": 3
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Gemini",
+          "Claude",
+          "ChatGPT"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71070985",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "Will Salt Lake City get more snow than average this winter?",
+        "headline": "Up 49.5 points since Nov 17",
+        "source": "",
+        "category": "Weather",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Salt Lake City",
+            "percent": 78
+          },
+          {
+            "label": "Not Salt Lake City",
+            "percent": 22
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Salt Lake City",
+          "Not Salt Lake City"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70385161",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "Google (GOOGL) closes week of Nov 16?",
+        "headline": "New favorite: $275-$280 (28% chance)",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "$275-$280",
+            "percent": 28
+          },
+          {
+            "label": "$280-$285",
+            "percent": 24
+          },
+          {
+            "label": "$270-$275",
+            "percent": 16
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "$275-$280",
+          "$280-$285",
+          "$270-$275"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:108254",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Time's Person of the Decade",
+        "headline": "Elon Musk leads at 35%, Volodymyr Zelenskyy up 15.5 points since Feb 18",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Elon Musk",
+            "percent": 35
+          },
+          {
+            "label": "Volodymyr Zelenskyy",
+            "percent": 29
+          },
+          {
+            "label": "Taylor Swift",
+            "percent": 14
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Elon Musk",
+          "Volodymyr Zelenskyy",
+          "Taylor Swift"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71058521",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "What will be the top global Netflix movie this week? (November 24)",
+        "headline": "Resolving soon: Guarding Stars leads at 86%",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Guarding Stars",
+            "percent": 86
+          },
+          {
+            "label": "Steps",
+            "percent": 4
+          },
+          {
+            "label": "Heartland",
+            "percent": 3
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Guarding Stars",
+          "Steps",
+          "Heartland"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:68948432",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "MLB Playoffs: Team to advance to 2027 World Series",
+        "headline": "Milwaukee Brewers lead at 28%",
+        "source": "",
+        "category": "baseball",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Milwaukee Brewers",
+            "percent": 28
+          },
+          {
+            "label": "New York Yankees",
+            "percent": 26
+          },
+          {
+            "label": "Houston Astros",
+            "percent": 11
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Milwaukee Brewers",
+          "New York Yankees",
+          "Houston Astros"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70385153",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "How high will Micron (MU) finish the week of November 16?",
+        "headline": null,
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "$700",
+            "percent": 23
+          },
+          {
+            "label": "$720",
+            "percent": 11
+          },
+          {
+            "label": "$740",
+            "percent": 11
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "$700",
+          "$720",
+          "$740"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "tournament:the_rsm_classic",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "The RSM Classic",
+        "headline": "Live",
+        "source": "",
+        "category": "Golf",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Michael Thorbjornsen",
+            "percent": 12
+          },
+          {
+            "label": "Keith Mitchell",
+            "percent": 8
+          },
+          {
+            "label": "Maverick McNealy",
+            "percent": 5
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Michael Thorbjornsen",
+          "Keith Mitchell",
+          "Maverick McNealy"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:109633",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Next Superman film: Will Elon Musk be cast?",
+        "headline": "Up 2 points since Feb 18",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 5
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71000989",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "OpenRouter token usage week of November 23?",
+        "headline": "260T+ leads; resolves within a month",
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "260T+",
+            "percent": 65
+          },
+          {
+            "label": "230-240T",
+            "percent": 13
+          },
+          {
+            "label": "240-250T",
+            "percent": 9
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "260T+",
+          "230-240T",
+          "240-250T"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71340169",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "Silver Up or Down - November 20, 10:15AM-10:30AM ET",
+        "headline": "Up and Down at 50%",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Up",
+            "percent": 50
+          },
+          {
+            "label": "Down",
+            "percent": 50
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Up",
+          "Down"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60607594",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Anthropic announces a Millennium Prize solution?",
+        "headline": null,
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "December 31, 2027",
+            "percent": 68
+          },
+          {
+            "label": "December 31, 2026",
+            "percent": 55
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "December 31, 2027",
+          "December 31, 2026"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70848199",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-19T15:15:32.238588+00:00",
+      "card": {
+        "title": "The RSM Classic - Winner",
+        "headline": "Resolving soon: Keith Mitchell leads at 6%",
+        "source": "",
+        "category": "golf",
+        "date_line": "As it looked Nov 19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Keith Mitchell",
+            "percent": 6
+          },
+          {
+            "label": "Doug Ghim",
+            "percent": 5
+          },
+          {
+            "label": "Ben James",
+            "percent": 4
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Keith Mitchell",
+          "Doug Ghim",
+          "Ben James"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70733228",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Israel x Iran ceasefire continues through November 30?",
+        "headline": "Resolving within a week",
+        "source": "",
+        "category": "geopolitics",
+        "date_line": "As it looked Nov 24",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 92
+          },
+          {
+            "label": "No",
+            "percent": 8
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70836341",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-19T15:15:32.238588+00:00",
+      "card": {
+        "title": "Will Rocket Lab USA, Inc. (RKLB) hit (HIGH) $60 Week of November 16 2026?",
+        "headline": "Down 42.5 points since Nov 16",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Not Rocket Lab USA, Inc. (RKLB)",
+            "percent": 76
+          },
+          {
+            "label": "Rocket Lab USA, Inc. (RKLB)",
+            "percent": 24
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Not Rocket Lab USA, Inc. (RKLB)",
+          "Rocket Lab USA, Inc. (RKLB)"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70171404",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-19T15:15:32.238588+00:00",
+      "card": {
+        "title": "Men's Players Era 8 Champion",
+        "headline": "Houston up 35 points since Nov 12",
+        "source": "",
+        "category": "basketball",
+        "date_line": "As it looked Nov 19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Houston",
+            "percent": 55
+          },
+          {
+            "label": "Kansas",
+            "percent": 42
+          },
+          {
+            "label": "West Virginia",
+            "percent": 2
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Houston",
+          "Kansas",
+          "West Virginia"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:61380711",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "Will Florida Panthers advance to the Eastern Conference Finals of the 2027 Stanley Cup Playoffs?",
+        "headline": "Up 5.5 points since Sep 18",
+        "source": "",
+        "category": "hockey",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Not Florida Panthers",
+            "percent": 59
+          },
+          {
+            "label": "Florida Panthers",
+            "percent": 41
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Not Florida Panthers",
+          "Florida Panthers"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:59977076",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Next Qwen Flash (3.9+) released by December 31, 2026?",
+        "headline": "Down 2.6 points today",
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 24",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 86
+          },
+          {
+            "label": "No",
+            "percent": 14
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60710686",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Houthis enter Aden?",
+        "headline": null,
+        "source": "",
+        "category": "geopolitics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "December 31",
+            "percent": 18
+          },
+          {
+            "label": "November 30",
+            "percent": 3
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "December 31",
+          "November 30"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:113013",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-19T15:15:32.238588+00:00",
+      "card": {
+        "title": "NATO x Russia military clash?",
+        "headline": null,
+        "source": "",
+        "category": "geopolitics",
+        "date_line": "As it looked Nov 19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "December 31",
+            "percent": 9
+          },
+          {
+            "label": "November 30",
+            "percent": 1
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "December 31",
+          "November 30"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71196161",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Eurovision Winner 2027",
+        "headline": "Sweden leads at 10%",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Sweden",
+            "percent": 10
+          },
+          {
+            "label": "Israel",
+            "percent": 9
+          },
+          {
+            "label": "Italy",
+            "percent": 8
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Sweden",
+          "Israel",
+          "Italy"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70150110",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "Who will be the next CEO of NVIDIA?",
+        "headline": "Rene Haas leads at 28%, up 22 points since Nov 12",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Rene Haas",
+            "percent": 28
+          },
+          {
+            "label": "Ian Buck",
+            "percent": 15
+          },
+          {
+            "label": "Colette Kress",
+            "percent": 10
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Rene Haas",
+          "Ian Buck",
+          "Colette Kress"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60607659",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "FIFA Women's World Cup 2027 Winner",
+        "headline": "Spain leads at 30%",
+        "source": "",
+        "category": "soccer",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Spain",
+            "percent": 30
+          },
+          {
+            "label": "United States",
+            "percent": 20
+          },
+          {
+            "label": "Brazil",
+            "percent": 11
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Spain",
+          "United States",
+          "Brazil"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:114173",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-19T15:15:32.238588+00:00",
+      "card": {
+        "title": "Who will be UFC Middleweight champion at the end of 2026?",
+        "headline": "Sean Strickland leads at 91%",
+        "source": "",
+        "category": "mma",
+        "date_line": "As it looked Nov 19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Sean Strickland",
+            "percent": 91
+          },
+          {
+            "label": "Israel Adesanya",
+            "percent": 1
+          },
+          {
+            "label": "Nassourdine Imavov",
+            "percent": 1
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Sean Strickland",
+          "Israel Adesanya",
+          "Nassourdine Imavov"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "tournament:ryder_cup",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Ryder Cup",
+        "headline": null,
+        "source": "",
+        "category": "Golf",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Team Europe",
+            "percent": 53
+          },
+          {
+            "label": "Team USA",
+            "percent": 41
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Team Europe",
+          "Team USA"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:71050935",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-19T15:15:32.238588+00:00",
+      "card": {
+        "title": "Which cities will get more snow than average this winter?",
+        "headline": "Salt Lake City at 80%",
+        "source": "",
+        "category": "Weather",
+        "date_line": "As it looked Nov 19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Salt Lake City",
+            "percent": 80
+          },
+          {
+            "label": "New York City",
+            "percent": 39
+          },
+          {
+            "label": "Philadelphia",
+            "percent": 34
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Salt Lake City",
+          "New York City",
+          "Philadelphia"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60516806",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Gambia Presidential Election Winner",
+        "headline": "Adama Barrow leads; resolves within a month",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Adama Barrow",
+            "percent": 84
+          },
+          {
+            "label": "Ousainou Darboe",
+            "percent": 14
+          },
+          {
+            "label": "Talib Ahmed Bensouda",
+            "percent": 1
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Adama Barrow",
+          "Ousainou Darboe",
+          "Talib Ahmed Bensouda"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:67287084",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-20T15:15:30.353559+00:00",
+      "card": {
+        "title": "Las Vegas Grand Prix: Driver Winner",
+        "headline": "Max Verstappen leads; resolves within a month",
+        "source": "",
+        "category": "motorsports",
+        "date_line": "As it looked Nov 20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Max Verstappen",
+            "percent": 36
+          },
+          {
+            "label": "George Russell",
+            "percent": 18
+          },
+          {
+            "label": "Kimi Antonelli",
+            "percent": 15
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Max Verstappen",
+          "George Russell",
+          "Kimi Antonelli"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:65949157",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-18T15:15:20.487291+00:00",
+      "card": {
+        "title": "US imports Russian diesel by November 30?",
+        "headline": "Resolving within a month",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 18",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 88
+          },
+          {
+            "label": "Yes",
+            "percent": 12
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:52755659",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "2026-27 Stanley Cup\u00ae Final Winner",
+        "headline": "Carolina Hurricanes lead at 16%",
+        "source": "",
+        "category": "hockey",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Carolina Hurricanes",
+            "percent": 16
+          },
+          {
+            "label": "Minnesota Wild",
+            "percent": 12
+          },
+          {
+            "label": "Colorado Avalanche",
+            "percent": 10
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Carolina Hurricanes",
+          "Minnesota Wild",
+          "Colorado Avalanche"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:69971400",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-18T15:15:20.487291+00:00",
+      "card": {
+        "title": "Will Gemini Hydrogen debut with an HLE-Diamond score of 30% or higher?",
+        "headline": null,
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 18",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 84
+          },
+          {
+            "label": "No",
+            "percent": 16
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:69538547",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "PGA Tour: Austin Championship Winner",
+        "headline": "Resolving soon: John Parry leads at 10%",
+        "source": "",
+        "category": "golf",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "John Parry",
+            "percent": 10
+          },
+          {
+            "label": "Blades Brown",
+            "percent": 8
+          },
+          {
+            "label": "Jackson Koivun",
+            "percent": 6
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "John Parry",
+          "Blades Brown",
+          "Jackson Koivun"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:114171",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Who will be UFC Lightweight champion at the end of 2026?",
+        "headline": "Justin Gaethje leads at 94%",
+        "source": "",
+        "category": "mma",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Justin Gaethje",
+            "percent": 94
+          },
+          {
+            "label": "Arman Tsarukyan",
+            "percent": 4
+          },
+          {
+            "label": "Paddy Pimblett",
+            "percent": 0
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Justin Gaethje",
+          "Arman Tsarukyan",
+          "Paddy Pimblett"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70044833",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Gold Up or Down - November 12, 12:00PM-12:15PM ET",
+        "headline": "Up and Down at 50%",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Up",
+            "percent": 50
+          },
+          {
+            "label": "Down",
+            "percent": 50
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Up",
+          "Down"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60527938",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Kolkata Municipal Election Winner",
+        "headline": "Bharatiya Janata Party (BJP) leads at 89%",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Bharatiya Janata Party (BJP)",
+            "percent": 89
+          },
+          {
+            "label": "All India Trinamool Congress (AITC)",
+            "percent": 3
+          },
+          {
+            "label": "Left Front (LF)",
+            "percent": 3
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Bharatiya Janata Party (BJP)",
+          "All India Trinamool Congress (AITC)",
+          "Left Front (LF)"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60473146",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Japan\u2019s government budget balance in 2026",
+        "headline": "Above -3.5% of GDP at 95%",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Above -3.5% of GDP",
+            "percent": 95
+          },
+          {
+            "label": "Above -3.0% of GDP",
+            "percent": 92
+          },
+          {
+            "label": "Above -2.5% of GDP",
+            "percent": 89
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Above -3.5% of GDP",
+          "Above -3.0% of GDP",
+          "Above -2.5% of GDP"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60629711",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Aguascalientes Governor winner?",
+        "headline": "To\u00f1o Mart\u00edn del Campo leads at 49%, up 23 points since Sep 9",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "To\u00f1o Mart\u00edn del Campo",
+            "percent": 49
+          },
+          {
+            "label": "Leo Monta\u00f1ez",
+            "percent": 28
+          },
+          {
+            "label": "Nora Ruvalcaba G\u00e1mez",
+            "percent": 14
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "To\u00f1o Mart\u00edn del Campo",
+          "Leo Monta\u00f1ez",
+          "Nora Ruvalcaba G\u00e1mez"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:69978131",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Russia x Ukraine energy ceasefire agreement by November 30, 2026?",
+        "headline": "Resolving within a month",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 12",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 86
+          },
+          {
+            "label": "Yes",
+            "percent": 14
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "event:15345865",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Nashville Predators @ Anaheim Ducks",
+        "headline": null,
+        "source": "",
+        "category": "NHL",
+        "date_line": "As it looked Nov 12",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Nashville Predators",
+            "percent": 100
+          },
+          {
+            "label": "Anaheim Ducks",
+            "percent": 0
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Nashville Predators",
+          "Anaheim Ducks"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "event:15345987",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Oklahoma City Thunder @ Portland Trail Blazers",
+        "headline": null,
+        "source": "",
+        "category": "NBA",
+        "date_line": "As it looked Nov 12",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Oklahoma City Thunder",
+            "percent": 0
+          },
+          {
+            "label": "Portland Trail Blazers",
+            "percent": 100
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Oklahoma City Thunder",
+          "Portland Trail Blazers"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60600192",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Will India resume the Indus Waters Treaty?",
+        "headline": "Down 20 points since Sep 9",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 5
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:113232",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Will the U.S. invade Iran before 2027?",
+        "headline": "Down 9 points since Feb 18",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 6
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:20569380",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Russia x Ukraine ceasefire agreement by December 31, 2026?",
+        "headline": "Down 36.5 points since May 14",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 12",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 87
+          },
+          {
+            "label": "Yes",
+            "percent": 13
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:63135157",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Worlds 2026 Champion",
+        "headline": "Resolving soon: Gen.G leads at 62%",
+        "source": "",
+        "category": "esports",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Gen.G",
+            "percent": 62
+          },
+          {
+            "label": "Bilibili Gaming",
+            "percent": 38
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Gen.G",
+          "Bilibili Gaming"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:13792423",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Will there be at least 7500 measles cases in the U.S. in 2026?",
+        "headline": "Up 24 points since Apr 29",
+        "source": "",
+        "category": "health",
+        "date_line": "As it looked Nov 12",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 63
+          },
+          {
+            "label": "Yes",
+            "percent": 37
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:70032013",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Will Bully (Ye) be nominated for Best Rap Album at the 69th Annual GRAMMY Awards?",
+        "headline": "Resolving within a week",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Bully (Ye)",
+            "percent": 59
+          },
+          {
+            "label": "Not Bully (Ye)",
+            "percent": 41
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Bully (Ye)",
+          "Not Bully (Ye)"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:58492245",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-18T15:15:20.487291+00:00",
+      "card": {
+        "title": "Grammys 2027: Record of the Year Winner",
+        "headline": "Choosin' Texas - Ella Langley leads at 31%, Man I Need - Olivia Dean down 24.5 points since Sep 17",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 18",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Choosin' Texas - Ella Langley",
+            "percent": 31
+          },
+          {
+            "label": "WHERE IS MY HUSBAND! - RAYE",
+            "percent": 26
+          },
+          {
+            "label": "Man I Need - Olivia Dean",
+            "percent": 26
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Choosin' Texas - Ella Langley",
+          "WHERE IS MY HUSBAND! - RAYE",
+          "Man I Need - Olivia Dean"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "event:15346029",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Carolina Hurricanes @ Seattle Kraken",
+        "headline": "CAR 14-3-2 \u00b7 SEA 9-6-1",
+        "source": "",
+        "category": "NHL",
+        "date_line": "As it looked Nov 12",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Carolina Hurricanes",
+            "percent": 72
+          },
+          {
+            "label": "Seattle Kraken",
+            "percent": 28
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Carolina Hurricanes",
+          "Seattle Kraken"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:69713905",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Austin Championship presented by Compliance Solutions - Top 5 Finish",
+        "headline": "Resolving soon: Doug Ghim leads at 18%",
+        "source": "",
+        "category": "golf",
+        "date_line": "As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Doug Ghim",
+            "percent": 18
+          },
+          {
+            "label": "Jackson Koivun",
+            "percent": 16
+          },
+          {
+            "label": "Blades Brown",
+            "percent": 13
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Doug Ghim",
+          "Jackson Koivun",
+          "Blades Brown"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:57574250",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Fed Decision in December?",
+        "headline": "Quarter-point increase leads; resolves within a month",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Quarter-point increase",
+            "percent": 94
+          },
+          {
+            "label": "No change",
+            "percent": 3
+          },
+          {
+            "label": "Half-point or larger increase",
+            "percent": 3
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Quarter-point increase",
+          "No change",
+          "Half-point or larger increase"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:67722906",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "How much will Anthropic raise in its IPO?",
+        "headline": "New favorite: $65B to $75B (42%)",
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "$65B to $75B",
+            "percent": 42
+          },
+          {
+            "label": "<$65B",
+            "percent": 28
+          },
+          {
+            "label": "$75B to $85B",
+            "percent": 13
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "$65B to $75B",
+          "<$65B",
+          "$75B to $85B"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:69096403",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "BLAST Rivals Hong Kong 2026: Winner",
+        "headline": "Resolving soon: Vitality leads at 45%",
+        "source": "",
+        "category": "esports",
+        "date_line": "As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Vitality",
+            "percent": 45
+          },
+          {
+            "label": "Spirit",
+            "percent": 18
+          },
+          {
+            "label": "MOUZ",
+            "percent": 14
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Vitality",
+          "Spirit",
+          "MOUZ"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:69746855",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Will S&P 500 (SPY) hit (HIGH) $760 Week of November 9 2026?",
+        "headline": "Resolving within a week",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "S&P 500 (SPY)",
+            "percent": 75
+          },
+          {
+            "label": "Not S&P 500 (SPY)",
+            "percent": 25
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "S&P 500 (SPY)",
+          "Not S&P 500 (SPY)"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60542255",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Brazil GDP Growth in Q3 2026 (QoQ)?",
+        "headline": "-0.3% to -0.1% leads; resolves within a month",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "-0.3% to -0.1%",
+            "percent": 49
+          },
+          {
+            "label": "<-0.3%",
+            "percent": 36
+          },
+          {
+            "label": "0.0% to 0.2%",
+            "percent": 10
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "-0.3% to -0.1%",
+          "<-0.3%",
+          "0.0% to 0.2%"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:22915076",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Next James Bond actor?",
+        "headline": "Callum Turner leads at 33%",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Callum Turner",
+            "percent": 33
+          },
+          {
+            "label": "Jack Lowden",
+            "percent": 32
+          },
+          {
+            "label": "Robert Pattinson",
+            "percent": 11
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Callum Turner",
+          "Jack Lowden",
+          "Robert Pattinson"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "event:15345499",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Orlando Magic @ Sacramento Kings",
+        "headline": null,
+        "source": "",
+        "category": "NBA",
+        "date_line": "As it looked Nov 11",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Orlando Magic",
+            "percent": 100
+          },
+          {
+            "label": "Sacramento Kings",
+            "percent": 0
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Orlando Magic",
+          "Sacramento Kings"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "event:15345301",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Washington Capitals @ Ottawa Senators",
+        "headline": null,
+        "source": "",
+        "category": "NHL",
+        "date_line": "As it looked Nov 11",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Washington Capitals",
+            "percent": 100
+          },
+          {
+            "label": "Ottawa Senators",
+            "percent": 0
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Washington Capitals",
+          "Ottawa Senators"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:68376368",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Will Trump meet with Elon Musk by November 30, 2026?",
+        "headline": "Resolving within a month",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 11",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 83
+          },
+          {
+            "label": "No",
+            "percent": 17
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:68788272",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-18T15:15:20.487291+00:00",
+      "card": {
+        "title": "1win Essence III: Winner",
+        "headline": "Team Spirit leads at 64%",
+        "source": "",
+        "category": "esports",
+        "date_line": "As it looked Nov 18",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Team Spirit",
+            "percent": 64
+          },
+          {
+            "label": "PARIVISION",
+            "percent": 36
+          },
+          {
+            "label": "Aurora Gaming",
+            "percent": 0
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Team Spirit",
+          "PARIVISION",
+          "Aurora Gaming"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60626093",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Kimi (Moonshot AI) IPO by June 30, 2027?",
+        "headline": null,
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "June 30, 2027",
+            "percent": 49
+          },
+          {
+            "label": "March 31, 2027",
+            "percent": 23
+          },
+          {
+            "label": "December 31, 2026",
+            "percent": 6
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "June 30, 2027",
+          "March 31, 2027",
+          "December 31, 2026"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:115608",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Largest IPO by market cap in 2026?",
+        "headline": "SpaceX leads at 94%",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "SpaceX",
+            "percent": 94
+          },
+          {
+            "label": "Anthropic",
+            "percent": 6
+          },
+          {
+            "label": "ByteDance",
+            "percent": 0
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "SpaceX",
+          "Anthropic",
+          "ByteDance"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:69738826",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Austin Championship presented by Compliance Solutions Winner",
+        "headline": "Resolving soon: Blades Brown leads at 8%",
+        "source": "",
+        "category": "golf",
+        "date_line": "As it looked Nov 12",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Blades Brown",
+            "percent": 8
+          },
+          {
+            "label": "Jackson Koivun",
+            "percent": 6
+          },
+          {
+            "label": "Kevin Yu",
+            "percent": 5
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Blades Brown",
+          "Jackson Koivun",
+          "Kevin Yu"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:13791917",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-12T15:15:00.066715+00:00",
+      "card": {
+        "title": "Will Pete Hegseth leave the Trump administration before 2027?",
+        "headline": "Down 24.5 points since Apr 29",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 12",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 85
+          },
+          {
+            "label": "Yes",
+            "percent": 15
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:115349",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "What will Gold (GC) hit by end of December?",
+        "headline": "\u2193 $3,500 leads at 10%",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "\u2193 $3,500",
+            "percent": 10
+          },
+          {
+            "label": "\u2193 $3,000",
+            "percent": 4
+          },
+          {
+            "label": "\u2191 $5,000",
+            "percent": 3
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "\u2193 $3,500",
+          "\u2193 $3,000",
+          "\u2191 $5,000"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:108326",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Who will be inaugurated U.S. president in 2029?",
+        "headline": "Jon Ossoff leads at 20%",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Jon Ossoff",
+            "percent": 20
+          },
+          {
+            "label": "J.D. Vance",
+            "percent": 14
+          },
+          {
+            "label": "Alexandria Ocasio-Cortez",
+            "percent": 12
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Jon Ossoff",
+          "J.D. Vance",
+          "Alexandria Ocasio-Cortez"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:69538564",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "PGA Tour: Austin Championship Top 20",
+        "headline": "Resolving soon: Pierceson Coody and Davis Thompson at 62%",
+        "source": "",
+        "category": "golf",
+        "date_line": "As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Pierceson Coody",
+            "percent": 62
+          },
+          {
+            "label": "Davis Thompson",
+            "percent": 62
+          },
+          {
+            "label": "Hao-Tong Li",
+            "percent": 59
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Pierceson Coody",
+          "Davis Thompson",
+          "Hao-Tong Li"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:60542248",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-24T15:15:36.956163+00:00",
+      "card": {
+        "title": "Reserve Bank of New Zealand decision in December?",
+        "headline": "Quarter-point increase leads; resolves within a month",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 24",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Quarter-point increase",
+            "percent": 90
+          },
+          {
+            "label": "No change",
+            "percent": 8
+          },
+          {
+            "label": "Quarter-point cut",
+            "percent": 1
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Quarter-point increase",
+          "No change",
+          "Quarter-point cut"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:68985649",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Shapiro's Democratic nomination odds hit 8% by December 31?",
+        "headline": "Down 27 points since Nov 3",
+        "source": "",
+        "category": "Politics",
+        "date_line": "As it looked Nov 11",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "No",
+            "percent": 77
+          },
+          {
+            "label": "Yes",
+            "percent": 23
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "No",
+          "Yes"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:68943124",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Will Newsmax (NMAX) beat quarterly earnings?",
+        "headline": "Down 2.5 points since Nov 3",
+        "source": "",
+        "category": "Economics",
+        "date_line": "As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Newsmax (NMAX)",
+            "percent": 64
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Newsmax (NMAX)"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:69851937",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-10T15:15:00.207139+00:00",
+      "card": {
+        "title": "Grammys 2027: Song of the Year Nominations",
+        "headline": "Resolving soon: the cure - Olivia Rodrigo at 91%",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "As it looked Nov 10",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "the cure - Olivia Rodrigo",
+            "percent": 91
+          },
+          {
+            "label": "Choosin' Texas - Ella Langley",
+            "percent": 89
+          },
+          {
+            "label": "I Knew It, I Knew You - Taylor Swift",
+            "percent": 89
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "the cure - Olivia Rodrigo",
+          "Choosin' Texas - Ella Langley",
+          "I Knew It, I Knew You - Taylor Swift"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    },
+    {
+      "item_key": "futures:57661982",
+      "kind": "discover_single",
+      "prompt": "Would a casual reader enjoy or share this card on Discover?",
+      "captured_at": "2026-11-09T15:15:00.033390+00:00",
+      "card": {
+        "title": "Bloomberg IPO?",
+        "headline": null,
+        "source": "",
+        "category": "Tech",
+        "date_line": "As it looked Nov 9",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "September 30, 2027",
+            "percent": 27
+          },
+          {
+            "label": "March 31, 2027",
+            "percent": 15
+          },
+          {
+            "label": "December 31, 2026",
+            "percent": 3
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "September 30, 2027",
+          "March 31, 2027",
+          "December 31, 2026"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge how clear, interesting, and share-worthy this card was on its snapshot date (Shareable, Interesting, or Neither)."
+        ]
+      }
+    }
+  ],
+  "grouping_items": [
+    {
+      "item_key": "bundle:theme:story:ai:61329163-60607595-67058023-32127334-60635344-56916360",
+      "kind": "grouping_judge",
+      "prompt": "Do these markets belong together as one card?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "AI",
+        "headline": "AI",
+        "source": "",
+        "category": "Tech",
+        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Which company has the best AI model end of Novem",
+            "percent": 82
+          },
+          {
+            "label": "OpenAI announces another Millennium Prize soluti",
+            "percent": 48
+          },
+          {
+            "label": "Will the next Claude Opus model (5.6+) debut wit",
+            "percent": 88
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Which company has the best AI model end of Novem",
+          "OpenAI announces another Millennium Prize soluti",
+          "Will the next Claude Opus model (5.6+) debut wit"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge whether these markets belong together as one card for casual readers (Amazing, Fine, or No)."
+        ]
+      }
+    },
+    {
+      "item_key": "bundle:theme:story:major_entertainment_events:6173044-58492238-65814225-65814226-58492234",
+      "kind": "grouping_judge",
+      "prompt": "Do these markets belong together as one card?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Awards Season",
+        "headline": "Awards Season",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Oscar Winner: Best Picture",
+            "percent": 57
+          },
+          {
+            "label": "Oscars 2027: Best Casting Winner",
+            "percent": 43
+          },
+          {
+            "label": "Oscars 2027: Best Costume Design Winner",
+            "percent": 53
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Oscar Winner: Best Picture",
+          "Oscars 2027: Best Casting Winner",
+          "Oscars 2027: Best Costume Design Winner"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge whether these markets belong together as one card for casual readers (Amazing, Fine, or No)."
+        ]
+      }
+    },
+    {
+      "item_key": "bundle:roundup:cfp-picture",
+      "kind": "grouping_judge",
+      "prompt": "Do these markets belong together as one card?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "College Football Playoff picture",
+        "headline": "College Football Playoff picture",
+        "source": "",
+        "category": "Sports",
+        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "College Football Playoff Qualifiers",
+            "percent": 78
+          },
+          {
+            "label": "College Football National Championship Winner",
+            "percent": 30
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "College Football Playoff Qualifiers",
+          "College Football National Championship Winner"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge whether these markets belong together as one card for casual readers (Amazing, Fine, or No)."
+        ]
+      }
+    },
+    {
+      "item_key": "bundle:theme:story:macro_rates:57574250-61234824-56995847",
+      "kind": "grouping_judge",
+      "prompt": "Do these markets belong together as one card?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Fed & Rates",
+        "headline": "Fed & Rates",
+        "source": "",
+        "category": "Economics",
+        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Fed Decision in December?",
+            "percent": 85
+          },
+          {
+            "label": "Another Fed rate hike in 2026?",
+            "percent": 95
+          },
+          {
+            "label": "Will Warsh be out as Fed Chair by June 30, 2027?",
+            "percent": 95
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Fed Decision in December?",
+          "Another Fed rate hike in 2026?",
+          "Will Warsh be out as Fed Chair by June 30, 2027?"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge whether these markets belong together as one card for casual readers (Amazing, Fine, or No)."
+        ]
+      }
+    },
+    {
+      "item_key": "bundle:theme:story:grand_slam_tennis:61308736-61064200",
+      "kind": "grouping_judge",
+      "prompt": "Do these markets belong together as one card?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Grand Slam Tennis",
+        "headline": "Grand Slam Tennis",
+        "source": "",
+        "category": "Sports",
+        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "2027 US Open Men's Singles Winner",
+            "percent": 32
+          },
+          {
+            "label": "2027 US Open Women's Singles Winner",
+            "percent": 28
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "2027 US Open Men's Singles Winner",
+          "2027 US Open Women's Singles Winner"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge whether these markets belong together as one card for casual readers (Amazing, Fine, or No)."
+        ]
+      }
+    },
+    {
+      "item_key": "bundle:comparison:ipo_valuation:67722906-59225467-68829293-68829322",
+      "kind": "grouping_judge",
+      "prompt": "Do these markets belong together as one card?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "IPO valuation ranges",
+        "headline": "IPO valuation ranges",
+        "source": "",
+        "category": "Tech",
+        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "How much will Anthropic raise in its IPO?",
+            "percent": 42
+          },
+          {
+            "label": "What will Anthropic's IPO valuation be?",
+            "percent": 46
+          },
+          {
+            "label": "What will Lambda's valuation hit by November 30?",
+            "percent": 45
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "How much will Anthropic raise in its IPO?",
+          "What will Anthropic's IPO valuation be?",
+          "What will Lambda's valuation hit by November 30?"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge whether these markets belong together as one card for casual readers (Amazing, Fine, or No)."
+        ]
+      }
+    },
+    {
+      "item_key": "bundle:roundup:nfl-division-front-runners",
+      "kind": "grouping_judge",
+      "prompt": "Do these markets belong together as one card?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "NFL division front-runners",
+        "headline": "NFL division front-runners",
+        "source": "",
+        "category": "Sports",
+        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "NFC East Division Winner",
+            "percent": 62
+          },
+          {
+            "label": "AFC West Division Winner",
+            "percent": 58
+          },
+          {
+            "label": "NFC South Division Winner",
+            "percent": 39
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "NFC East Division Winner",
+          "AFC West Division Winner",
+          "NFC South Division Winner"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge whether these markets belong together as one card for casual readers (Amazing, Fine, or No)."
+        ]
+      }
+    },
+    {
+      "item_key": "bundle:theme:story:russia_ukraine:113212-20569379-69960984-112896",
+      "kind": "grouping_judge",
+      "prompt": "Do these markets belong together as one card?",
+      "captured_at": "2026-11-11T15:15:00.029579+00:00",
+      "card": {
+        "title": "Russia\u2013Ukraine",
+        "headline": "Russia\u2013Ukraine",
+        "source": "",
+        "category": "Politics",
+        "date_line": "Grouping \u00b7 As it looked Nov 11",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Ukraine signs peace deal with Russia?",
+            "percent": 39
+          },
+          {
+            "label": "Russia x Ukraine ceasefire agreement?",
+            "percent": 70
+          },
+          {
+            "label": "Russia x Ukraine energy ceasefire agreement?",
+            "percent": 31
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Ukraine signs peace deal with Russia?",
+          "Russia x Ukraine ceasefire agreement?",
+          "Russia x Ukraine energy ceasefire agreement?"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Judge whether these markets belong together as one card for casual readers (Amazing, Fine, or No)."
+        ]
+      }
+    }
+  ]
+}

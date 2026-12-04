@@ -17,16 +17,39 @@ interface UnifiedLabelCardProps {
   card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
 }
 
+function kindBadgeText(kind: QuestionKind): string {
+  switch (kind) {
+    case "discover_single":
+      return "Discover card";
+    case "grouping_judge":
+      return "Grouping";
+    case "compare_pair":
+      return "Compare A vs B";
+    case "claim_truth":
+      return "Claim check";
+    case "keep_fix_drop":
+    default:
+      return "Card check";
+  }
+}
+
 export default function UnifiedLabelCard({ kind, prompt, card }: UnifiedLabelCardProps) {
   const checkSentence = card.what_to_check[0];
 
   return (
     <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
-      <p className="text-base font-semibold leading-snug text-text-primary">{prompt}</p>
+      <div className="mb-2 flex items-center gap-2">
+        <span className="inline-block rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-text-secondary-strong">
+          {kindBadgeText(kind)}
+        </span>
+      </div>
+      <h2 className="text-xl font-bold leading-snug text-text-primary">{prompt}</h2>
 
       {kind === "claim_truth" && <ClaimTruthBody card={card as ClaimTruthCardData} />}
       {kind === "compare_pair" && <ComparePairBody card={card as ComparePairCardData} />}
-      {kind === "keep_fix_drop" && <KeepFixDropBody card={card as KeepFixDropCardData} />}
+      {(kind === "keep_fix_drop" || kind === "discover_single" || kind === "grouping_judge") && (
+        <KeepFixDropBody card={card as KeepFixDropCardData} />
+      )}
 
       {checkSentence && (
         <p className="mt-3 text-sm leading-relaxed text-text-secondary-strong">

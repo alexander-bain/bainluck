@@ -174,7 +174,7 @@ def test_call120_peer_agreement_counts_signed_in_accounts_only_never_double_coun
 
 
 def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_clean_probs() -> None:
-    expected_kinds = {"claim_truth", "compare_pair", "keep_fix_drop"}
+    expected_kinds = {"claim_truth", "compare_pair", "keep_fix_drop", "discover_single"}
     assert {spec["question_kind"] for spec in UNIFIED_LABEL_BATCHES.values()} == expected_kinds
     assert set(LABEL_SURFACES) == {spec["surface"] for spec in UNIFIED_LABEL_BATCHES.values()}
 
@@ -184,7 +184,8 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
         assert len(spec["examples"]) == 5
         valid_values = {c["value"] for c in spec["choices"]}
         for ex in spec["examples"]:
-            assert ex["correct_answer"] in valid_values
+            ex_valid = {c["value"] for c in ex.get("choices") or spec["choices"]}
+            assert ex["correct_answer"] in ex_valid
             assert ex["explanation"].strip()
             assert ex["rule_tip"].strip()
 
@@ -400,6 +401,7 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                 "label-claim-v1",
                 "label-compare-v1",
                 "label-triage-v1",
+                "label-outside-test-100-v1",
             ]
             forbidden = {
                 "check_kind",
@@ -518,7 +520,12 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
             )
             assert r_list_done.status_code == 200
             done_by_id = {b["batch_id"]: b["completed_count"] for b in r_list_done.json()["batches"]}
-            assert done_by_id == {"label-claim-v1": 3, "label-compare-v1": 0, "label-triage-v1": 0}
+            assert done_by_id == {
+                "label-claim-v1": 3,
+                "label-compare-v1": 0,
+                "label-triage-v1": 0,
+                "label-outside-test-100-v1": 0,
+            }
 
             r_rem = await client.get(
                 "/api/admin/ranking/label/batch/label-claim-v1",
