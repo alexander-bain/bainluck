@@ -265,6 +265,7 @@ from app.utils.discover_image_policy import (
     dedup_discover_tournament_items,
     sanitize_feed_response_images,
 )
+from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.feed_cache import (
     FEED_LAST_GOOD_MAX_AGE_LIVE_SECONDS,
     FEED_PREWARM_KEY_SCOPE_KEY,
@@ -11995,7 +11996,7 @@ def _score_market_trace(
         sport_category=market.llm_sport_category,
         outcome_team_ids=[o.team_id for o in market.outcomes if o.team_id is not None],
         futures_market_id=market.id,
-        sport_key=market.sport.key if market.sport else None,
+        sport_key=resolved_futures_sport_key(market),
         outcome_names=[o.name for o in market.outcomes if o.name],
     )
     final_score = min(98, int(explanation_score * p_result.multiplier))
@@ -15548,7 +15549,7 @@ async def _score_sports_mode_futures(
                 if _comm and _comm < now - timedelta(days=6):
                     continue
             if my_teams_only:
-                _m_sport_key = _m.sport.key if getattr(_m, "sport", None) else None
+                _m_sport_key = _m.sport.key if _m.sport else None
                 if _m_sport_key and _m_sport_key not in MY_STUFF_ALLOWED_SPORT_KEYS:
                     continue
                 if not _m_sport_key and getattr(_m, "llm_sport_category", None):
@@ -16350,10 +16351,11 @@ async def _score_sports_mode_futures(
             market=market,
         )
 
+        _resolved_sport_key = resolved_futures_sport_key(market)
         futures_data = {
             "id": market.id,
             "name": display_name,
-            "sport": market.sport.key if market.sport else None,
+            "sport": _resolved_sport_key,
             "sport_name": market.sport.name if market.sport else None,
             "llm_sport_category": _effective_llm_category,
             "mutually_exclusive": _market_exclusivity(market),
@@ -16504,8 +16506,8 @@ async def _score_sports_mode_futures(
             "outcome_team_ids": [int(tid) for tid in outcome_team_ids_for_p],
             "futures_market_id": int(market.id),
             "sport_key": (
-                str(market.sport.key)
-                if market.sport and market.sport.key is not None
+                str(_resolved_sport_key)
+                if _resolved_sport_key is not None
                 else None
             ),
             "outcome_names": [str(n) for n in outcome_names],
@@ -18393,6 +18395,7 @@ async def _score_futures(
                 highlight_result.reasons.extend(f"quality:{r}" for r in quality.reasons)
 
             # Apply personalization multiplier
+            _resolved_market_sport_key = resolved_futures_sport_key(market)
             outcome_team_ids = [o.team_id for o in market.outcomes if o.team_id is not None]
 
             # my_teams_only: skip futures that don't involve the user's teams
@@ -18550,7 +18553,7 @@ async def _score_futures(
                 sport_category=market.llm_sport_category,
                 outcome_team_ids=outcome_team_ids,
                 futures_market_id=market.id,
-                sport_key=market.sport.key if market.sport else None,
+                sport_key=_resolved_market_sport_key,
                 outcome_names=outcome_names,
                 feature_tokens=list(_pers_feature_tokens)
                 + list(
@@ -18714,7 +18717,7 @@ async def _score_futures(
             futures_data = {
                 "id": market.id,
                 "name": display_name,
-                "sport": market.sport.key if market.sport else None,
+                "sport": _resolved_market_sport_key,
                 "sport_name": market.sport.name if market.sport else None,
                 "llm_sport_category": effective_llm_category,
                 "mutually_exclusive": _market_exclusivity(market),
