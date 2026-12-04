@@ -15,6 +15,7 @@ final class SportsDayRow14515Tests: XCTestCase {
         private let mainResponse: FeedResponse
         private let backfillResponse: FeedResponse
         private let dayResponses: [String: SportsDayFeedResponse]
+        private let dayErrors: [String: Error]
         private var _dayCalls: [(day: String, timezone: String, offsetMinutes: Int)] = []
 
         var dayCalls: [(day: String, timezone: String, offsetMinutes: Int)] {
@@ -24,7 +25,8 @@ final class SportsDayRow14515Tests: XCTestCase {
         init(
             mainResponse: FeedResponse,
             backfillResponse: FeedResponse? = nil,
-            dayResponses: [String: SportsDayFeedResponse] = [:]
+            dayResponses: [String: SportsDayFeedResponse] = [:],
+            dayErrors: [String: Error] = [:]
         ) {
             self.mainResponse = mainResponse
             self.backfillResponse = backfillResponse ?? (try! JSONDecoder().decode(
@@ -32,6 +34,7 @@ final class SportsDayRow14515Tests: XCTestCase {
                 from: Data(#"{"items":[],"total":0,"limit":200,"offset":0,"has_more":false}"#.utf8)
             ))
             self.dayResponses = dayResponses
+            self.dayErrors = dayErrors
         }
 
         nonisolated func fetchSportsFeed() async throws -> FeedResponse {
@@ -57,6 +60,9 @@ final class SportsDayRow14515Tests: XCTestCase {
         ) async throws -> SportsDayFeedResponse {
             lock.withLock {
                 _dayCalls.append((day: day, timezone: timezone, offsetMinutes: utcOffsetMinutes))
+            }
+            if let err = dayErrors[day] {
+                throw err
             }
             if let hit = dayResponses[day] {
                 return hit
@@ -503,6 +509,34 @@ final class SportsDayRow14515Tests: XCTestCase {
         let truncText = try recognizeText(in: truncImage)
         XCTAssertTrue(truncText.contains("Search any team or game"), "Expected Search row on truncated day: \(truncText)")
         XCTAssertFalse(truncText.contains("That's all"), "Truncated day must NOT print \"That's all\": \(truncText)")
+    }
+
+    func testFailedDayLoadShowsReaderFriendlyMessageWithoutRawError() throws {
+        let cal = ptCalendar()
+        let thuNow = try isoDate("2026-12-04T02:00:00Z")
+        let yesterday = try XCTUnwrap(SportsDayRow14515.pills(now: thuNow, calendar: cal).first(where: { $0.kind == .past }))
+        let mainFeed = try gameNightFeedResponse()
+        let rawErr = NSError(
+            domain: "URLError",
+            code: 404,
+            userInfo: [NSLocalizedDescriptionKey: "HTTP 404 from internal upstream debug"]
+        )
+        let provider = FakeSportsDayProvider14515(
+            mainResponse: mainFeed,
+            dayErrors: [yesterday.dayISO: rawErr]
+        )
+        let vm = FeedViewModel(client: provider, clock: { thuNow }, autoRefreshEnabled: false)
+        let view = FeedView(
+            viewModel: vm,
+            initialSelectedDayID: yesterday.dayISO,
+            dayRowNowOverride: thuNow,
+            dayRowCalendarOverride: cal
+        )
+        let img = try snapshotFeedView(view, nav: NavigationCoordinator(), scheme: .light, typeSize: .large, height: 640)
+        let text = try recognizeText(in: img)
+        XCTAssertTrue(text.contains("Couldn't load games"), "Expected plain error message: \(text)")
+        XCTAssertTrue(text.contains("Retry"), "Expected Retry button: \(text)")
+        XCTAssertFalse(text.contains("HTTP 404"), "Raw developer error leaked into reader UI: \(text)")
     }
 
     func testRenders14515BuildPicturesWhenRequested() throws {

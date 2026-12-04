@@ -649,10 +649,10 @@ struct FeedView: View {
                 .listRowSeparator(.hidden)
             }
 
-        case .failed(let errorMessage):
+        case .failed:
             Section {
                 VStack(spacing: 12) {
-                    Text(errorMessage.isEmpty ? "Couldn't load games" : errorMessage)
+                    Text("Couldn't load games")
                         .font(.subheadline)
                         .foregroundStyle(DS.textSecondaryReadable)
                         .multilineTextAlignment(.center)
