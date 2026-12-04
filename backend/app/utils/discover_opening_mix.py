@@ -29,6 +29,7 @@ Composes seats 1..10 of the Discover deck for ``machinery=1`` readers:
 from __future__ import annotations
 
 import copy
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
@@ -265,6 +266,98 @@ def is_opening_weather_excluded_roundup(item: Mapping[str, Any]) -> bool:
         if raw_id in {"roundup:tomorrows-highs", "roundup:will-it-snow", "roundup:for-scale-snow-in-dc"}:
             return True
     return False
+
+
+_FIELD_LEADERS_ROUNDUP_SLUGS: frozenset[str] = frozenset(
+    {
+        "roundup-opening-weekend",
+        "roundup-tomorrows-highs",
+        "roundup-this-weeks-economic-data",
+    }
+)
+_FIELD_LEADERS_ROUNDUP_IDS: frozenset[str] = frozenset(
+    {
+        "roundup:opening-weekend",
+        "roundup:tomorrows-highs",
+        "roundup:this-weeks-economic-data",
+    }
+)
+_RANGE_BUCKET_LABEL_RE = re.compile(
+    r"(?:"
+    r"(?:^|[·:\s])[$€£]?\d+(?:\.\d+)?[kmbt%°]\s*[-–—]\s*[$€£]?\d+(?:\.\d+)?[kmbt%°]?"
+    r"|(?:^|[·:\s])[$€£]\d+(?:\.\d+)?[kmbt]?\s*[-–—]\s*[$€£]?\d+(?:\.\d+)?[kmbt]?"
+    r"|(?:^|[·:\s])\d+(?:\.\d+)?\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?\s*(?:°[fc]|%|bps|pp|in|cm|mm|inches|[kmbt]\b)"
+    r"|(?:^|[·:\s])[$€£]?\d+(?:\.\d+)?%\s+to\s+\d+(?:\.\d+)?%"
+    r"|(?:^|[·:\s])(?:[<>≤≥]\s*(?:[$€£]\d+(?:\.\d+)?[kmbt%°]?|\d+(?:\.\d+)?(?:°[fc]|[kmbt%]))"
+    r"|(?:under|below|over|above)\s+(?:[$€£]\d+(?:\.\d+)?[kmbt%°]?|\d+(?:\.\d+)?(?:°[fc]|[kmbt%])))"
+    r"|(?:^|[·:\s])[$€£]?\d+(?:\.\d+)?(?:[kmbt]|°[fc])\+"
+    r"|·\s*\d+(?:\.\d+)?°[fc]\s*$"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _has_range_bucket_producer(slug: str, data: Mapping[str, Any], roundup: Mapping[str, Any]) -> bool:
+    if slug in _FIELD_LEADERS_ROUNDUP_SLUGS:
+        return True
+    raw_id = str(data.get("id") or data.get("story_key") or "").strip().lower()
+    if raw_id in _FIELD_LEADERS_ROUNDUP_IDS:
+        return True
+    prod = ROUNDUP_PRODUCERS.get(slug) if slug else None
+    prod_rule = getattr(prod, "rule", None)
+    if isinstance(prod_rule, Mapping) and prod_rule.get("producer") == "field_leaders":
+        return True
+    data_rule = data.get("rule")
+    if isinstance(data_rule, Mapping) and data_rule.get("producer") == "field_leaders":
+        return True
+    if roundup.get("producer") == "field_leaders":
+        return True
+    return False
+
+
+def _row_looks_like_range_bucket(row: Mapping[str, Any]) -> bool:
+    for key in ("label", "title", "name", "outcome", "bucket", "range"):
+        val = row.get(key)
+        if isinstance(val, str) and val.strip() and _RANGE_BUCKET_LABEL_RE.search(val.strip()):
+            return True
+    return False
+
+
+def is_opening_range_bucket_card(item: Mapping[str, Any]) -> bool:
+    """Range-bracket thin-bar cards (e.g. ``roundup:opening-weekend``) stay out of seats 1..10 (#14555)."""
+    if not isinstance(item, Mapping):
+        return False
+    data = item.get("data")
+    if not isinstance(data, Mapping):
+        return False
+    slug = (_roundup_item_slug(item) or "").strip().lower()
+    roundup = data.get("roundup") if isinstance(data.get("roundup"), Mapping) else {}
+    if _has_range_bucket_producer(slug, data, roundup):
+        return True
+
+    if item.get("type") == "bundle":
+        rows = roundup.get("rows")
+        if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
+            if sum(1 for r in rows if isinstance(r, Mapping) and _row_looks_like_range_bucket(r)) >= 2:
+                return True
+        machinery_card = roundup.get("machinery_card")
+        if isinstance(machinery_card, Mapping):
+            mc_rows = machinery_card.get("rows")
+            if isinstance(mc_rows, Sequence) and not isinstance(mc_rows, (str, bytes)):
+                if sum(1 for r in mc_rows if isinstance(r, Mapping) and _row_looks_like_range_bucket(r)) >= 2:
+                    return True
+        return False
+
+    if item.get("type") == "futures":
+        if str(data.get("market_type_label") or "").strip().lower() == "range distribution":
+            return True
+        outcomes = data.get("top_outcomes")
+        if isinstance(outcomes, Sequence) and not isinstance(outcomes, (str, bytes)):
+            if sum(1 for o in outcomes if isinstance(o, Mapping) and _row_looks_like_range_bucket(o)) >= 2:
+                return True
+    return False
+
+
 _ENTERTAINMENT_SLUGS: frozenset[str] = frozenset(
     {
         "machinery-2026-summed-up",
@@ -1146,6 +1239,7 @@ def apply_discover_opening_mix(
         and it.get("type") != "concept"
         and not is_same_deadline_roundup(it)
         and not is_opening_weather_excluded_roundup(it)
+        and not is_opening_range_bucket_card(it)
         and not _contains_live_event_signal(it, now=effective_now)
         and _is_roundup_opening_eligible(it, items, now=effective_now)
     ]
@@ -1159,6 +1253,7 @@ def apply_discover_opening_mix(
         if isinstance(it, Mapping)
         and not _is_grouped_feed_card(it)
         and it.get("type") == "futures"
+        and not is_opening_range_bucket_card(it)
         and not classify_card(dict(it), now=effective_now).restricted
     ]
     non_pwm_singles = [p for p in raw_singles if classify_discover_opening_topic(p[1]) != TOPIC_PWM]
@@ -1524,7 +1619,11 @@ def apply_discover_opening_mix(
                         break
                     if idx in chosen_indices or it.get("type") == "concept":
                         continue
-                    if not allow_same_deadline and is_same_deadline_roundup(it):
+                    if not allow_same_deadline and (
+                        is_same_deadline_roundup(it)
+                        or is_opening_weather_excluded_roundup(it)
+                        or is_opening_range_bucket_card(it)
+                    ):
                         continue
                     if _contains_live_event_signal(it, now=effective_now):
                         continue
