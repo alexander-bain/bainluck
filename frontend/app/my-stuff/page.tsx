@@ -15,7 +15,8 @@ import { SkeletonGrid } from "@/components/SkeletonCard";
 import ErrorMessage from "@/components/ErrorMessage";
 import { getCategoryForLeague } from "@/lib/sportCategories";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
-import { fetchEventsByIds, fetchFuturesByIds } from "@/lib/api";
+import { readPinnedEventsBatch, readPinnedFuturesBatch } from "@/lib/pinnedBatch";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import type { Event, FuturesMarketDetailResponse } from "@/lib/types";
 import EventCard from "@/components/EventCard";
 import { hostCuesForEvents } from "@/lib/sameFixtureHostCue";
@@ -114,14 +115,29 @@ function SignedOutMyStuffView({
     isMomentDismissed("my_stuff"),
   );
 
-  const { data: pinnedEvents } = useSWR(
+  const {
+    data: pinnedEventsBatch,
+    error: pinnedEventsBatchError,
+    mutate: mutateSignedOutPinnedEvents,
+  } = useSWR(
     pinnedIds.length > 0 ? myStuffKey("anonymous", "pinned-events", pinnedIds) : null,
-    () => fetchEventsByIds(pinnedIds),
+    () => readPinnedEventsBatch(pinnedIds),
   );
-  const { data: pinnedFutures } = useSWR(
+  const {
+    data: pinnedFuturesBatch,
+    error: pinnedFuturesBatchError,
+    mutate: mutateSignedOutPinnedFutures,
+  } = useSWR(
     pinnedFuturesIds.length > 0 ? myStuffKey("anonymous", "pinned-futures", pinnedFuturesIds) : null,
-    () => fetchFuturesByIds(pinnedFuturesIds),
+    () => readPinnedFuturesBatch(pinnedFuturesIds),
   );
+
+  const pinnedEvents = pinnedEventsBatch?.items;
+  const failedPinnedEventIds =
+    pinnedEventsBatch?.failedIds ?? (pinnedEventsBatchError ? pinnedIds : []);
+  const pinnedFutures = pinnedFuturesBatch?.items;
+  const failedPinnedFuturesIds =
+    pinnedFuturesBatch?.failedIds ?? (pinnedFuturesBatchError ? pinnedFuturesIds : []);
 
   const pinnedHostCues = hostCuesForEvents(pinnedEvents ?? []);
   const hasPinned = pinnedIds.length > 0 || pinnedFuturesIds.length > 0;
@@ -156,6 +172,22 @@ function SignedOutMyStuffView({
                 isPinned={isFuturesPinned(market.id)}
                 onPinToggle={toggleFuturesPin}
                 pinDisabled={isFuturesMaxReached}
+              />
+            ))}
+            {failedPinnedEventIds.map((id) => (
+              <FailedReadNotice
+                key={`pinned-failed-${id}`}
+                compact
+                message="Couldn't load."
+                onRetry={() => void mutateSignedOutPinnedEvents()}
+              />
+            ))}
+            {failedPinnedFuturesIds.map((id) => (
+              <FailedReadNotice
+                key={`pinned-f-failed-${id}`}
+                compact
+                message="Couldn't load."
+                onRetry={() => void mutateSignedOutPinnedFutures()}
               />
             ))}
           </div>
@@ -309,11 +341,23 @@ function MyTeamsFeed({ principal }: { principal: string }) {
     return pinnedIds.filter(id => !feedEventIds.has(id));
   }, [feedEventIds, pinnedIds]);
 
-  const { data: fetchedPinnedEventsRecord } = useSWR(
+  const {
+    data: fetchedPinnedEventsRecord,
+    error: fetchedPinnedEventsError,
+    mutate: mutatePinnedEvents,
+  } = useSWR(
     missingPinnedIds.length > 0 ? myStuffKey(principal, "pinned-events", missingPinnedIds) : null,
-    async () => bindToPrincipal(principal, await fetchEventsByIds(missingPinnedIds)),
+    async () => bindToPrincipal(principal, await readPinnedEventsBatch(missingPinnedIds)),
   );
-  const fetchedPinnedEvents = dataForPrincipal(fetchedPinnedEventsRecord, principal);
+  const fetchedPinnedEventsBatch = dataForPrincipal(fetchedPinnedEventsRecord, principal);
+  const fetchedPinnedEvents = fetchedPinnedEventsBatch?.items;
+  const failedPinnedEventIds = useMemo(
+    () =>
+      (fetchedPinnedEventsBatch?.failedIds ?? (fetchedPinnedEventsError ? missingPinnedIds : [])).filter(
+        (id) => !feedEventIds.has(id),
+      ),
+    [fetchedPinnedEventsBatch, fetchedPinnedEventsError, missingPinnedIds, feedEventIds],
+  );
 
   const pinnedEvents = useMemo(() => {
     const feedEventMap = new Map<number, Event>();
@@ -400,13 +444,25 @@ function MyTeamsFeed({ principal }: { principal: string }) {
     return pinnedFuturesIds.filter(id => !feedFuturesIds.has(id));
   }, [feedFuturesIds, pinnedFuturesIds]);
 
-  const { data: fetchedPinnedFuturesRecord } = useSWR(
+  const {
+    data: fetchedPinnedFuturesRecord,
+    error: fetchedPinnedFuturesError,
+    mutate: mutatePinnedFutures,
+  } = useSWR(
     missingPinnedFuturesIds.length > 0
       ? myStuffKey(principal, "pinned-futures", missingPinnedFuturesIds)
       : null,
-    async () => bindToPrincipal(principal, await fetchFuturesByIds(missingPinnedFuturesIds)),
+    async () => bindToPrincipal(principal, await readPinnedFuturesBatch(missingPinnedFuturesIds)),
   );
-  const fetchedPinnedFutures = dataForPrincipal(fetchedPinnedFuturesRecord, principal);
+  const fetchedPinnedFuturesBatch = dataForPrincipal(fetchedPinnedFuturesRecord, principal);
+  const fetchedPinnedFutures = fetchedPinnedFuturesBatch?.items;
+  const failedPinnedFuturesIds = useMemo(
+    () =>
+      (fetchedPinnedFuturesBatch?.failedIds ?? (fetchedPinnedFuturesError ? missingPinnedFuturesIds : [])).filter(
+        (id) => !feedFuturesIds.has(id),
+      ),
+    [fetchedPinnedFuturesBatch, fetchedPinnedFuturesError, missingPinnedFuturesIds, feedFuturesIds],
+  );
 
   const pinnedFutures = useMemo(() => {
     const fetchedMap = new Map((fetchedPinnedFutures ?? []).map(f => [f.id, f]));
@@ -520,7 +576,11 @@ function MyTeamsFeed({ principal }: { principal: string }) {
 
   const hasEvents = feedSections.length > 0;
   const hasFutures = Boolean(teamFuturesData && teamFuturesData.items.length > 0);
-  const hasPinned = pinnedEvents.length > 0 || pinnedFutures.length > 0;
+  const hasPinned =
+    pinnedEvents.length > 0 ||
+    pinnedFutures.length > 0 ||
+    failedPinnedEventIds.length > 0 ||
+    failedPinnedFuturesIds.length > 0;
   // #7529 — pin both halves of a split-squad home-and-home and this grid shows
   // the same two clubs at the same minute twice; the host is what tells them
   // apart. Empty map on every other set of pins.
@@ -644,7 +704,7 @@ function MyTeamsFeed({ principal }: { principal: string }) {
                       Pinned
                     </h2>
                     <span className="text-micro text-text-muted">
-                      {pinnedEvents.length + pinnedFutures.length}
+                      {pinnedEvents.length + pinnedFutures.length + failedPinnedEventIds.length + failedPinnedFuturesIds.length}
                     </span>
                   </div>
                   <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}>
@@ -670,6 +730,22 @@ function MyTeamsFeed({ principal }: { principal: string }) {
                         isPinned={true}
                         onPinToggle={safeToggleFuturesPin}
                         pinDisabled={futuresAtMax}
+                      />
+                    ))}
+                    {failedPinnedEventIds.map((id) => (
+                      <FailedReadNotice
+                        key={`pinned-failed-${id}`}
+                        compact
+                        message="Couldn't load."
+                        onRetry={() => void mutatePinnedEvents()}
+                      />
+                    ))}
+                    {failedPinnedFuturesIds.map((id) => (
+                      <FailedReadNotice
+                        key={`pinned-futures-failed-${id}`}
+                        compact
+                        message="Couldn't load."
+                        onRetry={() => void mutatePinnedFutures()}
                       />
                     ))}
                   </div>
