@@ -253,7 +253,8 @@ nonisolated enum SportsLeagueVisibility14338 {
     }
 
     /// Computes default-open league keys across all visible Sports bands (`Live Now`,
-    /// `Upcoming`, `Just Happened`).
+    /// `Upcoming`, `Just Happened`), including Ruling 585: A (`#14526`): Live Now is
+    /// never empty when live games exist across any league.
     static func defaultOpenLeagueKeys(
         allGroupsAcrossBands groups: [SportsLeagueGroup401B],
         followedSubjects: [FollowedSubject295A],
@@ -263,40 +264,70 @@ nonisolated enum SportsLeagueVisibility14338 {
         let uniqueOrderedGroups = uniqueOrderedLeagues(from: groups)
         guard !uniqueOrderedGroups.isEmpty else { return [] }
 
+        var openKeys: Set<String>
         if !hasReaderSignal(
             followedSubjects: followedSubjects,
             pinnedEventIDs: pinnedEventIDs,
             sportAffinities: sportAffinities
         ) {
-            return Set(
+            openKeys = Set(
                 uniqueOrderedGroups
                     .prefix(defaultOpenLeagueCapWhenNoSignal)
                     .map { normalizedKey($0.leagueKey) }
             )
-        }
+        } else {
+            // Merge items across bands per leagueKey so a team/pin signal opens that league
+            // in all bands where it appears.
+            var itemsByLeague: [String: [FeedItem]] = [:]
+            for group in groups {
+                let key = normalizedKey(group.leagueKey)
+                itemsByLeague[key, default: []].append(contentsOf: group.items)
+            }
 
-        // Merge items across bands per leagueKey so a team/pin signal opens that league
-        // in all bands where it appears.
-        var itemsByLeague: [String: [FeedItem]] = [:]
-        for group in groups {
-            let key = normalizedKey(group.leagueKey)
-            itemsByLeague[key, default: []].append(contentsOf: group.items)
-        }
-
-        var openKeys = Set<String>()
-        for group in uniqueOrderedGroups {
-            let key = normalizedKey(group.leagueKey)
-            let items = itemsByLeague[key] ?? group.items
-            if leagueHasInterestSignal(
-                leagueKey: key,
-                items: items,
-                followedSubjects: followedSubjects,
-                pinnedEventIDs: pinnedEventIDs,
-                sportAffinities: sportAffinities
-            ) {
-                openKeys.insert(key)
+            openKeys = Set<String>()
+            for group in uniqueOrderedGroups {
+                let key = normalizedKey(group.leagueKey)
+                let items = itemsByLeague[key] ?? group.items
+                if leagueHasInterestSignal(
+                    leagueKey: key,
+                    items: items,
+                    followedSubjects: followedSubjects,
+                    pinnedEventIDs: pinnedEventIDs,
+                    sportAffinities: sportAffinities
+                ) {
+                    openKeys.insert(key)
+                }
             }
         }
+
+        // Ruling 585: A (#14526): Live Now is never empty. When every league with a live
+        // game would be shut to one line by 544's rules, open the league with the most
+        // live games (ties broken by 544's uniqueOrderedGroups order).
+        var liveCountByLeague: [String: Int] = [:]
+        for group in groups {
+            let liveCount = group.items.filter { EventState.section($0.event?.status) == .live }.count
+            if liveCount > 0 {
+                let key = normalizedKey(group.leagueKey)
+                liveCountByLeague[key, default: 0] += liveCount
+            }
+        }
+        if !liveCountByLeague.isEmpty,
+           !liveCountByLeague.keys.contains(where: { openKeys.contains($0) }) {
+            var bestKey: String?
+            var bestCount = 0
+            for group in uniqueOrderedGroups {
+                let key = normalizedKey(group.leagueKey)
+                let count = liveCountByLeague[key] ?? 0
+                if count > bestCount {
+                    bestCount = count
+                    bestKey = key
+                }
+            }
+            if let bestKey {
+                openKeys.insert(bestKey)
+            }
+        }
+
         return openKeys
     }
 

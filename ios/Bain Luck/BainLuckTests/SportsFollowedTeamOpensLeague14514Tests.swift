@@ -422,5 +422,152 @@ final class SportsFollowedTeamOpensLeague14514Tests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Ruling 585: A (#14526) Live Now Is Never Empty
+
+    func testLiveNowOpensLeagueWithMostLiveGamesOr544TieBreakWhenEveryLiveLeagueWouldBeShut() throws {
+        let liveISO = "2026-12-03T21:00:00Z"
+        let upISO = "2026-12-04T01:00:00Z"
+        let celtics = FollowedSubject295A.team(
+            slug: "boston-celtics",
+            teamId: 2,
+            name: "Boston Celtics",
+            sportKey: "basketball_nba"
+        )
+
+        // 1. Reader follows NBA Celtics (no live NBA game); NCAAB has 2 live, NHL has 1 live -> NCAAB opens.
+        let feedMostLive = try makeFeedResponse(itemsJSON: [
+            makeEventJSON(id: 601, sport: "basketball_ncaab", sportName: "NCAAB", status: "live", away: "Duke", home: "Kansas", commenceISO: liveISO, awayTeamId: 50, homeTeamId: 51, awayAbbrev: "DUK", homeAbbrev: "KU", awayHex: "#003087", homeHex: "#0051BA"),
+            makeEventJSON(id: 602, sport: "basketball_ncaab", sportName: "NCAAB", status: "live", away: "Gonzaga", home: "Baylor", commenceISO: liveISO, awayTeamId: 52, homeTeamId: 53, awayAbbrev: "GONZ", homeAbbrev: "BAY", awayHex: "#041E42", homeHex: "#154734"),
+            makeEventJSON(id: 603, sport: "icehockey_nhl", sportName: "NHL", status: "live", away: "Stars", home: "Bruins", commenceISO: liveISO, awayTeamId: 25, homeTeamId: 6, awayAbbrev: "DAL", homeAbbrev: "BOS", awayHex: "#006847", homeHex: "#FFB81C"),
+            makeEventJSON(id: 604, sport: "basketball_nba", sportName: "NBA", status: "scheduled", away: "Heat", home: "Knicks", commenceISO: upISO, awayTeamId: 14, homeTeamId: 18, awayAbbrev: "MIA", homeAbbrev: "NYK", awayHex: "#98002E", homeHex: "#006BB6"),
+        ])
+        let liveItemsA = feedMostLive.items.filter { EventState.section($0.event?.status) == .live }
+        let upItemsA = feedMostLive.items.filter { EventState.section($0.event?.status) == .upcoming }
+        let allGroupsA = SportsLeagueBands401B.grouped(liveItemsA, band: .live) + SportsLeagueBands401B.grouped(upItemsA, band: .upcoming)
+
+        let stateA = SportsLeagueVisibility14338.resolvedOpenState(
+            allGroupsAcrossBands: allGroupsA,
+            followedSubjects: [celtics],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: [:]
+        )
+        XCTAssertEqual(stateA["basketball_ncaab"], true, "585: A must open the live league with the most live games when all live leagues would be shut")
+        XCTAssertEqual(stateA["icehockey_nhl"], false, "Other unfollowed live league must remain shut")
+        XCTAssertEqual(stateA["basketball_nba"], true, "#14514 followed team league must stay open in Upcoming")
+
+        // 2. Tie-break: NHL has 2 live games, NCAAB has 2 live games -> NHL wins 544 big-leagues order (rank 3 < rank 5).
+        let feedTie = try makeFeedResponse(itemsJSON: [
+            makeEventJSON(id: 611, sport: "icehockey_nhl", sportName: "NHL", status: "live", away: "Stars", home: "Bruins", commenceISO: liveISO, awayTeamId: 25, homeTeamId: 6, awayAbbrev: "DAL", homeAbbrev: "BOS", awayHex: "#006847", homeHex: "#FFB81C"),
+            makeEventJSON(id: 612, sport: "icehockey_nhl", sportName: "NHL", status: "live", away: "Rangers", home: "Devils", commenceISO: liveISO, awayTeamId: 3, homeTeamId: 1, awayAbbrev: "NYR", homeAbbrev: "NJD", awayHex: "#0038A8", homeHex: "#CE1126"),
+            makeEventJSON(id: 613, sport: "basketball_ncaab", sportName: "NCAAB", status: "live", away: "Duke", home: "Kansas", commenceISO: liveISO, awayTeamId: 50, homeTeamId: 51, awayAbbrev: "DUK", homeAbbrev: "KU", awayHex: "#003087", homeHex: "#0051BA"),
+            makeEventJSON(id: 614, sport: "basketball_ncaab", sportName: "NCAAB", status: "live", away: "Gonzaga", home: "Baylor", commenceISO: liveISO, awayTeamId: 52, homeTeamId: 53, awayAbbrev: "GONZ", homeAbbrev: "BAY", awayHex: "#041E42", homeHex: "#154734"),
+            makeEventJSON(id: 615, sport: "basketball_nba", sportName: "NBA", status: "scheduled", away: "Heat", home: "Knicks", commenceISO: upISO, awayTeamId: 14, homeTeamId: 18, awayAbbrev: "MIA", homeAbbrev: "NYK", awayHex: "#98002E", homeHex: "#006BB6"),
+        ])
+        let allGroupsTie = SportsLeagueBands401B.grouped(
+            feedTie.items.filter { EventState.section($0.event?.status) == .live },
+            band: .live
+        ) + SportsLeagueBands401B.grouped(
+            feedTie.items.filter { EventState.section($0.event?.status) == .upcoming },
+            band: .upcoming
+        )
+
+        let stateTie = SportsLeagueVisibility14338.resolvedOpenState(
+            allGroupsAcrossBands: allGroupsTie,
+            followedSubjects: [celtics],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: [:]
+        )
+        XCTAssertEqual(stateTie["icehockey_nhl"], true, "Tie in live counts must open higher-ordered league per 544")
+        XCTAssertEqual(stateTie["basketball_ncaab"], false)
+        XCTAssertEqual(stateTie["basketball_nba"], true)
+    }
+
+    func testLiveNowChangesNothingWhenFollowedLiveLeagueIsAlreadyOpen() throws {
+        let liveISO = "2026-12-03T21:00:00Z"
+        let celtics = FollowedSubject295A.team(
+            slug: "boston-celtics",
+            teamId: 2,
+            name: "Boston Celtics",
+            sportKey: "basketball_nba"
+        )
+        // NBA has 1 live game (open via Celtics follow); NCAAB has 3 live games -> NCAAB must remain shut.
+        let feed = try makeFeedResponse(itemsJSON: [
+            makeEventJSON(id: 701, sport: "basketball_nba", sportName: "NBA", status: "live", away: "Heat", home: "Knicks", commenceISO: liveISO, awayTeamId: 14, homeTeamId: 18, awayAbbrev: "MIA", homeAbbrev: "NYK", awayHex: "#98002E", homeHex: "#006BB6"),
+            makeEventJSON(id: 702, sport: "basketball_ncaab", sportName: "NCAAB", status: "live", away: "Duke", home: "Kansas", commenceISO: liveISO, awayTeamId: 50, homeTeamId: 51, awayAbbrev: "DUK", homeAbbrev: "KU", awayHex: "#003087", homeHex: "#0051BA"),
+            makeEventJSON(id: 703, sport: "basketball_ncaab", sportName: "NCAAB", status: "live", away: "Gonzaga", home: "Baylor", commenceISO: liveISO, awayTeamId: 52, homeTeamId: 53, awayAbbrev: "GONZ", homeAbbrev: "BAY", awayHex: "#041E42", homeHex: "#154734"),
+            makeEventJSON(id: 704, sport: "basketball_ncaab", sportName: "NCAAB", status: "live", away: "UConn", home: "Villanova", commenceISO: liveISO, awayTeamId: 54, homeTeamId: 55, awayAbbrev: "CONN", homeAbbrev: "VILL", awayHex: "#000E2F", homeHex: "#00205B"),
+        ])
+        let groups = SportsLeagueBands401B.grouped(feed.items, band: .live)
+        let state = SportsLeagueVisibility14338.resolvedOpenState(
+            allGroupsAcrossBands: groups,
+            followedSubjects: [celtics],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: [:]
+        )
+        XCTAssertEqual(state["basketball_nba"], true)
+        XCTAssertEqual(state["basketball_ncaab"], false, "When at least one live league is already open, 585: A must change nothing")
+    }
+
+    func testLiveNowOpensMostLiveLeagueAt390LightAndDarkWhenFollowedTeamLeagueHasNoLiveGame() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-12-03T22:00:00Z")!
+        let liveISO = "2026-12-03T21:00:00Z"
+        let upISO = "2026-12-04T01:00:00Z"
+        let feed = try makeFeedResponse(itemsJSON: [
+            makeEventJSON(id: 801, sport: "basketball_ncaab", sportName: "NCAAB", status: "live", away: "Duke", home: "Kansas", commenceISO: liveISO, awayTeamId: 50, homeTeamId: 51, awayAbbrev: "DUK", homeAbbrev: "KU", awayHex: "#003087", homeHex: "#0051BA"),
+            makeEventJSON(id: 802, sport: "basketball_ncaab", sportName: "NCAAB", status: "live", away: "Gonzaga", home: "Baylor", commenceISO: liveISO, awayTeamId: 52, homeTeamId: 53, awayAbbrev: "GONZ", homeAbbrev: "BAY", awayHex: "#041E42", homeHex: "#154734"),
+            makeEventJSON(id: 803, sport: "icehockey_nhl", sportName: "NHL", status: "live", away: "Stars", home: "Bruins", commenceISO: liveISO, awayTeamId: 25, homeTeamId: 6, awayAbbrev: "DAL", homeAbbrev: "BOS", awayHex: "#006847", homeHex: "#FFB81C"),
+            makeEventJSON(id: 804, sport: "basketball_nba", sportName: "NBA", status: "scheduled", away: "Heat", home: "Knicks", commenceISO: upISO, awayTeamId: 14, homeTeamId: 18, awayAbbrev: "MIA", homeAbbrev: "NYK", awayHex: "#98002E", homeHex: "#006BB6"),
+        ])
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults, initialSubjects: [])
+        _ = followManager.toggle(.team(slug: "boston-celtics", teamId: 2, name: "Boston Celtics", sportKey: "basketball_nba"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+        let outDir = renderOutDir()
+
+        for (scheme, filename) in [
+            (ColorScheme.light, "14526-live-now-never-empty-light-390.png"),
+            (ColorScheme.dark, "14526-live-now-never-empty-dark-390.png"),
+        ] {
+            let vm = FeedViewModel(
+                client: StubSportsProvider14514(feed: feed),
+                telemetry: nil,
+                clock: { now },
+                autoRefreshEnabled: false
+            )
+            await vm.startLoad()
+
+            let view = FeedView(
+                viewModel: vm,
+                leagueExpansionDefaults: defaults,
+                sportAffinitiesOverride: [:]
+            )
+            .environment(\.followManager295A, followManager)
+            .environmentObject(pinManager)
+            .environmentObject(NavigationCoordinator())
+
+            let harness = mountSports(view, scheme: scheme, height: 1120)
+            let img = harness.snapshot(loops: 10)
+            harness.tearDown()
+
+            let boxes = try ocrBoxes(img, height: 1120)
+            let text = boxes.map(\.text).joined(separator: "\n")
+
+            XCTAssertTrue(text.contains("Live Now"), "Live Now heading missing in \(filename): \(text)")
+            XCTAssertTrue(text.contains("Duke") && text.contains("Kansas"), "585: A must open NCAAB live game 1 in \(filename): \(text)")
+            XCTAssertTrue(text.contains("Gonzaga") && text.contains("Baylor"), "585: A must open NCAAB live game 2 in \(filename): \(text)")
+            XCTAssertFalse(text.contains("Stars"), "Unselected live NHL game must stay shut in \(filename): \(text)")
+            XCTAssertTrue(boxes.contains { $0.text.contains("NHL") && $0.text.contains("1 live") }, "Shut NHL live summary row missing in \(filename): \(text)")
+            XCTAssertTrue(text.contains("Heat") && text.contains("Knicks"), "Followed NBA Upcoming game must stay open in \(filename): \(text)")
+
+            if let outDir, let png = img.pngData() {
+                try png.write(to: outDir.appendingPathComponent(filename), options: .atomic)
+            }
+        }
+    }
 }
 #endif
