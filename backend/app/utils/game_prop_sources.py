@@ -11,7 +11,6 @@ from copy import deepcopy
 from typing import Any, Callable, Mapping
 
 from app.utils.event_props_matrix import (
-    LivePropMovement,
     STAT_TABLE,
     _team_forms,
     blend_mean,
@@ -238,7 +237,7 @@ def blend_nba_prop_rows(
     markets: Mapping[int, Any],
     sport_key: str | None,
     is_live: bool = False,
-    live_movements: Mapping[int, LivePropMovement] | None = None,
+    live_movements: Mapping[int, bool] | None = None,
 ) -> list[dict]:
     """Fold two standard NBA books on the existing full-game count predicate.
 

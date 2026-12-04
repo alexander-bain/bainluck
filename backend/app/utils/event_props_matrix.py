@@ -45,7 +45,7 @@ import math
 import re
 import unicodedata
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping, NamedTuple, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from app.utils.latest_observation import blended_observed_at
 from app.utils.odds_filtering import LIVE_BOOKMAKER_RECENCY
@@ -131,7 +131,6 @@ _HALF_LINE_RE = re.compile(r"^(\d+)\.5$")
 _SOURCE_RANK = {"kalshi": 0, "polymarket": 1}
 
 _GRADE_KEYS = ("actual", "hit", "is_winner", "resolution_source")
-_LIVE_PROP_MOVEMENT_FLOOR = 0.05
 
 
 def blend_mean(values: Iterable[float]) -> float:
@@ -190,11 +189,6 @@ def _parse_stamp(value: Any) -> Optional[datetime]:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
-class LivePropMovement(NamedTuple):
-    changed_since_tip: bool
-    delta: float
-
-
 def _prop_outcome_id(row: dict) -> int | None:
     ids = row.get("contributor_outcome_ids") or []
     return ids[0] if len(ids) == 1 else None
@@ -204,23 +198,16 @@ def recent_live_prop_readings(
     first: dict,
     second: dict,
     *,
-    movements: Mapping[int, LivePropMovement] | None = None,
+    movements: Mapping[int, bool] | None = None,
 ) -> tuple[dict, ...]:
     """Use in-game price movement when proved, then the live-odds lag window."""
     if movements:
         first_move = movements.get(_prop_outcome_id(first))
         second_move = movements.get(_prop_outcome_id(second))
-        if first_move is not None and second_move is not None:
-            if (
-                not first_move.changed_since_tip
-                and second_move.delta >= _LIVE_PROP_MOVEMENT_FLOOR
-            ):
-                return (second,)
-            if (
-                not second_move.changed_since_tip
-                and first_move.delta >= _LIVE_PROP_MOVEMENT_FLOOR
-            ):
-                return (first,)
+        if first_move is False and second_move is True:
+            return (second,)
+        if first_move is True and second_move is False:
+            return (first,)
 
     first_at = _parse_stamp(first.get("observed_at"))
     second_at = _parse_stamp(second.get("observed_at"))
@@ -399,13 +386,13 @@ def live_prop_movements(
     price_changed_at_by_outcome: Mapping[int, datetime | None],
     commence_time: datetime | None,
     is_pregame: Callable[[Any, Any], bool],
-) -> dict[int, LivePropMovement]:
-    """Derive movement from kickoff pins and quote clocks already on the page."""
+) -> dict[int, bool]:
+    """Mark an outcome as moved or held when its pin and clocks are known."""
     tip = _parse_stamp(commence_time)
     if tip is None:
         return {}
 
-    movements: dict[int, LivePropMovement] = {}
+    movements: dict[int, bool] = {}
     for row in rows:
         outcome_id = _prop_outcome_id(row)
         if outcome_id is None:
@@ -432,11 +419,11 @@ def live_prop_movements(
             continue
         if row.get("_inverted"):
             baseline = 1.0 - baseline
-        delta = round(abs(current - round(baseline, 4)), 4)
         changed_since_tip = changed >= tip
+        at_pin = round(abs(current - round(baseline, 4)), 4) == 0.0
         # A pre-tip change clock and a different price give conflicting evidence.
-        if changed_since_tip or delta == 0.0:
-            movements[outcome_id] = LivePropMovement(changed_since_tip, delta)
+        if changed_since_tip or at_pin:
+            movements[outcome_id] = changed_since_tip
     return movements
 
 
@@ -484,7 +471,7 @@ def build_during_player_props(
     home_team: Optional[str],
     away_team: Optional[str],
     sport_key: Optional[str] = None,
-    live_movements: Mapping[int, LivePropMovement] | None = None,
+    live_movements: Mapping[int, bool] | None = None,
 ) -> Optional[dict]:
     """The ``during_player_props`` object, or ``None`` when no row types.
 

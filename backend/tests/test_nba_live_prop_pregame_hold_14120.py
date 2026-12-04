@@ -192,7 +192,7 @@ BOTH = ["kalshi", "polymarket"]
 @pytest.mark.parametrize(
     ("kalshi", "polymarket"),
     [
-        pytest.param(KALSHI_HOLD, POLY_MOVE, id="five-points-with-newer-held-quote"),
+        pytest.param(KALSHI_HOLD, POLY_MOVE, id="post-tip-change-with-newer-held-quote"),
         pytest.param(
             replace(KALSHI_HOLD, observed_minute=-1),
             replace(POLY_MOVE, observed_minute=3, changed_minute=2),
@@ -213,15 +213,18 @@ async def test_one_source_can_stand_alone_in_either_direction(
 
 
 @pytest.mark.asyncio
+async def test_a_moving_quote_keeps_its_source_when_it_returns_toward_the_pin(replay):
+    six_points = replace(POLY_MOVE, current=0.81)
+    four_points = replace(POLY_MOVE, current=0.79, observed_minute=54, changed_minute=54)
+    for quote in (six_points, four_points):
+        payload = await replay("Jordan Taylor", 8, "Rebounds", KALSHI_HOLD, quote)
+        _assert_chance(payload, quote.current, ["polymarket"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kalshi", "polymarket", "chance"),
     [
-        pytest.param(
-            KALSHI_HOLD,
-            replace(POLY_MOVE, current=0.7999),
-            0.675,
-            id="move-below-five-points",
-        ),
         pytest.param(
             KALSHI_HOLD, Quote(0.75, 0.75, 52, -7), 0.65, id="two-steady-quotes"
         ),
