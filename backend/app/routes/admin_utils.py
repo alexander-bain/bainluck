@@ -408,6 +408,7 @@ ACCOUNT_ADMIN_STATE_ATTR = "_bainluck_account_admin_email"
 ACCOUNT_ACCESS_LEVEL_STATE_ATTR = "_bainluck_account_access_level"
 ACCOUNT_USER_ID_STATE_ATTR = "_bainluck_account_user_id"
 ACCOUNT_USER_EMAIL_STATE_ATTR = "_bainluck_account_user_email"
+ACCOUNT_USER_DISPLAY_NAME_STATE_ATTR = "_bainluck_account_user_display_name"
 
 
 def account_admin_email(request: Request | None) -> str | None:
@@ -449,6 +450,15 @@ def account_user_email(request: Request | None) -> str | None:
     if isinstance(email, str) and email:
         return email
     return account_admin_email(request)
+
+
+def account_user_display_name(request: Request | None) -> str | None:
+    """Resolved display name for the signed-in account, or ``None``."""
+    if request is None:
+        return None
+    state = getattr(request, "state", None)
+    name = getattr(state, ACCOUNT_USER_DISPLAY_NAME_STATE_ATTR, None)
+    return name if isinstance(name, str) and name else None
 
 
 def account_meets_level(request: Request | None, min_level: str) -> bool:
@@ -545,10 +555,16 @@ async def _stamp_account_admin(request: Request, db=None) -> str | None:
     if identity is None:
         return None
 
-    user_id, email, level = identity
+    if len(identity) == 4:
+        user_id, email, level, display_name = identity
+    else:
+        user_id, email, level = identity
+        display_name = ""
     setattr(request.state, ACCOUNT_USER_ID_STATE_ATTR, user_id)
     if email:
         setattr(request.state, ACCOUNT_USER_EMAIL_STATE_ATTR, email)
+    if display_name:
+        setattr(request.state, ACCOUNT_USER_DISPLAY_NAME_STATE_ATTR, display_name)
     setattr(request.state, ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
     if level in ("admin", "owner") and email:
         setattr(request.state, ACCOUNT_ADMIN_STATE_ATTR, email)
@@ -558,8 +574,8 @@ async def _stamp_account_admin(request: Request, db=None) -> str | None:
 
 async def _resolve_account_identity(
     request: Request, db=None
-) -> tuple[int, str, str] | None:
-    """Resolve authenticated ``(user.id, email, effective_access_level)`` or ``None``."""
+) -> tuple[int, str, str, str] | None:
+    """Resolve ``(user.id, email, effective_access_level, display_name)`` or ``None``."""
     token = bearer_credentials(request)
     if not token:
         return None
@@ -581,7 +597,8 @@ async def _resolve_account_identity(
         if user is None:
             return None
         email = (user.email or "").strip().lower()
-        return int(user.id), email, effective_access_level(user)
+        display_name = (getattr(user, "display_name", None) or "").strip()
+        return int(user.id), email, effective_access_level(user), display_name
     except Exception:
         return None
 
@@ -591,7 +608,7 @@ async def _resolve_admin_email(request: Request, db=None) -> str | None:
     identity = await _resolve_account_identity(request, db=db)
     if identity is None:
         return None
-    _uid, email, level = identity
+    _uid, email, level = identity[:3]
     if level in ("admin", "owner") and email:
         return email
     return None

@@ -38,6 +38,8 @@ interface AdminAuthContextValue {
   mode: AdminAuthMode;
   /** The signed-in admin's email as the SERVER resolved it, or null. Display only. */
   email: string | null;
+  /** Resolved display name for the signed-in account, or null. Display only. */
+  displayName?: string | null;
   /** Resolved server access level (`reader`..`owner` or `token`), if known. */
   accessLevel?: AdminAccessLevel | null;
   clearSecret: (opts?: { rejected?: boolean }) => void;
@@ -116,7 +118,14 @@ export default function AdminAuthProvider({
           whoami: (token) => adminFetchJSON("/api/admin/access-levels/me", token),
         });
         if (!cancelled && session && accessLevelMeets(session.accessLevel, minLevel)) {
-          setAuth(adminAuthAccount(session.token, session.email, session.accessLevel));
+          setAuth(
+            adminAuthAccount(
+              session.token,
+              session.email,
+              session.accessLevel,
+              session.displayName ?? null
+            )
+          );
         }
       } finally {
         // ALWAYS, on every path. `checking` renders "Loading admin..." and
@@ -191,6 +200,7 @@ export default function AdminAuthProvider({
         secret: auth.secret,
         mode: auth.mode,
         email: auth.email,
+        displayName: auth.displayName ?? null,
         accessLevel: auth.accessLevel ?? null,
         clearSecret,
       }}

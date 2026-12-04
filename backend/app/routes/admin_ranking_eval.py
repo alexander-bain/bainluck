@@ -3044,20 +3044,14 @@ def _clean_label_grader(raw: str | None) -> str:
 
 
 def _resolve_label_grader(request: Request, grader: str | None = None) -> str:
-    """Resolve the grader key: authenticated account identity takes precedence (#11996)."""
-    from app.routes.admin_utils import (
-        account_access_level,
-        account_user_email,
-        account_user_id,
-    )
+    """Resolve the grader key: account sessions key by ``user:<id>``, never email (#11996)."""
+    from app.routes.admin_utils import account_access_level, account_user_id
 
     if account_access_level(request) is not None:
-        acct_email = account_user_email(request)
         acct_uid = account_user_id(request)
-        if acct_email:
-            return _clean_label_grader(acct_email)
         if acct_uid is not None:
             return _clean_label_grader(f"user:{acct_uid}")
+        return ""
 
     raw = (
         grader
@@ -3170,12 +3164,21 @@ async def post_unified_label_answer(
     if item is None or item["position"] != body.position:
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
 
+    from app.routes.admin_utils import account_access_level
+
+    acct_level = account_access_level(request)
+    is_expert = (
+        acct_level in ("admin", "owner")
+        if acct_level is not None
+        else bool(body.expert)
+    )
+
     db.add(
         RankingGrade(
             slate_id=body.batch_id,
             surface=surface,
             grader=grader,
-            expert=bool(body.expert),
+            expert=is_expert,
             position=body.position,
             item_key=body.item_key,
             grade=grade_map[answer],
@@ -3191,7 +3194,7 @@ async def post_unified_label_answer(
         "position": body.position,
         "answer": answer,
         "grader": grader,
-        "expert": bool(body.expert),
+        "expert": is_expert,
     }
 
 
@@ -3204,12 +3207,16 @@ async def get_unified_label_summary(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
+    from app.routes.admin_utils import account_access_level
+
     _check_admin_secret(secret, request=request, min_level="labeler")
     spec = get_batch_spec(batch_id)
     if spec is None:
         raise HTTPException(status_code=404, detail="no such labeling batch")
 
     clean_grader = _resolve_label_grader(request, grader)
+    acct_level = account_access_level(request)
+    include_all_labelers = acct_level is None or acct_level in ("admin", "owner")
     rows = (
         await db.execute(
             select(RankingGrade).where(
@@ -3219,6 +3226,11 @@ async def get_unified_label_summary(
         )
     ).scalars().all()
     decoded = latest_grades(rows)
-    return summarize_batch_rows(batch_id, decoded, grader=clean_grader or None)
+    return summarize_batch_rows(
+        batch_id,
+        decoded,
+        grader=clean_grader or None,
+        include_all_labelers=include_all_labelers,
+    )
 
 

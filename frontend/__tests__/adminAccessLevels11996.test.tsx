@@ -78,6 +78,7 @@ describe("#11996 (537: A) 4-tier access level matrix on frontend gates", () => {
         authorized: true,
         method: "account",
         email: "helper@example.com",
+        display_name: "Helper One",
         access_level: "labeler",
         user_id: 502,
       }),
@@ -85,6 +86,7 @@ describe("#11996 (537: A) 4-tier access level matrix on frontend gates", () => {
     expect(labeler).toEqual({
       token: "t1",
       email: "helper@example.com",
+      displayName: "Helper One",
       accessLevel: "labeler",
       userId: 502,
     });
@@ -120,5 +122,8 @@ describe("#11996 (537: A) 4-tier access level matrix on frontend gates", () => {
       "utf-8"
     );
     expect(labelPageSrc).toContain('minLevel="labeler"');
+    expect(labelPageSrc).toContain("{isAccountLabeler ? (");
+    expect(labelPageSrc).toContain("{accountDisplayName}");
+    expect(labelPageSrc).not.toContain("Owner / gold reviewer</strong>\n              {\" \"}— leave unchecked");
   });
 });

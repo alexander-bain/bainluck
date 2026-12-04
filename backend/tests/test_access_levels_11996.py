@@ -259,17 +259,220 @@ async def test_label_answer_records_server_account_and_ignores_spoofed_name(env_
         )
         assert res.status_code == 200
         payload = res.json()
-        assert payload["grader"] == "labeler@example.com"
+        assert payload["grader"] == "user:502"
+        assert payload["expert"] is False
 
         me = (
             await client.get("/api/admin/access-levels/me", headers=_hdr("tok-labeler"))
         ).json()
         assert me["access_level"] == "labeler"
         assert me["user_id"] == 502
+        assert me["display_name"] == "Helper One"
 
     with env_db() as s:
         row = s.execute(select(RankingGrade)).scalar_one()
-        assert row.grader == "labeler@example.com"
+        assert row.grader == "user:502"
+
+
+@pytest.mark.asyncio
+async def test_label_answer_server_decides_gold_and_ignores_client_expert_flag(env_db):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        items = (
+            await client.get(
+                "/api/admin/ranking/label/batch/label-claim-v1",
+                headers=_hdr("tok-labeler"),
+            )
+        ).json()["items"]
+
+        # Helper sending expert=True must be forced to expert=False by the server
+        r_helper = await client.post(
+            "/api/admin/ranking/label/answers",
+            headers=_hdr("tok-labeler"),
+            json={
+                "batch_id": "label-claim-v1",
+                "expert": True,
+                "position": items[0]["position"],
+                "item_key": items[0]["item_key"],
+                "answer": "true",
+            },
+        )
+        assert r_helper.status_code == 200
+        assert r_helper.json()["expert"] is False
+
+        # Admin sending expert=False must be recorded as expert=True (gold)
+        r_admin = await client.post(
+            "/api/admin/ranking/label/answers",
+            headers=_hdr("tok-admin"),
+            json={
+                "batch_id": "label-claim-v1",
+                "expert": False,
+                "position": items[1]["position"],
+                "item_key": items[1]["item_key"],
+                "answer": "false",
+            },
+        )
+        assert r_admin.status_code == 200
+        assert r_admin.json()["expert"] is True
+
+        # Owner sending expert=False must be recorded as expert=True (gold)
+        r_owner = await client.post(
+            "/api/admin/ranking/label/answers",
+            headers=_hdr("tok-owner"),
+            json={
+                "batch_id": "label-claim-v1",
+                "expert": False,
+                "position": items[2]["position"],
+                "item_key": items[2]["item_key"],
+                "answer": "cant_tell",
+            },
+        )
+        assert r_owner.status_code == 200
+        assert r_owner.json()["expert"] is True
+
+    with env_db() as s:
+        by_grader = {
+            r.grader: bool(r.expert) for r in s.execute(select(RankingGrade)).scalars().all()
+        }
+        assert by_grader == {"user:502": False, "user:501": True, "user:364": True}
+
+
+@pytest.mark.asyncio
+async def test_label_answer_keys_by_user_id_never_email(env_db):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        detail = (
+            await client.get(
+                "/api/admin/ranking/label/batch/label-claim-v1",
+                headers=_hdr("tok-labeler"),
+            )
+        ).json()
+        item = detail["items"][0]
+        res = await client.post(
+            "/api/admin/ranking/label/answers",
+            headers=_hdr("tok-labeler"),
+            json={
+                "batch_id": "label-claim-v1",
+                "grader": "labeler@example.com",
+                "expert": False,
+                "position": item["position"],
+                "item_key": item["item_key"],
+                "answer": "true",
+            },
+        )
+        assert res.status_code == 200
+        assert res.json()["grader"] == "user:502"
+        assert "labeler@example.com" not in res.text
+
+        batches = (
+            await client.get(
+                "/api/admin/ranking/label/batches",
+                headers=_hdr("tok-labeler"),
+            )
+        ).json()
+        assert batches["grader"] == "user:502"
+        assert "labeler@example.com" not in str(batches)
+
+
+@pytest.mark.asyncio
+async def test_label_summary_for_labeler_hides_other_labelers_rows(env_db):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        items = (
+            await client.get(
+                "/api/admin/ranking/label/batch/label-claim-v1",
+                headers=_hdr("tok-labeler"),
+            )
+        ).json()["items"]
+        await client.post(
+            "/api/admin/ranking/label/answers",
+            headers=_hdr("tok-labeler"),
+            json={
+                "batch_id": "label-claim-v1",
+                "expert": False,
+                "position": items[0]["position"],
+                "item_key": items[0]["item_key"],
+                "answer": "true",
+            },
+        )
+        await client.post(
+            "/api/admin/ranking/label/answers",
+            headers=_hdr("tok-admin"),
+            json={
+                "batch_id": "label-claim-v1",
+                "expert": True,
+                "position": items[0]["position"],
+                "item_key": items[0]["item_key"],
+                "answer": "true",
+            },
+        )
+
+        # Seed a legacy email/handle row via machine token too — labeler summary must hide it
+        await client.post(
+            "/api/admin/ranking/label/answers",
+            headers=_hdr(MACHINE_TOKEN),
+            json={
+                "batch_id": "label-claim-v1",
+                "grader": "other-helper@example.com",
+                "expert": False,
+                "position": items[0]["position"],
+                "item_key": items[0]["item_key"],
+                "answer": "true",
+            },
+        )
+
+        helper_summary = (
+            await client.get(
+                "/api/admin/ranking/label/summary?batch_id=label-claim-v1",
+                headers=_hdr("tok-labeler"),
+            )
+        ).json()
+        assert helper_summary["grader"] == "user:502"
+        assert helper_summary["other_labeler_count"] == 2
+        assert helper_summary["expert_labeler_count"] == 1
+        assert helper_summary["helper_labeler_count"] == 2
+        assert [row["grader"] for row in helper_summary["labelers"]] == ["user:502"]
+        assert "other-helper@example.com" not in str(helper_summary)
+
+        admin_summary = (
+            await client.get(
+                "/api/admin/ranking/label/summary?batch_id=label-claim-v1",
+                headers=_hdr("tok-admin"),
+            )
+        ).json()
+        assert {row["grader"] for row in admin_summary["labelers"]} == {
+            "user:502",
+            "user:501",
+            "other-helper@example.com",
+        }
+
+
+@pytest.mark.asyncio
+async def test_access_level_change_audit_log_carries_user_ids_only_no_emails(env_db, caplog):
+    caplog.set_level(logging.INFO, logger="app.routes.admin")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        res = await client.put(
+            "/api/admin/access-levels/503",
+            headers=_hdr("tok-owner"),
+            json={"access_level": "labeler"},
+        )
+        assert res.status_code == 200
+        audit_records = [
+            rec.message for rec in caplog.records if "access_level_change" in rec.message
+        ]
+        assert audit_records
+        for msg in audit_records:
+            assert "actor_user_id=364" in msg
+            assert "target_user_id=503" in msg
+            assert "owner@example.com" not in msg
+            assert "reader@example.com" not in msg
+            assert "actor_email" not in msg
+            assert "target_email" not in msg
 
 
 @pytest.mark.asyncio

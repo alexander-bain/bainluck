@@ -29,6 +29,7 @@ from app.routes.admin_utils import (
     ACCESS_LEVELS,
     account_access_level,
     account_admin_email,
+    account_user_display_name,
     account_user_email,
     account_user_id,
     effective_access_level,
@@ -60,12 +61,14 @@ async def admin_access_levels_me(request: Request):
     """Answer "is this caller labeler+ / admin+ / owner, and at what level?" (#11996)."""
     _check_admin_secret(None, request=request, min_level="labeler")
     email = account_user_email(request)
+    display_name = account_user_display_name(request)
     level = account_access_level(request)
     user_id = account_user_id(request)
     return {
         "authorized": True,
         "method": "account" if level is not None else "token",
         "email": email,
+        "display_name": display_name,
         "access_level": level if level is not None else "token",
         "user_id": user_id,
     }
@@ -126,12 +129,10 @@ async def update_account_access_level(
     await db.commit()
 
     _admin_logger.info(
-        "access_level_change actor_user_id=%s actor_email=%s target_user_id=%s "
-        "target_email=%s from_level=%s to_level=%s at=%s",
+        "access_level_change actor_user_id=%s target_user_id=%s "
+        "from_level=%s to_level=%s at=%s",
         actor_id,
-        actor_email,
         int(user.id),
-        user.email or "",
         from_level,
         target_level,
         changed_at,

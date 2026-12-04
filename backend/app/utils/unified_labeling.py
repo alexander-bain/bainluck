@@ -1103,6 +1103,7 @@ def summarize_batch_rows(
     rows: list[dict[str, Any]],
     *,
     grader: str | None = None,
+    include_all_labelers: bool = True,
 ) -> dict[str, Any]:
     """Summarize completion, peer agreement, check metrics, and expert-vs-helper split."""
     spec = UNIFIED_LABEL_BATCHES[batch_id]
@@ -1165,6 +1166,12 @@ def summarize_batch_rows(
         focus_checks = score_labeler_checks({}, check_specs)
         focus_expert = False
 
+    visible_labeler_rows = (
+        labeler_rows
+        if include_all_labelers
+        else [row for row in labeler_rows if focus_grader and row["grader"] == focus_grader]
+    )
+
     return {
         "batch_id": batch_id,
         "surface": spec["surface"],
@@ -1181,7 +1188,7 @@ def summarize_batch_rows(
         "other_labeler_count": focus_peer["other_labeler_count"],
         "check_performance": focus_checks,
         "helper_rows_kept_apart": True,
-        "labelers": labeler_rows,
+        "labelers": visible_labeler_rows,
         "expert_labeler_count": sum(1 for row in labeler_rows if row["expert"]),
         "helper_labeler_count": sum(1 for row in labeler_rows if not row["expert"]),
     }

@@ -25,6 +25,7 @@ export type AdminRequiredLevel = "labeler" | "admin" | "owner";
 export interface AdminAccessSession extends AdminAccountSession {
   accessLevel: AdminAccessLevel | null;
   userId: number | null;
+  displayName?: string | null;
 }
 
 const ACCESS_LEVEL_RANK: Record<string, number> = {
@@ -150,7 +151,7 @@ export function readWhoami(body: unknown, token: string): AdminAccountSession | 
 export function readAccessWhoami(body: unknown, token: string): AdminAccessSession | null {
   const base = readWhoami(body, token);
   if (!base) return null;
-  const answer = body as { access_level?: unknown; user_id?: unknown };
+  const answer = body as { access_level?: unknown; user_id?: unknown; display_name?: unknown };
   const raw = answer.access_level;
   const accessLevel: AdminAccessLevel | null =
     raw === "reader" ||
@@ -160,10 +161,15 @@ export function readAccessWhoami(body: unknown, token: string): AdminAccessSessi
     raw === "token"
       ? raw
       : null;
+  const displayName =
+    typeof answer.display_name === "string" && answer.display_name.trim()
+      ? answer.display_name.trim()
+      : null;
   return {
     ...base,
     accessLevel,
     userId: typeof answer.user_id === "number" ? answer.user_id : null,
+    ...(displayName !== null ? { displayName } : {}),
   };
 }
 

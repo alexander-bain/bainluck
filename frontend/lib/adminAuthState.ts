@@ -30,6 +30,8 @@ export interface AdminAuthState {
   mode: AdminAuthMode;
   /** The email the SERVER resolved, for display only. Never sent, never trusted. */
   email: string | null;
+  /** Resolved account display name, for display only. */
+  displayName?: string | null;
   /** Resolved server access level (`reader`..`owner` or `token`), display/UI hint only. */
   accessLevel?: AdminAuthAccessLevel | null;
   /** True when the prompt is showing because the server refused the last one. */
@@ -50,11 +52,17 @@ export const ADMIN_AUTH_INITIAL: AdminAuthState = {
 export function adminAuthAccount(
   token: string,
   email: string | null,
-  accessLevel?: AdminAuthAccessLevel | null
+  accessLevel?: AdminAuthAccessLevel | null,
+  displayName?: string | null
 ): AdminAuthState {
-  return accessLevel !== undefined
-    ? { secret: token, mode: "account", email, accessLevel, rejected: false }
-    : { secret: token, mode: "account", email, rejected: false };
+  return {
+    secret: token,
+    mode: "account",
+    email,
+    ...(displayName !== undefined ? { displayName } : {}),
+    ...(accessLevel !== undefined ? { accessLevel } : {}),
+    rejected: false,
+  };
 }
 
 /**
