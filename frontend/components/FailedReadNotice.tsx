@@ -34,12 +34,12 @@ export function FailedReadNotice({
       {heading && (
         <p className="text-sm font-semibold text-text-primary mb-1">{heading}</p>
       )}
-      <p className="text-xs sm:text-sm text-text-secondary">{message}</p>
+      <p className="text-sm text-text-primary">{message}</p>
       {onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          className="mt-2 text-xs sm:text-sm font-medium text-accent-brand hover:underline transition-colors"
+          className="mt-2 text-sm font-medium text-accent-brand hover:underline transition-colors"
         >
           {retryLabel}
         </button>
