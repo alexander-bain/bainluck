@@ -62,8 +62,8 @@ def _sample_batch9_markets() -> list[dict]:
         (58495125, "Oscars 2027: Best Supporting Actor Winner", "entertainment", [("Paul Giamatti", 0.41), ("Andrew Garfield", 0.40), ("Sean Penn", 0.09)]),
         (58492242, "Oscars 2027: Best International Feature Film Winner", "entertainment", [("La Bola Negra", 0.83), ("All of a Sudden", 0.05)]),
         (58492241, "Oscars 2027: Best Original Score Winner", "entertainment", [("The Odyssey", 0.69), ("Dune: Part Three", 0.12)]),
-        (65536307, "Critics Choice Awards: Best Picture", "entertainment", [("You Can See Everything", 0.66), ("The Odyssey", 0.20)]),
-        (6173044, "Oscar Winner: Best Picture", "entertainment", [("The Odyssey", 0.42), ("You Can See Everything", 0.24)]),
+        (65536307, "Critics Choice Awards 2027: Best Picture Winner", "entertainment", [("You Can See Everything", 0.66), ("The Odyssey", 0.20)]),
+        (6173044, "Oscars 2027: Best Picture Winner", "entertainment", [("The Odyssey", 0.42), ("You Can See Everything", 0.24)]),
         (58495122, "Oscars 2027: Best Adapted Screenplay Winner", "entertainment", [("La Bola Negra", 0.62), ("The Invite", 0.24)]),
         # 4. Meteor Strikes & Impact Odds (one measure: Earth meteor strike)
         (114132, "5kt meteor strike in 2026?", "tech", [("Yes", 0.13)]),

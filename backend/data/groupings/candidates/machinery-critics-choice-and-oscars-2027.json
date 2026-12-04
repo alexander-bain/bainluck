@@ -40,12 +40,14 @@
             "critics",
             "choice",
             "best",
-            "picture"
+            "picture",
+            "2027"
           ],
           "stage_2_tokens": [
             "oscar",
             "best",
-            "picture"
+            "picture",
+            "2027"
           ],
           "stage_2_exclude_tokens": [
             "nominee",
@@ -53,6 +55,8 @@
           ],
           "stage_1_label": "Critics Choice",
           "stage_2_label": "Oscars",
+          "stage_1_settled_yes_label": "Won",
+          "stage_1_settled_no_label": "Did not win",
           "min_items": 2,
           "max_items": 8
         }

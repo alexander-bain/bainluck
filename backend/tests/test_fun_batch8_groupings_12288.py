@@ -250,7 +250,7 @@ async def test_batch8_eight_public_groupings_build_and_hit_mix(caplog: pytest.Lo
         assert "by by " not in mc["title"], (slug, mc["title"])
         assert mc["title"] not in seen_headlines, f"Duplicate headline: {mc['title']}"
         seen_headlines.add(mc["title"])
-        expected_card_rows = 5 if slug == "machinery-music-and-grammys-2026" else 3
+        expected_card_rows = 4 if slug == "machinery-music-and-grammys-2026" else 3
         assert len(mc["rows"]) == expected_card_rows, (slug, mc["rows"])
 
         fi = compose_roundup_feed_item(prod, res)

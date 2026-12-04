@@ -116,9 +116,44 @@ async def test_item2_music_and_grammys_diversifies_prefixes_across_top_5_rows() 
     }
     res = await produce_container_machinery(db, music_def, now=NOW_PAST)
     rows = res.machinery_card["rows"]
-    assert len(rows) == 5
-    top_3_grammy = sum(1 for r in rows[:3] if "grammy" in r["name"].lower())
-    assert top_3_grammy == 1, rows[:3]
+    # k = 4 kinds with L = 5 rows -> floor(5 / 4) = 1 per kind (4 rows, balanced 1+1+1+1)
+    assert len(rows) == 4
+    grammy_count = sum(1 for r in rows if "grammy" in r["name"].lower())
+    assert grammy_count == 1, rows
+
+    from app.utils.container_machinery import _filter_card_benchmark_items
+
+    sample_items = [
+        {"market_id": 1, "title": "Grammy Winner: Album of the Year"},
+        {"market_id": 2, "title": "Grammy Winner: Best New Artist"},
+        {"market_id": 3, "title": "Grammy Winner: Song of the Year"},
+        {"market_id": 4, "title": "Grammy Winner: Record of the Year"},
+        {"market_id": 5, "title": "Grammy Winner: Best Country Album"},
+        {"market_id": 6, "title": "Billboard #1 Artist"},
+        {"market_id": 7, "title": "Billboard Hot 100"},
+        {"market_id": 8, "title": "Most streamed global song on Spotify"},
+        {"market_id": 9, "title": "Spotify #1 Podcast"},
+        {"market_id": 10, "title": "Top-selling vinyl album"},
+    ]
+    rule = {"card_diversify_prefixes": True, "card_rows": 5}
+    # k = 1 kind -> 5 rows
+    one_kind = _filter_card_benchmark_items(sample_items[:5], rule, max_rows=5)
+    assert len(one_kind) == 5
+    # k = 2 kinds -> 4 rows (2 + 2)
+    two_kinds = _filter_card_benchmark_items(sample_items[:7], rule, max_rows=5)
+    assert len(two_kinds) == 4
+    assert sum(1 for x in two_kinds if "Grammy" in x["title"]) == 2
+    assert sum(1 for x in two_kinds if "Billboard" in x["title"]) == 2
+    # k = 3 kinds -> 3 rows (1 + 1 + 1)
+    three_kinds = _filter_card_benchmark_items(sample_items[:9], rule, max_rows=5)
+    assert len(three_kinds) == 3
+    assert sum(1 for x in three_kinds if "Grammy" in x["title"]) == 1
+    assert sum(1 for x in three_kinds if "Billboard" in x["title"]) == 1
+    assert sum(1 for x in three_kinds if "Spotify" in x["title"]) == 1
+    # k = 4 kinds -> 4 rows (1 + 1 + 1 + 1)
+    four_kinds = _filter_card_benchmark_items(sample_items, rule, max_rows=5)
+    assert len(four_kinds) == 4
+    assert sum(1 for x in four_kinds if "Grammy" in x["title"]) == 1
 
 
 @pytest.mark.asyncio
@@ -155,6 +190,14 @@ async def test_item3_fed_and_macro_surfaces_resolution_date_when_year_missing() 
     assert _twin_market_key("Fed Decision in December? (Dec 2024)") == "fomc:december"
     assert len(all_items) >= 4
 
+    from app.utils.container_machinery import _resolved_month_year_label
+
+    # Real year-end close stored as next-day 04:59Z (11:59 PM ET Dec 31) renders Dec of closing year
+    assert _resolved_month_year_label("2027-01-01T04:59:00+00:00") == "Dec 2026"
+    # Declared UTC calendar days preserve their UTC day without backward shift
+    assert _resolved_month_year_label("2026-12-31T00:00:00Z") == "Dec 2026"
+    assert _resolved_month_year_label("2027-01-01T00:00:00Z") == "Jan 2027"
+
 
 @pytest.mark.asyncio
 async def test_item4_critics_choice_vs_oscars_pairs_same_films_across_shows() -> None:
@@ -165,14 +208,14 @@ async def test_item4_critics_choice_vs_oscars_pairs_same_films_across_shows() ->
 
     markets = [
         _mk_market(
-            65536307,
-            "Critics Choice Awards: Best Picture",
+            72150366,
+            "Critics Choice Awards 2027: Best Picture Winner",
             "entertainment",
             [("You Can See Everything", 0.66), ("The Odyssey", 0.20), ("Dune: Part Three", 0.14)],
         ),
         _mk_market(
-            6173044,
-            "Oscar Winner: Best Picture",
+            57313556,
+            "Oscars 2027: Best Picture Winner",
             "entertainment",
             [("The Odyssey", 0.42), ("You Can See Everything", 0.24), ("Dune: Part Three", 0.15)],
         ),
@@ -189,6 +232,7 @@ async def test_item4_critics_choice_vs_oscars_pairs_same_films_across_shows() ->
     assert mc["title"] == "Critics Choice vs. Oscars"
     assert mc["form_id"] == "paired_stage_bars"
     pms = res.paired_metric_set
+    assert pms["stage_1_settled"] is False
     assert pms["stage_1_label"] == "Critics Choice"
     assert pms["stage_2_label"] == "Oscars"
     subjects = [e["subject"] for e in pms["entries"]]
@@ -198,3 +242,38 @@ async def test_item4_critics_choice_vs_oscars_pairs_same_films_across_shows() ->
     cp = compose_roundup_container(prod, res)
     c_p, p_p = _compute_member_number_parity(fi, cp)
     assert c_p["passes"] is True and p_p["passes"] is True
+
+    # Stage 1 settled: shows Critics Choice winner beside Oscars chance
+    settled_cc = dict(markets[0])
+    settled_cc["status"] = "settled"
+    settled_cc["outcomes"] = [
+        {"id": 7215036600, "name": "You Can See Everything", "probability": 1.0, "is_winner": True},
+        {"id": 7215036601, "name": "The Odyssey", "probability": 0.0, "is_winner": False},
+        {"id": 7215036602, "name": "Dune: Part Three", "probability": 0.0, "is_winner": False},
+    ]
+    res_settled = await produce_container_machinery(
+        {"events": [], "markets": [settled_cc, *markets[1:]], "paired_sets": {}, "market_histories": {}},
+        defn,
+        now=NOW_PAST,
+    )
+    assert hasattr(res_settled, "paired_metric_set"), res_settled
+    pms_s = res_settled.paired_metric_set
+    assert pms_s["stage_1_settled"] is True
+    by_subj = {e["subject"]: e for e in pms_s["entries"]}
+    assert by_subj["You Can See Everything"]["stage_1_settled_state"] == "yes"
+    assert by_subj["The Odyssey"]["stage_1_settled_state"] == "no"
+    assert by_subj["Dune: Part Three"]["stage_1_settled_state"] == "no"
+
+    # Ambiguous (>1 open market matching tokens) returns refusal instead of picking by volume
+    dup_cc = _mk_market(
+        99990001,
+        "Critics Choice Awards 2027: Best Picture Duplicate",
+        "entertainment",
+        [("You Can See Everything", 0.50), ("The Odyssey", 0.50)],
+    )
+    res_dup = await produce_container_machinery(
+        {"events": [], "markets": [*markets, dup_cc], "paired_sets": {}, "market_histories": {}},
+        defn,
+        now=NOW_PAST,
+    )
+    assert not hasattr(res_dup, "machinery_card")
