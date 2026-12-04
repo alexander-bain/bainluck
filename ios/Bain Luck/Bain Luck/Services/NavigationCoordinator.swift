@@ -17,6 +17,7 @@ enum AppTab: Int, Hashable {
     case entertainment = 9
     case preferences = 10
     case calibration = 11
+    case play = 12
 }
 
 /// Coordinates deep link and universal link URL handling with tab navigation.
@@ -63,6 +64,9 @@ final class NavigationCoordinator: ObservableObject {
     @Published var pendingRoute: Route?
     @Published var pendingSearchQuery: String?
     @Published var liveGameCount: Int = 0
+    @Published var isDailyGamePlayedToday625A: Bool = DailyGameReturnPing12619.shared.isPlayedToday(
+        dayPT: DailyGameBadge625A.pacificDayString()
+    )
     @Published var showBugReport = false
     @Published var liveGameTitle: String = "Bain Luck"
 

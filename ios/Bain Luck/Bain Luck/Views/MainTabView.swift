@@ -59,6 +59,19 @@ struct MainTabView: View {
                 }
                 .tag(AppTab.discover)
 
+            if ReleaseSurfaces.dailyGameEnabled {
+                DailyGameTabHost12619()
+                    .tabItem {
+                        Label("Play", systemImage: "dice")
+                    }
+                    .tag(AppTab.play)
+                    .badge(
+                        DailyGameBadge625A.playTabBadgeText(
+                            isPlayedToday: navCoordinator.isDailyGamePlayedToday625A
+                        )
+                    )
+            }
+
             FeedView()
                 .tabItem {
                     Label("Sports", systemImage: "rectangle.stack.fill")
@@ -66,11 +79,13 @@ struct MainTabView: View {
                 .tag(AppTab.feed)
                 .badge(navCoordinator.liveGameCount > 0 ? "\(navCoordinator.liveGameCount) live" : nil)
 
-            LeaguesView()
-                .tabItem {
-                    Label("Browse", systemImage: "square.grid.2x2")
-                }
-                .tag(AppTab.leagues)
+            if !ReleaseSurfaces.dailyGameEnabled {
+                LeaguesView()
+                    .tabItem {
+                        Label("Browse", systemImage: "square.grid.2x2")
+                    }
+                    .tag(AppTab.leagues)
+            }
 
             SearchView()
                 .tabItem {
@@ -156,6 +171,12 @@ struct MainTabView: View {
                 FeedView()
             case .discover:
                 DiscoverView()
+            case .play:
+                if ReleaseSurfaces.dailyGameEnabled {
+                    DailyGameTabHost12619()
+                } else {
+                    DiscoverView()
+                }
             case .leagues:
                 LeaguesView()
             case .search:

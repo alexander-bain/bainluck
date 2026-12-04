@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 /// #12619 PR 1 — Playable iPhone 15-card daily game (`GET /api/guess/today`).
 ///
@@ -1217,5 +1218,56 @@ struct DailyGameView12619: View {
                     .stroke(DS.border, lineWidth: 1)
             )
             .accessibilityIdentifier("dailyGame12619.ask.done")
+    }
+}
+
+/// Host view for the `#12619` Play tab (`624: A` & `625: A`).
+/// Kept inside `DailyGameView12619.swift` (which emits `daily_game` screen tracking)
+/// and mounted only when `ReleaseSurfaces.dailyGameEnabled` is true.
+struct DailyGameTabHost12619: View {
+    @StateObject private var vm = DailyGameViewModel12619()
+    @EnvironmentObject private var authManager: AuthManager
+    @EnvironmentObject private var navCoordinator: NavigationCoordinator
+
+    var body: some View {
+        NavigationStack {
+            DailyGameView12619(
+                vm: vm,
+                isSignedIn: authManager.isAuthenticated,
+                onRequestReminder: {
+                    let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
+                        options: [.alert, .sound, .badge]
+                    )) ?? false
+                    DailyGameBadge625A.setDailyReminderEnabled(granted)
+                    await DailyGameBadge625A.syncAppIconBadge(
+                        isPlayedToday: vm.isPlayedToday,
+                        dailyReminderEnabled: granted
+                    )
+                    return granted
+                }
+            )
+            .navigationTitle("Play")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+        }
+        .task {
+            if case .loading = vm.phase {
+                await vm.load(restoreSavedCompletion: true)
+            }
+            await syncBadgeState(playedToday: vm.isPlayedToday)
+        }
+        .onChange(of: vm.isPlayedToday) { _, played in
+            Task { await syncBadgeState(playedToday: played) }
+        }
+    }
+
+    @MainActor
+    private func syncBadgeState(playedToday: Bool) async {
+        navCoordinator.isDailyGamePlayedToday625A = playedToday
+        await DailyGameBadge625A.syncAppIconBadge(
+            isPlayedToday: playedToday,
+            dailyReminderEnabled: DailyGameBadge625A.isDailyReminderEnabled()
+        )
     }
 }
