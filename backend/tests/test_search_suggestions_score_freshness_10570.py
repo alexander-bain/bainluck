@@ -444,7 +444,7 @@ def warm_route(monkeypatch):
     )
 
     def install(client):
-        monkeypatch.setattr(redis_state, "get_redis_client", lambda: client)
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda *_a, **_kw: client)
         return client
 
     return install
@@ -595,7 +595,7 @@ def cold_route(monkeypatch):
     import app.tasks.redis_state as redis_state
 
     rc = _FakeRedis()
-    monkeypatch.setattr(redis_state, "get_redis_client", lambda: rc)
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda *_a, **_kw: rc)
     return rc
 
 
