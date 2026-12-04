@@ -117,11 +117,14 @@ final class SportsFuturesShelf13013Tests: XCTestCase {
         let orderedUp = SportsFuturesShelf13013.orderedUpcoming([laterTomorrow, tonightNBA], now: now)
         XCTAssertEqual(orderedUp.compactMap { $0.event?.id }, [702, 701])
 
-        // Because a game starts within 6 hours, futures NEVER lead "All".
+        // #14633 + 584: B: whenever a day has any game (live, upcoming even >6h away,
+        // or finished), futures never lead and leave the list.
         XCTAssertFalse(SportsFuturesShelf13013.shelfLeads(live: [], upcoming: orderedUp, now: now))
+        XCTAssertFalse(SportsFuturesShelf13013.shelfLeads(live: [], upcoming: [laterTomorrow], now: now))
+        XCTAssertFalse(SportsFuturesShelf13013.shelfLeads(live: [], upcoming: [], finished: [laterTomorrow], now: now))
 
-        // Quiet day (only 9.25h game and no live games): futures shelf DOES lead "All".
-        XCTAssertTrue(SportsFuturesShelf13013.shelfLeads(live: [], upcoming: [laterTomorrow], now: now))
+        // Only a day with zero games lets the futures shelf lead so the tab is never empty.
+        XCTAssertTrue(SportsFuturesShelf13013.shelfLeads(live: [], upcoming: [], finished: [], now: now))
 
         // Shelf combines futures + golf tournament + playoff ladder, dropping individual stat_prop cards.
         let shelf = SportsFuturesShelf13013.shelfCards(
