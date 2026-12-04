@@ -18,15 +18,18 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    """Create guess_card_ratings (aggregate totals) and guess_card_user_ratings (Ruling 581: C)."""
+    """Create guess_card_ratings (aggregate totals) and guess_card_user_ratings (581: C, 588: A)."""
     op.create_table(
         "guess_card_ratings",
         sa.Column("day_pt", sa.Date(), nullable=False),
         sa.Column("card_id", sa.String(length=80), nullable=False),
         sa.Column("card_up", sa.Integer(), nullable=False, server_default=sa.text("0")),
         sa.Column("card_down", sa.Integer(), nullable=False, server_default=sa.text("0")),
-        sa.Column("roast_up", sa.Integer(), nullable=False, server_default=sa.text("0")),
-        sa.Column("roast_down", sa.Integer(), nullable=False, server_default=sa.text("0")),
+        sa.Column("roast_no", sa.Integer(), nullable=False, server_default=sa.text("0")),
+        sa.Column("roast_okay", sa.Integer(), nullable=False, server_default=sa.text("0")),
+        sa.Column("roast_good", sa.Integer(), nullable=False, server_default=sa.text("0")),
+        sa.Column("roast_funny", sa.Integer(), nullable=False, server_default=sa.text("0")),
+        sa.Column("roast_too_good", sa.Integer(), nullable=False, server_default=sa.text("0")),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),
@@ -47,7 +50,7 @@ def upgrade() -> None:
         sa.Column("day_pt", sa.Date(), nullable=False),
         sa.Column("card_id", sa.String(length=80), nullable=False),
         sa.Column("target", sa.String(length=16), nullable=False),
-        sa.Column("vote", sa.String(length=8), nullable=False),
+        sa.Column("vote", sa.String(length=16), nullable=False),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),

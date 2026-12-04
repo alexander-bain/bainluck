@@ -85,6 +85,7 @@ import {
   type CardRatingTarget,
   type CardRatingVote,
   type PublicBoardResponse,
+  type RoastFaceVote,
 } from "@/lib/guess/api";
 import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, stepShareMessage, uniqueName } from "@/lib/guess/link";
 import { roastHistory } from "@/lib/guess/roast";
@@ -134,12 +135,12 @@ const LINES = [
 const HOUSE_DOT = "bg-text-muted";
 const HOUSE_LINE = "text-text-muted";
 
-const FACES: { emoji: string; label: string }[] = [
-  { emoji: "😐", label: "No" },
-  { emoji: "🙂", label: "Okay" },
-  { emoji: "😄", label: "Good" },
-  { emoji: "😂", label: "Funny" },
-  { emoji: "💀", label: "Too good" },
+const FACES: { emoji: string; label: string; vote: RoastFaceVote }[] = [
+  { emoji: "😐", label: "No", vote: "no" },
+  { emoji: "🙂", label: "Okay", vote: "okay" },
+  { emoji: "😄", label: "Good", vote: "good" },
+  { emoji: "😂", label: "Funny", vote: "funny" },
+  { emoji: "💀", label: "Too good", vote: "too_good" },
 ];
 
 const MAX_HERE = 6;
@@ -1143,12 +1144,7 @@ export default function ChanceGame({
     return cardVotes[k] ?? loadCardVote(pack.id, card.id, "card");
   }, [card.id, cardVotes, pack.id, voteKey]);
 
-  const currentRoastVote = useMemo<CardRatingVote | null>(() => {
-    const k = voteKey(card.id, "roast");
-    return cardVotes[k] ?? loadCardVote(pack.id, card.id, "roast");
-  }, [card.id, cardVotes, pack.id, voteKey]);
-
-  const handleThumbVote = useCallback(
+  const submitRating = useCallback(
     (cardId: string, target: CardRatingTarget, vote: CardRatingVote) => {
       const k = voteKey(cardId, target);
       if (cardVotes[k] || loadCardVote(pack.id, cardId, target)) return;
@@ -1857,7 +1853,7 @@ export default function ChanceGame({
               {card.context}
             </p>
             <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="card-rating-bar">
-              <span className="text-xs font-bold text-text-secondary">Was this a good card?</span>
+              <span className="text-xs font-bold text-text-primary">Was this a good card?</span>
               <div className="flex items-center gap-1.5">
                 {(["up", "down"] as const).map((vote) => {
                   const selected = currentCardVote === vote;
@@ -1870,7 +1866,7 @@ export default function ChanceGame({
                       aria-pressed={selected}
                       aria-label={vote === "up" ? "Thumbs up card" : "Thumbs down card"}
                       data-testid={`rate-card-${vote}`}
-                      onClick={() => handleThumbVote(card.id, "card", vote)}
+                      onClick={() => submitRating(card.id, "card", vote)}
                       className={`min-h-[34px] rounded-lg border px-2.5 text-xs font-bold transition ${
                         selected
                           ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
@@ -1888,48 +1884,24 @@ export default function ChanceGame({
                 <p className="rounded-2xl bg-text-primary px-4 py-3 text-base font-bold leading-snug text-white" data-testid="line" data-rule={line.rule}>
                   {line.text}
                 </p>
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="roast-rating-bar">
-                  <span className="text-xs font-bold text-text-secondary">Rate this roast</span>
-                  <div className="flex items-center gap-1.5">
-                    {(["up", "down"] as const).map((vote) => {
-                      const selected = currentRoastVote === vote;
-                      const locked = currentRoastVote !== null;
-                      return (
-                        <button
-                          key={vote}
-                          type="button"
-                          disabled={locked}
-                          aria-pressed={selected}
-                          aria-label={vote === "up" ? "Thumbs up roast" : "Thumbs down roast"}
-                          data-testid={`rate-roast-${vote}`}
-                          onClick={() => handleThumbVote(card.id, "roast", vote)}
-                          className={`min-h-[34px] rounded-lg border px-2.5 text-xs font-bold transition ${
-                            selected
-                              ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
-                              : "border-surface-border bg-surface-card text-text-primary disabled:opacity-50"
-                          }`}
-                        >
-                          {vote === "up" ? "👍" : "👎"}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
                 <div>
-                  <div className="mb-1.5 text-center text-sm font-bold text-text-secondary">How was that line? Tap one to go on.</div>
-                  <div className="grid grid-cols-5 gap-1.5">
+                  <div className="mb-1.5 text-center text-sm font-bold text-text-primary">How was that line? Tap one to go on.</div>
+                  <div className="grid grid-cols-5 gap-1">
                     {FACES.map((face, i) => (
                       <button
                         key={face.label}
                         type="button"
-                        onClick={() => next(i + 1)}
+                        onClick={() => {
+                          submitRating(card.id, "roast", face.vote);
+                          next(i + 1);
+                        }}
                         data-testid={`rate-${i + 1}`}
-                        className="flex min-h-[56px] flex-col items-center justify-center rounded-2xl border-2 border-surface-border bg-surface-card active:scale-95"
+                        className="flex min-h-[60px] min-w-0 flex-col items-center justify-center rounded-2xl border-2 border-surface-border bg-surface-card px-0.5 py-1.5 active:scale-95"
                       >
                         <span className="text-2xl" aria-hidden="true">
                           {face.emoji}
                         </span>
-                        <span className="text-xs font-bold text-text-secondary">{face.label}</span>
+                        <span className="whitespace-nowrap text-xs font-bold leading-tight tracking-tight text-text-primary">{face.label}</span>
                       </button>
                     ))}
                   </div>

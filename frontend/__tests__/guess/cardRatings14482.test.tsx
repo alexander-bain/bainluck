@@ -37,9 +37,12 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
     saveCardVote("2026-12-06", "c1", "card", "up");
     expect(loadCardVote("2026-12-06", "c1", "card")).toBe("up");
     expect(loadCardVote("2026-12-06", "c1", "roast")).toBeNull();
+
+    saveCardVote("2026-12-06", "c1", "roast", "too_good");
+    expect(loadCardVote("2026-12-06", "c1", "roast")).toBe("too_good");
   });
 
-  it("posts rating to /api/guess/rate with Authorization header when signed in and omits it for guests", async () => {
+  it("posts 5-face roast and card thumb ratings to /api/guess/rate with optional Authorization", async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
       calls.push({ url, init: init ?? {} });
@@ -53,7 +56,7 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
       day: "2026-12-06",
       cardId: "w_h_chance1",
       target: "roast",
-      vote: "down",
+      vote: "too_good",
     });
 
     expect(calls).toHaveLength(1);
@@ -64,7 +67,7 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
       day: "2026-12-06",
       card_id: "w_h_chance1",
       target: "roast",
-      vote: "down",
+      vote: "too_good",
     });
 
     const store = new Map<string, string>([["bainluck_previouslySignedIn", "true"]]);
@@ -92,15 +95,27 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
     expect((calls[1].init.headers as Record<string, string>).Authorization).toBe("Bearer tok-581c");
   });
 
-  it("renders light-mode card and roast thumb controls on ChanceGame reveal", () => {
+  it("wires light-mode card thumbs, 5-face roast storage, and privacy copy (588: A, 589: B)", () => {
     const src = fs.readFileSync(
       path.join(process.cwd(), "app/guess/ChanceGame.tsx"),
       "utf-8",
     );
     expect(src).toContain('data-testid="card-rating-bar"');
-    expect(src).toContain('data-testid="roast-rating-bar"');
+    expect(src).not.toContain('data-testid="roast-rating-bar"');
+    expect(src).not.toContain("rate-roast-");
     expect(src).toContain("rate-card-");
-    expect(src).toContain("rate-roast-");
+    expect(src).toContain('submitRating(card.id, "roast", face.vote)');
+    expect(src).toContain("text-xs font-bold text-text-primary\">Was this a good card?");
+    expect(src).toContain("text-sm font-bold text-text-primary\">How was that line? Tap one to go on.");
+    expect(src).toContain("whitespace-nowrap text-xs font-bold leading-tight tracking-tight text-text-primary");
     expect(src).not.toMatch(/bg-gray-9|bg-slate-9|dark:/);
+
+    const privacy = fs.readFileSync(
+      path.join(process.cwd(), "app/privacy/page.tsx"),
+      "utf-8",
+    );
+    expect(privacy.replace(/\s+/g, " ")).toContain(
+      "When you play a Bain Luck game, we save your guesses, accuracy, streaks, and any thumbs-up or thumbs-down you give a card.",
+    );
   });
 });

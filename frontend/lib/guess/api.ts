@@ -363,13 +363,21 @@ export function formatDayLabel(dayIso: string): string {
 }
 
 export type CardRatingTarget = "card" | "roast";
-export type CardRatingVote = "up" | "down";
+export type CardVote = "up" | "down";
+export type RoastFaceVote = "no" | "okay" | "good" | "funny" | "too_good";
+export type CardRatingVote = CardVote | RoastFaceVote;
+
+const VALID_ROAST_FACE_VOTES = new Set<string>(["no", "okay", "good", "funny", "too_good"]);
 
 export function loadCardVote(day: string, cardId: string, target: CardRatingTarget): CardRatingVote | null {
   try {
     if (typeof window === "undefined" || !window.localStorage) return null;
     const raw = window.localStorage.getItem(`guess_vote:${day}:${cardId}:${target}`);
-    return raw === "up" || raw === "down" ? raw : null;
+    if (!raw) return null;
+    if (target === "card") {
+      return raw === "up" || raw === "down" ? raw : null;
+    }
+    return VALID_ROAST_FACE_VOTES.has(raw) ? (raw as RoastFaceVote) : null;
   } catch {
     return null;
   }

@@ -22,7 +22,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
@@ -317,21 +317,40 @@ class GuessEntrySubmission(BaseModel):
 
 
 class GuessCardRatingRequest(BaseModel):
-    """Per-card/roast thumbs vote (#14482 Part 2, Ruling 581: C)."""
+    """Per-card thumbs and 5-face roast rating (#14482 Part 2, 581: C, 588: A)."""
 
     model_config = ConfigDict(extra="forbid")
 
     day: date
     card_id: str = Field(..., min_length=1, max_length=80)
     target: Literal["card", "roast"]
-    vote: Literal["up", "down"]
+    vote: Literal["up", "down", "no", "okay", "good", "funny", "too_good"]
+
+    @model_validator(mode="after")
+    def _validate_vote_for_target(self) -> "GuessCardRatingRequest":
+        if self.target == "card" and self.vote not in ("up", "down"):
+            raise ValueError("Card ratings only accept 'up' or 'down'.")
+        if self.target == "roast" and self.vote not in (
+            "no",
+            "okay",
+            "good",
+            "funny",
+            "too_good",
+        ):
+            raise ValueError(
+                "Roast ratings only accept 'no', 'okay', 'good', 'funny', or 'too_good'."
+            )
+        return self
 
 
 _RATING_COL_BY_KEY: dict[tuple[str, str], str] = {
     ("card", "up"): "card_up",
     ("card", "down"): "card_down",
-    ("roast", "up"): "roast_up",
-    ("roast", "down"): "roast_down",
+    ("roast", "no"): "roast_no",
+    ("roast", "okay"): "roast_okay",
+    ("roast", "good"): "roast_good",
+    ("roast", "funny"): "roast_funny",
+    ("roast", "too_good"): "roast_too_good",
 }
 
 
@@ -401,8 +420,11 @@ async def _increment_aggregate_card_rating(
             "card_id": card_id,
             "card_up": 1 if col_name == "card_up" else 0,
             "card_down": 1 if col_name == "card_down" else 0,
-            "roast_up": 1 if col_name == "roast_up" else 0,
-            "roast_down": 1 if col_name == "roast_down" else 0,
+            "roast_no": 1 if col_name == "roast_no" else 0,
+            "roast_okay": 1 if col_name == "roast_okay" else 0,
+            "roast_good": 1 if col_name == "roast_good" else 0,
+            "roast_funny": 1 if col_name == "roast_funny" else 0,
+            "roast_too_good": 1 if col_name == "roast_too_good" else 0,
             "updated_at": now_utc,
         }
         col_attr = getattr(GuessCardRating, col_name)
@@ -433,8 +455,11 @@ async def _increment_aggregate_card_rating(
                 card_id=card_id,
                 card_up=1 if col_name == "card_up" else 0,
                 card_down=1 if col_name == "card_down" else 0,
-                roast_up=1 if col_name == "roast_up" else 0,
-                roast_down=1 if col_name == "roast_down" else 0,
+                roast_no=1 if col_name == "roast_no" else 0,
+                roast_okay=1 if col_name == "roast_okay" else 0,
+                roast_good=1 if col_name == "roast_good" else 0,
+                roast_funny=1 if col_name == "roast_funny" else 0,
+                roast_too_good=1 if col_name == "roast_too_good" else 0,
                 updated_at=now_utc,
             )
         )

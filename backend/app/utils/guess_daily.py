@@ -2072,8 +2072,11 @@ def summarize_guess_eval_window(
                 "card_id": cid,
                 "card_up": max(0, int(_row_field(r_row, "card_up", 0) or 0)),
                 "card_down": max(0, int(_row_field(r_row, "card_down", 0) or 0)),
-                "roast_up": max(0, int(_row_field(r_row, "roast_up", 0) or 0)),
-                "roast_down": max(0, int(_row_field(r_row, "roast_down", 0) or 0)),
+                "roast_no": max(0, int(_row_field(r_row, "roast_no", 0) or 0)),
+                "roast_okay": max(0, int(_row_field(r_row, "roast_okay", 0) or 0)),
+                "roast_good": max(0, int(_row_field(r_row, "roast_good", 0) or 0)),
+                "roast_funny": max(0, int(_row_field(r_row, "roast_funny", 0) or 0)),
+                "roast_too_good": max(0, int(_row_field(r_row, "roast_too_good", 0) or 0)),
             }
         )
     for d in day_list:
@@ -2109,8 +2112,14 @@ def summarize_guess_eval_window(
 
     total_card_up = sum(c["card_up"] for d in day_list for c in ratings_by_day[d])
     total_card_down = sum(c["card_down"] for d in day_list for c in ratings_by_day[d])
-    total_roast_up = sum(c["roast_up"] for d in day_list for c in ratings_by_day[d])
-    total_roast_down = sum(c["roast_down"] for d in day_list for c in ratings_by_day[d])
+    total_roast_by_face = {
+        "no": sum(c["roast_no"] for d in day_list for c in ratings_by_day[d]),
+        "okay": sum(c["roast_okay"] for d in day_list for c in ratings_by_day[d]),
+        "good": sum(c["roast_good"] for d in day_list for c in ratings_by_day[d]),
+        "funny": sum(c["roast_funny"] for d in day_list for c in ratings_by_day[d]),
+        "too_good": sum(c["roast_too_good"] for d in day_list for c in ratings_by_day[d]),
+    }
+    total_roast_ratings = sum(total_roast_by_face.values())
     rated_cards_in_window = sum(len(ratings_by_day[d]) for d in day_list)
 
     finished_in_window = sum(item["finished_games_joined_board"] for item in per_day)
@@ -2228,7 +2237,7 @@ def summarize_guess_eval_window(
     )
 
     total_ratings_in_window = (
-        total_card_up + total_card_down + total_roast_up + total_roast_down
+        total_card_up + total_card_down + total_roast_ratings
     )
     level_counts = signed_in_level_counts or {}
     owner_ratings = max(0, int(level_counts.get("owner", 0) or 0))
@@ -2274,8 +2283,8 @@ def summarize_guess_eval_window(
         "card_ratings": {
             "total_card_up": total_card_up,
             "total_card_down": total_card_down,
-            "total_roast_up": total_roast_up,
-            "total_roast_down": total_roast_down,
+            "total_roast_by_face": total_roast_by_face,
+            "total_roast_ratings": total_roast_ratings,
             "rated_cards": rated_cards_in_window,
             "by_account_level": {
                 "owner": owner_ratings,

@@ -3990,11 +3990,12 @@ class GuessGroupEntry(Base):
 
 
 class GuessCardRating(Base):
-    """Aggregate per-card and per-roast player rating counters (#14482 Part 2, #14495).
+    """Aggregate per-card and per-roast player rating counters (#14482 Part 2, #14495, 588: A).
 
     Stores ONLY `(day_pt, card_id)` and integer counters `card_up`, `card_down`,
-    `roast_up`, `roast_down` counting every rating (signed-in and anonymous guest) —
-    zero user/account/device/IP/session columns.
+    plus 5 roast-face counters (`roast_no`, `roast_okay`, `roast_good`,
+    `roast_funny`, `roast_too_good`) counting every rating (signed-in and
+    anonymous guest) — zero user/account/device/IP/session columns.
     """
 
     __tablename__ = "guess_card_ratings"
@@ -4003,15 +4004,18 @@ class GuessCardRating(Base):
     card_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     card_up: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     card_down: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    roast_up: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    roast_down: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    roast_no: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    roast_okay: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    roast_good: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    roast_funny: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    roast_too_good: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
 
 class GuessCardUserRating(Base):
-    """Per-account card/roast rating rows for signed-in helpers/players (#14482 Part 2, Ruling 581: C).
+    """Per-account card/roast rating rows for signed-in helpers/players (#14482 Part 2, 581: C, 588: A).
 
     Enforces one vote per `(user_id, day_pt, card_id, target)` so the first stands,
     and feeds account-level summary counts (`owner` / `helper` / `other`) on `/admin/eval-summary`.
@@ -4026,7 +4030,7 @@ class GuessCardUserRating(Base):
     day_pt: Mapped[date] = mapped_column(Date, nullable=False)
     card_id: Mapped[str] = mapped_column(String(80), nullable=False)
     target: Mapped[str] = mapped_column(String(16), nullable=False)
-    vote: Mapped[str] = mapped_column(String(8), nullable=False)
+    vote: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

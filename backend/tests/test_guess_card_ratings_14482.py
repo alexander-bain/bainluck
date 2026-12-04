@@ -173,19 +173,32 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
                 assert r_owner_dup.status_code == 200
                 assert r_owner_dup.json()["status"] == "already_recorded"
 
-                # 3. Signed-in non-owner reader votes on roast -> user_id=101 + increments roast_up
+                # 3. Signed-in non-owner reader votes on roast -> user_id=101 + increments roast_too_good
                 r_u1 = await client.post(
                     "/api/guess/rate",
                     headers={"Authorization": "Bearer tok-101"},
-                    json={"day": "2026-12-06", "card_id": "w_h_chance1", "target": "roast", "vote": "up"},
+                    json={"day": "2026-12-06", "card_id": "w_h_chance1", "target": "roast", "vote": "too_good"},
                 )
                 assert r_u1.status_code == 200
                 assert r_u1.json()["status"] == "recorded"
 
+                # Mismatched vote for target -> 422 (thumbs only on card, faces only on roast)
+                r_bad_roast = await client.post(
+                    "/api/guess/rate",
+                    json={"day": "2026-12-06", "card_id": "w_h_chance1", "target": "roast", "vote": "up"},
+                )
+                assert r_bad_roast.status_code == 422
+
+                r_bad_card = await client.post(
+                    "/api/guess/rate",
+                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "funny"},
+                )
+                assert r_bad_card.status_code == 422
+
                 # Tap card has no roast line -> 422
                 r_tap_roast = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "roast", "vote": "up"},
+                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "roast", "vote": "good"},
                 )
                 assert r_tap_roast.status_code == 422
 
@@ -210,8 +223,14 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
                 assert body["card_ratings"] == {
                     "total_card_up": 1,
                     "total_card_down": 1,
-                    "total_roast_up": 1,
-                    "total_roast_down": 0,
+                    "total_roast_by_face": {
+                        "no": 0,
+                        "okay": 0,
+                        "good": 0,
+                        "funny": 0,
+                        "too_good": 1,
+                    },
+                    "total_roast_ratings": 1,
                     "rated_cards": 2,
                     "by_account_level": {
                         "owner": 1,
@@ -221,8 +240,26 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
                     },
                 }
                 assert body["today"]["card_ratings"] == [
-                    {"card_id": "w_e_tap1", "card_up": 1, "card_down": 1, "roast_up": 0, "roast_down": 0},
-                    {"card_id": "w_h_chance1", "card_up": 0, "card_down": 0, "roast_up": 1, "roast_down": 0},
+                    {
+                        "card_id": "w_e_tap1",
+                        "card_up": 1,
+                        "card_down": 1,
+                        "roast_no": 0,
+                        "roast_okay": 0,
+                        "roast_good": 0,
+                        "roast_funny": 0,
+                        "roast_too_good": 0,
+                    },
+                    {
+                        "card_id": "w_h_chance1",
+                        "card_up": 0,
+                        "card_down": 0,
+                        "roast_no": 0,
+                        "roast_okay": 0,
+                        "roast_good": 0,
+                        "roast_funny": 0,
+                        "roast_too_good": 1,
+                    },
                 ]
                 assert "user_id" not in str(body)
                 assert "uid-owner" not in str(body)
@@ -233,9 +270,12 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
             .where(GuessCardRating.day_pt == day)
             .order_by(GuessCardRating.card_id.asc())
         ).all()
-        assert [(r.card_id, r.card_up, r.card_down, r.roast_up, r.roast_down) for r in agg_rows] == [
-            ("w_e_tap1", 1, 1, 0, 0),
-            ("w_h_chance1", 0, 0, 1, 0),
+        assert [
+            (r.card_id, r.card_up, r.card_down, r.roast_no, r.roast_okay, r.roast_good, r.roast_funny, r.roast_too_good)
+            for r in agg_rows
+        ] == [
+            ("w_e_tap1", 1, 1, 0, 0, 0, 0, 0),
+            ("w_h_chance1", 0, 0, 0, 0, 0, 0, 1),
         ]
 
         user_rows = db_sess.scalars(
@@ -245,7 +285,7 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
         ).all()
         assert [(r.user_id, r.card_id, r.target, r.vote) for r in user_rows] == [
             (364, "w_e_tap1", "card", "down"),
-            (101, "w_h_chance1", "roast", "up"),
+            (101, "w_h_chance1", "roast", "too_good"),
         ]
     finally:
         app.dependency_overrides.clear()
