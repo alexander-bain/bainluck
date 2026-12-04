@@ -1,0 +1,94 @@
+import { readFileSync } from "fs";
+import path from "path";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const ANALYTICS_HOOKS = {
+  usePageTracking: () => undefined,
+  useScrollDepth: () => undefined,
+  useEngagementTime: () => undefined,
+};
+
+function normalize(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics card", () => {
+  const privacySource = readFileSync(
+    path.join(process.cwd(), "app/privacy/page.tsx"),
+    "utf-8",
+  );
+  const prefsSource = readFileSync(
+    path.join(process.cwd(), "components/Analytics/TelemetryPreferences.tsx"),
+    "utf-8",
+  );
+
+  it("/privacy names no venue and no hosting or infrastructure company", () => {
+    const forbiddenNames = [
+      /\bKalshi\b/i,
+      /\bPolymarket\b/i,
+      /\bVercel\b/i,
+      /\bHeroku\b/i,
+      /\bSentry\b/i,
+      /\bCrashlytics\b/i,
+      /\bPapertrail\b/i,
+      /\bOpenAI\b/i,
+      /\bAnthropic\b/i,
+      /\bAmazon Web Services\b/i,
+    ];
+    for (const pattern of forbiddenNames) {
+      expect(privacySource).not.toMatch(pattern);
+      expect(prefsSource).not.toMatch(pattern);
+    }
+  });
+
+  it("/privacy renders the approved Decision 630 headings, date, and campaign copy", () => {
+    let markup = "";
+    jest.isolateModules(() => {
+      jest.doMock("@/hooks", () => ANALYTICS_HOOKS);
+      /* eslint-disable @typescript-eslint/no-var-requires */
+      const PrivacyPage = require("@/app/privacy/page").default;
+      /* eslint-enable @typescript-eslint/no-var-requires */
+      markup = renderToStaticMarkup(React.createElement(PrivacyPage));
+    });
+    const plain = normalize(markup.replace(/<[^>]+>/g, " ").replace(/\s+([.,])/g, "$1"));
+    expect(plain).toMatch(/Last updated: [A-Z][a-z]+ \d{1,2}, 202\d/);
+    expect(plain).not.toContain("(the day this ships)");
+    expect(plain).not.toContain("May 17, 2026");
+    expect(plain).toContain("The short version");
+    expect(plain).toContain("If you never sign in");
+    expect(plain).toContain("If you sign in");
+    expect(plain).toContain("Analytics, reports and models");
+    expect(plain).toContain("The rest");
+    expect(plain).toContain(
+      "a campaign name if the link you followed carried one",
+    );
+    expect(plain).toContain("A board entry you saved: for as long as its board exists.");
+    expect(markup).not.toContain("text-text-muted");
+  });
+
+  it("#14659 Preferences card shows approved plain copy without host names or muted grey walls", () => {
+    /* eslint-disable @typescript-eslint/no-var-requires */
+    const {
+      TelemetryPreferences,
+    } = require("@/components/Analytics/TelemetryPreferences");
+    /* eslint-enable @typescript-eslint/no-var-requires */
+    const markup = renderToStaticMarkup(
+      React.createElement(TelemetryPreferences),
+    );
+    const plain = normalize(markup.replace(/<[^>]+>/g, " ").replace(/\s+([.,])/g, "$1"));
+
+    expect(plain).toContain(
+      "We count how Bain Luck is used so we can make it better. The detailed kind of measuring is on only if you say yes, and you can switch it off.",
+    );
+    expect(plain).toContain(
+      "Our web host measures how fast each page loaded and counts visits by page, country and kind of device. Neither sets a cookie, reads anything from your browser or can recognize you on your next visit.",
+    );
+    expect(plain).toContain("More detail on our Privacy page.");
+    expect(markup).not.toContain("text-text-muted");
+    expect(markup).toContain("aria-pressed");
+    expect(markup).toContain("Allow analytics");
+    expect(markup).toContain("Turn analytics off");
+    expect(prefsSource).toContain("text-sm text-text-primary leading-relaxed");
+  });
+});
