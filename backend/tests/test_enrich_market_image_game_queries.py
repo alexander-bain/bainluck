@@ -159,7 +159,8 @@ def asked(monkeypatch):
 
         monkeypatch.setattr(enrich_markets, "get_task_session", _session)
 
-        async def _fetch(query, **_kwargs):
+        async def _fetch(query, *, market_id=None, exclude_people=False):
+            _ = (market_id, exclude_people)
             queries.append(query)
             return None
 

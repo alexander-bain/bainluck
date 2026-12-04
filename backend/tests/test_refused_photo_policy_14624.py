@@ -477,7 +477,8 @@ async def test_enrich_market_images_replaces_stored_refused_photo_on_ordinary_ru
         72081893: "https://images.pexels.com/photos/1432039/pexels-photo-1432039.jpeg?h=650&w=940",
     }
 
-    async def _fake_fetch(_query, *, market_id=None, **_kw):
+    async def _fake_fetch(_query, *, market_id=None, exclude_people=False):
+        _ = exclude_people
         return replacement_by_id[int(market_id)], 940, 650
 
     monkeypatch.setattr(enrich_markets, "_fetch_pexels_image", _fake_fetch)
