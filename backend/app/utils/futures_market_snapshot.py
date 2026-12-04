@@ -69,6 +69,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
+from app.utils.generic_market_history import VenuePoint
+
 #: Columns loaded for `FuturesMarket` on the Discover futures candidate query.
 #:
 #: ORDER IS THE WIRE FORMAT — of the FIRST part of the market row. The row is
@@ -1916,7 +1918,7 @@ def to_plain(
     markets: Iterable[Any],
     withheld_by_market: dict[int, set[int]] | None = None,
     *,
-    thin_midpoint_trades: dict[int, float | None] | None = None,
+    thin_midpoint_trades: dict[int, VenuePoint | None] | None = None,
 ) -> dict[str, Any]:
     """Convert hydrated ORM markets into the shareable plain-data artifact.
 
@@ -2016,11 +2018,13 @@ def to_plain(
             if thin_midpoint_trades and outcome.id in thin_midpoint_trades:
                 trade = thin_midpoint_trades[outcome.id] if outcome.id not in withheld else None
                 values[OUTCOME_COLUMNS.index("current_probability")] = (
-                    Decimal(str(trade)) if trade is not None else None
+                    Decimal(str(trade.probability)) if trade is not None else None
                 )
                 values[OUTCOME_COLUMNS.index("probability_change_24h")] = None
                 values[OUTCOME_COLUMNS.index("opening_probability")] = None
-                derived[DERIVED_OUTCOME_COLUMNS.index("price_observed_epoch")] = None
+                derived[DERIVED_OUTCOME_COLUMNS.index("price_observed_epoch")] = (
+                    int(trade.observed_at.timestamp()) if trade is not None else None
+                )
                 if trade is not None:
                     # These book bounds judge the discarded midpoint. The
                     # trade already passed the book's own refutation test.

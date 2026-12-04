@@ -42,7 +42,6 @@ from app.utils.futures_single_outcome_history import (
     session_is_postgres as _session_is_postgres,
 )
 from app.utils.folded_futures_snapshots import (
-    FoldedSnapshotPoint,
     expand_folded_snapshot_rows as _expand_folded_snapshot_rows,
     fetch_straddling_folded_rows as _fetch_straddling_folded_rows,
 )
@@ -129,7 +128,12 @@ from app.utils.registered_futures_pairs import (
     get_registered_futures_pair,
     merge_registered_pair_history,
 )
-from app.utils.generic_market_history import captures_are_coarse, captures_cover_cell
+from app.utils.generic_market_history import (
+    TRADE_EXECUTION_TIER,
+    VenuePoint,
+    captures_are_coarse,
+    captures_cover_cell,
+)
 from app.utils.grid_out_division_legs import drop_out_division_legs, out_legs_by_market
 from app.utils.kalshi_archive_reader import (
     BASIS_HOURS as ARCHIVE_BASIS_HOURS,
@@ -154,7 +158,6 @@ from app.utils.futures_unsupported_price import (
     market_is_proved_exclusive_field,
     row_carries_a_verdict,
     snapshot_price_is_unsupported,
-    thin_midpoint_trade,
 )
 from app.utils.series_card_labels import market_threshold_label, reader_outcome_name
 from app.utils.hook_staleness import hook_names_unpriced_outcome, is_hook_stale
@@ -5023,15 +5026,14 @@ _ThinBookWindows = dict[int, list[tuple[datetime, datetime | None]]]
 
 
 def _project_thin_history_reads(market, snapshots: list) -> tuple[list, _ThinBookWindows]:
-    """Use the observed trade for a thin midpoint on an open market (#14516)."""
+    """Find intervals when an open outcome's book could not support its price."""
     source = getattr(market, "source", None)
     if source not in MIDPOINT_TRADE_SOURCES or getattr(market, "status", None) not in {"open", "active"}:
         return snapshots, {}
     outcomes = {outcome.id: outcome for outcome in market.outcomes}
     thin_since: dict[int, datetime] = {}
     thin_windows: _ThinBookWindows = defaultdict(list)
-    replacements: dict[int, FoldedSnapshotPoint | None] = {}
-    for index, row in enumerate(snapshots):
+    for row in snapshots:
         outcome = outcomes.get(row.outcome_id)
         if outcome is None or row.bookmaker != source:
             continue
@@ -5054,32 +5056,15 @@ def _project_thin_history_reads(market, snapshots: list) -> tuple[list, _ThinBoo
                 )
             continue
         thin_since.setdefault(row.outcome_id, row.captured_at)
-        trade = thin_midpoint_trade(bid, ask, _as_float(getattr(row, "last_price", None)))
-        replacements[index] = (
-            FoldedSnapshotPoint(
-                id=getattr(row, "id", 0),
-                outcome_id=row.outcome_id,
-                bookmaker=row.bookmaker,
-                probability=trade,
-                captured_at=row.captured_at,
-                yes_bid=bid,
-                yes_ask=ask,
-                last_price=trade,
-                valid_until=getattr(row, "valid_until", None),
-                reading_count=getattr(row, "reading_count", 1),
-            )
-            if trade is not None else None
-        )
-    if not replacements:
-        return snapshots, {}
     for oid, since in thin_since.items():
         thin_windows[oid].append((since, None))
-    projected = []
-    for index, row in enumerate(snapshots):
-        reading = replacements.get(index, row)
-        if reading is not None:
-            projected.append(reading)
-    return projected, thin_windows
+    if not thin_windows:
+        return snapshots, {}
+    return [
+        row for row in snapshots
+        if row.outcome_id not in thin_windows
+        or not _in_thin_book_window(row.outcome_id, row.captured_at, thin_windows)
+    ], thin_windows
 
 
 def _in_thin_book_window(
@@ -5094,12 +5079,11 @@ def _in_thin_book_window(
 
 
 def _without_unproved_thin_venue_quotes(rows: list, thin_windows: _ThinBookWindows) -> list:
-    """The venue's price series does not attest a trade in a thin book."""
-    if not thin_windows:
-        return rows
+    """Use venue executions during thin-book intervals and quotes elsewhere."""
     return [
         row for row in rows
-        if not _in_thin_book_window(row.outcome_id, row.captured_at, thin_windows)
+        if _in_thin_book_window(row.outcome_id, row.captured_at, thin_windows)
+        == (getattr(row, "tier", None) == TRADE_EXECUTION_TIER)
     ]
 
 
@@ -5444,7 +5428,7 @@ async def _withheld_price_outcome_ids(
     db: AsyncSession,
     market: FuturesMarket,
     *,
-    thin_midpoint_trades: dict[int, float | None] | None = None,
+    thin_midpoint_trades: dict[int, VenuePoint | None] | None = None,
 ) -> set[int]:
     """Every outcome of this market whose served probability is refused.
 
@@ -5495,9 +5479,9 @@ async def _withheld_price_outcome_ids(
 
 async def _trade_supported_market_prices(
     db: AsyncSession, market: FuturesMarket
-) -> tuple[set[int], dict[int, float | None]]:
+) -> tuple[set[int], dict[int, VenuePoint | None]]:
     """Screen the board and carry any replacement trades to its readers."""
-    trades = await load_thin_midpoint_trades(db, [market])
+    trades = await load_thin_midpoint_trades(db, [market], now=datetime.now(timezone.utc))
     if not trades:
         return await _withheld_price_outcome_ids(db, market), trades
     withheld = await _withheld_price_outcome_ids(
@@ -11896,7 +11880,7 @@ def _format_market_detail(
     lead_leg: "str | None" = None,
     out_division_labels: "frozenset[str] | None" = None,
     normalize_numbers: bool = True,
-    thin_midpoint_trades: "dict[int, float | None] | None" = None,
+    thin_midpoint_trades: "dict[int, VenuePoint | None] | None" = None,
 ) -> dict:
     """Format a market for detail view with all outcomes.
 
@@ -12624,13 +12608,14 @@ def _format_market_detail(
     thin_midpoint_trades = thin_midpoint_trades or {}
     for o in outcomes:
         oid = o["id"]
-        if oid in withheld or oid in thin_midpoint_trades:
+        trade = thin_midpoint_trades.get(oid)
+        if oid in withheld or trade is not None:
             for field in WITHHELD_PRICE_FIELDS:
                 o[field] = None
             if oid in withheld:
                 prices_withheld += 1
             elif not o.get("is_out"):
-                o["probability"] = thin_midpoint_trades[oid]
+                o["probability"] = trade.probability
 
     # #5539: a one-winner field whose openings cannot be a distribution never
     # had an opening, and this page is where the reader meets it. `/futures/
@@ -12927,17 +12912,19 @@ def _format_market_detail(
     # Withheld values and unresolved results keep an explicit refusal.
     from app.utils.futures_source_mark import (
         describe_field_normalization, futures_outcome_source_mark,
-        verified_futures_source_mark,
     )
+    from app.utils.source_mark import quote_source_mark
 
     for row in outcomes:
         oid = row["id"]
         trade = thin_midpoint_trades.get(oid)
         if trade is not None and row["probability"] is not None:
-            row["source_mark"] = verified_futures_source_mark(
-                [(market.source, trade)], row["probability"], "single_source",
-            )
-            source_probability = trade
+            row["source_mark"] = quote_source_mark([{
+                "key": market.source,
+                "probability": trade.probability,
+                "observed_at": trade.observed_at.isoformat(),
+            }])
+            source_probability = trade.probability
         else:
             row["source_mark"] = futures_outcome_source_mark(market, source_outcomes[oid], row)
             source_probability = source_outcomes[oid].current_probability

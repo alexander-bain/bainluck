@@ -7,10 +7,15 @@ from types import SimpleNamespace
 import pytest
 
 from app.routes import futures
+from app.tasks import generic_market_history_fill
 from app.utils import futures_market_snapshot, futures_price_screen
-from app.utils.futures_unsupported_price import (
-    is_ungraded_thin_midpoint,
-    thin_midpoint_trade,
+from app.utils.futures_unsupported_price import is_ungraded_thin_midpoint
+from app.utils.generic_market_history import (
+    TRADE_EXECUTION_TIER,
+    VenuePoint,
+    as_snapshot_rows,
+    build_payload,
+    polymarket_contract,
 )
 from tests.test_futures_page_and_chart_withheld_parity_14017 import (
     _market,
@@ -30,12 +35,24 @@ READINGS = tuple(map(Decimal, (
 )))
 
 
+def _stub_polymarket_bank(monkeypatch, market, points, *, built_at):
+    outcome = market.outcomes[0]
+    outcome.external_id = "0x1234_yes"
+    payload = build_payload(market, {outcome.id: {
+        "contract": polymarket_contract(outcome, token_id="123", resolved_via="fixture"),
+        "points": points,
+    }}, now=built_at, stats={}, degraded=False)
+
+    async def read_banks(db, market_ids, *, now):
+        assert market_ids == [market.id]
+        return {market.id: payload}
+
+    monkeypatch.setattr(generic_market_history_fill, "read_durable_histories", read_banks)
+
+
 @pytest.mark.parametrize("bookmaker", ["polymarket", "kalshi"])
-def test_thin_midpoint_comb_preserves_both_trade_readings(bookmaker):
-    # The issue gives the displayed values. The books and trade evidence here
-    # are test controls, with two actual trades for the selector to keep.
-    trades = {Decimal(".36"): 0.36, Decimal(".83"): 0.83}
-    kept = []
+def test_reported_comb_matches_the_thin_midpoint_shape(bookmaker):
+    # The issue gives the displayed values. These books are control inputs.
     for reading in READINGS:
         # Keep each book inside [0, 1] while leaving it above the wide-book bar.
         half_spread = min(Decimal(".12"), reading, 1 - reading)
@@ -44,20 +61,6 @@ def test_thin_midpoint_comb_preserves_both_trade_readings(bookmaker):
         bid = float(max(Decimal(0), reading - half_spread - Decimal(".0001")))
         ask = float(reading + half_spread)
         assert is_ungraded_thin_midpoint(bookmaker, None, None, float(reading), bid, ask)
-        trade = thin_midpoint_trade(bid, ask, trades.get(reading))
-        if trade is not None:
-            kept.append(trade)
-    assert kept == [0.36, 0.83]
-
-
-@pytest.mark.parametrize("bid,ask,last_price", [
-    (0.08, 0.64, None),
-    (0.08, 0.64, 0.0),
-    (0.08, 0.64, 0.91),
-    (0.08, 0.64, float("nan")),
-])
-def test_missing_or_refuted_trade_cannot_fill_a_wide_midpoint(bid, ask, last_price):
-    assert thin_midpoint_trade(bid, ask, last_price) is None
 
 
 @pytest.mark.parametrize("bookmaker,grade,winner,bid,ask", [
@@ -83,16 +86,13 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch):
     ], source="polymarket", name="Taylor Swift pregnant?")
     market.market_type = "field"
     market.mutually_exclusive = False
-    trade_reads = []
-
-    async def read_trades(db, venue, outcome_ids):
-        trade_reads.append((venue, outcome_ids))
-        return [(1, Decimal(".23")), (2, None)]
-
-    monkeypatch.setattr(futures_price_screen, "_newest_venue_trade_rows", read_trades)
-    trades = await futures_price_screen.load_thin_midpoint_trades(None, [market])
-    assert trades == {1: 0.23, 2: None}
-    assert trade_reads == [("polymarket", [1, 2])]
+    executed = observed - timedelta(minutes=19)
+    trade = VenuePoint(executed, 0.23, tier=TRADE_EXECUTION_TIER)
+    quote = VenuePoint(observed, 0.78, tier="polymarket_clob")
+    future = VenuePoint(observed + timedelta(seconds=1), 0.81, tier=TRADE_EXECUTION_TIER)
+    _stub_polymarket_bank(monkeypatch, market, [trade, quote, future], built_at=observed)
+    trades = await futures_price_screen.load_thin_midpoint_trades(None, [market], now=observed)
+    assert trades == {1: trade, 2: None}
     withheld = await futures_price_screen.withheld_price_outcome_ids_for_markets(
         None, [market], thin_midpoint_trades=trades
     )
@@ -105,16 +105,18 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch):
     card_market, = futures_market_snapshot.from_plain(through_wire)
     detail_rows = {row["id"]: row for row in detail["outcomes"]}
     assert detail_rows[1]["source_mark"]["sources"][0]["probability"] == 0.23
+    assert datetime.fromisoformat(detail_rows[1]["source_mark"]["sources"][0]["observed_at"]) == executed
     assert {oid: row["probability"] for oid, row in detail_rows.items()} == {
         1: 0.23, 2: None, 3: 0.6,
     }
     assert {row.id: row.current_probability for row in card_market.outcomes} == {
         1: Decimal(".23"), 2: None, 3: 0.6,
     }
+    assert card_market.outcomes[0].price_observed_epoch == int(executed.timestamp())
     assert market.outcomes[0].current_probability == 0.36
 
 
-def test_chart_projects_trade_values_without_replacing_unaffected_readings():
+def test_chart_discards_snapshot_prices_without_an_execution_time():
     observed = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
     market = SimpleNamespace(
         source="polymarket", status="open",
@@ -133,10 +135,7 @@ def test_chart_projects_trade_values_without_replacing_unaffected_readings():
     sibling = SimpleNamespace(outcome_id=2, bookmaker="polymarket", probability=0.22)
     result, thin_windows = futures._project_thin_history_reads(market, [*snapshots, sibling])
     assert thin_windows == {1: [(observed, None)]}
-    assert [(row.outcome_id, row.probability) for row in result] == [
-        (1, 0.24), (1, 0.89), (2, 0.22),
-    ]
-    assert result[-1] is sibling
+    assert result == [sibling]
 
 
 def test_venue_series_resumes_when_a_later_tight_book_is_observed():
@@ -161,12 +160,11 @@ def test_venue_series_resumes_when_a_later_tight_book_is_observed():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("last_trade", [0.89, None], ids=["traded", "untraded"])
+@pytest.mark.parametrize("last_trade", [0.59, None], ids=["traded", "untraded"])
 async def test_both_chart_routes_keep_real_moves_and_share_the_boards_current_price(
     monkeypatch, last_trade
 ):
-    _patch_history_io(monkeypatch)
-    now = datetime(2026, 12, 4, 1, 58, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 4, 4, 19, tzinfo=timezone.utc)
     market = _market(
         [
             _outcome(
@@ -184,24 +182,35 @@ async def test_both_chart_routes_keep_real_moves_and_share_the_boards_current_pr
     market.mutually_exclusive = False
     for outcome in market.outcomes:
         outcome.team = None
-    first = now - timedelta(minutes=40)
-    midpoint = now - timedelta(minutes=30)
-    last = now - timedelta(minutes=20)
+    first = now - timedelta(hours=5)
+    midpoint = now - timedelta(hours=1)
+    last = now - timedelta(minutes=5)
+    # Dec 3 public tape, converted to Yes, at 3:55:03, 6:16:40 and 8:18:25 PM PT.
+    first_execution = datetime(2026, 12, 3, 23, 55, 3, tzinfo=timezone.utc)
+    middle_execution = datetime(2026, 12, 4, 2, 16, 40, tzinfo=timezone.utc)
+    last_execution = datetime(2026, 12, 4, 4, 18, 25, tzinfo=timezone.utc)
+    points = []
+    wanted = {}
+    if last_trade is not None:
+        tape = [(first_execution, 0.957), (middle_execution, 0.729), (last_execution, last_trade)]
+        points = [VenuePoint(at, price, tier=TRADE_EXECUTION_TIER) for at, price in tape]
+        wanted = {at.isoformat(): price for at, price in tape}
+    points.append(VenuePoint(last_execution + timedelta(seconds=5), 0.78, tier="polymarket_clob"))
+    venue = futures._GenericVenueHistory()
+    venue.applicable = True
+    venue.state = "warm"
+    venue.rows = {1: as_snapshot_rows(1, "polymarket", points)}
+    _patch_history_io(monkeypatch, venue=venue)
+    _stub_polymarket_bank(monkeypatch, market, points, built_at=now)
     snapshots = [
         _snap(1, first, 0.36, bookmaker="polymarket", yes_bid=0.23, yes_ask=0.49,
               last_price=0.24),
         _snap(1, midpoint, 0.72, bookmaker="polymarket", yes_bid=0.60, yes_ask=0.84),
         _snap(1, last, 0.83, bookmaker="polymarket", yes_bid=0.71, yes_ask=0.95,
-              last_price=last_trade),
+              last_price=0.78),
         _snap(2, last, 0.22, bookmaker="polymarket", yes_bid=0.21, yes_ask=0.23),
     ]
 
-    async def read_trades(db, venue, outcome_ids):
-        assert venue == "polymarket"
-        assert outcome_ids == [1]
-        return [(1, last_trade)]
-
-    monkeypatch.setattr(futures_price_screen, "_newest_venue_trade_rows", read_trades)
     db = _Session(market, snapshots)
     with _at(now):
         timeline = await futures.get_probability_timeline(market.id, hours=48, db=db)
@@ -213,9 +222,6 @@ async def test_both_chart_routes_keep_real_moves_and_share_the_boards_current_pr
     assert next(row for row in timeline["outcomes"] if row["name"] == name)[
         "current_probability"
     ] == last_trade
-    wanted = {first.isoformat(): 0.24}
-    if last_trade is not None:
-        wanted[last.isoformat()] = last_trade
     assert {
         row["timestamp"]: row["outcomes"][name]
         for row in timeline["timeline"]

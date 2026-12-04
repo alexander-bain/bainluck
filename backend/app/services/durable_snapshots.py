@@ -169,6 +169,15 @@ _SELECT_SQL = text(
     """
 )
 
+_SELECT_MANY_SQL = text(
+    """
+    SELECT identity, schema_version, generation, generated_at,
+           payload, checksum, complete, source
+    FROM durable_state_snapshots
+    WHERE identity = ANY(CAST(:identities AS text[]))
+    """
+)
+
 _OWNED_UPSERT_SQL = text(
     """
     INSERT INTO durable_state_snapshots
@@ -679,6 +688,35 @@ async def read_snapshot(
 
     if row is None:
         return EnvelopeRead(status="missing", tier=TIER_DURABLE)
+
+    return _decode_durable_row(row, expected_version, max_age_s, now)
+
+
+async def read_snapshots(
+    db: AsyncSession,
+    identities: list[str],
+    *,
+    expected_version: str,
+    max_age_s: float,
+    now: datetime,
+) -> dict[str, EnvelopeRead]:
+    """Read several banks in one statement, checking each envelope separately."""
+    if not identities:
+        return {}
+    await db.execute(text(f"SET LOCAL statement_timeout = {DURABLE_READ_TIMEOUT_MS}"))
+    result = await db.execute(_SELECT_MANY_SQL, {"identities": identities})
+    return {
+        row["identity"]: _decode_durable_row(row, expected_version, max_age_s, now)
+        for row in result.mappings()
+    }
+
+
+def _decode_durable_row(
+    row: Any,
+    expected_version: str | None,
+    max_age_s: float,
+    now: datetime | None,
+) -> EnvelopeRead:
 
     generated_at = row["generated_at"]
     if isinstance(generated_at, datetime) and generated_at.tzinfo is None:

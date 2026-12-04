@@ -77,6 +77,7 @@ SCALE = "venue_yes_probability_raw"
 #: Sources with a history endpoint. Anything else has no venue series to fetch
 #: and its captures are all there is.
 VENUE_SOURCES = ("kalshi", "polymarket")
+TRADE_EXECUTION_TIER = "venue_trade_execution"
 
 #: A cached point may not claim to have been observed after the payload that
 #: carries it was built. The slack absorbs venue/our clock skew and a candle

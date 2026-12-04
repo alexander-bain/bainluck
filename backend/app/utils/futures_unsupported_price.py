@@ -1386,17 +1386,6 @@ def is_ungraded_thin_midpoint(
     )
 
 
-def thin_midpoint_trade(
-    yes_bid: float | None, yes_ask: float | None, last_price: float | None
-) -> float | None:
-    """Return the venue's last trade when the observed book still supports it."""
-    if last_price is None or not 0 < last_price < 1:
-        return None
-    if book_refutes_price(yes_bid, yes_ask, last_price):
-        return None
-    return float(last_price)
-
-
 def needs_trade_disconfirmation(
     source: Optional[str],
     resolution_source: Optional[str],

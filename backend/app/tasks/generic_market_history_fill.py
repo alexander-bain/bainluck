@@ -383,6 +383,38 @@ async def read_durable_history(
             except Exception:  # noqa: BLE001 — the read is done; nothing to undo
                 pass
 
+    return _history_payload_within_ttl(read, stamp)
+
+
+async def read_durable_histories(
+    db: Any, market_ids: list[int], *, now: datetime
+) -> dict[int, dict]:
+    """Read the candidate boards' venue evidence with one bounded query."""
+    from app.services.durable_snapshots import read_snapshots
+
+    if not market_ids:
+        return {}
+    identities = {durable_identity(market_id): market_id for market_id in market_ids}
+    try:
+        nested = await db.begin_nested()
+        try:
+            reads = await read_snapshots(
+                db, list(identities), expected_version=CACHE_VERSION,
+                max_age_s=SETTLED_CACHE_TTL_SECONDS, now=now,
+            )
+        finally:
+            await nested.rollback()
+    except Exception:
+        logger.warning("could not read the candidate boards' venue history", exc_info=True)
+        return {}
+    return {
+        identities[identity]: payload
+        for identity, read in reads.items()
+        if (payload := _history_payload_within_ttl(read, now)) is not None
+    }
+
+
+def _history_payload_within_ttl(read: Any, stamp: datetime) -> dict | None:
     if read is None or not read.ok or read.envelope is None:
         return None
     payload = read.envelope.payload

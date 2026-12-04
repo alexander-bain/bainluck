@@ -30,9 +30,9 @@ from app.utils.futures_unsupported_price import (
     price_is_unsupported,
     price_refuted_by_live_book,
     row_carries_a_verdict,
-    thin_midpoint_trade,
     unsupported_legs_above_the_supported_head,
 )
+from app.utils.generic_market_history import TRADE_EXECUTION_TIER, VenuePoint, validate_payload
 from app.utils.kalshi_empty_book import KALSHI_BOOKMAKER
 from app.utils.outcome_display import open_kalshi_yes_bid
 
@@ -487,21 +487,22 @@ async def _newest_venue_trade_rows(
 
 
 async def load_thin_midpoint_trades(
-    db: AsyncSession, markets: Sequence[FuturesMarket]
-) -> dict[int, float | None]:
-    """Read a last trade for each open thin midpoint, batched by venue.
+    db: AsyncSession, markets: Sequence[FuturesMarket], *, now: datetime | None = None,
+) -> dict[int, VenuePoint | None]:
+    """Read the latest dated execution for each open thin midpoint.
 
-    The dictionary contains only candidates. A candidate with no supported
-    trade has a null value so callers can withhold the midpoint explicitly.
-    The trade column does not date the execution.
+    A candidate with no verified execution has a null value so every surface
+    can withhold it. A book capture's last-price field has no execution time.
     """
-    candidates: dict[str, dict[int, tuple[float | None, float | None]]] = {}
+    from app.tasks.generic_market_history_fill import read_durable_histories
+
+    candidates: dict[int, tuple[FuturesMarket, list[FuturesOutcome]]] = {}
     for market in markets:
         venue = getattr(market, "source", None)
         status = getattr(market, "status", None)
         if venue not in MIDPOINT_TRADE_SOURCES or status not in {"open", "active"}:
             continue
-        books: dict[int, tuple[float | None, float | None]] = {}
+        outcomes = []
         try:
             for outcome in market.outcomes:
                 bid = _as_float(getattr(outcome, "current_yes_bid", None))
@@ -516,7 +517,7 @@ async def load_thin_midpoint_trades(
                     bid,
                     ask,
                 ):
-                    books[outcome.id] = (bid, ask)
+                    outcomes.append(outcome)
         except Exception:
             logger.warning(
                 "thin-midpoint screen could not read market %s",
@@ -524,18 +525,26 @@ async def load_thin_midpoint_trades(
                 exc_info=True,
             )
             continue
-        if books:
-            candidates.setdefault(venue, {}).update(books)
+        if outcomes:
+            candidates[market.id] = (market, outcomes)
 
-    selected: dict[int, float | None] = {}
-    for venue, books in candidates.items():
-        observations: dict[int, set[float | None]] = {oid: set() for oid in books}
-        for oid, price in await _newest_venue_trade_rows(db, venue, list(books)):
-            book = books.get(oid)
-            if book is not None:
-                observations[oid].add(thin_midpoint_trade(*book, _as_float(price)))
-        for oid, trades in observations.items():
-            selected[oid] = next(iter(trades)) if len(trades) == 1 else None
+    if not candidates:
+        return {}
+    now = now or datetime.now(timezone.utc)
+    banks = await read_durable_histories(db, list(candidates), now=now)
+    selected: dict[int, VenuePoint | None] = {}
+    for market_id, (market, outcomes) in candidates.items():
+        series, _refusals = validate_payload(banks.get(market_id), market, outcomes)
+        for outcome in outcomes:
+            selected[outcome.id] = next(
+                (
+                    point for point in reversed(series.get(outcome.id, ()))
+                    if point.tier == TRADE_EXECUTION_TIER
+                    and point.observed_at <= now
+                    and 0 < point.probability < 1
+                ),
+                None,
+            )
     return selected
 
 
@@ -990,7 +999,7 @@ async def withheld_price_outcome_ids_for_markets(
     only_outcome_ids_by_market: dict[int, set[int]] | None = None,
     partial_market_ids_out: set[int] | None = None,
     team_recommendation_refusals: dict[int, set[int]] | None = None,
-    thin_midpoint_trades: dict[int, float | None] | None = None,
+    thin_midpoint_trades: dict[int, VenuePoint | None] | None = None,
 ) -> dict[int, set[int]]:
     """`_withheld_price_outcome_ids` over MANY boards, in a constant query count.
 
