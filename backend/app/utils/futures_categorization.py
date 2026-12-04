@@ -223,6 +223,7 @@ SPORT_PATTERNS = [
 
     # Economics / Finance / Business
     (re.compile(r"\b(fed\s+rate|interest\s+rate|inflation|gdp|recession|cpi|jobs?\s+report|unemployment|treasury|tariff|federal\s+reserve|fomc|rate\s+cut|rate\s+hike|stock\s+market|s&p\s*500|nasdaq|dow\s+jones)\b", re.I), "economics"),
+    (re.compile(r"\b(reserve\s+bank\s+of\s+[a-z\s]+|central\s+bank|european\s+central\s+bank|swiss\s+national\s+bank|bank\s+of\s+(?:england|japan|canada|korea|mexico|sweden|norway|israel|indonesia|thailand)|people'?s\s+bank\s+of\s+china|monetary\s+policy\s+committee|rbnz|rba|ecb|boe|boj|boc|snb|riksbank|norges\s+bank|banxico|pboc)\b.*\b(decision|rate|rates|cut|hike|hold|bps|basis\s+points?|monetary\s+policy|interest)\b", re.I), "economics"),
     (re.compile(r"\b(gas\s+price|oil\s+price|commodity|bond\s+yield|ipo|earnings)\b", re.I), "economics"),
     (re.compile(r"\b(ceo|cfo|take\s*over|acquisition|merger|board\s+of\s+directors)\b", re.I), "economics"),
 
@@ -1061,6 +1062,61 @@ def misfiled_subject(market_name: str, current_category: Optional[str]) -> Optio
     if current in _SUBJECT_OVERRIDE_SOURCES and _WEATHER_HAZARD_RE.search(market_name):
         return "weather"
     return None
+
+
+_CENTRAL_BANK_RE = re.compile(
+    r"\b(?:reserve\s+bank\s+of\s+(?:new\s+zealand|australia|india)|"
+    r"bank\s+of\s+(?:england|japan|canada|korea|mexico|sweden|norway|israel|indonesia|thailand)|"
+    r"european\s+central\s+bank|swiss\s+national\s+bank|people'?s\s+bank\s+of\s+china|"
+    r"federal\s+reserve|monetary\s+policy\s+committee|central\s+bank|"
+    r"fomc|ecb|rbnz|rba|boe|boj|boc|snb|riksbank|norges\s+bank|banxico|pboc)\b",
+    re.I,
+)
+_RATE_ACTION_CONTEXT_RE = re.compile(
+    r"\b(?:decision|interest\s+rate|policy\s+rate|cash\s+rate|bank\s+rate|base\s+rate|"
+    r"rate\s+(?:decision|cut|hike|increase|decrease|hold)|cut|hike|hold|bps|basis\s+points?|"
+    r"monetary\s+policy)\b",
+    re.I,
+)
+_EXPLICIT_RATE_DECISION_RE = re.compile(
+    r"\b(?:interest\s+rate\s+decision|policy\s+rate\s+decision|cash\s+rate\s+decision|"
+    r"fed\s+rate\s+decision|fed\s+interest\s+rate|fomc\s+decision)\b",
+    re.I,
+)
+_CB_LEADERSHIP_RE = re.compile(
+    r"\b(?:nominate|nominee|confirm|confirmation|chair|chairman|chairwoman|"
+    r"governor|appoint|fire|resign|impeach)\b",
+    re.I,
+)
+_RATE_DECISION_OVERRIDE_SOURCES = frozenset({"politics", "geopolitics", "other"})
+
+
+def is_rate_decision_market(market_name: str) -> bool:
+    """Return True for central-bank monetary policy / interest-rate decision markets (#14561)."""
+    if not market_name:
+        return False
+    if _CB_LEADERSHIP_RE.search(market_name):
+        return False
+    if _EXPLICIT_RATE_DECISION_RE.search(market_name):
+        return True
+    return bool(
+        _CENTRAL_BANK_RE.search(market_name)
+        and _RATE_ACTION_CONTEXT_RE.search(market_name)
+    )
+
+
+def correct_rate_decision_category(
+    market_name: str, current_category: Optional[str]
+) -> Optional[str]:
+    """Re-file a central-bank rate decision tagged politics/geopolitics/other as economics (#14561)."""
+    if not market_name:
+        return current_category
+    normalized = (current_category or "other").strip().lower()
+    if normalized in _RATE_DECISION_OVERRIDE_SOURCES and is_rate_decision_market(
+        market_name
+    ):
+        return "economics"
+    return current_category
 
 
 def _non_sport_override(market_name: str) -> Optional[str]:

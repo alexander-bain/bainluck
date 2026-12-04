@@ -132,6 +132,7 @@ from app.utils.aggregation import (
     compute_aggregate_probability as _compute_aggregate_probability,
 )
 from app.utils.event_taxonomy import compute_event_tags, compute_market_tags
+from app.utils.futures_categorization import correct_rate_decision_category
 from app.utils.market_display_name import (
     elided_trailing_preposition,
     fill_market_display_name_blank,
@@ -10697,6 +10698,51 @@ def _normalize_feed_probabilities(
     return top_outcomes
 
 
+def _cap_mutually_exclusive_whole_percents(
+    rows: list[dict], question: str | None = None
+) -> bool:
+    """Fix pure half-up rounding overflow (>100) without rescaling unscaled fields (#14561).
+
+    Applies ONLY when the shown rows' raw probability total is <= 100% (plus
+    float epsilon), where independent half-up rounding turned <=100% into 101+
+    (e.g. 0.925 + 0.065 + 0.009 -> 93 + 7 + 1 = 101). Fields whose shown raw
+    mass exceeds 100% (e.g. 60/35/20 = 115%) are left untouched so the Discover
+    card never disagrees with the market's detail page.
+    """
+    from app.utils.outcome_display import (
+        _allocate_whole_percents,
+        cumulative_outcome_ladder,
+    )
+
+    if not rows:
+        return False
+    if cumulative_outcome_ladder(
+        [{"name": o.get("name", o.get("outcome_name", o.get("label", "")))} for o in rows],
+        dates=True,
+        question=question,
+    ):
+        return False
+    priced = [
+        o
+        for o in rows
+        if o.get("rendered_percent") is not None
+        and isinstance(o.get("probability"), (int, float))
+        and float(o["probability"]) >= 0
+    ]
+    if len(priced) < 2:
+        return False
+    if sum(int(o["rendered_percent"]) for o in priced) <= 100:
+        return False
+    raw_sum = sum(float(o["probability"]) for o in priced)
+    if not 0 < raw_sum <= 1.0 + 1e-6:
+        return False
+    exact = [float(o["probability"]) * 100.0 for o in priced]
+    whole = _allocate_whole_percents(priced, exact, [False] * len(priced), 100)
+    for row, percent in zip(priced, whole):
+        row["rendered_percent"] = percent
+    return True
+
+
 def _annotate_distribution_allocations(
     card: dict, outcomes: list, question: str | None, *,
     mutually_exclusive: bool | None, field_complete: bool, market=None,
@@ -10707,6 +10753,11 @@ def _annotate_distribution_allocations(
         outcomes, question, mutually_exclusive=mutually_exclusive,
         field_complete=field_complete, market=market,
     )
+    if mutually_exclusive is True:
+        for row in rows:
+            if row.get("rendered_percent") is None and row.get("probability") is not None:
+                row["rendered_percent"] = rendered_percent(row["probability"])
+        _cap_mutually_exclusive_whole_percents(rows, question)
     by_id = {row["id"]: row.get("rendered_percent") for row in rows}
     by_label = {_card_outcome_name(o): by_id.get(o.id) for o in outcomes}
     for row in card.get("distribution_outcomes") or []:
@@ -10747,7 +10798,12 @@ def _annotate_distribution_allocations(
 # with the row through any re-ordering the client does.
 
 
-def _apply_card_percents(top_outcomes_data: list[dict]) -> str | None:
+def _apply_card_percents(
+    top_outcomes_data: list[dict],
+    *,
+    mutually_exclusive: bool | None = None,
+    question: str | None = None,
+) -> str | None:
     """Write `rendered_percent` onto each PRINTED outcome; return the card's sum reason.
 
     Taken over the already-sliced, already-scaled `top_outcomes_data`, which IS the
@@ -10767,6 +10823,10 @@ def _apply_card_percents(top_outcomes_data: list[dict]) -> str | None:
     for outcome, percent in zip(top_outcomes_data, rendered_card_percents(probabilities)):
         if "rendered_percent" not in outcome:
             outcome["rendered_percent"] = percent
+    if mutually_exclusive is True and _cap_mutually_exclusive_whole_percents(
+        top_outcomes_data, question
+    ):
+        return None
     return card_sum_reason(probabilities)
 
 
@@ -13934,6 +13994,26 @@ async def _score_events(
             from app.utils.proven_duplicates import folded_card_numbers_batch
             from app.utils.unified_game_read import load_unified_game_reads
 
+            _stage_timer = None
+            if timing_records is not None:
+                from contextlib import contextmanager
+
+                @contextmanager
+                def _stage_timer(stage_name: str):
+                    st_started = time.perf_counter()
+                    try:
+                        yield
+                    finally:
+                        timing_records.append(
+                            {
+                                "stage": f"events.ugr.{stage_name}",
+                                "ms": round((time.perf_counter() - st_started) * 1000, 2),
+                                "elapsed_ms": round(
+                                    (time.perf_counter() - _ev_timing_started) * 1000, 2
+                                ),
+                            }
+                        )
+
             _unified_feed = await load_unified_game_reads(
                 db,
                 events,
@@ -13942,6 +14022,7 @@ async def _score_events(
                 include_same_league_external=True,
                 include_odds=True,
                 fold_card_fn=folded_card_numbers_batch,
+                stage_timer_fn=_stage_timer,
                 fault_tolerant_external=True,
                 fault_tolerant_odds=True,
                 now=now,
@@ -16034,7 +16115,11 @@ async def _score_sports_mode_futures(
         )
         # #2088 criterion 3: the printed percents and the reason they may not total
         # 100. AFTER the scale, so the rule is applied to the displayed basis.
-        _card_sum_reason = _apply_card_percents(top_outcomes_data)
+        _card_sum_reason = _apply_card_percents(
+            top_outcomes_data,
+            mutually_exclusive=_market_exclusivity(market),
+            question=market.name,
+        )
 
         # D1 clause b (#4066) — read the RAW names, before humanization.
         affirmative_probability = binary_affirmative_probability(outcomes_data)
@@ -16233,9 +16318,15 @@ async def _score_sports_mode_futures(
         # are sorted. Canonical membership does not make this source a blend.
         for outcome, row in zip(card_outcomes, all_outcomes_for_card, strict=True):
             row["source_mark"] = futures_card_source_mark(market, outcome, row)
+        _effective_llm_category = correct_rate_decision_category(
+            market.name, market.llm_sport_category
+        )
+        _effective_category = correct_rate_decision_category(
+            market.name, market.category
+        )
         discover_card = classify_discover_card_archetype(
             name=market.name,
-            category=market.llm_sport_category,
+            category=_effective_llm_category,
             outcomes=all_outcomes_for_card,
             outcome_count=len(market.outcomes),
             source_count=source_count,
@@ -16264,7 +16355,8 @@ async def _score_sports_mode_futures(
             "name": display_name,
             "sport": market.sport.key if market.sport else None,
             "sport_name": market.sport.name if market.sport else None,
-            "llm_sport_category": market.llm_sport_category,
+            "llm_sport_category": _effective_llm_category,
+            "mutually_exclusive": _market_exclusivity(market),
             "source": market.source,
             "source_count": source_count,
             "sources": source_names,
@@ -16362,12 +16454,12 @@ async def _score_sports_mode_futures(
                 futures_data["confidence_signals"] = _conf_signal["signals"]
 
         inline_market_tags = compute_market_tags(
-            llm_sport_category=market.llm_sport_category,
+            llm_sport_category=_effective_llm_category,
             llm_league=getattr(market, "llm_league", None),
             llm_gender=getattr(market, "llm_gender", None),
             llm_level=getattr(market, "llm_level", None),
             market_tier=market.market_tier,
-            category=market.category,
+            category=_effective_category,
             status=market.status,
             source=market.source,
         )
@@ -16405,8 +16497,8 @@ async def _score_sports_mode_futures(
             ),
             "base_rank_score": float(base_rank_score),
             "sport_category": (
-                str(market.llm_sport_category)
-                if market.llm_sport_category is not None
+                str(_effective_llm_category)
+                if _effective_llm_category is not None
                 else None
             ),
             "outcome_team_ids": [int(tid) for tid in outcome_team_ids_for_p],
@@ -18045,7 +18137,11 @@ async def _score_futures(
             )
             # #2088 criterion 3: the printed percents and the reason they may not
             # total 100. AFTER the scale, so the rule sees the displayed basis.
-            _card_sum_reason = _apply_card_percents(top_outcomes_data)
+            _card_sum_reason = _apply_card_percents(
+                top_outcomes_data,
+                mutually_exclusive=_market_exclusivity(market),
+                question=market.name,
+            )
 
             affirmative_probability = binary_affirmative_probability(outcomes_data)
             _printed_leader = _printed_leader_percent(top_outcomes_data)
@@ -18582,9 +18678,15 @@ async def _score_futures(
             for outcome, row in zip(card_outcomes, all_outcomes_for_card, strict=True):
                 row["source_mark"] = futures_card_source_mark(market, outcome, row)
             is_effectively_resolved = market.status == "resolved"
+            effective_llm_category = correct_rate_decision_category(
+                market.name, effective_sport_category
+            )
+            effective_category = correct_rate_decision_category(
+                market.name, market.category
+            )
             discover_card = classify_discover_card_archetype(
                 name=market.name,
-                category=market.llm_sport_category,
+                category=effective_llm_category,
                 outcomes=all_outcomes_for_card,
                 outcome_count=len(card_outcomes),
                 source_count=source_count,
@@ -18614,7 +18716,8 @@ async def _score_futures(
                 "name": display_name,
                 "sport": market.sport.key if market.sport else None,
                 "sport_name": market.sport.name if market.sport else None,
-                "llm_sport_category": market.llm_sport_category,
+                "llm_sport_category": effective_llm_category,
+                "mutually_exclusive": _market_exclusivity(market),
                 "source": market.source,
                 "source_count": source_count,
                 "sources": source_names,
@@ -18716,12 +18819,12 @@ async def _score_futures(
 
             # Compute market_tags on-the-fly
             inline_market_tags = compute_market_tags(
-                llm_sport_category=market.llm_sport_category,
+                llm_sport_category=effective_llm_category,
                 llm_league=getattr(market, "llm_league", None),
                 llm_gender=getattr(market, "llm_gender", None),
                 llm_level=getattr(market, "llm_level", None),
                 market_tier=market.market_tier,
-                category=market.category,
+                category=effective_category,
                 status=market.status,
                 source=market.source,
             )
@@ -18794,7 +18897,7 @@ async def _score_futures(
             personalization_trace = _build_personalization_trace(
                 ctx=ctx,
                 item_type="futures",
-                category=market.llm_sport_category,
+                category=effective_llm_category,
                 base_score=base_score,
                 final_score=personalized_score,
                 p_result=p_result,
@@ -21061,7 +21164,34 @@ async def get_sports_day_feed(
         sports_day_ttl_seconds,
     )
 
+    from fastapi.params import Param as _FastAPIParam
+
+    if isinstance(tz, _FastAPIParam):
+        tz = tz.default
+    if isinstance(utc_offset_minutes, _FastAPIParam):
+        utc_offset_minutes = utc_offset_minutes.default
+    if isinstance(tz_offset_minutes, _FastAPIParam):
+        tz_offset_minutes = tz_offset_minutes.default
+    if isinstance(sport, _FastAPIParam):
+        sport = sport.default
+
     started_at = time.perf_counter()
+    timing_records: list[dict[str, float | str]] = []
+    timing_prev = started_at
+
+    def _mark_sd_stage(stage: str) -> None:
+        nonlocal timing_prev
+        timing_prev = _record_feed_timing(timing_records, started_at, timing_prev, stage)
+
+    def _set_sd_stage_headers() -> None:
+        stages = _summarize_feed_stages(timing_records)
+        if stages:
+            top = sorted(
+                stages.items(),
+                key=lambda kv: kv[1] if isinstance(kv[1], (int, float)) else 0.0,
+                reverse=True,
+            )[:10]
+            response.headers["X-Feed-Stages"] = ",".join(f"{s}={ms}" for s, ms in top)[:900]
     if (
         tz is None
         and utc_offset_minutes is not None
@@ -21158,6 +21288,7 @@ async def get_sports_day_feed(
             limit=cap,
         )
         raw_events = list((await db.execute(stmt)).scalars().all())
+        _mark_sd_stage("sports_day.candidate_query")
         truncated = len(raw_events) > cap
         events = raw_events[:cap]
         candidate_count = len(events)
@@ -21179,11 +21310,16 @@ async def get_sports_day_feed(
                 sport_filter=clean_sport,
                 ctx=PersonalizationContext(),
                 sports_mode=True,
+                timing_records=timing_records,
+                timing_started_at=started_at,
                 day_events=events,
             )
+            timing_prev = time.perf_counter()
             if window.day_kind in ("past", "today") and scored_items:
                 await _attach_feed_venue_settlement(db, scored_items, now)
+                _mark_sd_stage("sports_day.settlement")
             scored_items = publish_sports_day_items(scored_items, _publish_feed_item)
+            _mark_sd_stage("sports_day.publish")
 
         if len(scored_items) < candidate_count:
             scored_ids: set[int] = set()
@@ -21236,6 +21372,20 @@ async def get_sports_day_feed(
 
         _set_feed_cache_status(response, "miss")
         _set_feed_timing_header(response, started_at)
+        _set_sd_stage_headers()
+        total_ms = round((time.perf_counter() - started_at) * 1000, 2)
+        if total_ms >= 1000.0:
+            logger.warning(
+                "sports_day_slow_build day=%s day_kind=%s tz=%s candidates=%d returned=%d prewarm=%s total_ms=%s stages=%s",
+                window.day_iso,
+                window.day_kind,
+                window.timezone_label,
+                candidate_count,
+                len(scored_items),
+                force_rebuild,
+                total_ms,
+                _summarize_feed_stages(timing_records),
+            )
         return payload
     except BaseException as exc:
         _rc.finish_build(cache_key, sf_future, exc=exc)

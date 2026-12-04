@@ -9,11 +9,24 @@ import inspect
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy.dialects import postgresql
 
 from app.routes import events as events_route
 from app.utils.name_normalization import expand_search_terms
 from app.utils.search_headline_contender import promote_headline_contenders
+
+
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        fixed = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+        return fixed if tz is None else fixed.astimezone(tz)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch):
+    monkeypatch.setattr(events_route, "datetime", _FrozenDateTime)
 
 
 def _expand(q: str) -> list[tuple[str, str | None]]:
@@ -263,8 +276,108 @@ class TestWeatherTopicArmAndRerank:
         ranked = events_route._rerank_search_futures(
             [delta_call, delay_prop, rain_today, disasters], expanded
         )
-        assert [m.id for m in ranked[:3]] == [59232426, 73736792, 72182734]
+        assert [m.id for m in ranked[:3]] == [73736792, 59232426, 72182734]
         assert ranked[-1].id == 67820573
+
+    def test_weather_core_forecasts_rank_ahead_of_earthquakes_volcanoes_and_hottest_year(self):
+        expanded = _expand("weather")
+        core_arms = events_route._topic_core_futures_arms(expanded)
+        assert len(core_arms) == 1
+        compiled = _compile(core_arms[0])
+        assert "futures_markets.llm_sport_category = 'weather'" in compiled
+        for kw in ("temperature", "rain", "snow", "storm"):
+            assert f"%%{kw}%%" in compiled
+
+        for other in ("rain", "elections", "weather delay", "alcaraz"):
+            assert events_route._topic_core_futures_arms(_expand(other)) == []
+
+        earthquakes = _market(
+            114134,
+            "How many 7.0 or above earthquakes in 2026?",
+            tier=2,
+            volume=900_000.0,
+            cat="weather",
+        )
+        volcanoes = _market(
+            114137,
+            "How many large volcano eruptions (VEI >=4) in 2026?",
+            tier=2,
+            volume=800_000.0,
+            cat="weather",
+        )
+        hottest_year = _market(
+            109358,
+            "Will 2026 be the hottest year ever?",
+            tier=2,
+            volume=700_000.0,
+            cat="weather",
+        )
+        nyc_temp = _market(
+            73698464,
+            "Highest temperature in NYC on December 4?",
+            tier=2,
+            volume=40_000.0,
+            cat="weather",
+        )
+        la_rain = _market(
+            72422656,
+            "Rain in Los Angeles in Dec 2026?",
+            tier=2,
+            volume=35_000.0,
+            cat="weather",
+        )
+        seattle_snow = _market(
+            65536370,
+            "Snow in Seattle in Dec 2026?",
+            tier=2,
+            volume=30_000.0,
+            cat="weather",
+        )
+        us_hurricane = _market(
+            73885375,
+            "Will any Category 5 hurricane make landfall in the US before 2028?",
+            tier=2,
+            volume=25_000.0,
+            cat="weather",
+        )
+        winter_storms = _market(
+            73990001,
+            "How many winter storms in New York this season?",
+            tier=2,
+            volume=20_000.0,
+            cat="weather",
+        )
+        delay_prop = _market(
+            72182734,
+            "Miami vs Denver: Weather Delay",
+            tier=5,
+            volume=1_500_000.0,
+            cat="football",
+        )
+
+        ranked = events_route._rerank_search_futures(
+            [
+                delay_prop,
+                hottest_year,
+                earthquakes,
+                volcanoes,
+                winter_storms,
+                seattle_snow,
+                nyc_temp,
+                us_hurricane,
+                la_rain,
+            ],
+            expanded,
+        )
+        assert [m.id for m in ranked[:5]] == [
+            73698464,
+            72422656,
+            65536370,
+            73885375,
+            73990001,
+        ]
+        assert [m.id for m in ranked[5:8]] == [114134, 114137, 109358]
+        assert ranked[-1].id == 72182734
 
     def test_both_endpoints_wire_topic_arm_and_subject_filter(self):
         for fn_name in ("search_events", "typeahead_search"):
@@ -276,4 +389,148 @@ class TestWeatherTopicArmAndRerank:
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
             }
             assert "_topic_category_futures_arms" in called, fn_name
+            assert "_topic_core_futures_arms" in called, fn_name
             assert "_filter_headline_contenders_against_subject_page" in called, fn_name
+
+
+class TestPersonNameMatchesLeadContenderFields14522:
+    @staticmethod
+    def _altman_pool(*, person_of_year_volume: float = 5_000.0):
+        name_matches = [
+            _market(
+                109477,
+                "Sam Altman replaced as OpenAI CEO this year?",
+                tier=2,
+                volume=192_001.0,
+                cat="other",
+                outcomes=[("Yes", 0.04, None)],
+            ),
+            _market(
+                65521676,
+                "Will Sam Altman hold super-voting OpenAI shares at IPO?",
+                tier=2,
+                volume=3_730.0,
+                cat="other",
+                outcomes=[("Yes", 0.09, None)],
+            ),
+            _market(
+                69998029,
+                "Will Sam Altman attend Super Bowl LXI?",
+                tier=1,
+                volume=1_500.0,
+                cat="game_prop",
+                outcomes=[("Yes", 0.24, None)],
+            ),
+            _market(
+                27467319,
+                "Will Sam Altman be TIME Person of the Year 2026?",
+                tier=2,
+                volume=person_of_year_volume,
+                cat="game_prop",
+                outcomes=[("No", 0.988, None), ("Yes", 0.012, None)],
+            ),
+        ]
+        outcome_only = [
+            _market(
+                109257,
+                "Who will Donald Trump meet in 2026?",
+                tier=2,
+                volume=2_000_000.0,
+                cat="politics",
+                outcomes=[("Sam Altman", 0.971, None)],
+            ),
+            _market(
+                109235,
+                "Who will visit the White House in 2026?",
+                tier=2,
+                volume=1_800_000.0,
+                cat="politics",
+                outcomes=[("Sam Altman", 0.96, None)],
+            ),
+            _market(
+                109410,
+                "Who will testify in front of Congress in 2026?",
+                tier=2,
+                volume=1_200_000.0,
+                cat="politics",
+                outcomes=[("Sam Altman", 0.0755, None)],
+            ),
+            _market(
+                108254,
+                "Time's Person of the Decade",
+                tier=2,
+                volume=900_000.0,
+                cat="entertainment",
+                outcomes=[("Sam Altman", 0.067, None)],
+            ),
+            _market(
+                109287,
+                "The Joe Rogan Experience: Guests in 2026",
+                tier=2,
+                volume=800_000.0,
+                cat="entertainment",
+                outcomes=[("Sam Altman", 0.07, None)],
+            ),
+            _market(
+                72836018,
+                "Who will Trump meet with by December 31?",
+                tier=2,
+                volume=600_000.0,
+                cat="politics",
+                outcomes=[("Sam Altman", 0.54, None)],
+            ),
+        ]
+        return name_matches, outcome_only
+
+    def test_altman_name_matches_lead_even_when_traded_ceo_market_ticks_decided(self):
+        expanded = _expand("altman")
+        name_matches, outcome_only = self._altman_pool(person_of_year_volume=5_000.0)
+        ranked = events_route._rerank_search_futures(
+            outcome_only + list(reversed(name_matches)),
+            expanded,
+        )
+        assert [m.id for m in ranked[:3]] == [65521676, 69998029, 109477]
+        assert not events_route._window_cut_contender_armed(
+            ranked, outcome_only + name_matches, len(outcome_only + name_matches), expanded
+        )
+
+    def test_altman_all_four_name_matches_lead_when_two_are_traded_and_decided(self):
+        expanded = _expand("altman")
+        name_matches, outcome_only = self._altman_pool(person_of_year_volume=50_000.0)
+        ranked = events_route._rerank_search_futures(
+            outcome_only + list(reversed(name_matches)),
+            expanded,
+        )
+        assert [m.id for m in ranked[:4]] == [65521676, 69998029, 109477, 27467319]
+
+    def test_judge_still_leads_with_traded_aaron_judge_contender_when_all_name_matches_are_thin(self):
+        expanded = _expand("judge")
+        county = _market(
+            60481098,
+            "Harris County Judge winner?",
+            tier=1,
+            volume=4_005.0,
+            cat="politics",
+            outcomes=[("Letitia Plummer", 0.86, None)],
+        )
+        impeach = _market(
+            112810,
+            "Will the House impeach a federal judge this year?",
+            tier=5,
+            volume=8_056.0,
+            cat="legal",
+            outcomes=[("Yes", 0.0905, None)],
+        )
+        show_cover = _market(
+            24014885,
+            "MLB The Show 27: Cover Athlete",
+            tier=5,
+            volume=21_820.0,
+            cat="baseball",
+            outcomes=[("Cal Raleigh", 0.40, None), ("Aaron Judge", 0.085, None)],
+        )
+        ranked = events_route._rerank_search_futures(
+            [county, impeach, show_cover],
+            expanded,
+        )
+        assert [m.id for m in ranked] == [24014885, 112810, 60481098]

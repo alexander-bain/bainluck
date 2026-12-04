@@ -4278,15 +4278,20 @@ def _traded_contenders_before_thin_names(
     ordered: list,
     expanded: list[tuple[str, str | None]],
 ) -> list:
-    """#10230: each traded contender market moves to just ahead of the first thin name match.
+    """#10230: each traded contender market moves to just ahead of the first
+    trailing thin name match (after every traded name match).
 
     "Thin" is volume below `MIN_CONTENDER_VOLUME`, the floor the contender itself
     must clear, so one bar is applied to both sides: a market people trade where
     the reader's words are a real option beats a market that only carries the
     words in its name and that nobody trades. Only those two classes swap. Traded
-    name matches keep every slot they had, and every other pair keeps the order
-    it came in with, #8726's decided-board partition included. With no contender,
-    or no thin name match ahead of one, the list comes back unchanged.
+    name matches keep every slot they had — even when `#8726`
+    (`_decided_boards_last`) has ordered a thin contested name match ahead of
+    a traded decided name match (`#14522` / `altman`, where placing contenders at
+    a leading thin row would vault every outcome-only contender above the traded
+    name match), and every other pair keeps the order it came in with. With no
+    contender, or no trailing thin name match after the last traded name match,
+    the list comes back unchanged.
     """
     contenders = [
         m for m in ordered
@@ -4294,10 +4299,21 @@ def _traded_contenders_before_thin_names(
     ]
     if not contenders:
         return ordered
+    last_traded_name_at = max(
+        (
+            i
+            for i, m in enumerate(ordered)
+            if _query_name_match(m, expanded)
+            and _market_volume(m) >= MIN_CONTENDER_VOLUME
+        ),
+        default=-1,
+    )
     thin_at = next(
         (
             i for i, m in enumerate(ordered)
-            if _query_name_match(m, expanded) and _market_volume(m) < MIN_CONTENDER_VOLUME
+            if i > last_traded_name_at
+            and _query_name_match(m, expanded)
+            and _market_volume(m) < MIN_CONTENDER_VOLUME
         ),
         None,
     )
@@ -4315,14 +4331,27 @@ def _window_cut_contender_armed(page, window_rows, window_size, expanded) -> boo
     """#10230 r2: should the headline lane also read traded contenders below tier 1?
 
     Only when the SQL window came back FULL (so its cut can have dropped one), a
-    thin name match is in view (so there is a row for a contender to beat), and
-    the window holds no traded contender already (r1's reranker has it then).
+    trailing thin name match (after the last traded name match) is in view (so
+    there is a row for a contender to beat without jumping a traded name
+    match), and the window holds no traded contender already (r1's reranker has
+    it then).
     """
+    last_traded_name_at = max(
+        (
+            i
+            for i, m in enumerate(page)
+            if _query_name_match(m, expanded)
+            and _market_volume(m) >= MIN_CONTENDER_VOLUME
+        ),
+        default=-1,
+    )
     return (
         len(window_rows) >= window_size
         and any(
-            _query_name_match(m, expanded) and _market_volume(m) < MIN_CONTENDER_VOLUME
-            for m in page
+            i > last_traded_name_at
+            and _query_name_match(m, expanded)
+            and _market_volume(m) < MIN_CONTENDER_VOLUME
+            for i, m in enumerate(page)
         )
         and not any(
             not _query_name_match(m, expanded) and is_traded_contender_market(m, expanded)
@@ -4554,6 +4583,7 @@ def _rerank_search_futures(
     # Last, and inside one question only (#8417): a frozen row — last season's
     # settled market still stored open — yields its place to the same question's
     # live row, so the volume sort above cannot hand dedup the dead one.
+    ordered = _topic_core_matches_first(ordered, expanded)
     ordered = _exact_name_matches_first(ordered, raw_query)
     return _live_twin_first(ordered)
 
@@ -4561,6 +4591,23 @@ def _rerank_search_futures(
 _SEARCH_TOPIC_CATEGORY_QUERIES: dict[str, str] = {
     "weather": "weather",
 }
+_WEATHER_CORE_NAME_TERMS: tuple[str, ...] = (
+    "temperature",
+    "rain",
+    "snow",
+    "storm",
+    "hurricane",
+    "cyclone",
+    "tornado",
+    "blizzard",
+)
+_WEATHER_CORE_RE = re.compile(
+    r"\b(?:temperature|temperatures|rain|rains|raining|rainfall|"
+    r"snow|snows|snowing|snowfall|storm|storms|stormy|"
+    r"hurricane|hurricanes|cyclone|cyclones|"
+    r"tornado|tornados|tornadoes|blizzard|blizzards)\b",
+    re.IGNORECASE,
+)
 
 
 def _topic_category_for_query(expanded: list[tuple[str, str | None]]) -> str | None:
@@ -4576,6 +4623,50 @@ def _topic_category_futures_arms(expanded: list[tuple[str, str | None]]) -> list
     if cat is None:
         return []
     return [FuturesMarket.llm_sport_category == cat]
+
+
+def _topic_core_futures_arms(expanded: list[tuple[str, str | None]]) -> list:
+    """#14522 / #14571 follow-up: core everyday weather forecasts (temperature,
+    rain, snow, storms) rank ahead of seismic/climate-record markets inside `weather`."""
+    if _topic_category_for_query(expanded) != "weather":
+        return []
+    return [
+        and_(
+            FuturesMarket.llm_sport_category == "weather",
+            or_(*[FuturesMarket.name.ilike(f"%{kw}%") for kw in _WEATHER_CORE_NAME_TERMS]),
+        )
+    ]
+
+
+def _is_topic_core_market(market, expanded: list[tuple[str, str | None]]) -> bool:
+    if _topic_category_for_query(expanded) != "weather":
+        return False
+    if (getattr(market, "llm_sport_category", None) or "").strip().lower() != "weather":
+        return False
+    for title in (getattr(market, "name", None), futures_reader_name(market)):
+        if title and _WEATHER_CORE_RE.search(title):
+            return True
+    return False
+
+
+def _topic_core_matches_first(
+    markets: list,
+    expanded: list[tuple[str, str | None]],
+) -> list:
+    """#14522 / #14571 follow-up: for bare `weather`, keep open temperature, rain,
+    snow, and storm forecasts ahead of earthquakes, volcanoes, and hottest-year."""
+    if _topic_category_for_query(expanded) != "weather" or len(markets) < 2:
+        return markets
+    core_open = []
+    rest = []
+    for m in markets:
+        if not _search_board_is_decided(m) and _is_topic_core_market(m, expanded):
+            core_open.append(m)
+        else:
+            rest.append(m)
+    if not core_open:
+        return markets
+    return core_open + rest
 
 
 def _query_topic_match(market, expanded: list[tuple[str, str | None]]) -> bool:
@@ -12602,6 +12693,9 @@ async def search_events(
     _futures_tier_whens = [(futures_name_match, 0)]
     if _futures_topic_arms:
         _futures_tier_whens.insert(0, (or_(*_futures_topic_arms), -0.5))
+    _futures_topic_core_arms = _topic_core_futures_arms(expanded)
+    if _futures_topic_core_arms:
+        _futures_tier_whens.insert(0, (or_(*_futures_topic_core_arms), -1.0))
     if _futures_reader_override_arms:
         _futures_tier_whens.append((or_(*_futures_reader_override_arms), 0))
     # #9340: a bare round query's own markets sit ABOVE the name matches (tier
@@ -17639,8 +17733,17 @@ async def typeahead_search(
         if _ta_reader_override_arms
         else []
     )
+    _ta_topic_core_arms = _topic_core_futures_arms(ta_expanded)
     _ta_topic_order = (
-        [case((or_(*_ta_topic_arms), 0), else_=1).asc()]
+        [
+            case(
+                (or_(*_ta_topic_core_arms), 0),
+                (or_(*_ta_topic_arms), 1),
+                else_=2,
+            ).asc()
+        ]
+        if (_ta_topic_arms and _ta_topic_core_arms)
+        else [case((or_(*_ta_topic_arms), 0), else_=1).asc()]
         if _ta_topic_arms
         else []
     )

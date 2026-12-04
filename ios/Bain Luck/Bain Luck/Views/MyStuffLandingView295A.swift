@@ -441,7 +441,10 @@ private struct MyStuffLandingBody295A: View {
                     EarnedSignInCard212A(
                         onAppleSignIn: onAppleSignIn212A,
                         onGoogleSignIn: onGoogleSignIn212A,
-                        onDismissLocalOnly: { earnedSignInDismissed = true }
+                        onDismissLocalOnly: {
+                            earnedSignInDismissed = true
+                            AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: false)
+                        }
                     )
                     .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
                 }

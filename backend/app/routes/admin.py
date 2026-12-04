@@ -17,6 +17,13 @@ from app.models import Event, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
 from app.models.models import User
 from app.services import get_db, get_db_rw
 from app.utils import health_reads, probability_to_american
+from app.utils.daily_label_set import (
+    LABEL_CATEGORY_LABELS,
+    LABEL_CATEGORY_OPTIONS,
+    normalize_allowed_categories,
+    read_users_label_allowed_categories,
+    write_user_label_allowed_categories,
+)
 from app.utils.sport_keys import KALSHI_GAME_TICKER_PREFIXES
 
 from app.routes.admin_utils import _check_admin_secret, _check_admin_auth, _safe_send_task  # noqa: F401 — re-exported for backward compat
@@ -75,7 +82,8 @@ async def admin_access_levels_me(request: Request):
 
 
 class AccessLevelUpdateIn(BaseModel):
-    access_level: str = Field(..., min_length=1, max_length=16)
+    access_level: str | None = Field(None, min_length=1, max_length=16)
+    label_allowed_categories: list[str] | None = None
 
 
 _CANONICAL_ACCESS_LEVELS: dict[str, str] = {
@@ -91,11 +99,14 @@ async def list_account_access_levels(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """Owner-only list of signed-in accounts and their privilege levels (#11996, 537: A)."""
+    """Owner-only list of signed-in accounts, access levels, and helper category limits (#11996, #14562)."""
     require_owner_account(request)
     rows = (
         await db.execute(select(User).order_by(User.id.asc()))
     ).scalars().all()
+    cats_by_uid = await read_users_label_allowed_categories(
+        db, [int(u.id) for u in rows]
+    )
     accounts = [
         {
             "id": int(u.id),
@@ -103,11 +114,17 @@ async def list_account_access_levels(
             "display_name": u.display_name,
             "access_level": normalize_access_level(getattr(u, "access_level", None)),
             "effective_level": effective_access_level(u),
+            "label_allowed_categories": cats_by_uid.get(int(u.id)),
             "created_at": u.created_at.isoformat() if u.created_at else None,
         }
         for u in rows
     ]
-    return {"accounts": accounts, "levels": list(ACCESS_LEVELS)}
+    return {
+        "accounts": accounts,
+        "levels": list(ACCESS_LEVELS),
+        "label_categories": list(LABEL_CATEGORY_OPTIONS),
+        "label_category_labels": dict(LABEL_CATEGORY_LABELS),
+    }
 
 
 @router.put("/access-levels/{user_id}")
@@ -117,15 +134,35 @@ async def update_account_access_level(
     request: Request,
     db: AsyncSession = Depends(get_db_rw),
 ):
-    """Owner-only endpoint to change an account's stored access level with audit log (#11996)."""
+    """Owner-only endpoint to change access level and/or helper category limit with audit log (#11996, #14562)."""
     actor_id, actor_email = require_owner_account(request)
-    raw_target_level = body.access_level.strip().lower()
-    canonical_to_level = _CANONICAL_ACCESS_LEVELS.get(raw_target_level)
-    if canonical_to_level is None:
+    has_level = "access_level" in body.model_fields_set and body.access_level is not None
+    has_cats = "label_allowed_categories" in body.model_fields_set
+    if not has_level and not has_cats:
         raise HTTPException(
             status_code=422,
-            detail=f"access_level must be one of {ACCESS_LEVELS}",
+            detail="Provide access_level and/or label_allowed_categories",
         )
+
+    canonical_to_level: str | None = None
+    if has_level:
+        raw_target_level = str(body.access_level).strip().lower()
+        canonical_to_level = _CANONICAL_ACCESS_LEVELS.get(raw_target_level)
+        if canonical_to_level is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"access_level must be one of {ACCESS_LEVELS}",
+            )
+
+    next_categories: list[str] | None = None
+    if has_cats:
+        try:
+            next_categories = normalize_allowed_categories(
+                body.label_allowed_categories, strict=True
+            )
+        except ValueError as err:
+            raise HTTPException(status_code=422, detail=str(err)) from err
+
     user = (
         await db.execute(select(User).where(User.id == user_id))
     ).scalar_one_or_none()
@@ -134,19 +171,47 @@ async def update_account_access_level(
 
     from_level = normalize_access_level(getattr(user, "access_level", None))
     canonical_from_level = _CANONICAL_ACCESS_LEVELS.get(from_level, "reader")
+    existing_cats_map = await read_users_label_allowed_categories(db, [int(user.id)])
+    from_categories = existing_cats_map.get(int(user.id))
     changed_at = datetime.now(timezone.utc).isoformat()
-    user.access_level = canonical_to_level
+
+    if canonical_to_level is not None:
+        user.access_level = canonical_to_level
+    else:
+        canonical_to_level = canonical_from_level
+
+    current_categories = from_categories
+    if has_cats:
+        wrote = await write_user_label_allowed_categories(db, int(user.id), next_categories)
+        if not wrote:
+            raise HTTPException(
+                status_code=409,
+                detail="Category limits require the label_allowed_categories database migration first",
+            )
+        current_categories = next_categories
+
     await db.commit()
 
-    _admin_logger.info(
-        "access_level_change actor_user_id=%s target_user_id=%s "
-        "from_level=%s to_level=%s at=%s",
-        actor_id,
-        int(user.id),
-        canonical_from_level,
-        canonical_to_level,
-        changed_at,
-    )
+    if has_level:
+        _admin_logger.info(
+            "access_level_change actor_user_id=%s target_user_id=%s "
+            "from_level=%s to_level=%s at=%s",
+            actor_id,
+            int(user.id),
+            canonical_from_level,
+            canonical_to_level,
+            changed_at,
+        )
+    if has_cats:
+        _admin_logger.info(
+            "label_categories_change actor_user_id=%s target_user_id=%s "
+            "from_categories=%s to_categories=%s at=%s",
+            actor_id,
+            int(user.id),
+            from_categories,
+            current_categories,
+            changed_at,
+        )
     return {
         "status": "ok",
         "id": int(user.id),
@@ -155,6 +220,8 @@ async def update_account_access_level(
         "access_level": canonical_to_level,
         "effective_level": effective_access_level(user),
         "from_level": canonical_from_level,
+        "label_allowed_categories": current_categories,
+        "from_categories": from_categories,
         "changed_by_user_id": actor_id,
         "changed_by_email": actor_email,
         "changed_at": changed_at,

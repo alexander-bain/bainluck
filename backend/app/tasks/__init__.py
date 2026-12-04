@@ -7930,6 +7930,55 @@ def _onboarding_membership_on_worker_ready(sender=None, **_kwargs) -> None:
         ).start()
 
 
+def sports_day_boot_prewarm_enabled() -> bool:
+    """Enabled on production Celery workers unless ``SPORTS_DAY_BOOT_PREWARM_ENABLED=0``."""
+    raw = os.environ.get("SPORTS_DAY_BOOT_PREWARM_ENABLED")
+    if raw is None:
+        return "PYTEST_CURRENT_TEST" not in os.environ
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _run_sports_day_boot_prewarm() -> None:
+    try:
+        from app.tasks.precompute_category_pages import _prewarm_sports_day_upcoming
+        from app.utils.task_verdict import FAILED, verdict_for
+
+        summary = asyncio.run(_prewarm_sports_day_upcoming(deadline_s=15.0))
+        if isinstance(summary, dict):
+            verdict = verdict_for(
+                "precompute_discover_candidate_base",
+                {
+                    "terminal": summary.get("terminal", "complete"),
+                    "sports_day": summary,
+                },
+            )
+            if verdict.verdict == FAILED:
+                logger.error(
+                    "Sports-day boot pre-warm FAILED (%s): %s",
+                    verdict.reason,
+                    summary,
+                )
+                return
+        logger.info("Sports-day boot pre-warm finished: %s", summary)
+    except Exception as exc:  # noqa: BLE001 — never crash worker boot thread
+        logger.warning("Sports-day boot pre-warm skipped: %s", type(exc).__name__)
+
+
+@worker_ready.connect
+def _sports_day_prewarm_on_worker_ready(sender=None, **_kwargs) -> None:
+    """Warm the busiest cold Sports-day list straight after worker boot (#14515)."""
+    if not sports_day_boot_prewarm_enabled():
+        return
+    if sender is not None and sender.app is celery_app and any(
+        queue.name == DISCOVER_BASE_QUEUE for queue in sender.task_consumer.queues
+    ):
+        Thread(
+            target=_run_sports_day_boot_prewarm,
+            name="sports-day-boot-prewarm",
+            daemon=True,
+        ).start()
+
+
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=140, name="app.tasks.warm_search_head")
 def warm_search_head(self, head_size: int = None):
     """Keep the head of the `/search` distribution inside its response cache.

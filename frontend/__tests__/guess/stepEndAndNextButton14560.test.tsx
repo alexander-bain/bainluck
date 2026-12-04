@@ -22,7 +22,9 @@ jest.mock("@/lib/guess/winChance", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
+import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
+import { saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -237,5 +239,295 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     });
     expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 13 of 15");
     expect(ratingCalls.some((c) => c.target === "roast" && c.vote === "good")).toBe(true);
+  });
+
+  it("hides winner headline and trophy when someone on the day's board is ahead or tied while keeping the solo Coin line", async () => {
+    const jordan = {
+      ...emptyEntry(DAILY_PACK, "Jordan", "here"),
+      guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      times: [10, 12, 14],
+    };
+    saveGame({
+      packId: DAILY_PACK.id,
+      groupCode: null,
+      joinedGroups: [],
+      phase: "results",
+      index: DAILY_PACK.cards.length - 1,
+      turn: 0,
+      here: [jordan],
+      link: [],
+    });
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/board") && method === "POST") {
+        return mockJsonResponse(201, {
+          entry_id: 202,
+          rank: 2,
+          nickname: "Jordan",
+          points: 200,
+          step_points: [60, 70, 70],
+          step_labels: ["60", "70", "70"],
+          total_time_seconds: 36,
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAILY_PACK.id,
+          edition_code: DAILY_PACK.code,
+          steps: DAILY_PACK.steps.map((s) => ({ name: s.name })),
+          total_count: 2,
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          entries: [
+            {
+              entry_id: 101,
+              rank: 1,
+              nickname: "LeaderPat",
+              points: 300,
+              step_points: [100, 100, 100],
+              step_labels: ["100", "100", "100"],
+              total_time_seconds: 30,
+            },
+            {
+              entry_id: 202,
+              rank: 2,
+              nickname: "Jordan",
+              points: 200,
+              step_points: [60, 70, 70],
+              step_labels: ["60", "70", "70"],
+              total_time_seconds: 36,
+            },
+          ],
+          me: {
+            entry_id: 202,
+            rank: 2,
+            nickname: "Jordan",
+            points: 200,
+            step_points: [60, 70, 70],
+            step_labels: ["60", "70", "70"],
+            total_time_seconds: 36,
+          },
+        });
+      }
+      return mockJsonResponse(200, {});
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi(6);
+
+    expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("LeaderPat");
+    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
+    expect(host.textContent).not.toContain("🏆");
+    expect(host.textContent).not.toContain("🪙");
+    expect(host.textContent).toMatch(/coin flip|tied a coin flip/i);
+  });
+
+  it("hides winner headline and trophy when tied at top with another board player while keeping 1st of N place line", async () => {
+    const jordan = {
+      ...emptyEntry(DAILY_PACK, "Jordan", "here"),
+      entryId: 203,
+      guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      times: [10, 12, 14],
+    };
+    const tiedPoints = totalPoints(DAILY_PACK, jordan);
+    saveGame({
+      packId: DAILY_PACK.id,
+      groupCode: null,
+      joinedGroups: [],
+      phase: "results",
+      index: DAILY_PACK.cards.length - 1,
+      turn: 0,
+      here: [jordan],
+      link: [],
+    });
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/board") && method === "POST") {
+        return mockJsonResponse(201, {
+          entry_id: 203,
+          rank: 1,
+          nickname: "Jordan",
+          points: tiedPoints,
+          step_points: [60, 70, 70],
+          step_labels: ["60", "70", "70"],
+          total_time_seconds: 36,
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAILY_PACK.id,
+          edition_code: DAILY_PACK.code,
+          steps: DAILY_PACK.steps.map((s) => ({ name: s.name })),
+          total_count: 2,
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          entries: [
+            {
+              entry_id: 101,
+              rank: 1,
+              nickname: "TiedSam",
+              points: tiedPoints,
+              step_points: [60, 70, 70],
+              step_labels: ["60", "70", "70"],
+              total_time_seconds: 30,
+            },
+            {
+              entry_id: 203,
+              rank: 1,
+              nickname: "Jordan",
+              points: tiedPoints,
+              step_points: [60, 70, 70],
+              step_labels: ["60", "70", "70"],
+              total_time_seconds: 36,
+            },
+          ],
+          me: {
+            entry_id: 203,
+            rank: 1,
+            nickname: "Jordan",
+            points: tiedPoints,
+            step_points: [60, 70, 70],
+            step_labels: ["60", "70", "70"],
+            total_time_seconds: 36,
+          },
+        });
+      }
+      return mockJsonResponse(200, {});
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi(6);
+
+    expect(host.querySelector('[data-testid="public-board-place"]')?.textContent).toBe("You finished 1st of 2.");
+    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
+    expect(host.textContent).not.toContain("🏆");
+    expect(host.textContent).not.toContain("🪙");
+  });
+
+  it("tags each local player Here and names each in the public board place line when several play on one phone", async () => {
+    const jordan = {
+      ...emptyEntry(DAILY_PACK, "Jordan", "here"),
+      entryId: 201,
+      guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      times: [10, 12, 14],
+    };
+    const sam = {
+      ...emptyEntry(DAILY_PACK, "Sam", "here"),
+      entryId: 202,
+      guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      times: [11, 13, 15],
+    };
+    saveGame({
+      packId: DAILY_PACK.id,
+      groupCode: null,
+      joinedGroups: [],
+      phase: "results",
+      index: DAILY_PACK.cards.length - 1,
+      turn: 0,
+      here: [jordan, sam],
+      link: [],
+    });
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/groups/")) {
+        return mockJsonResponse(200, {
+          day: DAILY_PACK.id,
+          edition_code: DAILY_PACK.code,
+          group_code: "grp12345",
+          entries: [
+            { entry_id: 201, nickname: "Jordan", answers: jordan.guesses, step_times: [10, 12, 14], points: 250, step_points: [80, 85, 85], total_time_seconds: 36 },
+            { entry_id: 202, nickname: "Sam", answers: sam.guesses, step_times: [11, 13, 15], points: 210, step_points: [80, 85, 45], total_time_seconds: 39 },
+          ],
+        });
+      }
+      if (url.includes("/api/guess/board") && method === "POST") {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        const isJordan = body.nickname === "Jordan";
+        return mockJsonResponse(201, {
+          entry_id: isJordan ? 201 : 202,
+          rank: isJordan ? 2 : 3,
+          nickname: isJordan ? "Jordan" : "Sam",
+          points: isJordan ? 250 : 210,
+          step_points: [80, 85, isJordan ? 85 : 45],
+          step_labels: ["80", "85", isJordan ? "85" : "45"],
+          total_time_seconds: 36,
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAILY_PACK.id,
+          edition_code: DAILY_PACK.code,
+          steps: DAILY_PACK.steps.map((s) => ({ name: s.name })),
+          total_count: 3,
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          entries: [
+            {
+              entry_id: 101,
+              rank: 1,
+              nickname: "Pat",
+              points: 290,
+              step_points: [95, 95, 100],
+              step_labels: ["95", "95", "100"],
+              total_time_seconds: 30,
+            },
+            {
+              entry_id: 201,
+              rank: 2,
+              nickname: "Jordan",
+              points: 250,
+              step_points: [80, 85, 85],
+              step_labels: ["80", "85", "85"],
+              total_time_seconds: 36,
+            },
+            {
+              entry_id: 202,
+              rank: 3,
+              nickname: "Sam",
+              points: 210,
+              step_points: [80, 85, 45],
+              step_labels: ["80", "85", "45"],
+              total_time_seconds: 39,
+            },
+          ],
+          me: {
+            entry_id: 201,
+            rank: 2,
+            nickname: "Jordan",
+            points: 250,
+            step_points: [80, 85, 85],
+            step_labels: ["80", "85", "85"],
+            total_time_seconds: 36,
+          },
+        });
+      }
+      return mockJsonResponse(200, {});
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi(6);
+
+    expect(host.querySelector('[data-testid="public-board-place"]')?.textContent).toBe(
+      "Jordan finished 2nd, Sam finished 3rd of 3.",
+    );
+    const hereBadges = host.querySelectorAll('[data-testid="public-board-here-badge"]');
+    expect(hereBadges.length).toBe(2);
+    hereBadges.forEach((b) => expect(b.textContent).toBe("Here"));
+    expect(host.querySelector('[data-testid="public-board-you-badge"]')).toBeNull();
   });
 });
