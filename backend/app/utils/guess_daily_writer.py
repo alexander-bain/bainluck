@@ -1118,9 +1118,15 @@ def _build_second_look_card_summary(
     summary: dict[str, Any] = {
         "idx": idx,
         "kind": str(card.get("kind") or ""),
+        "topic": str(card.get("topic") or ""),
         "prompt": str(card.get("prompt") or ""),
         "short": str(card.get("short") or ""),
     }
+    if summary["kind"] == "chance":
+        raw_high = card.get("roastHigh") if card.get("roastHigh") is not None else card.get("roast_high")
+        raw_low = card.get("roastLow") if card.get("roastLow") is not None else card.get("roast_low")
+        summary["roast_high"] = _sanitize_log_text(raw_high)
+        summary["roast_low"] = _sanitize_log_text(raw_low)
     src = card.get("source")
     if isinstance(src, Mapping):
         try:
@@ -1174,6 +1180,8 @@ def _build_second_look_messages(
         "1. `prompt`, `short`, and any option `label`/`short` match the named `outcome_name` and "
         "`market_question` without inverting Yes/No, swapping winners/teams, or adding unsupported facts.\n"
         "2. Any mentioned month, year, or deadline matches `end_date` (or does not invent one when null).\n"
+        "3. When `roast_high`/`roast_low` are present on a `chance` card, both lines stay consistent "
+        "with the card's topic, prompt, and outcome without contradicting them or inventing facts.\n"
         'Return strict JSON ONLY: {"verdicts": [{"idx": 0, "ok": true, "reason": "ok"}, ...]}.\n'
         'Set "ok": false with a brief reason whenever a card contradicts or departs from its target outcome.'
     )
@@ -1213,7 +1221,15 @@ def _run_second_look_check(
             today=call_day,
             response_format={"type": "json_object"},
         )
-    except (LLMCallRefused, Exception) as exc:
+    except LLMCallRefused as exc:
+        logger.error(
+            "guess_daily_second_look_error day=%s step=%s err=LLMCallRefused: %s",
+            target_day.isoformat(),
+            step_label,
+            exc,
+        )
+        return {}, (0, 0, 0.0), True
+    except Exception as exc:
         logger.error(
             "guess_daily_second_look_error day=%s step=%s err=%s: %s",
             target_day.isoformat(),
@@ -1263,6 +1279,7 @@ async def write_guess_daily_day(
     reference_time: datetime,
     client: Any,
     second_look_client: Any = None,
+    second_look_enabled: bool = True,
     max_calls: int = MAX_WRITER_CALLS_PER_NIGHT,
     max_tokens: int = MAX_WRITER_TOKENS_PER_NIGHT,
     max_cost_usd: float = MAX_WRITER_COST_USD_PER_NIGHT,
@@ -1420,7 +1437,7 @@ async def write_guess_daily_day(
                 )
 
         if pending_batch:
-            if second_look_client is None:
+            if not second_look_enabled:
                 for step_key, card, claim_fp, tmpl_fp in pending_batch:
                     accepted_fps.add(claim_fp)
                     accepted_fps.add(tmpl_fp)
@@ -1432,7 +1449,31 @@ async def write_guess_daily_day(
                         step=step_key,
                         card=card,
                     )
+            elif second_look_client is None:
+                # Fail closed whenever second look is expected but no client could be built.
+                second_look_errors += 1
+                logger.error(
+                    "guess_daily_second_look_error day=%s step=%s client unavailable (fail-closed)",
+                    target_day.isoformat(),
+                    target_step,
+                )
+                for step_key, card, _claim_fp, _tmpl_fp in pending_batch:
+                    second_look_refused += 1
+                    rejection_counts["second_look_unverified"] = (
+                        rejection_counts.get("second_look_unverified", 0) + 1
+                    )
+                    _log_writer_card(
+                        target_day,
+                        status="refused",
+                        step=step_key,
+                        card=card,
+                        reason="second_look_unverified",
+                    )
+                stopped_reason = "second_look_client_unavailable"
+                break
             else:
+                # Second-look calls are counted in `second_look_calls` separately from
+                # writer `max_calls` (at most 1 batch check per writer call, shared JobBudget).
                 verdicts, (sl_p, sl_c, sl_cost), sl_err = _run_second_look_check(
                     [item[1] for item in pending_batch],
                     market_details=market_details,

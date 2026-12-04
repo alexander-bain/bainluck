@@ -510,6 +510,7 @@ async def test_zero_repeat_rejects_card_played_on_any_earlier_day():
             played_fps=played,
             reference_time=now,
             client=client,
+            second_look_enabled=False,
             today=date(2026, 12, 4),
         )
         assert entry is None
@@ -532,6 +533,7 @@ async def test_spend_ceiling_stops_before_exceeding_cap_and_records_metrics():
         played_fps=set(),
         reference_time=now,
         client=client,
+        second_look_enabled=False,
         max_calls=MAX_WRITER_CALLS_PER_NIGHT,
         max_tokens=9000,
         today=date(2026, 12, 5),
@@ -573,6 +575,7 @@ async def test_read_path_never_calls_llm_and_freezes_evening_draft_with_morning_
         played_fps=set(),
         reference_time=evening_now,
         client=client,
+        second_look_enabled=False,
         today=date(2026, 12, 4),
     )
     assert day_entry is not None
@@ -846,6 +849,7 @@ async def test_truncated_json_salvage_step_calls_retry_feedback_and_no_idle_db_s
         played_fps=set(),
         reference_time=now,
         client=client,
+        second_look_enabled=False,
         today=date(2026, 12, 5),
     )
     assert day_entry is not None
@@ -915,6 +919,7 @@ async def test_writer_logs_every_returned_card_and_passed_cards_on_failed_night_
             played_fps=set(),
             reference_time=now,
             client=client,
+            second_look_enabled=False,
             max_calls=1,
             today=date(2026, 12, 5),
         )
@@ -940,6 +945,7 @@ async def test_chance_roast_logging_emits_roast_high_low_without_percent(caplog)
             played_fps=set(),
             reference_time=now,
             client=client,
+            second_look_enabled=False,
             max_calls=1,
             today=date(2026, 12, 5),
         )
@@ -964,8 +970,9 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
     details = _market_details_for_sample(now)
     cards = _sample_written_cards()
 
-    # 1. Second look rejects mismatched card, sends zero %, accounts tokens & USD
-    writer_client = _fake_openai_client([cards[0], cards[1]], p_tok=400, c_tok=600)
+    # 1. Second look checks chance roasts + topic + rejects mismatched card, sends zero %, accounts tokens & USD
+    chance_card = next(c for c in cards if c["kind"] == "chance")
+    writer_client = _fake_openai_client([chance_card, cards[1]], p_tok=400, c_tok=600)
     sl_calls: list[dict] = []
 
     def _sl_ok_and_reject(**kwargs):
@@ -1002,6 +1009,10 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
     serialized_messages = json.dumps(sl_calls[0]["messages"])
     assert "%" not in serialized_messages
     assert "0.72" not in serialized_messages and "0.68" not in serialized_messages
+    user_payload = json.loads(sl_calls[0]["messages"][-1]["content"])
+    assert user_payload["cards"][0]["topic"] == chance_card["topic"]
+    assert "roast_high" in user_payload["cards"][0] and "roast_low" in user_payload["cards"][0]
+    assert "{g}pct" in user_payload["cards"][0]["roast_high"]
     assert metrics["second_look_calls"] == 1
     assert metrics["second_look_checked"] == 2
     assert metrics["second_look_refused"] == 1
@@ -1042,7 +1053,41 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
     assert metrics_err["cards_written"] == 0
     assert any(rec.levelname == "ERROR" and "guess_daily_second_look_error" in rec.getMessage() for rec in caplog.records)
 
-    # 3. run_write_guess_daily_cards builds & forwards second_look_client via _get_client
+    # 3. Missing second_look_client fails closed and stages zero draft rows
+    caplog.clear()
+    stage_mock = AsyncMock()
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_draft", stage_mock)
+
+    class _MemDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _MemDb())
+    monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        guess_tasks,
+        "load_candidate_markets_for_writer",
+        AsyncMock(return_value=([{"id": 900001, "t": "Sports"}], details)),
+    )
+    monkeypatch.setattr("app.services.llm._get_client", lambda: None)
+
+    writer_client_full = _fake_openai_client(cards)
+    with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
+        res_unavail = await guess_tasks.run_write_guess_daily_cards(
+            now_utc=now,
+            target_day=date(2026, 12, 6),
+            client=writer_client_full,
+        )
+    assert res_unavail["terminal"] == "failed"
+    assert res_unavail["cards_written"] == 0
+    assert res_unavail["reason"] == "second_look_client_unavailable"
+    assert stage_mock.call_count == 0
+    assert any(rec.levelname == "ERROR" and "guess_daily_second_look_error" in rec.getMessage() for rec in caplog.records)
+
+    # 4. run_write_guess_daily_cards builds & forwards second_look_client via _get_client
     captured_kwargs: dict = {}
 
     class _DummyDb:
