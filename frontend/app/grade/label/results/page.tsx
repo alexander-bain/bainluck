@@ -1,0 +1,414 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import { adminFetchJSON } from "@/lib/adminFetch";
+import {
+  type ClaimTruthCardData,
+  type ComparePairCardData,
+  type KeepFixDropCardData,
+  type OwnerLabelBatchResults,
+  type OwnerLabelCardRow,
+  type OwnerLabelHelperSetRow,
+  type OwnerLabelResultsResponse,
+  ownerLabelResultsPath,
+} from "@/lib/ranking/unifiedLabelSession";
+import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+
+function formatTimestamp(iso: string | null): string {
+  if (!iso) return "—";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function formatAnswerLabel(raw: string): string {
+  switch (raw.toLowerCase()) {
+    case "keep":
+      return "Keep";
+    case "fix":
+      return "Fix";
+    case "drop":
+      return "Drop";
+    case "true":
+      return "True";
+    case "false":
+      return "False";
+    case "cant_tell":
+      return "Can't tell";
+    case "a":
+      return "Card A";
+    case "tie":
+      return "Tie";
+    case "b":
+      return "Card B";
+    default:
+      return raw;
+  }
+}
+
+function answerBadgeClass(raw: string): string {
+  const norm = raw.toLowerCase();
+  if (norm === "drop" || norm === "false") {
+    return "border-accent-danger/40 bg-accent-danger/10 text-accent-danger";
+  }
+  if (norm === "fix" || norm === "cant_tell") {
+    return "border-accent-warning/40 bg-accent-warning/10 text-accent-warning";
+  }
+  if (norm === "keep" || norm === "true") {
+    return "border-accent-success/40 bg-accent-success/10 text-accent-success";
+  }
+  return "border-surface-border bg-surface-elevated text-text-primary";
+}
+
+function cardHeadline(row: OwnerLabelCardRow): string {
+  if (row.kind === "claim_truth") {
+    const c = row.card as ClaimTruthCardData;
+    return c.claim_text || c.title || row.item_key;
+  }
+  if (row.kind === "compare_pair") {
+    const c = row.card as ComparePairCardData;
+    return `${c.card_a?.title || "Card A"} vs. ${c.card_b?.title || "Card B"}`;
+  }
+  const c = row.card as KeepFixDropCardData;
+  return c.title || row.item_key;
+}
+
+function cardContextLine(row: OwnerLabelCardRow): string | null {
+  if (row.kind === "claim_truth") {
+    const c = row.card as ClaimTruthCardData;
+    return [c.title, c.category, c.date_line].filter(Boolean).join(" · ") || null;
+  }
+  if (row.kind === "compare_pair") {
+    const c = row.card as ComparePairCardData;
+    return c.context_line || null;
+  }
+  const c = row.card as KeepFixDropCardData;
+  return [c.category, c.date_line, c.headline].filter(Boolean).join(" · ") || null;
+}
+
+function SetMetricCells({ setRow }: { setRow: OwnerLabelHelperSetRow | undefined }) {
+  if (!setRow) {
+    return (
+      <>
+        <td className="px-3 py-2 text-text-muted">0</td>
+        <td className="px-3 py-2 text-text-muted">—</td>
+        <td className="px-3 py-2 text-text-muted">—</td>
+        <td className="px-3 py-2 text-text-muted">—</td>
+        <td className="px-3 py-2 text-text-muted">—</td>
+      </>
+    );
+  }
+  const pct =
+    setRow.peer_agreement_rate == null
+      ? "—"
+      : `${Math.round(setRow.peer_agreement_rate * 100)}%`;
+  return (
+    <>
+      <td className="px-3 py-2 font-medium text-text-primary">
+        {setRow.done_count} / {setRow.total_items}
+      </td>
+      <td className="px-3 py-2 text-text-primary">
+        {setRow.planted_caught} / {setRow.planted_seen}
+      </td>
+      <td className="px-3 py-2 text-text-primary">
+        {setRow.false_alarms} / {setRow.known_clean_seen}
+      </td>
+      <td className="px-3 py-2 text-text-primary">{pct}</td>
+      <td className="px-3 py-2 text-text-secondary">
+        {formatTimestamp(setRow.last_answered_at)}
+      </td>
+    </>
+  );
+}
+
+export default function OwnerLabelResultsPage() {
+  return (
+    <AdminAuthProvider minLevel="owner">
+      <OwnerLabelResultsView />
+    </AdminAuthProvider>
+  );
+}
+
+function OwnerLabelResultsView() {
+  usePageTracking({ pageType: "admin_dashboard", pageTitle: "Helper Labeling Results" });
+  useScrollDepth({ pageType: "admin_dashboard" });
+  useEngagementTime({ pageType: "admin_dashboard" });
+
+  const { secret, accessLevel, email } = useAdminAuth();
+  const isOwner = accessLevel === "owner";
+
+  const [data, setData] = useState<OwnerLabelResultsResponse | null>(null);
+  const [selectedBatchId, setSelectedBatchId] = useState<string>("label-claim-v1");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadResults = useCallback(async () => {
+    if (!isOwner) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await adminFetchJSON<OwnerLabelResultsResponse>(
+        ownerLabelResultsPath(),
+        secret,
+      );
+      setData(res);
+      if (
+        res.batches.length &&
+        !res.batches.some((b) => b.batch_id === selectedBatchId)
+      ) {
+        setSelectedBatchId(res.batches[0].batch_id);
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not load helper results");
+    } finally {
+      setLoading(false);
+    }
+  }, [isOwner, secret, selectedBatchId]);
+
+  useEffect(() => {
+    void loadResults();
+  }, [loadResults]);
+
+  if (!isOwner) {
+    return (
+      <div className="mx-auto max-w-xl px-4 py-8">
+        <div className="rounded-xl border border-surface-border bg-surface-card p-6">
+          <h1 className="text-lg font-semibold text-text-primary">
+            Owner access required
+          </h1>
+          <p className="mt-2 text-sm text-text-secondary">
+            Only the signed-in owner account can view helper labeling results and per-card answers.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const activeBatch: OwnerLabelBatchResults | null =
+    data?.batches.find((b) => b.batch_id === selectedBatchId) ??
+    data?.batches[0] ??
+    null;
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+            Owner Review · Labeling Quality
+          </p>
+          <h1 className="mt-0.5 text-xl font-semibold text-text-primary">
+            Helper Labeling Results
+          </h1>
+          <p className="mt-1 text-xs text-text-secondary">
+            Signed in as owner ({email || "owner"}). Saved answers across all three labeling sets, with Drop and Fix rows first.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/grade/label"
+            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-surface-elevated"
+          >
+            Back to labeling
+          </Link>
+          <Link
+            href="/admin/access"
+            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-surface-elevated"
+          >
+            Account access
+          </Link>
+          <button
+            type="button"
+            onClick={() => void loadResults()}
+            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-surface-elevated"
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-xs text-accent-danger">
+          {error}
+        </div>
+      )}
+
+      <section aria-labelledby="helper-summary-heading" className="space-y-3">
+        <h2
+          id="helper-summary-heading"
+          className="text-sm font-semibold text-text-primary"
+        >
+          Helpers by set
+        </h2>
+        <div className="overflow-x-auto rounded-xl border border-surface-border bg-surface-card">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-surface-border bg-surface-elevated text-text-secondary">
+              <tr>
+                <th className="px-3 py-2 font-semibold">Helper</th>
+                <th className="px-3 py-2 font-semibold">Set</th>
+                <th className="px-3 py-2 font-semibold">Done</th>
+                <th className="px-3 py-2 font-semibold">Mistakes caught</th>
+                <th className="px-3 py-2 font-semibold">Known-good flagged</th>
+                <th className="px-3 py-2 font-semibold">Agreement</th>
+                <th className="px-3 py-2 font-semibold">Last answer</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-surface-border">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-3 py-4 text-text-muted">
+                    Loading helper results...
+                  </td>
+                </tr>
+              ) : !data || data.helpers.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-3 py-4 text-text-muted">
+                    No saved answers from helpers yet.
+                  </td>
+                </tr>
+              ) : (
+                data.helpers.flatMap((helper) =>
+                  data.batches.map((batch, idx) => {
+                    const setRow = helper.sets.find(
+                      (s) => s.batch_id === batch.batch_id,
+                    );
+                    return (
+                      <tr key={`${helper.grader}:${batch.batch_id}`}>
+                        <td className="px-3 py-2 font-medium text-text-primary">
+                          {idx === 0 ? (
+                            <div className="flex items-center gap-1.5">
+                              <span>{helper.display_name}</span>
+                              {helper.expert && (
+                                <span className="rounded border border-surface-border bg-surface-elevated px-1.5 py-0.5 text-[10px] font-medium text-text-secondary">
+                                  Owner
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-text-muted">↳</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-text-secondary">
+                          {batch.short_label}
+                        </td>
+                        <SetMetricCells setRow={setRow} />
+                      </tr>
+                    );
+                  }),
+                )
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {data && activeBatch && (
+        <section aria-labelledby="cards-review-heading" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2
+              id="cards-review-heading"
+              className="text-sm font-semibold text-text-primary"
+            >
+              Cards &amp; answers ({activeBatch.title})
+            </h2>
+            <div className="flex flex-wrap gap-1.5">
+              {data.batches.map((b) => {
+                const active = b.batch_id === activeBatch.batch_id;
+                return (
+                  <button
+                    key={b.batch_id}
+                    type="button"
+                    onClick={() => setSelectedBatchId(b.batch_id)}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                      active
+                        ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
+                        : "border-surface-border bg-surface-card text-text-secondary hover:bg-surface-elevated"
+                    }`}
+                  >
+                    {b.short_label} ({b.total_items})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {activeBatch.cards.map((cardRow) => {
+              const ctxLine = cardContextLine(cardRow);
+              return (
+                <div
+                  key={cardRow.item_key}
+                  className="rounded-xl border border-surface-border bg-surface-card p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                        <span>Card #{cardRow.position}</span>
+                        {cardRow.is_check && (
+                          <span className="rounded border border-surface-border bg-surface-elevated px-2 py-0.5 font-medium text-text-secondary">
+                            {cardRow.check_kind === "planted"
+                              ? "Check card · Planted mistake"
+                              : "Check card · Known good"}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="mt-1 text-sm font-semibold text-text-primary">
+                        {cardHeadline(cardRow)}
+                      </h3>
+                      {ctxLine && (
+                        <p className="mt-0.5 text-xs text-text-secondary">
+                          {ctxLine}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {cardRow.answers.length === 0 ? (
+                    <p className="mt-2.5 text-xs text-text-muted">
+                      No saved answers on this card yet.
+                    </p>
+                  ) : (
+                    <ul className="mt-3 space-y-1.5 border-t border-surface-border pt-2.5">
+                      {cardRow.answers.map((ans) => (
+                        <li
+                          key={`${cardRow.item_key}:${ans.grader}`}
+                          className="flex flex-wrap items-baseline gap-2 text-xs"
+                        >
+                          <span
+                            className={`rounded border px-2 py-0.5 font-semibold ${answerBadgeClass(ans.answer)}`}
+                          >
+                            {formatAnswerLabel(ans.answer)}
+                          </span>
+                          <span className="font-medium text-text-primary">
+                            {ans.display_name}
+                          </span>
+                          {ans.note && (
+                            <span className="text-text-secondary">
+                              — {ans.note}
+                            </span>
+                          )}
+                          <span className="ml-auto text-text-muted">
+                            {formatTimestamp(ans.graded_at)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
