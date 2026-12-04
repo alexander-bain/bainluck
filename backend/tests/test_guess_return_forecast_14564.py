@@ -49,12 +49,34 @@ def _jsonb_on_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
     return "JSON"
 
 
+class _SyncAsyncNested:
+    def __init__(self, session):
+        self._session = session
+        self._tx = None
+
+    async def __aenter__(self):
+        self._tx = self._session.begin_nested()
+        return self._tx
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if self._tx is None:
+            return False
+        if exc_type is not None:
+            self._tx.rollback()
+        else:
+            self._tx.commit()
+        return False
+
+
 class _SyncAsyncSession:
     def __init__(self, session):
         self._session = session
 
     def add(self, instance):
         self._session.add(instance)
+
+    def begin_nested(self):
+        return _SyncAsyncNested(self._session)
 
     async def get(self, model, ident):
         return self._session.get(model, ident)
@@ -133,7 +155,7 @@ def test_basis_always_present_and_model_prose_ignored():
     assert norm["deltas"]["rated_card"]["reason"] == "Shared your take on a card."
     assert sanitize_basis_text("", "Based on what you played today.") == "Based on what you played today."
     assert build_settlement_line(38, True) == "We said 38%. You came back."
-    assert build_settlement_line(38, False) == "We said 38%. Back today."
+    assert build_settlement_line(38, False) == "We said 38%. You sat that one out."
 
 
 @pytest.mark.asyncio
@@ -280,29 +302,69 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
     assert res_empty["estimated_cost_usd"] == 0.0
     assert len(empty_calls) == 0
 
-    # 2. Seed settled forecasts + grades within 14d window -> ONE call carrying aggregate totals ONLY (zero PII)
-    db_sess.add(
-        GuessReturnUserForecast(
-            day_pt=date(2026, 11, 30),
-            user_id=1,
-            predicted_pct=42,
-            basis_text="You played on 2 recent days.",
-            signals_json={"play_days": 2, "rating_days": 1, "follows": 1},
-            returned_next_day=True,
-            settled_at=now,
-        )
+    # 2. Few outcomes (< 20) -> ZERO model calls, status='too_few_outcomes', spend=$0
+    db_sess.add_all(
+        [
+            GuessReturnUserForecast(
+                day_pt=date(2026, 11, 22),
+                user_id=1,
+                predicted_pct=42,
+                basis_text="You played on 2 recent days.",
+                signals_json={"play_days": 2, "rating_days": 1, "follows": 1},
+                returned_next_day=True,
+                settled_at=now,
+            ),
+            GuessReturnUserForecast(
+                day_pt=date(2026, 11, 22),
+                user_id=2,
+                predicted_pct=28,
+                basis_text="You follow teams or pinned topics.",
+                signals_json={"play_days": 0, "rating_days": 0, "pins": 1},
+                returned_next_day=False,
+                settled_at=now,
+            ),
+        ]
     )
-    db_sess.add(
-        GuessReturnUserForecast(
-            day_pt=date(2026, 11, 30),
-            user_id=2,
-            predicted_pct=28,
-            basis_text="You follow teams or pinned topics.",
-            signals_json={"play_days": 0, "rating_days": 0, "pins": 1},
-            returned_next_day=False,
-            settled_at=now,
-        )
+    db_sess.commit()
+
+    few_calls: list[dict] = []
+    few_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: few_calls.append(kw)))
     )
+    res_few = await run_nightly_return_forecast(
+        async_db,
+        target_day=day,
+        reference_time=now,
+        client=few_client,
+        max_cost_usd=MAX_RETURN_FORECAST_COST_USD_PER_DAY,
+    )
+    assert res_few["status"] == "too_few_outcomes"
+    assert res_few["estimated_cost_usd"] == 0.0
+    assert len(few_calls) == 0
+
+    # 3. Seed >= 20 settled outcomes across 14d (10 with play_days/follows >= 5 per side;
+    #    only 1 with predictions so has_predictions must be omitted from the model table).
+    for idx in range(18):
+        uid = 100 + idx
+        db_sess.add(User(id=uid, email=f"bulk{uid}@example.com", access_level="user"))
+        has_hist = idx < 9
+        has_pred = idx == 0
+        db_sess.add(
+            GuessReturnUserForecast(
+                day_pt=date(2026, 11, 23 + (idx % 7)),
+                user_id=uid,
+                predicted_pct=40 if has_hist else 26,
+                basis_text="Based on what you played today.",
+                signals_json={
+                    "play_days": 2 if has_hist else 0,
+                    "rating_days": 0,
+                    "follows": 1 if has_hist else 0,
+                    "predictions": 1 if has_pred else 0,
+                },
+                returned_next_day=(idx % 2 == 0),
+                settled_at=now,
+            )
+        )
     # Also seed an expired (>60d) row to verify morning pruning
     expired_day = day - timedelta(days=RETURN_FORECAST_RETENTION_DAYS + 5)
     db_sess.add(
@@ -362,13 +424,20 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
     )
     assert res_night["terminal"] == "complete"
     assert res_night["status"] == "model_ready"
+    assert res_night["settled_outcomes_14d"] == 20
     assert res_night["cap_usd"] == 0.50
     assert res_night["estimated_cost_usd"] <= 0.50
     assert len(model_calls) == 1
     assert res_night["users_written"] == 2
 
     sent_blob = json.dumps(model_calls[0]["messages"])
-    assert "signal_outcomes_14d" in sent_blob
+    sent_payload = json.loads(model_calls[0]["messages"][1]["content"])
+    assert "signal_outcomes_14d" in sent_payload
+    assert "has_game_history" in sent_payload["signal_outcomes_14d"]["signals"]
+    assert "has_follows_or_pins" in sent_payload["signal_outcomes_14d"]["signals"]
+    # Signal with < 5 people on either side must stay suppressed from the model prompt
+    assert "has_predictions" not in sent_payload["signal_outcomes_14d"]["signals"]
+    assert "has_rating_history" not in sent_payload["signal_outcomes_14d"]["signals"]
     assert "morning_grades_14d" in sent_blob
     assert "secret-alice" not in sent_blob
     assert "Alice Private" not in sent_blob

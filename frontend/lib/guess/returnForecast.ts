@@ -75,7 +75,7 @@ function clampPct(value: number, low = 5, high = 95): number {
 
 export function buildLocalSettlementLine(predictedPct: number, returned: boolean): string {
   const pct = clampPct(predictedPct, 1, 99);
-  return returned ? `We said ${pct}%. You came back.` : `We said ${pct}%. Back today.`;
+  return returned ? `We said ${pct}%. You came back.` : `We said ${pct}%. You sat that one out.`;
 }
 
 function previousPtDay(dayIso: string): string | null {

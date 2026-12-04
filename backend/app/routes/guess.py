@@ -23,7 +23,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1348,11 +1348,14 @@ async def record_guess_return_activity(
                 )
             )
         else:
-            existing.played_at = existing.played_at or now
             sig = dict(existing.signals_json) if isinstance(existing.signals_json, dict) else {}
             sig["stage"] = body.stage
             sig["play_days"] = max(1, int(sig.get("play_days") or 0))
-            existing.signals_json = sig
+            await db.execute(
+                sa_update(GuessReturnUserForecast)
+                .where(GuessReturnUserForecast.id == existing.id)
+                .values(played_at=existing.played_at or now, signals_json=sig)
+            )
         await db.commit()
     except (OperationalError, ProgrammingError):
         await db.rollback()

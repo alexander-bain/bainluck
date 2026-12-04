@@ -47,6 +47,7 @@ MAX_RETURN_FORECAST_COST_USD_PER_DAY = 0.50
 RETURN_FORECAST_MAX_OUTPUT_TOKENS = 400
 RETURN_FORECAST_RETENTION_DAYS = 60
 RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD = 20
+RETURN_FORECAST_MIN_SIGNAL_SIDE = 5
 DEFAULT_PLAIN_RATE_PCT = 25
 
 _FORBIDDEN_COHORT_RE = re.compile(r"\bcohorts?\b", re.IGNORECASE)
@@ -91,7 +92,7 @@ def build_settlement_line(predicted_pct: int, returned: bool) -> str:
     pct = clamp_pct(predicted_pct, low=1, high=99, default=DEFAULT_PLAIN_RATE_PCT)
     if returned:
         return f"We said {pct}%. You came back."
-    return f"We said {pct}%. Back today."
+    return f"We said {pct}%. You sat that one out."
 
 
 def normalize_rules(raw: Optional[Mapping[str, Any]]) -> dict[str, Any]:
@@ -252,15 +253,16 @@ async def _gather_signed_in_signals(
         _bucket(int(uid))["play_days"].add(p_day)
 
     try:
-        piece4_rows = (
-            await db.execute(
-                text(
-                    "SELECT user_id, day_pt FROM guess_user_plays "
-                    "WHERE day_pt >= :start_day AND day_pt < :end_day"
-                ),
-                {"start_day": window_start, "end_day": target_day},
-            )
-        ).all()
+        async with db.begin_nested():
+            piece4_rows = (
+                await db.execute(
+                    text(
+                        "SELECT user_id, day_pt FROM guess_user_plays "
+                        "WHERE day_pt >= :start_day AND day_pt < :end_day"
+                    ),
+                    {"start_day": window_start, "end_day": target_day},
+                )
+            ).all()
         for uid, p_day in piece4_rows:
             if uid is not None and p_day is not None:
                 _bucket(int(uid))["play_days"].add(p_day)
@@ -359,7 +361,7 @@ def _score_signed_in_user(
         reasons.append("You follow teams or pinned topics.")
     if int(sig.get("predictions") or 0) > 0:
         pct += 4
-        reasons.append("You made picks on Discover recently.")
+        reasons.append("You made predictions on Discover recently.")
 
     basis = sanitize_basis_text(
         " ".join(reasons) if reasons else rules["base_basis"],
@@ -508,8 +510,8 @@ async def _gather_14d_training_aggregates(
         "signals": {
             k: v
             for k, v in signal_stats.items()
-            if v["with_signal"]["n"] > 0 or total_settled > 0
-            if k.startswith("has_") or v["with_signal"]["n"] > 0
+            if v["with_signal"]["n"] >= RETURN_FORECAST_MIN_SIGNAL_SIDE
+            and v["without_signal"]["n"] >= RETURN_FORECAST_MIN_SIGNAL_SIDE
         },
     }
 
@@ -538,24 +540,23 @@ async def _gather_14d_training_aggregates(
 
     funnel_step_totals_14d: list[dict[str, Any]] = []
     try:
-        funnel_rows = (
-            await db.execute(
-                text(
-                    "SELECT door, step, SUM(count) AS total FROM funnel_step_counters "
-                    "WHERE day_pt >= :start_day AND day_pt < :end_day GROUP BY door, step"
-                ),
-                {"start_day": outcomes_start, "end_day": target_day},
-            )
-        ).all()
+        async with db.begin_nested():
+            funnel_rows = (
+                await db.execute(
+                    text(
+                        "SELECT door, step, SUM(count) AS total FROM funnel_step_counters "
+                        "WHERE day_pt >= :start_day AND day_pt < :end_day GROUP BY door, step"
+                    ),
+                    {"start_day": outcomes_start, "end_day": target_day},
+                )
+            ).all()
         funnel_step_totals_14d = [
             {"door": str(door), "step": str(step), "total": int(total or 0)}
             for door, step, total in sorted(funnel_rows, key=lambda r: (str(r[0]), str(r[1])))
             if int(total or 0) > 0
         ]
     except (OperationalError, ProgrammingError):
-        rollback_fn = getattr(db, "rollback", None)
-        if callable(rollback_fn):
-            await rollback_fn()
+        pass
 
     return total_settled, signal_outcomes_14d, morning_grades_14d, funnel_step_totals_14d
 
@@ -616,9 +617,14 @@ async def run_nightly_return_forecast(
     prompt_tokens = 0
     completion_tokens = 0
     cost_usd = 0.0
-    status = "no_outcomes_yet" if total_settled_14d == 0 else "fallback_rules"
+    if total_settled_14d == 0:
+        status = "no_outcomes_yet"
+    elif total_settled_14d < RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD:
+        status = "too_few_outcomes"
+    else:
+        status = "fallback_rules"
 
-    if total_settled_14d > 0 and client is not None:
+    if total_settled_14d >= RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD and client is not None:
         budget = JobBudget(cap_usd)
         messages = _build_nightly_prompt(
             target_day=target_day,
@@ -738,12 +744,13 @@ async def run_morning_return_forecast_grade(
         returned_user_ids.update(int(u) for u in played_uids)
 
         try:
-            piece4_uids = (
-                await db.execute(
-                    text("SELECT user_id FROM guess_user_plays WHERE day_pt = :next_day"),
-                    {"next_day": next_day},
-                )
-            ).all()
+            async with db.begin_nested():
+                piece4_uids = (
+                    await db.execute(
+                        text("SELECT user_id FROM guess_user_plays WHERE day_pt = :next_day"),
+                        {"next_day": next_day},
+                    )
+                ).all()
             returned_user_ids.update(int(row[0]) for row in piece4_uids if row[0] is not None)
         except (OperationalError, ProgrammingError):
             pass
