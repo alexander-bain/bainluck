@@ -65,7 +65,7 @@ describe("/guess — the page", () => {
   });
 
   it("calls the three GA4 hooks above its first return", () => {
-    const code = stripComments(read("app/guess/page.tsx"));
+    const code = stripComments(read("app/guess/GuessPageClient.tsx"));
     const firstReturn = code.indexOf("return");
     for (const hook of ["usePageTracking(", "useScrollDepth(", "useEngagementTime("]) {
       const at = code.indexOf(hook);
