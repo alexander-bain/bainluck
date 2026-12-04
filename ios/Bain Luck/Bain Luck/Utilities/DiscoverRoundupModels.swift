@@ -351,7 +351,23 @@ nonisolated struct DiscoverRoundupRowModel: Equatable, Identifiable, Sendable {
     var renderedPercent: Int? = nil
     var divisionDisplay: MachineryOutcomeDisplay441A? = nil
 
+    var isSettledResult: Bool {
+        sourceMark?.state == .settled
+    }
+
+    var settledResultLabel: String? {
+        guard isSettledResult else { return nil }
+        if let raw = sourceMark?.settled?.result?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            return raw
+        }
+        return "Settled"
+    }
+
     var formattedPercentText: String {
+        if let settledResultLabel {
+            return settledResultLabel
+        }
         if let divisionDisplay {
             return divisionDisplay.label
         }
@@ -537,6 +553,7 @@ nonisolated struct DiscoverRoundupCardModel: Equatable, Sendable {
         let cardCadence: SourceAge.Cadence = validated.contains(where: { $0.cadence == .live }) ? .live : .futures
 
         let builtPricedRows: [DiscoverRoundupRowModel] = zip(validated.indices, validated).map { idx, item in
+            let isRowSettled = item.row.sourceMark?.state == .settled
             let divisionDisplay: MachineryOutcomeDisplay441A? = item.row.settledOut.map {
                 MachineryOutcomeDisplay441A.describe(
                     probability: item.row.probability,
@@ -553,6 +570,7 @@ nonisolated struct DiscoverRoundupCardModel: Equatable, Sendable {
                 ? ("<", "1")
                 : baseParts
             let resolvedFill: Double = {
+                if isRowSettled { return 0.0 }
                 if let divisionDisplay {
                     switch divisionDisplay.state {
                     case .eliminated, .noRecentProbability:
@@ -566,7 +584,7 @@ nonisolated struct DiscoverRoundupCardModel: Equatable, Sendable {
                 return min(1.0, max(0.0, item.row.probability))
             }()
             let secondary: DiscoverRoundupSecondaryBarModel? = {
-                guard let secProb = item.row.secondaryProbability else { return nil }
+                guard !isRowSettled, let secProb = item.row.secondaryProbability else { return nil }
                 let secParts = probabilityParts(
                     probability: secProb,
                     renderedPercent: item.row.secondaryUnflooredPercent ?? item.row.secondaryRenderedPercent
@@ -602,7 +620,7 @@ nonisolated struct DiscoverRoundupCardModel: Equatable, Sendable {
                 fill: resolvedFill,
                 secondary: secondary,
                 observedAt: stamps[idx],
-                showsRowAgeMark: !allOld && staleFlags[idx],
+                showsRowAgeMark: !isRowSettled && !allOld && staleFlags[idx],
                 sourceMark: item.row.sourceMark,
                 renderedPercent: item.row.renderedPercent,
                 divisionDisplay: divisionDisplay
