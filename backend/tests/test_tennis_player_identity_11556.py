@@ -3,6 +3,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.models import Team
+from app.routes import events
 from app.routes.events import _team_for_event
 from app.services.espn_tennis import scoreboard_competitions
 from app.utils.tennis_player_identity import anchored_tennis_players, bind_tennis_match_players
@@ -59,6 +61,64 @@ def test_a_bound_player_beats_the_namesake_tournament_row():
 
     lookup = Lookup({"Arthur Fils": namesake})
     assert _team_for_event(lookup, "Arthur Fils", "tennis_atp_miami", team_id=51) is tour_player
+
+
+def test_a_name_match_alone_does_not_link_to_the_tour_player():
+    player = events.TeamSnapshot(
+        id=51, sport_key="tennis_atp", name="Arthur Fils", slug="atp-player-101",
+    )
+    lookup = events.TeamNameLookup({"Arthur Fils": player})
+
+    assert _team_for_event(lookup, "Arthur Fils", "tennis_atp") is None
+
+
+@pytest.mark.asyncio
+async def test_tournament_pages_load_unbranded_player_by_event_id(monkeypatch):
+    namesake = SimpleNamespace(id=7110, slug="arthur-fils")
+    media = events.TeamNameLookup({"Fils": namesake}, by_id={namesake.id: namesake})
+    monkeypatch.setattr(events, "_build_team_lookup", AsyncMock(return_value=media))
+    player = Team(id=51, sport_id=7, espn_id="101", name="Arthur Fils", slug="atp-player-101")
+    wrong_identity = Team(
+        id=52, sport_id=7, espn_id="102", name="Other player", slug="atp-player-103",
+    )
+    db = AsyncMock()
+    db.execute.return_value = SimpleNamespace(
+        all=lambda: [(player, "tennis_atp"), (wrong_identity, "tennis_atp")]
+    )
+    matches = [
+        SimpleNamespace(
+            sport=SimpleNamespace(key=sport), home_team_name="Fils",
+            away_team_name="Michelsen", home_team_id=51, away_team_id=52,
+        )
+        for sport in ("tennis_atp_brussels", "tennis_atp_indian_wells")
+    ]
+
+    lookup = await events._build_event_team_lookup(db, matches)
+
+    db.execute.assert_awaited_once()
+    bound_query = db.execute.await_args.args[0]
+    assert [51, 52] in bound_query.compile().params.values()
+    for match in matches:
+        bound = _team_for_event(lookup, "Fils", match.sport.key, team_id=51)
+        assert bound.slug == "atp-player-101"
+        assert bound.primary_color is None and bound.logo_url_small is None
+    assert 52 not in lookup.by_id
+    assert media.by_id == {namesake.id: namesake}
+
+
+@pytest.mark.asyncio
+async def test_unbound_tennis_match_uses_name_lookup_without_an_athlete_query(monkeypatch):
+    media = events.TeamNameLookup()
+    monkeypatch.setattr(events, "_build_team_lookup", AsyncMock(return_value=media))
+    db = AsyncMock()
+    match = SimpleNamespace(
+        sport=SimpleNamespace(key="tennis_atp_brussels"),
+        home_team_name="Fils", away_team_name="Michelsen",
+        home_team_id=None, away_team_id=None,
+    )
+
+    assert await events._build_event_team_lookup(db, [match]) is media
+    db.execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio

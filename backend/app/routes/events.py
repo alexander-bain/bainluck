@@ -9496,14 +9496,7 @@ async def faceted_search(
 
     gei_percentiles = await _load_gei_percentiles(db)
 
-    # Team lookup
-    team_names = []
-    for event in events:
-        if event.home_team_name:
-            team_names.append(event.home_team_name)
-        if event.away_team_name:
-            team_names.append(event.away_team_name)
-    team_lookup = await _build_team_lookup(db, team_names)
+    team_lookup = await _build_event_team_lookup(db, events)
 
     # Format
     formatted = []
@@ -13992,12 +13985,7 @@ async def search_events(
     gei_percentiles = await _load_gei_percentiles(db)
     _mark("event_gei")
 
-    # Build team lookup for logos/colors in search results
-    all_team_names = []
-    for event in events:
-        all_team_names.append(event.home_team_name)
-        all_team_names.append(event.away_team_name)
-    team_lookup = await _build_team_lookup(db, list(set(all_team_names)))
+    team_lookup = await _build_event_team_lookup(db, events)
     _mark("event_teams")
 
     formatted_results = []
@@ -21163,11 +21151,7 @@ async def list_events(
     # Load GEI percentiles for formatting
     gei_percentiles = await _load_gei_percentiles(db)
 
-    # Build team lookup for colors/logos (single batch query for all teams)
-    all_team_names = []
-    for e in events:
-        all_team_names.extend([e.home_team_name, e.away_team_name])
-    team_lookup = await _build_team_lookup(db, list(set(all_team_names)))
+    team_lookup = await _build_event_team_lookup(db, events)
 
     # Level 2: Compute time-series metrics for live events
     # Batch-query aggregated probabilities for all live event IDs
@@ -22835,10 +22819,7 @@ async def get_event(
     # Load GEI percentiles for formatting
     gei_percentiles = await _load_gei_percentiles(db)
 
-    # Build team lookup for colors/logos
-    team_lookup = await _build_team_lookup(
-        db, [event.home_team_name, event.away_team_name]
-    )
+    team_lookup = await _build_event_team_lookup(db, [event])
 
     folded_sources = _unified_ev.folded_sources
     blend_fold_revision = _unified_ev.blend_fold_revision
@@ -41412,7 +41393,8 @@ def _team_for_event(
 ):
     """The row for `name` (falling back to linked `team_id`) in THIS event's league.
 
-    The event's own name lookup always runs FIRST so every card that already
+    A tennis tour player requires the event's stored participant ID.
+    For the other rows, the event's own name lookup runs first so every card that already
     resolves by name keeps the exact same two-row preference winner (#7132,
     e.g. Ottawa Senators row 13381 over stale row 56). Only when the name
     lookup finds nothing does a verified same-league `team_id` (#13144) step in
@@ -41438,7 +41420,8 @@ def _team_for_event(
         return None
     from app.utils.tennis_player_identity import is_tennis_player_slug
 
-    if sport_key and sport_key.startswith("tennis_") and team_id is not None:
+    tennis_event = sport_key is not None and sport_key.startswith("tennis_")
+    if tennis_event and team_id is not None:
         bound_player = (getattr(team_lookup, "by_id", None) or {}).get(team_id)
         if (
             getattr(bound_player, "id", None) == team_id
@@ -41492,6 +41475,8 @@ def _team_for_event(
                     return _borrow_mens_basketball_identity(resolved, mens_row)
                 return _crest_only(mens_row)
 
+    if tennis_event and is_tennis_player_slug(getattr(resolved, "slug", None)):
+        return None
     return resolved
 
 
@@ -41969,6 +41954,56 @@ async def _build_team_lookup(db: AsyncSession, team_names: list[str]) -> dict:
     return _as_lookup(full_lookup).subset(names_set)
 
 
+async def _build_event_team_lookup(db: AsyncSession, events: Sequence[Event]) -> dict:
+    """Add just the tennis players named by participant IDs on this page."""
+    from app.utils.tennis_player_identity import is_tennis_player_slug
+
+    names = []
+    tennis_team_ids = set()
+    for event in events:
+        names.extend(name for name in (event.home_team_name, event.away_team_name) if name)
+        sport_key = getattr(getattr(event, "sport", None), "key", None)
+        if sport_key and sport_key.startswith("tennis_"):
+            tennis_team_ids.update(
+                team_id
+                for team_id in (
+                    getattr(event, "home_team_id", None),
+                    getattr(event, "away_team_id", None),
+                )
+                if team_id is not None
+            )
+
+    teams = await _build_team_lookup(db, list(dict.fromkeys(names)))
+    if not tennis_team_ids:
+        return teams
+
+    # The shared media lookup excludes unbranded teams. Use indexed IDs to
+    # read confirmed players on this page, including those without artwork.
+    rows = await db.execute(
+        _team_snapshot_stmt().where(
+            Team.id.in_(sorted(tennis_team_ids)),
+            Sport.key.in_(("tennis_atp", "tennis_wta")),
+        )
+    )
+    players = {
+        team.id: _snapshot_team(team, sport_key)
+        for team, sport_key in rows.all()
+        if is_tennis_player_slug(team.slug)
+        and team.slug == f"{sport_key.removeprefix('tennis_')}-player-{team.espn_id}"
+    }
+    if not players:
+        return teams
+
+    lookup = _as_lookup(teams)
+    return TeamNameLookup(
+        lookup,
+        lookup.by_league,
+        {**lookup.by_id, **players},
+        lookup.league_ceilings,
+        lookup.mens_college_basketball,
+    )
+
+
 _TEAM_LOOKUP_L2_KEY = "bainluck:team_lookup:v1"
 _TEAM_LOOKUP_L2_ENABLED_ENV = "TEAM_LOOKUP_SHARED_CACHE_ENABLED"
 
@@ -42139,11 +42174,8 @@ def _enriched_teams_stmt():
     `roster_players` alone was 1,048 kB of the 1,536 kB it read across 1,809
     branded teams, for a lookup that never reads it.
     """
-    return (
-        select(Team, Sport.key)
-        .options(load_only(*TEAM_LOOKUP_COLUMNS, raiseload=True))
-        .join(Sport, Sport.id == Team.sport_id, isouter=True)
-        .where(or_(Team.primary_color.isnot(None), Team.logo_url_small.isnot(None)))
+    return _team_snapshot_stmt().where(
+        or_(Team.primary_color.isnot(None), Team.logo_url_small.isnot(None))
     )
 
 
@@ -42156,6 +42188,14 @@ TEAM_LOOKUP_COLUMNS = (
     Team.current_record, Team.alternate_names, Team.standings_data,
     Team.standings_updated_at, Team.season_stats, Team.espn_id,
 )
+
+
+def _team_snapshot_stmt():
+    return (
+        select(Team, Sport.key)
+        .options(load_only(*TEAM_LOOKUP_COLUMNS, raiseload=True))
+        .join(Sport, Sport.id == Team.sport_id, isouter=True)
+    )
 
 
 def _extract_team_snapshots(rows) -> list[TeamSnapshot]:
