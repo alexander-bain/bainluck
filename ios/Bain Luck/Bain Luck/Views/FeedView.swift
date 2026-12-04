@@ -927,6 +927,7 @@ struct FeedView: View {
         switch card {
         case .futures(let item, let futures):
             Button {
+                AnonymousFunnelCounts608A.shared.recordMarketTapThrough()
                 path.append(Route.futuresDetail(id: futures.id))
             } label: {
                 FuturesCardView(futures: futures)
@@ -1000,6 +1001,7 @@ struct FeedView: View {
         if item.type == "event", let event = item.event {
             Button {
                 AnalyticsService.trackEventCardClick(eventId: event.id, sport: event.sport, status: event.status)
+                AnonymousFunnelCounts608A.shared.recordMarketTapThrough()
                 path.append(Route.eventDetail(id: event.id))
             } label: {
                 EventCardView(
@@ -1015,6 +1017,7 @@ struct FeedView: View {
             .contextMenu { cardContextMenu(item) }
         } else if item.type == "futures", let futures = item.futures {
             Button {
+                AnonymousFunnelCounts608A.shared.recordMarketTapThrough()
                 path.append(Route.futuresDetail(id: futures.id))
             } label: {
                 FuturesCardView(futures: futures)

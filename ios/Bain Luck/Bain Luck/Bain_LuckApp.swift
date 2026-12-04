@@ -93,6 +93,7 @@ struct Bain_LuckApp: App {
         // it may touch Firebase.
         TelemetryConsent.shared.initialize()
         AnonymousLifecycleCounts424A.shared.handleAppLaunch()
+        AnonymousFunnelCounts608A.shared.handleAppLaunch()
         #if os(iOS)
         WatchTelemetryReceiver.shared.start()
         // #12309 — Apple's diagnostics, forwarded only under the grant above.
@@ -287,8 +288,11 @@ struct Bain_LuckApp: App {
             .navigationTitle(navCoordinator.liveGameTitle)
             .task { await pollLiveGames() }
             #endif
-            .onChange(of: PinAccountBinding(userID: authManager.activeFeedUserId, authenticated: authManager.isAuthenticated)) { _, identity in
+            .onChange(of: PinAccountBinding(userID: authManager.activeFeedUserId, authenticated: authManager.isAuthenticated)) { oldIdentity, identity in
                 let isAuth = identity.authenticated
+                if !oldIdentity.authenticated && isAuth {
+                    AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: true)
+                }
                 FirstRunChecklistStore364A.shared.syncAuthState(isAuthenticated: isAuth)
                 #if DEBUG
                 bindPins(identity)
@@ -363,10 +367,12 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
                 AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+                AnonymousFunnelCounts608A.shared.flush()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
                 AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+                AnonymousFunnelCounts608A.shared.flush()
             }
             #elseif os(macOS)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -377,10 +383,12 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
                 AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+                AnonymousFunnelCounts608A.shared.flush()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
                 AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+                AnonymousFunnelCounts608A.shared.flush()
             }
             #endif
             .onOpenURL { url in
