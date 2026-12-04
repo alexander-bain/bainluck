@@ -121,7 +121,9 @@ nonisolated enum SportsDayRow14515 {
 
     /// Exact closing line ruled in 593:
     /// `"That's all for Yesterday · 18 finals"` / `"That's all for Sunday · 24 games"`.
-    static func closingLine(for pill: SportsDayPill14515, count: Int) -> String {
+    /// Never printed when the server marks the day `truncated` (#14554 / Fable review).
+    static func closingLine(for pill: SportsDayPill14515, count: Int, truncated: Bool = false) -> String? {
+        guard !truncated else { return nil }
         let noun: String
         if pill.kind == .past {
             noun = count == 1 ? "final" : "finals"

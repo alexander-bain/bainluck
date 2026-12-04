@@ -189,6 +189,8 @@ nonisolated struct SportsDayFeedResponse: Decodable, Sendable {
     let windowStartUtc: String?
     let windowEndUtc: String?
     let total: Int
+    let candidateCount: Int?
+    let truncated: Bool
     let items: [FeedItem]
 
     init(
@@ -198,6 +200,8 @@ nonisolated struct SportsDayFeedResponse: Decodable, Sendable {
         windowStartUtc: String? = nil,
         windowEndUtc: String? = nil,
         total: Int? = nil,
+        candidateCount: Int? = nil,
+        truncated: Bool = false,
         items: [FeedItem]
     ) {
         self.day = day
@@ -206,6 +210,8 @@ nonisolated struct SportsDayFeedResponse: Decodable, Sendable {
         self.windowStartUtc = windowStartUtc
         self.windowEndUtc = windowEndUtc
         self.total = total ?? items.count
+        self.candidateCount = candidateCount
+        self.truncated = truncated
         self.items = items
     }
 
@@ -217,6 +223,8 @@ nonisolated struct SportsDayFeedResponse: Decodable, Sendable {
         windowStartUtc = try? c.decodeIfPresent(String.self, forKey: .windowStartUtc)
         windowEndUtc = try? c.decodeIfPresent(String.self, forKey: .windowEndUtc)
         total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        candidateCount = try? c.decodeIfPresent(Int.self, forKey: .candidateCount)
+        truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
         var itemsContainer = try c.nestedUnkeyedContainer(forKey: .items)
         var decoded: [FeedItem] = []
         while !itemsContainer.isAtEnd {
@@ -230,7 +238,7 @@ nonisolated struct SportsDayFeedResponse: Decodable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case day, dayKind, timezone, windowStartUtc, windowEndUtc, total, items
+        case day, dayKind, timezone, windowStartUtc, windowEndUtc, total, candidateCount, truncated, items
     }
 }
 

@@ -694,20 +694,22 @@ struct FeedView: View {
                 )
             }
 
-            dayFooterSection14515(pill: day, count: dayItems.count)
+            dayFooterSection14515(pill: day, count: dayItems.count, truncated: response.truncated)
         }
     }
 
     @ViewBuilder
-    private func dayFooterSection14515(pill: SportsDayPill14515, count: Int) -> some View {
+    private func dayFooterSection14515(pill: SportsDayPill14515, count: Int, truncated: Bool = false) -> some View {
         Section {
-            Text(SportsDayRow14515.closingLine(for: pill, count: count))
-                .font(.footnote)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 6, trailing: 16))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .accessibilityIdentifier("sports.dayClosingLine")
+            if let closingLine = SportsDayRow14515.closingLine(for: pill, count: count, truncated: truncated) {
+                Text(closingLine)
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("sports.dayClosingLine")
+            }
 
             Button {
                 navCoordinator.selectedTab = .search

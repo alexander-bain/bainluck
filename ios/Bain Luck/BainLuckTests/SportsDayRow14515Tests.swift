@@ -391,6 +391,7 @@ final class SportsDayRow14515Tests: XCTestCase {
         XCTAssertEqual(SportsDayRow14515.closingLine(for: today, count: 6), "That's all for Today · 6 games")
         XCTAssertEqual(SportsDayRow14515.closingLine(for: sunday, count: 24), "That's all for Sunday · 24 games")
         XCTAssertEqual(SportsDayRow14515.closingLine(for: sunday, count: 1), "That's all for Sunday · 1 game")
+        XCTAssertNil(SportsDayRow14515.closingLine(for: sunday, count: 300, truncated: true))
         XCTAssertEqual(SportsDayRow14515.searchRowTitle, "Search any team or game")
 
         let json = """
@@ -401,6 +402,8 @@ final class SportsDayRow14515Tests: XCTestCase {
           "window_start_utc": "2026-12-02T08:00:00+00:00",
           "window_end_utc": "2026-12-03T08:00:00+00:00",
           "total": 1,
+          "candidate_count": 342,
+          "truncated": true,
           "items": [
             {
               "type": "event",
@@ -424,6 +427,8 @@ final class SportsDayRow14515Tests: XCTestCase {
         XCTAssertEqual(decoded.dayKind, "past")
         XCTAssertEqual(decoded.timezone, "America/Los_Angeles")
         XCTAssertEqual(decoded.total, 1)
+        XCTAssertEqual(decoded.candidateCount, 342)
+        XCTAssertTrue(decoded.truncated)
         XCTAssertEqual(decoded.items.compactMap { $0.event?.id }, [2001])
     }
 
@@ -471,6 +476,33 @@ final class SportsDayRow14515Tests: XCTestCase {
         XCTAssertTrue(yestText.contains("That's all for Yesterday"), "Expected closing line in Yesterday view: \(yestText)")
         XCTAssertTrue(yestText.contains("Search any team or game"), "Expected Search row in Yesterday view: \(yestText)")
         XCTAssertFalse(yestText.contains("Live Now"), "Yesterday view must never render Today's Live Now band: \(yestText)")
+
+        // Truncated day: never prints "That's all", while preserving Search row and games.
+        let sunday = try XCTUnwrap(pills.last)
+        let truncatedResp = SportsDayFeedResponse(
+            day: sunday.dayISO,
+            dayKind: "future",
+            timezone: "America/Los_Angeles",
+            total: 3,
+            candidateCount: 342,
+            truncated: true,
+            items: try sampleSundayGames()
+        )
+        let truncProvider = FakeSportsDayProvider14515(
+            mainResponse: mainFeed,
+            dayResponses: [sunday.dayISO: truncatedResp]
+        )
+        let vmTrunc = FeedViewModel(client: truncProvider, clock: { thuNow }, autoRefreshEnabled: false)
+        let truncView = FeedView(
+            viewModel: vmTrunc,
+            initialSelectedDayID: sunday.dayISO,
+            dayRowNowOverride: thuNow,
+            dayRowCalendarOverride: cal
+        )
+        let truncImage = try snapshotFeedView(truncView, nav: NavigationCoordinator(), scheme: .light, typeSize: .large, height: 1240)
+        let truncText = try recognizeText(in: truncImage)
+        XCTAssertTrue(truncText.contains("Search any team or game"), "Expected Search row on truncated day: \(truncText)")
+        XCTAssertFalse(truncText.contains("That's all"), "Truncated day must NOT print \"That's all\": \(truncText)")
     }
 
     func testRenders14515BuildPicturesWhenRequested() throws {
