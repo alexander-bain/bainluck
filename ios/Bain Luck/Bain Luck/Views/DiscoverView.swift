@@ -133,13 +133,15 @@ struct DiscoverView: View {
 
     init(
         macPlace: MacReadingPlace<DiscoverViewModel>? = nil,
-        machineryPreviewLoader: any MachineryPreviewLoading12288 = APIMachineryPreviewLoader12288()
+        machineryPreviewLoader: any MachineryPreviewLoading12288 = APIMachineryPreviewLoader12288(),
+        initialMachineryPreviewItems: [MachineryPreviewEntry] = []
     ) {
         self.macPlace = macPlace
         self.machineryPreviewLoader = machineryPreviewLoader
         _vm = StateObject(wrappedValue: macPlace?.models(orMake: { DiscoverView.makeViewModel() }) ?? DiscoverView.makeViewModel())
         _visibleCount = State(initialValue: macPlace?.revealedCount ?? 20)
         _navigationPath = State(initialValue: macPlace?.path ?? NavigationPath())
+        _machineryPreviewItems = State(initialValue: initialMachineryPreviewItems)
     }
 
     /// The view model this launch runs. Production: the ordinary client, network
@@ -166,7 +168,7 @@ struct DiscoverView: View {
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @StateObject private var likedStore = DiscoverLikedStore420D()
     @State private var visibleCount: Int
-    @State private var machineryPreviewItems: [MachineryPreviewEntry] = []
+    @State private var machineryPreviewItems: [MachineryPreviewEntry]
     @State private var machineryProposalVerdicts: [String: MachineryProposalVerdict14353] = [:]
     @State private var machineryGateRevision: Int = 0
     @State private var feedScrollTapGuard = DiscoverSwipeTapGuard13668()
