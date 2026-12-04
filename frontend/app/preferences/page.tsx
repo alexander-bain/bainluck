@@ -63,10 +63,10 @@ const ALL_CATEGORIES: { key: string; label: string; emoji: string }[] = [
 ];
 
 const LEVEL_OPTIONS = [
-  { label: "Love it", value: 1.0 },
-  { label: "Big moments", value: 0.3 },
-  { label: "If wild", value: 0.1 },
-  { label: "Nah", value: 0 },
+  { label: "More", value: 1.0 },
+  { label: "Normal", value: 0.3 },
+  { label: "Less", value: 0.1 },
+  { label: "Hide", value: -1.0 },
 ];
 
 export default function PreferencesPage() {
@@ -77,6 +77,7 @@ export default function PreferencesPage() {
   const { user, isAuthenticated, isLoading: authLoading, signOut } = useAuthContext();
   const router = useRouter();
   const { interests, setInterest } = useCategoryInterests();
+  const [showFineTune, setShowFineTune] = useState(false);
 
   // Pinned events
   const { pinnedIds, isPinned, togglePin, isMaxReached } = usePinnedEvents();
@@ -209,28 +210,61 @@ export default function PreferencesPage() {
       )}
 
       {/* ================================================================
-          Your Interests
+          Your Interests (#14346: More · Normal · Less · Hide)
           ================================================================ */}
       <section className="bg-surface-card rounded-xl border border-surface-border p-4">
-        <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
+        <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-1">
           Your Interests
         </h2>
         <p className="text-xs text-text-muted mb-3">
-          Controls what shows up in your feed. Tap to change.
+          How much of each you see on Discover.
         </p>
 
-        <div className="space-y-1">
-          {ALL_CATEGORIES.map(cat => (
-            <InterestRow
-              key={cat.key}
-              category={cat.key}
-              label={cat.label}
-              emoji={cat.emoji}
-              value={interests[cat.key]}
-              onUpdate={setInterest}
-            />
-          ))}
-        </div>
+        {!showFineTune && (
+          <div className="space-y-1 mb-2">
+            {ALL_CATEGORIES.some((cat) => interests[cat.key] !== undefined) ? (
+              ALL_CATEGORIES.filter((cat) => interests[cat.key] !== undefined).map((cat) => (
+                <InterestRow
+                  key={cat.key}
+                  category={cat.key}
+                  label={cat.label}
+                  emoji={cat.emoji}
+                  value={interests[cat.key]}
+                  onUpdate={setInterest}
+                />
+              ))
+            ) : (
+              <p className="text-xs text-text-secondary py-1">
+                Every sport is set to Normal right now.
+              </p>
+            )}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setShowFineTune((prev) => !prev)}
+          aria-expanded={showFineTune}
+          className="w-full flex items-center justify-between text-xs font-medium text-accent-brand hover:underline py-1.5 border-t border-surface-border/60"
+        >
+          <span>Fine-tune each sport</span>
+          <span>{showFineTune ? "Hide list" : `All ${ALL_CATEGORIES.length} ›`}</span>
+        </button>
+
+        {showFineTune && (
+          <div className="space-y-1 mt-2 pt-2 border-t border-surface-border/40">
+            {ALL_CATEGORIES.map((cat) => (
+              <InterestRow
+                key={cat.key}
+                category={cat.key}
+                label={cat.label}
+                emoji={cat.emoji}
+                value={interests[cat.key]}
+                onUpdate={setInterest}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* ================================================================

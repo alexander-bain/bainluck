@@ -23,14 +23,7 @@ interface SelectedTeam {
   selected: boolean; // For toggle-able chips (location teams)
 }
 
-type SportLevel = 1.0 | 0.3 | 0.1 | 0;
-
-const SPORT_LEVELS: { label: string; value: SportLevel; description: string }[] = [
-  { label: "Love it", value: 1.0, description: "Always show" },
-  { label: "Big moments", value: 0.3, description: "Big moments only" },
-  { label: "If wild", value: 0.1, description: "Only if exciting" },
-  { label: "Nah", value: 0, description: "Not for me" },
-];
+type SportLevel = 1.0 | 0.3 | 0.1 | 0 | -1.0;
 
 // Non-sports categories from prediction markets (Polymarket, Kalshi)
 const BEYOND_SPORTS_KEYS = new Set([
@@ -60,7 +53,7 @@ function sportLabel(sportKey: string | null): string | null {
   return getLeagueDisplay(sportKey);
 }
 
-// Default affinities — Big US sports default to "Love it"
+// Default affinities — Big US sports default to "More", others stay "Normal"
 const DEFAULT_AFFINITIES: Record<string, SportLevel> = {};
 for (const sport of ONBOARDING_SPORTS) {
   if (["nfl", "nba", "baseball"].includes(sport.key)) {
@@ -68,11 +61,11 @@ for (const sport of ONBOARDING_SPORTS) {
   } else if (["college_football", "college_basketball"].includes(sport.key)) {
     DEFAULT_AFFINITIES[sport.key] = 1.0;
   } else {
-    DEFAULT_AFFINITIES[sport.key] = 0;
+    DEFAULT_AFFINITIES[sport.key] = 0.3;
   }
 }
 for (const cat of ONBOARDING_BEYOND_SPORTS) {
-  DEFAULT_AFFINITIES[cat.key] = 0;
+  DEFAULT_AFFINITIES[cat.key] = 0.3;
 }
 
 // =============================================================================
@@ -221,11 +214,10 @@ export default function OnboardingPage() {
             };
             for (const [key, val] of Object.entries(prefs.sport_affinities)) {
               if (key in mapped) {
-                // Snap to nearest level
-                if (val >= 0.8) mapped[key] = 1.0;
+                if (val < 0) mapped[key] = -1.0;
+                else if (val >= 0.8) mapped[key] = 1.0;
                 else if (val >= 0.2) mapped[key] = 0.3;
-                else if (val > 0) mapped[key] = 0.1;
-                else mapped[key] = 0;
+                else mapped[key] = 0.1;
               }
             }
             setSportAffinities(mapped);
@@ -1063,106 +1055,38 @@ function StepSports({
   affinities: Record<string, SportLevel>;
   onChange: (key: string, value: SportLevel) => void;
 }) {
-  // Group split sub-categories under visual headers
-  const SPLIT_GROUPS: Record<string, { emoji: string; label: string; keys: string[] }> = {
-    "nfl": { emoji: "🏈", label: "Football", keys: ["nfl", "college_football"] },
-    "nba": { emoji: "🏀", label: "Basketball", keys: ["nba", "college_basketball"] },
-    "golf_pga": { emoji: "⛳", label: "Golf", keys: ["golf_pga", "golf_dp_world", "golf_lpga", "golf_liv"] },
+  const isLiked = (key: string) => (affinities[key] ?? 0.3) >= 0.8;
+  const toggleSport = (key: string) => {
+    onChange(key, isLiked(key) ? 0.3 : 1.0);
   };
-  const splitChildKeys = new Set(Object.values(SPLIT_GROUPS).flatMap(g => g.keys));
-  const seenGroups = new Set<string>();
 
   return (
     <div>
       <h1 className="text-2xl font-bold text-text-primary mb-2">
-        What do you care about?
+        Tap the sports you like
       </h1>
       <p className="text-sm text-text-secondary mb-6">
-        This helps us show you the most relevant games and markets.
+        We&apos;ll show more of these first. Everything else stays Normal unless you fine-tune or hide it later in Preferences.
       </p>
 
-      <div className="space-y-3">
+      <div className="flex flex-wrap gap-2">
         {ONBOARDING_SPORTS.map((sport) => {
-          // If this is a split sub-category, render as part of a group
-          const groupKey = Object.keys(SPLIT_GROUPS).find(k =>
-            SPLIT_GROUPS[k].keys.includes(sport.key)
-          );
-
-          if (groupKey && !seenGroups.has(groupKey)) {
-            seenGroups.add(groupKey);
-            const group = SPLIT_GROUPS[groupKey];
-            return (
-              <div key={`group-${groupKey}`} className="space-y-1.5">
-                <div className="flex items-center gap-2 pl-1 pt-1">
-                  <span className="text-lg">{group.emoji}</span>
-                  <span className="text-xs font-semibold text-text-secondary uppercase tracking-wide">
-                    {group.label}
-                  </span>
-                </div>
-                {group.keys.map((subKey) => {
-                  const subSport = ONBOARDING_SPORTS.find(s => s.key === subKey);
-                  if (!subSport) return null;
-                  const currentLevel = affinities[subSport.key] ?? 0;
-                  return (
-                    <div
-                      key={subSport.key}
-                      className="flex items-center justify-between bg-surface-card border border-surface-border rounded-xl px-4 py-3 ml-4"
-                    >
-                      <span className="text-sm font-medium text-text-primary">{subSport.name}</span>
-                      <div className="flex gap-1">
-                        {SPORT_LEVELS.map((level) => (
-                          <button
-                            key={level.value}
-                            onClick={() => onChange(subSport.key, level.value)}
-                            title={level.description}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                              currentLevel === level.value
-                                ? "bg-text-primary text-surface-deep"
-                                : "bg-surface-elevated text-text-secondary hover:bg-surface-elevated"
-                            }`}
-                          >
-                            {level.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          }
-
-          // Skip if already rendered as part of a group
-          if (groupKey && seenGroups.has(groupKey)) return null;
-
-          // Regular (non-split) sport row
-          const currentLevel = affinities[sport.key] ?? 0;
+          const liked = isLiked(sport.key);
           return (
-            <div
+            <button
               key={sport.key}
-              className="flex items-center justify-between bg-surface-card border border-surface-border rounded-xl px-4 py-3"
+              type="button"
+              onClick={() => toggleSport(sport.key)}
+              aria-pressed={liked}
+              className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-sm font-medium transition-colors ${
+                liked
+                  ? "bg-text-primary text-surface-deep border-text-primary"
+                  : "bg-surface-card text-text-primary border-surface-border hover:bg-surface-elevated"
+              }`}
             >
-              <div className="flex items-center gap-3">
-                <span className="text-lg">{sport.emoji}</span>
-                <span className="text-sm font-medium text-text-primary">{sport.name}</span>
-              </div>
-              <div className="flex gap-1">
-                {SPORT_LEVELS.map((level) => (
-                  <button
-                    key={level.value}
-                    onClick={() => onChange(sport.key, level.value)}
-                    title={level.description}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                      currentLevel === level.value
-                        ? "bg-text-primary text-surface-deep"
-                        : "bg-surface-elevated text-text-secondary hover:bg-surface-elevated"
-                    }`}
-                  >
-                    {level.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+              <span>{sport.emoji}</span>
+              <span>{sport.name}</span>
+            </button>
           );
         })}
       </div>
@@ -1170,41 +1094,30 @@ function StepSports({
       {/* Beyond Sports — prediction market categories */}
       {ONBOARDING_BEYOND_SPORTS.length > 0 && (
         <>
-          <p className="text-xs font-semibold text-text-secondary uppercase tracking-wide mt-6 mb-3">
+          <p className="text-xs font-semibold text-text-secondary uppercase tracking-wide mt-6 mb-2">
             Beyond Sports
           </p>
           <p className="text-xs text-text-secondary mb-3">
-            We also track prediction markets for these categories.
+            Tap any prediction-market topics you want to see more of.
           </p>
-          <div className="space-y-3">
+          <div className="flex flex-wrap gap-2">
             {ONBOARDING_BEYOND_SPORTS.map((cat) => {
-              const currentLevel = affinities[cat.key] ?? 0;
+              const liked = isLiked(cat.key);
               return (
-                <div
+                <button
                   key={cat.key}
-                  className="flex items-center justify-between bg-surface-card border border-surface-border rounded-xl px-4 py-3"
+                  type="button"
+                  onClick={() => toggleSport(cat.key)}
+                  aria-pressed={liked}
+                  className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-sm font-medium transition-colors ${
+                    liked
+                      ? "bg-text-primary text-surface-deep border-text-primary"
+                      : "bg-surface-card text-text-primary border-surface-border hover:bg-surface-elevated"
+                  }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="text-lg">{cat.emoji}</span>
-                    <span className="text-sm font-medium text-text-primary">{cat.name}</span>
-                  </div>
-                  <div className="flex gap-1">
-                    {SPORT_LEVELS.map((level) => (
-                      <button
-                        key={level.value}
-                        onClick={() => onChange(cat.key, level.value)}
-                        title={level.description}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                          currentLevel === level.value
-                            ? "bg-text-primary text-surface-deep"
-                            : "bg-surface-elevated text-text-secondary hover:bg-surface-elevated"
-                        }`}
-                      >
-                        {level.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                  <span>{cat.emoji}</span>
+                  <span>{cat.name}</span>
+                </button>
               );
             })}
           </div>

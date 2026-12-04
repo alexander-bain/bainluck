@@ -393,6 +393,7 @@ from app.utils.personalization import (
     compute_event_multiplier,
     compute_futures_multiplier,
     compute_sport_affinity_multiplier,
+    filter_hidden_sport_items,
     followed_sport_categories,
     followed_team_ids_from_ctx,
     is_new_discover_reader,
@@ -2609,6 +2610,17 @@ def apply_discover_display_chain(
     # a tournament card in this pool already blends is the same question twice.
     items = _drop_futures_blended_into_tournaments(items)
 
+    # #14346 (Decision 548: A): Hide removes hidden sports from Discover BEFORE
+    # ranking, while followed/local/alma-mater teams and pinned cards remain
+    # visible. Legacy "Nah" (0.0) stays rank-only (#1927).
+    hidden_sport_filtered_count = 0
+    if surface_profile.surface == "discover" and ctx is not None:
+        items, hidden_sport_filtered_count = filter_hidden_sport_items(
+            items,
+            ctx=ctx,
+            sport_identity_fn=_keyed_item_sport_identity,
+        )
+
     # === RANK ===
     # Sort by surface-shared score descending, then by recency as tiebreaker.
     # Discover uses `_rank_key` unmodified so Stage 1 frozen weights cannot drift.
@@ -3222,6 +3234,7 @@ def apply_discover_display_chain(
 
     return items, {
         "surface": surface_profile.surface,
+        "hidden_sport_filtered_count": hidden_sport_filtered_count,
         "reviewed_filtered_count": reviewed_filtered_count,
         "ladder_refused": ladder_refused_count,
         # None = the pass never ran (a non-Discover surface); a zero `seated`
@@ -7890,6 +7903,23 @@ async def get_feed(
             payload["my_teams_only"] = True
             if my_team_names:
                 payload["matched_teams"] = my_team_names
+
+        _hidden_sports_filtered_count = int(
+            _chain_meta.get("hidden_sport_filtered_count") or 0
+        )
+        if (
+            _hidden_sports_filtered_count > 0
+            and not my_teams_only
+            and not sport
+            and not category
+            and not tags
+        ):
+            payload["hidden_sports_filtered_count"] = _hidden_sports_filtered_count
+            if total < limit:
+                payload["hidden_sports_notice"] = (
+                    "Some sports are hidden on Discover. Unhide any sport in "
+                    "Preferences \u2192 Your Interests to see more here."
+                )
 
         # Include personalization metadata if authenticated
         if ctx.is_authenticated:

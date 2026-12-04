@@ -2491,6 +2491,9 @@ export interface FeedResponse {
   my_teams_only?: boolean;
   requires_auth?: boolean;
   matched_teams?: string[];
+  // Present when Discover filtered out cards from sports marked Hide (#14346)
+  hidden_sports_filtered_count?: number;
+  hidden_sports_notice?: string;
   // Present when user is authenticated
   personalized?: boolean;
   personalization?: {

@@ -16,43 +16,39 @@ import { createPrincipalDebouncer } from "@/lib/principalDebounce";
 const SAVE_DEBOUNCE_MS = 2000;
 
 /**
- * Interest levels — maps to the onboarding 4-level selector.
- * Thumbs up/down step through these levels.
+ * Interest levels — More (1.0), Normal (0.3), Less (0.1 / legacy 0), Hide (-1.0).
+ * Thumbs up/down step between Less, Normal, and More (never auto-hiding).
  */
-export const INTEREST_LEVELS = [0, 0.1, 0.3, 1.0] as const;
+export const INTEREST_LEVELS = [-1.0, 0.1, 0.3, 1.0] as const;
 
 export function stepUp(current: number): number {
+  if (current < 0) return 0.1;
   if (current >= 0.8) return 1.0;
   if (current >= 0.2) return 1.0;
-  if (current > 0) return 0.3;
-  return 0.1;
+  if (current > 0.05) return 0.3;
+  return 0.3;
 }
 
 export function stepDown(current: number): number {
+  if (current < 0) return -1.0;
   if (current >= 0.8) return 0.3;
   if (current >= 0.2) return 0.1;
-  if (current > 0) return 0;
-  return 0;
+  return 0.1;
 }
 
 export function getLevelLabel(value: number): string {
-  if (value >= 0.8) return "Love it";
-  if (value >= 0.2) return "Big moments";
-  if (value > 0) return "If wild";
-  return "Nah";
+  if (value < 0) return "Hide";
+  if (value >= 0.8) return "More";
+  if (value >= 0.2) return "Normal";
+  return "Less";
 }
 
 /**
  * The label for a category the reader may never have touched (#2586).
  *
- * `undefined` is not `0`. A stored map starts as `{}` — `parseInterests(null)`
- * — and a category absent from it carries no choice at all, while `0` is the
- * reader having picked "Nah" from the selector. `getLevelLabel` cannot tell
- * them apart because its only floor is the reject label, so every caller that
- * coerced absent to `0` printed a rejection the reader never made: all 24 rows
- * of `/preferences` read "Nah ›" in a clean browser, which is what #2586
- * reports. Pass the raw lookup — `interests[key]`, not `interests[key] ?? 0` —
- * and absence keeps its own label.
+ * `undefined` means no choice has been recorded yet. Legacy `0` ("Nah") maps
+ * to `"Less"` (rank-only, never auto-upgraded to `"Hide"`), while explicit
+ * `-1.0` reads `"Hide"`. Pass `interests[key]` without coercing `undefined`.
  */
 export const UNSET_INTEREST_LABEL = "Not set";
 
@@ -64,19 +60,14 @@ export function getInterestLabel(value: number | undefined): string {
 /**
  * Whether one option of the four-level selector is the reader's current pick.
  *
- * An untouched category picks NOTHING — that is the whole of #2586 restated for
- * the open selector, and it is the half a static render cannot see, because the
- * options only exist while the row is being edited. It lives here, out of the
- * JSX, so it can be asserted directly.
- *
- * Written as an explicit `undefined` test rather than left to
- * `Math.abs(undefined - opt) < 0.05` being `NaN < 0.05`: that lands on the same
- * branch by accident, says nothing about intent, and flips the day a caller
- * passes `null` instead.
+ * Normalizes legacy `0` ("Nah") into `0.1` ("Less") so choosing Less stays
+ * consistent across stored legacy profiles. An untouched category (`undefined`)
+ * highlights nothing.
  */
 export function isChosenLevel(value: number | undefined, option: number): boolean {
   if (value === undefined) return false;
-  return Math.abs(value - option) < 0.05;
+  const normalized = value === 0 ? 0.1 : value;
+  return Math.abs(normalized - option) < 0.05;
 }
 
 /**

@@ -88,7 +88,8 @@
  *   TZ=UTC npx jest --testPathPatterns=unsetInterestIsNotAChoice2586
  */
 
-import React from "react";
+import { minimalDom } from "./helpers/minimalDom";
+import React, { act } from "react";
 
 /** The three GA4 hooks every page calls before any conditional return. */
 const ANALYTICS_HOOKS = {
@@ -198,10 +199,10 @@ function renderPreferences(interests: Record<string, number>): string {
   return markup;
 }
 
-/** The label sitting to the right of one category row, e.g. "Nah" for Tennis. */
+/** The label sitting to the right of one category row, e.g. "Hide" for Baseball. */
 function labelFor(text: string, category: string): string | null {
   const match = text.match(
-    new RegExp(`${category}\\s+(Not set|Love it|Big moments|If wild|Nah)\\s*›`)
+    new RegExp(`${category}\\s+(Not set|More|Normal|Less|Hide)\\s*›`)
   );
   return match ? match[1] : null;
 }
@@ -238,50 +239,125 @@ const ALL_ROWS = [
   "Chess",
 ];
 
-describe("#2586 — an untouched interest is not a rejection", () => {
-  it("renders the interests control at all", () => {
-    const text = visibleText(renderPreferences({}));
-    // If this row ever fails, every assertion below is vacuous — they all read
-    // a control that is not on the screen.
-    expect(text).toContain("Your Interests");
-    expect(text).toContain("Controls what shows up in your feed");
-    for (const row of ALL_ROWS) expect(text).toContain(row);
+type DomNode = {
+  tagName?: string;
+  data?: string;
+  nodeValue?: string;
+  textContent: string;
+  childNodes: DomNode[];
+  [extra: string]: unknown;
+};
+
+function domVisibleText(node: DomNode): string {
+  if (!node.childNodes || node.childNodes.length === 0) {
+    return node.data ?? node.nodeValue ?? node.textContent ?? "";
+  }
+  return node.childNodes
+    .map(domVisibleText)
+    .filter((s) => s.length > 0)
+    .join(" ")
+    .replace(/[“”]/g, '"')
+    .replace(/[’]/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function renderExpandedPreferences(interests: Record<string, number>): Promise<string> {
+  let rendered = "";
+  let host!: DomNode;
+  let root!: { unmount: () => void; render: (el: React.ReactElement) => void };
+  jest.isolateModules(() => {
+    registerPreferencesMocks(interests);
+    /* eslint-disable @typescript-eslint/no-var-requires */
+    const ReactLocal = require("react");
+    const { createRoot } = require("react-dom/client");
+    const Page = require("@/app/preferences/page").default;
+    /* eslint-enable @typescript-eslint/no-var-requires */
+    host = (
+      minimalDom.document as unknown as {
+        createElement: (tag: string) => DomNode;
+      }
+    ).createElement("div");
+    root = createRoot(host as unknown as Element);
+    act(() => {
+      root.render(ReactLocal.createElement(Page));
+    });
   });
 
-  it("a clean browser shows no rejection at all", () => {
-    const text = visibleText(renderPreferences({}));
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
 
-    // The photographed defect: 24 × "Nah ›" on a device that has chosen nothing.
-    expect(countOf(text, "Nah")).toBe(0);
+  const walk = (n: DomNode): DomNode[] => [n, ...n.childNodes.flatMap(walk)];
+  const toggleBtn = walk(host).find(
+    (n) => n.tagName === "BUTTON" && n.textContent.includes("Fine-tune each sport")
+  );
+  if (!toggleBtn) {
+    throw new Error("Fine-tune each sport button not found");
+  }
+  const propsKey = Object.keys(toggleBtn).find((k) => k.startsWith("__reactProps$"));
+  const onClick = propsKey
+    ? (toggleBtn[propsKey] as { onClick?: () => void }).onClick
+    : undefined;
+  await act(async () => {
+    onClick?.();
+  });
+  rendered = domVisibleText(host);
+  await act(async () => {
+    root.unmount();
+  });
+  return rendered;
+}
+
+describe("#2586 — an untouched interest is not a rejection", () => {
+  it("renders the interests control and expands all 24 categories cleanly", async () => {
+    const collapsedText = visibleText(renderPreferences({}));
+    expect(collapsedText).toContain("Your Interests");
+    expect(collapsedText).toContain("How much of each you see on Discover");
+    expect(collapsedText).toContain("Fine-tune each sport");
+
+    const expandedText = await renderExpandedPreferences({});
+    for (const row of ALL_ROWS) expect(expandedText).toContain(row);
+  });
+
+  it("a clean browser shows no Hide or Less at all", async () => {
+    const text = await renderExpandedPreferences({});
+
+    expect(countOf(text, "Hide")).toBe(0);
+    expect(countOf(text, "Less")).toBe(0);
     expect(countOf(text, "Not set")).toBe(ALL_ROWS.length);
     for (const row of ALL_ROWS) {
       expect(labelFor(text, row)).toBe("Not set");
     }
   });
 
-  it("one stored interest does not silently reject the other 23", () => {
-    const text = visibleText(renderPreferences({ nfl: 1.0 }));
+  it("one stored interest does not silently reject the other 23", async () => {
+    const collapsed = visibleText(renderPreferences({ nfl: 1.0 }));
+    expect(labelFor(collapsed, "NFL")).toBe("More");
 
-    expect(labelFor(text, "NFL")).toBe("Love it");
-    expect(countOf(text, "Nah")).toBe(0);
-    expect(countOf(text, "Not set")).toBe(ALL_ROWS.length - 1);
+    const expanded = await renderExpandedPreferences({ nfl: 1.0 });
+    expect(labelFor(expanded, "NFL")).toBe("More");
+    expect(countOf(expanded, "Hide")).toBe(0);
+    expect(countOf(expanded, "Not set")).toBe(ALL_ROWS.length - 1);
     for (const row of ALL_ROWS.filter((r) => r !== "NFL")) {
-      expect(labelFor(text, row)).toBe("Not set");
+      expect(labelFor(expanded, row)).toBe("Not set");
     }
   });
 
-  it("an explicit Nah still reads Nah", () => {
-    // The anti-strawman control. `0` reaching this page from storage is a
-    // reader who OPENED the selector and picked the reject option; that is a
-    // choice and the page must keep reporting it. A repair that renamed the
-    // label inside `getLevelLabel`, or dropped the reject option from
-    // `LEVEL_OPTIONS`, satisfies every row above and fails here.
-    const text = visibleText(renderPreferences({ tennis: 0, golf: 0.1 }));
+  it("legacy zero maps to Less while explicit -1 reads Hide", async () => {
+    const expanded = await renderExpandedPreferences({
+      tennis: 0,
+      golf: 0.1,
+      baseball: -1.0,
+    });
 
-    expect(labelFor(text, "Tennis")).toBe("Nah");
-    expect(labelFor(text, "Golf")).toBe("If wild");
-    expect(countOf(text, "Nah")).toBe(1);
-    expect(countOf(text, "Not set")).toBe(ALL_ROWS.length - 2);
+    expect(labelFor(expanded, "Tennis")).toBe("Less");
+    expect(labelFor(expanded, "Golf")).toBe("Less");
+    expect(labelFor(expanded, "Baseball")).toBe("Hide");
+    expect(countOf(expanded, "Hide")).toBe(1);
+    expect(countOf(expanded, "Less")).toBe(2);
+    expect(countOf(expanded, "Not set")).toBe(ALL_ROWS.length - 3);
   });
 
   it("the label function separates absence from every choosable level", () => {
@@ -291,46 +367,38 @@ describe("#2586 — an untouched interest is not a rejection", () => {
     /* eslint-enable @typescript-eslint/no-var-requires */
 
     expect(getInterestLabel(undefined)).toBe(UNSET_INTEREST_LABEL);
-    expect(getInterestLabel(0)).toBe("Nah");
-    expect(getInterestLabel(0.1)).toBe("If wild");
-    expect(getInterestLabel(0.3)).toBe("Big moments");
-    expect(getInterestLabel(1.0)).toBe("Love it");
+    expect(getInterestLabel(-1.0)).toBe("Hide");
+    expect(getInterestLabel(0)).toBe("Less");
+    expect(getInterestLabel(0.1)).toBe("Less");
+    expect(getInterestLabel(0.3)).toBe("Normal");
+    expect(getInterestLabel(1.0)).toBe("More");
 
     // The unset label must not collide with any of the four choosable ones, or
     // the page is back to two states sharing a rendering.
-    for (const value of [0, 0.1, 0.3, 1.0]) {
+    for (const value of [-1.0, 0, 0.1, 0.3, 1.0]) {
       expect(getLevelLabel(value)).not.toBe(UNSET_INTEREST_LABEL);
     }
   });
 
   it("the open selector highlights nothing for a category never chosen", () => {
-    // The selector's four options only exist while the row is being edited, and
-    // `renderToStaticMarkup` cannot click. The first version of this file
-    // asserted the highlight in its NAME and tested the label function in its
-    // BODY — a mutation restoring `Math.abs((value ?? 0) - opt.value) < 0.05`,
-    // which re-highlights "Nah" on every untouched row the moment a reader opens
-    // one, passed all five rows. The predicate was lifted out of the JSX so the
-    // claim and the assertion are the same thing.
     /* eslint-disable @typescript-eslint/no-var-requires */
     const { isChosenLevel } = require("@/hooks/useCategoryInterests");
     /* eslint-enable @typescript-eslint/no-var-requires */
 
-    // The defect: an untouched category must not light up the reject option.
-    for (const option of [1.0, 0.3, 0.1, 0]) {
+    for (const option of [1.0, 0.3, 0.1, -1.0]) {
       expect(isChosenLevel(undefined, option)).toBe(false);
     }
 
-    // …and a reader who DID pick still sees their pick, including "Nah" at 0.
-    expect(isChosenLevel(0, 0)).toBe(true);
-    expect(isChosenLevel(0, 0.1)).toBe(false);
+    // Legacy 0 ("Nah") maps cleanly to Less (0.1), never Hide (-1.0).
+    expect(isChosenLevel(0, 0.1)).toBe(true);
+    expect(isChosenLevel(0, -1.0)).toBe(false);
+    expect(isChosenLevel(-1.0, -1.0)).toBe(true);
     expect(isChosenLevel(1.0, 1.0)).toBe(true);
     expect(isChosenLevel(0.3, 0.3)).toBe(true);
     expect(isChosenLevel(0.1, 0.1)).toBe(true);
-    // Exactly one option lights up per stored value — the selector is a radio,
-    // and the 0.05 tolerance is narrower than the 0.1 gap between the two
-    // closest levels.
-    for (const value of [0, 0.1, 0.3, 1.0]) {
-      const lit = [0, 0.1, 0.3, 1.0].filter((opt) => isChosenLevel(value, opt));
+
+    for (const value of [-1.0, 0.1, 0.3, 1.0]) {
+      const lit = [-1.0, 0.1, 0.3, 1.0].filter((opt) => isChosenLevel(value, opt));
       expect(lit).toEqual([value]);
     }
   });

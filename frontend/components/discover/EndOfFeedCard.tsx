@@ -18,9 +18,11 @@ export const END_OF_FEED_CATEGORIES = [
 export default function EndOfFeedCard({
   count,
   onRefresh,
+  hiddenSportsNotice,
 }: {
   count: number;
   onRefresh: () => void;
+  hiddenSportsNotice?: string;
 }) {
   return (
     // `data-testid` + `data-empty-state-name` are the browser-audit rail's
@@ -46,6 +48,14 @@ export default function EndOfFeedCard({
           ? `${count} markets explored — that is every market in your feed right now.`
           : "That is every market in your feed right now."}
       </p>
+      {hiddenSportsNotice && (
+        <p className="text-xs text-text-secondary mt-2">
+          {hiddenSportsNotice}{" "}
+          <Link href="/preferences" className="text-accent-brand underline hover:no-underline">
+            Review Your Interests
+          </Link>
+        </p>
+      )}
       <button
         onClick={onRefresh}
         className="mt-4 inline-flex items-center justify-center rounded-full bg-accent-brand/10 text-accent-brand text-sm font-medium px-4 py-2 hover:bg-accent-brand/20 transition-colors"

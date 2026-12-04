@@ -345,7 +345,11 @@ def _compress_sport_affinities(backend_affinities: dict[str, float]) -> dict[str
     for backend_key, weight in backend_affinities.items():
         category = SPORT_KEY_TO_CATEGORY.get(backend_key)
         if category:
-            compressed[category] = max(compressed.get(category, 0.0), weight)
+            compressed[category] = (
+                weight
+                if category not in compressed
+                else max(compressed[category], weight)
+            )
         # Skip unknown keys in compressed view
     return compressed
 

@@ -83,9 +83,31 @@ SEMANTIC_DISMISS_PENALTY = -0.30
 HIGH_AFFINITY_THRESHOLD = 0.5   # sport_affinities value above this = boost
 LOW_AFFINITY_THRESHOLD = 0.2    # below this = suppress
 NAH_AFFINITY_THRESHOLD = 0.05   # at or below this = strong suppress ("Nah" = 0.0)
+MORE_AFFINITY_VALUE = 1.0
+NORMAL_AFFINITY_VALUE = 0.3
+LESS_AFFINITY_VALUE = 0.1
+HIDE_AFFINITY_VALUE = -1.0      # #14346: explicit "Hide" in Preferences
+HIDE_AFFINITY_THRESHOLD = -0.5  # <= this hides on Discover (0.0 "Nah" maps to Less)
 HIGH_AFFINITY_BONUS = 0.5       # boost for high-affinity sports
 LOW_AFFINITY_PENALTY = -0.3     # penalty for low-affinity sports ("If wild" = 0.1)
 NAH_AFFINITY_PENALTY = -0.6     # stronger penalty for "Nah" (0.0) sports
+
+
+def normalize_sport_affinity_tier(value: Optional[float]) -> str:
+    """Map stored ``sport_affinities`` values (including legacy 0.0) to Decision 548: A tiers.
+
+    ``1.0`` -> ``"more"``, ``0.3`` -> ``"normal"``, ``0.1`` and legacy ``0.0`` ("Nah") -> ``"less"``,
+    negative values (``-1.0``) -> ``"hide"``. Absent (``None``) returns ``"unset"``.
+    """
+    if value is None:
+        return "unset"
+    if value <= HIDE_AFFINITY_THRESHOLD or value < 0.0:
+        return "hide"
+    if value >= HIGH_AFFINITY_THRESHOLD:
+        return "more"
+    if value >= LOW_AFFINITY_THRESHOLD:
+        return "normal"
+    return "less"
 
 #: The team relationships the reader PERFORMED — a follow, a home metro, a school.
 #: #1927: these keep a game out of the sport-"Nah" hard delete, because the reader
@@ -1158,3 +1180,119 @@ def _lookup_sport_affinity(
             if best is None or value > best:
                 best = value
     return best
+
+
+def is_sport_hidden(
+    ctx: Optional[PersonalizationContext],
+    *,
+    sport_key: Optional[str] = None,
+    sport_category: Optional[str] = None,
+) -> bool:
+    """True iff the reader explicitly chose ``Hide`` (``-1.0``) for this sport/category.
+
+    Never fires for anonymous readers, unset sports, or legacy ``0.0`` ("Nah") —
+    only values strictly below ``HIDE_AFFINITY_THRESHOLD`` (``-0.5``) hide cards.
+    """
+    if ctx is None or not ctx.sport_affinities:
+        return False
+    if not any(v <= HIDE_AFFINITY_THRESHOLD for v in ctx.sport_affinities.values()):
+        return False
+
+    affinity: Optional[float] = None
+    if sport_key:
+        affinity = _lookup_sport_affinity(sport_key, ctx.sport_affinities)
+    if affinity is None and sport_category:
+        cat_lower = sport_category.strip().lower()
+        if cat_lower in ctx.sport_affinities:
+            affinity = ctx.sport_affinities[cat_lower]
+        else:
+            affinity = _match_sport_affinity(sport_category, ctx.sport_affinities)
+    if affinity is None:
+        return False
+    return affinity <= HIDE_AFFINITY_THRESHOLD
+
+
+def _item_team_ids(item: dict[str, Any]) -> set[int]:
+    data = item.get("data") or {}
+    out: set[int] = set()
+    for raw in (
+        item.get("_home_team_id"),
+        item.get("_away_team_id"),
+        item.get("_team_id"),
+        item.get("home_team_id"),
+        item.get("away_team_id"),
+        item.get("team_id"),
+        data.get("home_team_id"),
+        data.get("away_team_id"),
+        data.get("team_id"),
+        (data.get("home_team_data") or {}).get("id")
+        if isinstance(data.get("home_team_data"), dict)
+        else None,
+        (data.get("away_team_data") or {}).get("id")
+        if isinstance(data.get("away_team_data"), dict)
+        else None,
+    ):
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            out.add(raw)
+    return out
+
+
+def _is_item_pinned(item: dict[str, Any], ctx: PersonalizationContext) -> bool:
+    data = item.get("data") or {}
+    item_type = item.get("type")
+    if item_type == "event":
+        eid = data.get("id") or item.get("event_id") or item.get("id")
+        return isinstance(eid, int) and eid in ctx.pinned_event_ids
+    if item_type == "futures":
+        fid = data.get("id") or item.get("futures_market_id") or item.get("id")
+        return isinstance(fid, int) and fid in ctx.pinned_futures_ids
+    return False
+
+
+def filter_hidden_sport_items(
+    items: list[dict[str, Any]],
+    *,
+    ctx: Optional[PersonalizationContext],
+    sport_identity_fn: Any = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Filter Discover candidates whose sport is set to ``Hide``, keeping followed-team and pinned cards."""
+    if ctx is None or not ctx.sport_affinities:
+        return list(items), 0
+    if not any(v <= HIDE_AFFINITY_THRESHOLD for v in ctx.sport_affinities.values()):
+        return list(items), 0
+
+    followed = followed_team_ids_from_ctx(ctx)
+    kept: list[dict[str, Any]] = []
+    hidden_count = 0
+    for item in items:
+        if _is_item_pinned(item, ctx):
+            kept.append(item)
+            continue
+        if followed and (_item_team_ids(item) & followed):
+            kept.append(item)
+            continue
+
+        data = item.get("data") or {}
+        sport_key: Optional[str] = None
+        sport_category: Optional[str] = None
+        if sport_identity_fn is not None:
+            sport_key, sport_category = sport_identity_fn(item)
+        if not sport_key:
+            raw_sk = data.get("sport") or data.get("sport_key") or item.get("sport_key")
+            if isinstance(raw_sk, str) and raw_sk:
+                sport_key = raw_sk
+        if not sport_category:
+            raw_cat = (
+                data.get("llm_sport_category")
+                or data.get("sport_category")
+                or data.get("category")
+                or item.get("sport_category")
+            )
+            if isinstance(raw_cat, str) and raw_cat:
+                sport_category = raw_cat
+
+        if is_sport_hidden(ctx, sport_key=sport_key, sport_category=sport_category):
+            hidden_count += 1
+            continue
+        kept.append(item)
+    return kept, hidden_count
