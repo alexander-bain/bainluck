@@ -30,6 +30,8 @@ import {
 } from '@/lib/analytics';
 import {
   CONSENT_BANNER_SCROLL_THRESHOLD_PX,
+  GUESS_FIRST_RESULT_EVENT,
+  isGuessLandingPath,
   isSharedSetLandingPath,
   startConsentBannerScheduler,
 } from '@/lib/analytics/consentBanner';
@@ -108,7 +110,9 @@ export function AnalyticsProvider({ children }: AnalyticsProviderProps) {
       initialPathnameRef.current ??
       (typeof window !== 'undefined' ? window.location.pathname : null);
     initialPathnameRef.current = landingPath;
-    const deferOnArrival = isSharedSetLandingPath(landingPath);
+    const deferForSharedSet = isSharedSetLandingPath(landingPath);
+    const deferForGuess = isGuessLandingPath(landingPath);
+    const deferOnArrival = deferForSharedSet || deferForGuess;
 
     // The banner's raise rule lives in `lib/analytics/consentBanner` so the
     // timing matrix — including "a Preferences grant at t<1.5s must never raise
@@ -119,32 +123,54 @@ export function AnalyticsProvider({ children }: AnalyticsProviderProps) {
       subscribe: subscribeTelemetryConsent,
       setVisible: setShowConsentBanner,
       deferUntilEngaged: deferOnArrival,
-      subscribeEngagement: deferOnArrival
+      subscribeEngagement: deferForGuess
         ? (onEngage) => {
             releaseDeferredBannerRef.current = onEngage;
-            const handleScroll = () => {
-              if (
-                typeof window !== 'undefined' &&
-                window.scrollY > CONSENT_BANNER_SCROLL_THRESHOLD_PX
-              ) {
-                releaseDeferredBannerRef.current = null;
-                window.removeEventListener('scroll', handleScroll);
-                onEngage();
+            const handleGuessResult = () => {
+              releaseDeferredBannerRef.current = null;
+              if (typeof window !== 'undefined') {
+                window.removeEventListener(GUESS_FIRST_RESULT_EVENT, handleGuessResult);
               }
+              onEngage();
             };
             if (typeof window !== 'undefined') {
-              window.addEventListener('scroll', handleScroll, { passive: true });
+              window.addEventListener(GUESS_FIRST_RESULT_EVENT, handleGuessResult);
             }
             return () => {
               if (releaseDeferredBannerRef.current === onEngage) {
                 releaseDeferredBannerRef.current = null;
               }
               if (typeof window !== 'undefined') {
-                window.removeEventListener('scroll', handleScroll);
+                window.removeEventListener(GUESS_FIRST_RESULT_EVENT, handleGuessResult);
               }
             };
           }
-        : undefined,
+        : deferForSharedSet
+          ? (onEngage) => {
+              releaseDeferredBannerRef.current = onEngage;
+              const handleScroll = () => {
+                if (
+                  typeof window !== 'undefined' &&
+                  window.scrollY > CONSENT_BANNER_SCROLL_THRESHOLD_PX
+                ) {
+                  releaseDeferredBannerRef.current = null;
+                  window.removeEventListener('scroll', handleScroll);
+                  onEngage();
+                }
+              };
+              if (typeof window !== 'undefined') {
+                window.addEventListener('scroll', handleScroll, { passive: true });
+              }
+              return () => {
+                if (releaseDeferredBannerRef.current === onEngage) {
+                  releaseDeferredBannerRef.current = null;
+                }
+                if (typeof window !== 'undefined') {
+                  window.removeEventListener('scroll', handleScroll);
+                }
+              };
+            }
+          : undefined,
     });
 
     return () => {

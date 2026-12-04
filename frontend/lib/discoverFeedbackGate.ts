@@ -29,6 +29,7 @@
 import { createContext, useContext } from "react";
 
 export type DiscoverLearningState = "learn" | "invite" | "hold";
+export type DiscoverFeedbackKind = "like" | "dismiss";
 
 export interface DiscoverLearningAuth {
   isLoading: boolean;
@@ -49,10 +50,32 @@ export interface DiscoverFeedbackDecision {
   invite: boolean;
 }
 
+export interface DiscoverDismissDecision {
+  /** Whether the dismiss may record feedback/profile/durable storage. */
+  proceedFeedback: boolean;
+  /** Whether the card should leave the visible feed for this visit. */
+  hideForVisit: boolean;
+  /** Whether to show the sign-in invitation on this dismiss. */
+  invite: boolean;
+}
+
 export function decideDiscoverFeedbackAttempt(state: DiscoverLearningState): DiscoverFeedbackDecision {
   if (state === "learn") return { proceed: true, invite: false };
   if (state === "invite") return { proceed: false, invite: true };
   return { proceed: false, invite: false };
+}
+
+/**
+ * Decision 612 / Call 133: signed-out dismiss hides the card for this visit on-device only,
+ * records nothing, and offers the sign-in invitation at most once per visit.
+ */
+export function decideDiscoverDismissAttempt(
+  state: DiscoverLearningState,
+  inviteAlreadyOffered: boolean,
+): DiscoverDismissDecision {
+  if (state === "learn") return { proceedFeedback: true, hideForVisit: true, invite: false };
+  if (state === "invite") return { proceedFeedback: false, hideForVisit: true, invite: !inviteAlreadyOffered };
+  return { proceedFeedback: false, hideForVisit: false, invite: false };
 }
 
 /**
@@ -79,8 +102,8 @@ export async function runDiscoverInviteSignIn(
  * tree (the bundle action bar) that the page does not render directly. Absent ⇒
  * every attempt proceeds, as before; the writers' own gate still applies.
  */
-export const DiscoverFeedbackAttemptContext = createContext<(() => boolean) | null>(null);
+export const DiscoverFeedbackAttemptContext = createContext<((kind?: DiscoverFeedbackKind) => boolean) | null>(null);
 
-export function useDiscoverFeedbackAttempt(): (() => boolean) | null {
+export function useDiscoverFeedbackAttempt(): ((kind?: DiscoverFeedbackKind) => boolean) | null {
   return useContext(DiscoverFeedbackAttemptContext);
 }

@@ -92,6 +92,7 @@ struct Bain_LuckApp: App {
         // previous grant. Everything after this line is gated; nothing before
         // it may touch Firebase.
         TelemetryConsent.shared.initialize()
+        AnonymousFunnelCounts608A.shared.handleAppLaunch()
         AnonymousLifecycleCounts424A.shared.handleAppLaunch()
         #if os(iOS)
         WatchTelemetryReceiver.shared.start()
@@ -363,10 +364,12 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
                 AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+                AnonymousFunnelCounts608A.shared.flush()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
                 AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+                AnonymousFunnelCounts608A.shared.flush()
             }
             #elseif os(macOS)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -377,10 +380,12 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
                 AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+                AnonymousFunnelCounts608A.shared.flush()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
                 AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+                AnonymousFunnelCounts608A.shared.flush()
             }
             #endif
             .onOpenURL { url in

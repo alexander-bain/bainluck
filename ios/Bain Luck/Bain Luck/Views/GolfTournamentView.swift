@@ -51,6 +51,25 @@ struct GolfTournamentView: View {
             )
         )
     }
+
+    init(
+        slug: String,
+        displayName: String,
+        tournamentFetchForTest: @escaping GolfTournamentViewModel.TournamentFetch,
+        atlasDataFetchForTest: @escaping GolfTournamentViewModel.AtlasDataFetch,
+        atlasLoadBudget: Duration = .milliseconds(1500)
+    ) {
+        self.slug = slug
+        self.displayName = displayName
+        _vm = StateObject(
+            wrappedValue: GolfTournamentViewModel(
+                slug: slug,
+                tournamentFetchForTest: tournamentFetchForTest,
+                atlasDataFetchForTest: atlasDataFetchForTest,
+                atlasLoadBudget: atlasLoadBudget
+            )
+        )
+    }
     #endif
 
     var body: some View {

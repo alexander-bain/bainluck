@@ -511,3 +511,627 @@ async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats
 async def _run_redis_fn(fn):
     val = await fn()
     return _rc.RedisResult(_rc.OK if val is not None else _rc.MISS, val)
+
+
+def test_sports_day_ttl_by_day_kind():
+    from app.utils.sports_day_feed import sports_day_ttl_seconds
+
+    assert sports_day_ttl_seconds("today") == 60
+    assert sports_day_ttl_seconds("future") == 300
+    assert sports_day_ttl_seconds("past") == 600
+
+
+def test_sports_day_slim_item_strips_heavy_blobs_and_keeps_settled_prematch():
+    from app.utils.sports_day_feed import publish_sports_day_items
+
+    future_card = {
+        "type": "event",
+        "score": 60.0,
+        "data": {
+            "id": 10,
+            "external_id": "ext-10",
+            "sport": "nba",
+            "sport_name": "NBA",
+            "home_team": "Home",
+            "away_team": "Away",
+            "commence_time": "2025-01-19T23:00:00+00:00",
+            "status": "scheduled",
+            "current_odds": {"home_probability": 0.6, "away_probability": 0.4},
+            "opening_odds": {"home_probability": 0.55},
+            "prematch_odds": {"home_probability": 0.58, "source": "kalshi"},
+            "win_probability_sources": {"betting": 0.6},
+            "event_tags": ["nba", "marquee"],
+            "confidence_signals": {"books": 8},
+            "source_mark": {"label": "Books"},
+            "hero_probability": 0.6,
+            "hero_probability_away": 0.4,
+            "_internal_rank": 1,
+        },
+    }
+    settled_card = {
+        "type": "event",
+        "score": 70.0,
+        "data": {
+            "id": 11,
+            "external_id": "ext-11",
+            "sport": "nba",
+            "sport_name": "NBA",
+            "home_team": "Home2",
+            "away_team": "Away2",
+            "commence_time": "2025-01-14T23:00:00+00:00",
+            "status": "completed",
+            "home_score": 110,
+            "away_score": 102,
+            "current_odds": {"home_probability": 1.0, "away_probability": 0.0},
+            "opening_odds": {"home_probability": 0.52},
+            "prematch_odds": {"home_probability": 0.54, "source": "kalshi"},
+            "win_probability_sources": {"betting": 0.54},
+            "event_tags": ["nba"],
+            "confidence_signals": {"books": 6},
+        },
+    }
+
+    live_card = {
+        "type": "event",
+        "score": 85.0,
+        "data": {
+            "id": 12,
+            "external_id": "ext-12",
+            "sport": "nba",
+            "sport_name": "NBA",
+            "home_team": "Home3",
+            "away_team": "Away3",
+            "commence_time": "2025-01-15T22:00:00+00:00",
+            "status": "live",
+            "home_score": 55,
+            "away_score": 51,
+            "current_odds": {"home_probability": 0.62, "away_probability": 0.38},
+            "opening_odds": {"home_probability": 0.50},
+            "prematch_odds": {"home_probability": 0.53, "source": "kalshi"},
+            "win_probability_sources": {"betting": 0.61},
+            "event_tags": ["nba", "live"],
+            "confidence_signals": {"books": 7},
+            "source_mark": {"label": "Books"},
+            "hero_probability": 0.62,
+            "hero_probability_away": 0.38,
+        },
+    }
+
+    def _strip_private(card):
+        for k in [k for k in card["data"] if k.startswith("_")]:
+            card["data"].pop(k)
+
+    out = publish_sports_day_items([future_card, settled_card, live_card], _strip_private)
+    by_id = {c["data"]["id"]: c["data"] for c in out}
+
+    for k in ("win_probability_sources", "event_tags", "confidence_signals"):
+        assert k not in by_id[10]
+        assert k not in by_id[11]
+        assert k not in by_id[12]
+    assert "_internal_rank" not in by_id[10]
+    assert by_id[10]["opening_odds"] == {"home_probability": 0.55}
+    assert by_id[11]["opening_odds"] == {"home_probability": 0.52}
+    assert by_id[12]["opening_odds"] == {"home_probability": 0.50}
+    assert "prematch_odds" not in by_id[10]
+    assert by_id[11]["prematch_odds"] == {"home_probability": 0.54, "source": "kalshi"}
+    assert by_id[12]["prematch_odds"] == {"home_probability": 0.53, "source": "kalshi"}
+    assert by_id[10]["source_mark"] == {"label": "Books"}
+    assert by_id[10]["hero_probability"] == 0.6
+
+
+@pytest.mark.asyncio
+async def test_sports_day_cold_300_candidates_under_budget_and_compact(monkeypatch):
+    """300-candidate guard: tight SQL statement ceiling, cache-only champ probs, compact payload."""
+    import json
+    import time as _time
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    now = datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
+
+    with SessionLocal() as seed:
+        seed.add(_make_sport(1, "basketball_nba", "NBA", "Basketball"))
+        rows = [
+            _make_event(
+                id_=1000 + i,
+                sport_id=1,
+                home=f"Home Team {i}",
+                away=f"Away Team {i}",
+                commence_time=datetime(2025, 1, 19, 18, 0, tzinfo=timezone.utc)
+                + timedelta(minutes=i % 240),
+                status="scheduled",
+                home_prob=0.45 + ((i % 10) * 0.01),
+                tags=["nba", "scheduled", f"tag_{i}"],
+                raw_ei=50.0 + (i % 30),
+            )
+            for i in range(300)
+        ]
+        seed.add_all(rows)
+        seed.commit()
+
+    from app.routes import feed as feed_route
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+
+    monkeypatch.setattr(feed_route, "datetime", _FrozenDateTime)
+
+    async def _no_unified_reads(_db, events, **_kwargs):
+        return SimpleNamespace(
+            events=events,
+            by_id={},
+            fold_result=SimpleNamespace(dropped_ids=[], folded_count=0, merged_sources=[]),
+        )
+
+    champ_db_mock = AsyncMock(return_value={})
+    champ_full_mock = AsyncMock(return_value={})
+    monkeypatch.setattr(feed_route, "_champ_prob_cache", None)
+    monkeypatch.setattr(feed_route, "_champ_prob_cache_ts", 0.0)
+    monkeypatch.setattr(feed_route.champ_cache, "read", lambda: ({1: 0.25}, _time.time()))
+    monkeypatch.setattr("app.utils.unified_game_read.load_unified_game_reads", _no_unified_reads)
+    monkeypatch.setattr(feed_route, "_query_championship_probabilities", champ_db_mock)
+    monkeypatch.setattr(feed_route, "_get_championship_probabilities", champ_full_mock)
+    monkeypatch.setattr(feed_route, "_attach_feed_venue_settlement", AsyncMock(return_value="ok"))
+    monkeypatch.setattr(feed_route, "_attach_card_projected_pairs", AsyncMock(return_value=None))
+    monkeypatch.setattr(feed_route, "_attach_pregame_projections", AsyncMock(return_value=None))
+    monkeypatch.setattr(feed_route, "read_prematch_priors", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.utils.feed_snapshot_fallback.read_snapshot_fallbacks", AsyncMock(return_value={}))
+
+    redis_store: dict[str, str] = {}
+
+    class _MemRedis:
+        async def get(self, key: str):
+            return redis_store.get(key)
+
+        async def setex(self, key: str, _ttl: int, val: str):
+            redis_store[key] = val
+            return True
+
+    monkeypatch.setattr(_rc, "get_shared_async_redis", AsyncMock(return_value=_MemRedis()))
+    monkeypatch.setattr(_rc, "bounded_redis_call", lambda fn, **_kw: _run_redis_fn(fn))
+    monkeypatch.setattr(_rc, "schedule_background", lambda coro: asyncio.ensure_future(coro))
+
+    exec_counts = {"db_execute": 0}
+
+    class _CountingAsyncSession(_AsyncSessionAdapter):
+        async def execute(self, statement, params=None):
+            exec_counts["db_execute"] += 1
+            return await super().execute(statement, params)
+
+    async def _override_db():
+        with SessionLocal() as s:
+            yield _CountingAsyncSession(s)
+
+    prior_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            started = _time.perf_counter()
+            resp = await client.get(
+                "/api/feed/sports-day",
+                params={"day": "2025-01-19", "tz": "America/Los_Angeles"},
+            )
+            elapsed_s = _time.perf_counter() - started
+
+        assert resp.status_code == 200, resp.text
+        assert resp.headers.get("X-Feed-Cache") == "miss"
+        assert exec_counts["db_execute"] <= 4, f"too many DB statements: {exec_counts['db_execute']}"
+        assert champ_db_mock.await_count == 0
+        assert champ_full_mock.await_count == 0
+        assert feed_route._champ_prob_cache == {1: 0.25}
+        assert elapsed_s < 15.0
+        body = resp.json()
+        assert body["candidate_count"] == 300
+        assert body["total"] == 300
+        assert body["truncated"] is False
+        sample = body["items"][0]["data"]
+        for dropped_key in ("win_probability_sources", "event_tags", "confidence_signals", "prematch_odds"):
+            assert dropped_key not in sample
+        assert "opening_odds" in sample
+        encoded_bytes = len(json.dumps(body))
+        assert encoded_bytes / len(body["items"]) < 1400
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prior_overrides)
+        _rc._reset_inflight_for_tests()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_prewarm_sports_day_upcoming_skips_warm_and_builds_cold(monkeypatch):
+    import importlib
+    from contextlib import asynccontextmanager
+
+    pcp = importlib.import_module("app.tasks.precompute_category_pages")
+    from app.utils.sports_day_feed import (
+        SPORTS_DAY_PREWARM_DAY_OFFSETS,
+        SPORTS_DAY_PREWARM_SCOPE_KEY,
+        SPORTS_DAY_PREWARM_TIMEZONES,
+        resolve_sports_day_window,
+        sports_day_cache_key,
+    )
+
+    fixed_now = datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
+    expected_warm_key = sports_day_cache_key(
+        resolve_sports_day_window("2025-01-16", tz="America/Los_Angeles", now=fixed_now)
+    )
+
+    class _FrozenDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+    calls: list[tuple[str, str, bool]] = []
+
+    async def _fake_route(
+        *,
+        request,
+        response,
+        day,
+        tz,
+        utc_offset_minutes=None,
+        tz_offset_minutes=None,
+        sport=None,
+        db,
+    ):
+        assert utc_offset_minutes is None
+        assert tz_offset_minutes is None
+        assert sport is None
+        calls.append((day, tz, bool(request.scope.get(SPORTS_DAY_PREWARM_SCOPE_KEY))))
+        return {"day": day, "total": 1, "items": []}
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield object()
+
+    class _FakeRC:
+        def ttl(self, key: str):
+            return 220 if key == expected_warm_key else -2
+
+    monkeypatch.setattr("app.routes.feed.get_sports_day_feed", _fake_route)
+    monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
+    with pytest.MonkeyPatch.context() as mp:
+        # Freeze pcp._prewarm_sports_day_upcoming's `from datetime import datetime`.
+        import datetime as _dt_mod
+
+        mp.setattr(_dt_mod, "datetime", _FrozenDT)
+        result = await pcp._prewarm_sports_day_upcoming(deadline_s=15.0, rc=_FakeRC())
+
+    assert -1 in SPORTS_DAY_PREWARM_DAY_OFFSETS
+    expected_total = len(SPORTS_DAY_PREWARM_TIMEZONES) * len(SPORTS_DAY_PREWARM_DAY_OFFSETS)
+    assert result["skipped"] == 1
+    assert result["warmed"] == expected_total - 1
+    assert result["failed"] == 0
+    assert all(scoped for _, _, scoped in calls)
+    assert ("2025-01-14", "America/Los_Angeles", True) in calls
+    assert ("2025-01-14", "America/New_York", True) in calls
+    assert ("2025-01-16", "America/Los_Angeles", True) not in calls
+    assert ("2025-01-16", "America/New_York", True) in calls
+
+
+def test_prewarm_passes_every_get_sports_day_feed_parameter_explicitly():
+    """Every `get_sports_day_feed` parameter must be passed explicitly so FastAPI Query defaults never leak."""
+    import ast
+    import importlib
+    import inspect
+    import textwrap
+
+    pcp = importlib.import_module("app.tasks.precompute_category_pages")
+    from app.routes.feed import get_sports_day_feed
+
+    expected = set(inspect.signature(get_sports_day_feed).parameters)
+    source = textwrap.dedent(inspect.getsource(pcp._prewarm_sports_day_upcoming))
+    tree = ast.parse(source)
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "get_sports_day_feed"
+    ]
+    assert len(calls) == 1
+    assert not calls[0].args
+    passed = {kw.arg for kw in calls[0].keywords}
+    assert expected == passed, f"mismatch: missing={expected - passed}, extra={passed - expected}"
+
+
+@pytest.mark.asyncio
+async def test_prewarm_calls_real_get_sports_day_feed_and_builds_busiest_day_first(monkeypatch):
+    """Real route (with FastAPI Query defaults) succeeds and orders busiest day first."""
+    import importlib
+    from contextlib import asynccontextmanager
+    from fastapi.params import Query as _FastAPIQuery
+
+    pcp = importlib.import_module("app.tasks.precompute_category_pages")
+    from app.routes import feed as feed_route
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    now = datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
+
+    # Make Jan 18 (+3d PT/ET) much busier than Jan 16 (+1d) or Jan 17 (+2d) or Jan 14 (-1d).
+    with SessionLocal() as seed:
+        seed.add(_make_sport(1, "basketball_nba", "NBA", "Basketball"))
+        rows = [
+            _make_event(
+                id_=2000 + i,
+                sport_id=1,
+                home=f"Home {i}",
+                away=f"Away {i}",
+                commence_time=datetime(2025, 1, 18, 20, 0, tzinfo=timezone.utc),
+                status="scheduled",
+                home_prob=0.55,
+            )
+            for i in range(6)
+        ] + [
+            _make_event(
+                id_=2100 + i,
+                sport_id=1,
+                home=f"Light Home {i}",
+                away=f"Light Away {i}",
+                commence_time=datetime(2025, 1, 16, 20, 0, tzinfo=timezone.utc),
+                status="scheduled",
+                home_prob=0.52,
+            )
+            for i in range(2)
+        ]
+        seed.add_all(rows)
+        seed.commit()
+
+    class _FrozenDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+
+    @asynccontextmanager
+    async def _real_session():
+        with SessionLocal() as s:
+            yield _AsyncSessionAdapter(s)
+
+    seen_calls: list[tuple[str, str, str]] = []
+    real_route = feed_route.get_sports_day_feed
+
+    async def _wrapped_real_route(**kwargs):
+        resp = kwargs["response"]
+        out = await real_route(**kwargs)
+        seen_calls.append(
+            (kwargs["day"], kwargs["tz"], resp.headers.get("X-Feed-Stages", ""))
+        )
+        return out
+
+    # Also verify calling real get_sports_day_feed directly with omitted Query defaults succeeds.
+    async def _no_ugr(_db, events, **_kwargs):
+        return SimpleNamespace(
+            events=events,
+            by_id={},
+            fold_result=SimpleNamespace(dropped_ids=[], folded_count=0, merged_sources=[]),
+        )
+
+    class _ColdRC:
+        def ttl(self, _key: str):
+            return -2
+
+    monkeypatch.setattr(feed_route, "datetime", _FrozenDT)
+    monkeypatch.setattr(feed_route, "get_sports_day_feed", _wrapped_real_route)
+    monkeypatch.setattr(feed_route.champ_cache, "read", lambda: ({1: 0.25}, 1.0))
+    monkeypatch.setattr("app.utils.unified_game_read.load_unified_game_reads", _no_ugr)
+    monkeypatch.setattr(feed_route, "_attach_feed_venue_settlement", AsyncMock(return_value="ok"))
+    monkeypatch.setattr(feed_route, "_attach_card_projected_pairs", AsyncMock(return_value=None))
+    monkeypatch.setattr(feed_route, "_attach_pregame_projections", AsyncMock(return_value=None))
+    monkeypatch.setattr(feed_route, "read_prematch_priors", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.utils.feed_snapshot_fallback.read_snapshot_fallbacks", AsyncMock(return_value={}))
+    monkeypatch.setattr(_rc, "get_shared_async_redis", AsyncMock(return_value=None))
+    monkeypatch.setattr("app.tasks.base.get_task_session", _real_session)
+
+    try:
+        from starlette.requests import Request
+        from starlette.responses import Response
+
+        direct_req = Request({"type": "http", "headers": [], "query_string": b""})
+        direct_resp = Response()
+        with SessionLocal() as s:
+            direct_payload = await real_route(
+                request=direct_req,
+                response=direct_resp,
+                day="2025-01-18",
+                tz="America/Los_Angeles",
+                utc_offset_minutes=_FastAPIQuery(None),
+                tz_offset_minutes=_FastAPIQuery(None),
+                sport=_FastAPIQuery(None),
+                db=_AsyncSessionAdapter(s),
+            )
+        assert direct_payload["total"] == 6
+        assert "sports_day.candidate_query=" in direct_resp.headers.get("X-Feed-Stages", "")
+
+        import datetime as _dt_mod
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(_dt_mod, "datetime", _FrozenDT)
+            res = await pcp._prewarm_sports_day_upcoming(deadline_s=15.0, rc=_ColdRC())
+
+        assert res["outcome"] == "ok"
+        assert res["failed"] == 0
+        assert seen_calls[0][0] == "2025-01-18"
+        assert "sports_day.candidate_query=" in seen_calls[0][2]
+    finally:
+        _rc._reset_inflight_for_tests()
+        engine.dispose()
+
+
+def test_prewarm_zero_filled_records_task_failure_in_tracked_run(monkeypatch):
+    """#14515: when every Sports-day key fails in prewarm, _tracked_run records FAILED, never success."""
+    import importlib
+    from contextlib import asynccontextmanager
+
+    pcp = importlib.import_module("app.tasks.precompute_category_pages")
+    import app.tasks as tasks_mod
+    import app.tasks.redis_state as redis_state_mod
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield object()
+
+    async def _always_broken_route(**_kwargs):
+        raise AttributeError("'Query' object has no attribute 'strip'")
+
+    async def _ok_base():
+        return 100
+
+    async def _ok_champ():
+        return {"outcome": "ok", "teams": 10}
+
+    async def _ok_roundups():
+        return {"outcome": "ok", "warmed": 1}
+
+    class _FakeRC:
+        def get(self, _key):
+            return None
+
+        def ttl(self, _key):
+            return -2
+
+        def setex(self, *_args, **_kwargs):
+            return True
+
+    recorded_success = []
+    recorded_failure = []
+    monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
+    monkeypatch.setattr("app.routes.feed.get_sports_day_feed", _always_broken_route)
+    monkeypatch.setattr(pcp, "_publish_discover_candidate_base", _ok_base)
+    monkeypatch.setattr(pcp, "_prewarm_championship_probabilities", _ok_champ)
+    monkeypatch.setattr(pcp, "_prewarm_standing_roundups", _ok_roundups)
+    monkeypatch.setattr(pcp, "_prewarm_targets", lambda: [])
+    monkeypatch.setattr(
+        pcp, "_prewarm_machinery_roundups", AsyncMock(return_value={"outcome": "empty", "warmed": 0, "slugs": {}})
+    )
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda *_a, **_kw: _FakeRC())
+    monkeypatch.setattr(redis_state_mod, "touch_worker_liveness", lambda: None)
+    monkeypatch.setattr(redis_state_mod, "record_task_started", lambda *_a, **_kw: None)
+    monkeypatch.setattr(redis_state_mod, "record_task_label", lambda *_a, **_kw: None)
+    monkeypatch.setattr(redis_state_mod, "record_task_success", lambda *a, **kw: recorded_success.append((a, kw)))
+    monkeypatch.setattr(redis_state_mod, "record_task_failure", lambda *a, **kw: recorded_failure.append((a, kw)))
+
+    result = tasks_mod._tracked_run(
+        "precompute_discover_candidate_base",
+        pcp._precompute_discover_candidate_base(),
+    )
+    assert result["terminal"] == "failed"
+    assert result["sports_day"]["warmed"] == 0
+    assert result["sports_day"]["failed"] > 0
+    assert recorded_success == []
+    assert len(recorded_failure) == 1
+
+
+def test_worker_ready_enqueues_sports_day_prewarm_only_on_discover_base_lane(monkeypatch):
+    from threading import Event
+    from unittest.mock import Mock
+    from celery.signals import worker_ready
+    import app.tasks as tasks_mod
+
+    started_evt = Event()
+    released_evt = Event()
+    finished_evt = Event()
+
+    def _fake_runner():
+        started_evt.set()
+        released_evt.wait(5)
+        finished_evt.set()
+
+    monkeypatch.setenv("SPORTS_DAY_BOOT_PREWARM_ENABLED", "1")
+    monkeypatch.setattr(tasks_mod, "_run_sports_day_boot_prewarm", _fake_runner)
+
+    def _send(app_obj, *queues):
+        worker_ready.send(
+            sender=Mock(
+                app=app_obj,
+                task_consumer=SimpleNamespace(
+                    queues=[SimpleNamespace(name=name) for name in queues]
+                ),
+            )
+        )
+
+    _send(SimpleNamespace(), tasks_mod.DISCOVER_BASE_QUEUE)
+    _send(tasks_mod.celery_app, "realtime")
+    assert not started_evt.is_set()
+    try:
+        _send(tasks_mod.celery_app, tasks_mod.DISCOVER_BASE_QUEUE, "background")
+        assert started_evt.wait(2)
+        assert not finished_evt.is_set(), "worker_ready blocked on boot prewarm thread"
+    finally:
+        released_evt.set()
+    assert finished_evt.wait(2)
+
+
+def test_run_sports_day_boot_prewarm_uses_25s_deadline(monkeypatch):
+    import app.tasks as tasks_mod
+    import app.tasks.precompute_category_pages as pcp
+
+    seen_deadlines: list[float] = []
+
+    async def _fake_prewarm(*, deadline_s: float):
+        seen_deadlines.append(deadline_s)
+        return {"outcome": "ok", "terminal": "complete", "warmed": 8, "failed": 0}
+
+    monkeypatch.setattr(pcp, "_prewarm_sports_day_upcoming", _fake_prewarm)
+    tasks_mod._run_sports_day_boot_prewarm()
+    assert seen_deadlines == [25.0]
+
+
+@pytest.mark.asyncio
+async def test_card_projected_pair_skips_db_savepoint_when_preloaded_has_recent_lines(monkeypatch):
+    from app.utils import card_projected_pair as cpp
+    from app.utils import recent_line_readings as rl
+
+    now = datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(rl, "_utcnow", lambda: now)
+    monkeypatch.setattr(cpp, "card_projection_cache_enabled", lambda: False)
+
+    class _NoSavepointDB:
+        def __init__(self):
+            self.savepoints = 0
+
+        def begin_nested(self):
+            self.savepoints += 1
+            raise AssertionError("savepoint should not open when preloaded snapshots satisfy lines")
+
+    preloaded = {
+        42: [
+            SimpleNamespace(
+                id=1,
+                event_id=42,
+                bookmaker="draftkings",
+                home_spread=-3.5,
+                over_under=224.5,
+                projected_home_score=113.8,
+                projected_away_score=110.2,
+                captured_at=now - timedelta(minutes=5),
+                valid_until=None,
+            )
+        ]
+    }
+    cards = [
+        {
+            "id": 42,
+            "stored_status": "scheduled",
+            "served_status": "scheduled",
+            "commence_time": now + timedelta(hours=2),
+            "sport_key": "basketball_nba",
+            "live_boundary_at": now + timedelta(hours=2),
+            "period": None,
+            "state_changed_at": None,
+        }
+    ]
+    db = _NoSavepointDB()
+    out = await cpp.read_card_projected_pairs_bounded(
+        db,
+        cards,
+        timeout_ms=1500,
+        preloaded_snapshots_by_event=preloaded,
+    )
+    assert db.savepoints == 0
+    assert 42 in out

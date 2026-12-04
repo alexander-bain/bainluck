@@ -93,7 +93,7 @@ async def _fake_grid(**_kwargs):
     return json.loads(json.dumps(PRODUCTION_GRID))
 
 
-def _no_redis():
+def _no_redis(*_args, **_kwargs):
     raise ConnectionError("no redis in this rig")
 
 

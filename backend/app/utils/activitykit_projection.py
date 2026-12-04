@@ -11,14 +11,27 @@ import math
 import re
 
 from app.utils.activitykit_payload import GameActivitySnapshot, Lifecycle, Result
+from app.utils.card_projected_pair import (
+    BOUNDARY_COMMENCE_TIME,
+    KIND_IN_PLAY,
+    LIVE_PROJECTION_KEY,
+    soccer_regulation_in_play,
+)
 from app.utils.draw_priced_winner import sport_prices_a_draw
 from app.utils.game_state import served_stoppage_label
 from app.utils.graded_card import rendered_duel_percents, rendered_percent
+from app.utils.pregame_projection import (
+    BASIS_CONSENSUS_SPREAD_TOTAL,
+    SOURCE_SPORTSBOOKS,
+    projection_format,
+)
 from app.utils.settled_hero import is_finished_status
 
 _HEX_RE = re.compile(r"^#?[0-9A-Fa-f]{6}$")
 _SPORT_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _RESULTS: set[str] = {"home", "away", "draw"}
+_MAX_SWIFT_INT = (1 << 63) - 1
+_TIE_EPSILON = 1e-9
 
 
 def _clean_sport(value: object) -> str | None:
@@ -169,6 +182,154 @@ def _lifecycle(status: object) -> Lifecycle:
     return "unknown"
 
 
+def _positive_finite(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _round_half_away(value: float) -> int | None:
+    """Round a positive finite score half-away-from-zero, matching Swift Double.rounded()."""
+    rounded = math.floor(value + 0.5)
+    if not math.isfinite(rounded) or rounded > _MAX_SWIFT_INT:
+        return None
+    return int(rounded)
+
+
+def _open_probability(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) and 0.0 < number < 1.0 else None
+
+
+def _projection_conflicts_with_chance(
+    projected_home: int,
+    projected_away: int,
+    home_chance: float | None,
+    away_chance: float | None,
+    sport: str | None,
+) -> bool:
+    """Mirror Swift ProjectedFinalChanceGuard240A.conflicts so card and push never diverge."""
+    if abs(projected_home - projected_away) <= _TIE_EPSILON:
+        return False
+    prices_draw = sport_prices_a_draw(sport) if sport is not None else False
+    valid_home = _open_probability(home_chance)
+    valid_away = _open_probability(away_chance)
+    if valid_home is not None and valid_away is not None:
+        if abs(valid_home - valid_away) <= _TIE_EPSILON:
+            return False
+        return (valid_home > valid_away) != (projected_home > projected_away)
+    if not prices_draw and valid_home is not None:
+        if abs(valid_home - 0.5) <= _TIE_EPSILON:
+            return False
+        return (valid_home > 0.5) != (projected_home > projected_away)
+    if not prices_draw and valid_away is not None:
+        if abs(valid_away - 0.5) <= _TIE_EPSILON:
+            return False
+        return (valid_away < 0.5) != (projected_home > projected_away)
+    if prices_draw and valid_home is not None and valid_home > 0.5 + _TIE_EPSILON:
+        return projected_away > projected_home
+    return False
+
+
+def _projection_label(unit: str) -> str:
+    return "Projected final (90 min)" if unit == "goals" else "Projected final"
+
+
+def _projected_final(
+    detail: Mapping[str, object],
+    odds: Mapping[str, object],
+    *,
+    lifecycle: Lifecycle,
+    sport: str | None,
+    home_score: int | None,
+    away_score: int | None,
+    home_chance: float | None,
+    away_chance: float | None,
+) -> tuple[int | None, int | None, str | None]:
+    """Resolve the Lock Screen projected final using the event card's exact rules (#14525)."""
+    fmt = projection_format(sport)
+    if fmt is None:
+        return (None, None, None)
+    unit, basis_period = fmt
+
+    if lifecycle == "live":
+        live_proj = odds.get(LIVE_PROJECTION_KEY)
+        if not isinstance(live_proj, Mapping):
+            return (None, None, None)
+        if (
+            live_proj.get("kind") != KIND_IN_PLAY
+            or live_proj.get("boundary") != BOUNDARY_COMMENCE_TIME
+            or live_proj.get("source") != SOURCE_SPORTSBOOKS
+            or live_proj.get("basis") != BASIS_CONSENSUS_SPREAD_TOTAL
+            or live_proj.get("unit") != unit
+            or live_proj.get("period") != basis_period
+        ):
+            return (None, None, None)
+        books = live_proj.get("bookmaker_count")
+        if type(books) is not int or books < 1:
+            return (None, None, None)
+        row_start = _clock(detail.get("commence_time"))
+        boundary_at = _clock(live_proj.get("boundary_at"))
+        earliest = _clock(live_proj.get("earliest_confirmed_at"))
+        latest = _clock(live_proj.get("latest_captured_at"))
+        if (
+            row_start is None
+            or boundary_at is None
+            or earliest is None
+            or latest is None
+            or boundary_at < row_start
+            or earliest < boundary_at
+        ):
+            return (None, None, None)
+        if basis_period == "regulation":
+            espn = detail.get("espn")
+            period_text = espn.get("period") if isinstance(espn, Mapping) else None
+            if not isinstance(period_text, str) or not soccer_regulation_in_play(
+                period_text
+            ):
+                return (None, None, None)
+        if home_score is None or away_score is None:
+            return (None, None, None)
+        raw_home = _positive_finite(live_proj.get("projected_home_score"))
+        raw_away = _positive_finite(live_proj.get("projected_away_score"))
+        if raw_home is None or raw_away is None:
+            return (None, None, None)
+        rounded_home = _round_half_away(raw_home)
+        rounded_away = _round_half_away(raw_away)
+        if (
+            rounded_home is None
+            or rounded_away is None
+            or rounded_home < home_score
+            or rounded_away < away_score
+        ):
+            return (None, None, None)
+        if _projection_conflicts_with_chance(
+            rounded_home, rounded_away, home_chance, away_chance, sport
+        ):
+            return (None, None, None)
+        return (rounded_home, rounded_away, _projection_label(unit))
+
+    if lifecycle == "scheduled":
+        raw_home = _positive_finite(odds.get("projected_home_score"))
+        raw_away = _positive_finite(odds.get("projected_away_score"))
+        if raw_home is None or raw_away is None:
+            return (None, None, None)
+        rounded_home = _round_half_away(raw_home)
+        rounded_away = _round_half_away(raw_away)
+        if rounded_home is None or rounded_away is None:
+            return (None, None, None)
+        if _projection_conflicts_with_chance(
+            rounded_home, rounded_away, home_chance, away_chance, sport
+        ):
+            return (None, None, None)
+        return (rounded_home, rounded_away, _projection_label(unit))
+
+    return (None, None, None)
+
+
 def project_activitykit_snapshot(detail: Mapping[str, object]) -> GameActivitySnapshot:
     """Project canonical detail fields with the phone's current-then-hero selection.
 
@@ -184,11 +345,11 @@ def project_activitykit_snapshot(detail: Mapping[str, object]) -> GameActivitySn
     probability_clock = None
     home = None
     away = None
+    raw_odds = detail.get("current_odds")
+    odds = raw_odds if isinstance(raw_odds, Mapping) else {}
     if lifecycle in {"scheduled", "live"} and detail.get("hero_probability_source") != "opening":
         hero = _probability(detail.get("hero_probability"))
         raw_hero_away = detail.get("hero_probability_away")
-        odds = detail.get("current_odds")
-        odds = odds if isinstance(odds, Mapping) else {}
         current = _probability(odds.get("home_probability"))
         home = current if current is not None else hero
         raw_away = odds.get("away_probability") if current is not None else raw_hero_away
@@ -251,6 +412,16 @@ def project_activitykit_snapshot(detail: Mapping[str, object]) -> GameActivitySn
         )
         else None
     )
+    projected_home_score, projected_away_score, projection_label = _projected_final(
+        detail,
+        odds,
+        lifecycle=lifecycle,
+        sport=sport,
+        home_score=home_score,
+        away_score=away_score,
+        home_chance=home,
+        away_chance=away,
+    )
     return GameActivitySnapshot(
         event_id=detail.get("id"),
         home_team=detail.get("home_team"),
@@ -283,4 +454,7 @@ def project_activitykit_snapshot(detail: Mapping[str, object]) -> GameActivitySn
         pregame_home_above_ninety_nine=pregame_home_above_ninety_nine,
         pregame_away_sub_one=pregame_away_sub_one,
         pregame_away_above_ninety_nine=pregame_away_above_ninety_nine,
+        projected_home_score=projected_home_score,
+        projected_away_score=projected_away_score,
+        projection_label=projection_label,
     )

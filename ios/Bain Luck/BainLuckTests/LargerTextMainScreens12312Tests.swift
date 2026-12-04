@@ -237,6 +237,103 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
     }
 
+    private func firstScrollView(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView { return scroll }
+        for sub in view.subviews {
+            if let found = firstScrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
+    private func renderScrollableViewport<V: View>(
+        _ view: V,
+        width: CGFloat = 390,
+        height: CGFloat = 2400,
+        dynamicTypeSize: DynamicTypeSize = .accessibility5,
+        colorScheme: ColorScheme = .light
+    ) -> [UIImage] {
+        let uiCategory = self.uiCategory(for: dynamicTypeSize)
+        let uiStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        let auth = AuthManager()
+        auth.user = AuthUser(
+            id: 9001,
+            email: nil,
+            displayName: "Reader",
+            photoUrl: nil,
+            onboardingCompleted: true,
+            createdAt: nil
+        )
+        auth.isLoading = false
+        let checklistDefaults = UserDefaults(suiteName: "test.12312.checklist.\(UUID().uuidString)")!
+        let checklist = FirstRunChecklistStore364A(defaults: checklistDefaults)
+        checklist.dismissFromMyStuff()
+
+        let wrapped = view
+            .frame(width: width, height: height, alignment: .topLeading)
+            .environment(\.colorScheme, colorScheme)
+            .environment(\.dynamicTypeSize, dynamicTypeSize)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.firstRunChecklistStore364A, checklist)
+            .environmentObject(NavigationCoordinator())
+            .environmentObject(PinManager())
+            .environmentObject(auth)
+
+        let host = hostForMeasurement(wrapped, at: dynamicTypeSize)
+        host.overrideUserInterfaceStyle = uiStyle
+        host.traitOverrides.horizontalSizeClass = .compact
+        host.traitOverrides.preferredContentSizeCategory = uiCategory
+        host.view.traitOverrides.preferredContentSizeCategory = uiCategory
+
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = uiStyle
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.frame = bounds
+        host.view.backgroundColor = colorScheme == .dark ? .black : .systemGroupedBackground
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = height > 2600 ? 1.25 : (height > 2000 ? 1.5 : 2.0)
+        fmt.opaque = true
+
+        var images: [UIImage] = []
+        images.append(
+            UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+                _ = window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }
+        )
+        if let scroll = firstScrollView(in: window) {
+            let minOffsetY = -scroll.adjustedContentInset.top
+            let maxOffsetY = max(minOffsetY, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+            if maxOffsetY > minOffsetY + 1 {
+                scroll.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
+                for _ in 0..<6 {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+                }
+                images.append(
+                    UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+                        _ = window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+                    }
+                )
+            }
+        }
+        return images
+    }
+
     private func ocrLines(in image: UIImage) throws -> [String] {
         let cg = try XCTUnwrap(image.cgImage)
         let req = VNRecognizeTextRequest()
@@ -264,8 +361,34 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws {
-        try saveIfEnabled(image, name: name)
-        let lines = try ocrLines(in: image)
+        try verifyRender(
+            [image],
+            measuredWidth: measuredWidth,
+            name: name,
+            requiredTokens: requiredTokens,
+            enforceNoEllipsis: enforceNoEllipsis,
+            file: file,
+            line: line
+        )
+    }
+
+    private func verifyRender(
+        _ images: [UIImage],
+        measuredWidth: CGFloat? = nil,
+        name: String,
+        requiredTokens: [String],
+        enforceNoEllipsis: Bool = true,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        for (idx, image) in images.enumerated() {
+            let suffixName = idx == 0 ? name : "\(name)-scroll\(idx)"
+            try saveIfEnabled(image, name: suffixName)
+        }
+        var lines: [String] = []
+        for image in images {
+            lines.append(contentsOf: try ocrLines(in: image))
+        }
         let joined = lines.joined(separator: " | ")
         let normalized = joined
             .replacingOccurrences(of: "- | ", with: "")
@@ -1055,12 +1178,11 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
             }
             .environment(\.followManager295A, followManager)
 
-            let img = renderViewport(landing, width: 390, height: height, dynamicTypeSize: size)
+            let imgs = renderScrollableViewport(landing, width: 390, height: height, dynamicTypeSize: size)
             try verifyRender(
-                img,
+                imgs,
                 name: "10-mystuff-landing-\(suffix)",
-                requiredTokens: [
-                    "Next for you",
+                requiredTokens: (size.isAccessibilitySize ? ["Next", "for you"] : ["Next for you"]) + [
                     "Minnesota Timberwolves",
                     "Win Western Conference Championship",
                     "Moved",
@@ -1123,9 +1245,9 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
             ("xl", DynamicTypeSize.xLarge, CGFloat(1500)),
             ("large", DynamicTypeSize.large, CGFloat(1200))
         ] {
-            let img = renderViewport(MyStuffView(viewModelForTest: myVM), width: 390, height: height, dynamicTypeSize: size)
+            let imgs = renderScrollableViewport(MyStuffView(viewModelForTest: myVM), width: 390, height: height, dynamicTypeSize: size)
             try verifyRender(
-                img,
+                imgs,
                 name: "11-mystuff-futures-\(suffix)",
                 requiredTokens: [
                     "Minnesota Timberwolves",

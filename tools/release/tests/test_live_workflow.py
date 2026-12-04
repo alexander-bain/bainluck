@@ -1,12 +1,69 @@
-import unittest
 import os
 import json
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 import yaml
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def missing_workflow_scripts(root: Path) -> list[tuple[str, str, str]]:
+    """Return (workflow_relpath, job_name, missing_script_relpath) for every missing local script."""
+    workflows_dir = root / '.github' / 'workflows'
+    missing: list[tuple[str, str, str]] = []
+    # Match interpreter invocations (`python3 path/to/script.py`, `bash path.sh`, `node path.cjs`)
+    # inside workflow `run:` blocks while ignoring heredocs (`- <<'EOF'`), `-c` inline code, `-m` modules,
+    # shell variables, and remote URLs.
+    cmd_re = re.compile(
+        r'(?:^|[;&|(\n])\s*(?:env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?'
+        r'(?:python3?|bash|sh|node)\s+([^\n|;&`]+)'
+    )
+    script_exts = ('.py', '.sh', '.cjs', '.mjs', '.js')
+
+    for wf_path in sorted(workflows_dir.glob('*.yml')) + sorted(workflows_dir.glob('*.yaml')):
+        data = yaml.safe_load(wf_path.read_text()) or {}
+        jobs = data.get('jobs') or {}
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            default_wd = ((job.get('defaults') or {}).get('run') or {}).get('working-directory') or '.'
+            for step in job.get('steps') or []:
+                if not isinstance(step, dict) or 'run' not in step:
+                    continue
+                run_text = str(step['run'] or '')
+                step_wd = step.get('working-directory') or default_wd
+                if '$' in str(step_wd):
+                    continue
+                for match in cmd_re.finditer(run_text):
+                    tail = match.group(1).strip()
+                    if not tail:
+                        continue
+                    try:
+                        tokens = shlex.split(tail, posix=True)
+                    except ValueError:
+                        tokens = tail.split()
+                    for tok in tokens:
+                        if tok in ('-', '-c', '-m', '-e', '-n', '-u', '-x', '-euc', '-eu'):
+                            break
+                        if tok.startswith('-'):
+                            continue
+                        if tok.startswith(('/', '~', '$', 'http://', 'https://')) or '${{' in tok or '$' in tok:
+                            break
+                        if any(tok.endswith(ext) for ext in script_exts):
+                            base_dir = (root / step_wd).resolve()
+                            if any(ch in tok for ch in '*?['):
+                                if not any(p.is_file() for p in base_dir.glob(tok)):
+                                    missing.append((wf_path.relative_to(root).as_posix(), str(job_name), tok))
+                            else:
+                                resolved = (base_dir / tok).resolve()
+                                if not resolved.is_file():
+                                    missing.append((wf_path.relative_to(root).as_posix(), str(job_name), tok))
+                        break
+    return missing
 
 class WorkflowTests(unittest.TestCase):
     def test_fast_gate_must_finish_before_any_required_backend_context(self):
@@ -33,30 +90,66 @@ class WorkflowTests(unittest.TestCase):
         for job in ['shard-completeness', 'database-integration', 'frontend-build']:
             self.assertIn("needs.change-scope.outputs.live != 'true'", jobs[job]['if'])
 
-    def test_full_watchdog_has_original_shards_and_database_and_rolls_back_exact_sha(self):
+    def test_full_watchdog_has_original_shards_and_alerts_instead_of_rollback(self):
         path = ROOT / '.github/workflows/live-path-watchdog.yml'
         self.assertTrue(path.exists(), 'post-deploy full-suite watchdog missing')
-        jobs = yaml.safe_load(path.read_text())['jobs']
+        workflow = yaml.safe_load(path.read_text())
+        jobs = workflow['jobs']
         self.assertEqual(jobs['backend-tests']['strategy']['matrix']['shard'], list(range(1, 9)))
         self.assertGreater(len(jobs['database-integration']['steps']), 200)
         self.assertNotIn('deploy', jobs)
         self.assertEqual(jobs['e2e-contract']['timeout-minutes'], 5)
-        workflow = yaml.safe_load(path.read_text())
-        self.assertEqual(workflow['permissions']['deployments'], 'write')
-        rollback = jobs['rollback']
-        self.assertIn('heroku-deploy', rollback['concurrency']['group'])
-        self.assertNotIn('VERCEL_TOKEN', rollback['env'])
-        self.assertEqual(rollback['steps'][-1]['env']['PROVIDER'], 'heroku')
-        self.assertIn('veto', rollback['needs'])
-        self.assertNotIn('concurrency', jobs['veto'])
-        self.assertIn('tools/release/veto.py', str(jobs['veto']))
-        self.assertIn('always()', rollback['if'])
+        self.assertNotEqual(workflow['permissions'].get('deployments'), 'write')
+        self.assertEqual(workflow['permissions'].get('issues'), 'write')
+        self.assertNotIn('veto', jobs)
+        self.assertNotIn('rollback', jobs)
+        for doc_rel in (
+            '.github/workflows/live-path-watchdog.yml',
+            'tools/release/live_path.py',
+            'docs/release-loop/live-path.md',
+        ):
+            text = (ROOT / doc_rel).read_text()
+            self.assertNotIn('veto.py', text, doc_rel)
+            self.assertNotIn('rollback.py', text, doc_rel)
+
+        notify_failure = jobs['notify-failure']
+        self.assertLessEqual(notify_failure['timeout-minutes'], 5)
+        self.assertNotIn('HEROKU_API_KEY', str(notify_failure))
+        self.assertIn("!cancelled()", notify_failure['if'])
+        self.assertIn("== 'failure'", notify_failure['if'])
+        self.assertNotIn("!= 'success'", notify_failure['if'])
+        self.assertIn('now-lines-issue.txt', str(notify_failure))
+        self.assertIn('BETTERSTACK_HEARTBEAT_LIVE_WATCHDOG', str(notify_failure))
+
+        notify_cancelled = jobs['notify-cancelled']
+        self.assertIn("== 'cancelled'", notify_cancelled['if'])
+        self.assertIn('did not run', str(notify_cancelled))
+        self.assertNotIn('HEROKU_API_KEY', str(notify_cancelled))
         self.assertIn("needs.change-scope.result == 'success'", jobs['search-recall']['if'])
-        command = str(rollback)
-        self.assertIn('tools/release/rollback.py', command)
-        self.assertIn('github.event.workflow_run.head_sha', command)
-        self.assertNotIn('vercel', command)
-        self.assertIn('heroku', command)
+
+    def test_every_workflow_script_reference_exists_in_repository(self):
+        missing = missing_workflow_scripts(ROOT)
+        self.assertEqual(missing, [], f'Workflow(s) name missing scripts: {missing}')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            wf_dir = tmp_root / '.github' / 'workflows'
+            wf_dir.mkdir(parents=True)
+            (wf_dir / 'broken.yml').write_text(
+                "name: Broken\non: push\njobs:\n"
+                "  veto:\n    runs-on: ubuntu-latest\n    steps:\n"
+                "      - run: python3 tools/release/veto.py --candidate-sha x\n"
+                "  rollback:\n    runs-on: ubuntu-latest\n    steps:\n"
+                "      - run: python3 tools/release/rollback.py --provider heroku\n"
+            )
+            found = missing_workflow_scripts(tmp_root)
+            self.assertEqual(
+                found,
+                [
+                    ('.github/workflows/broken.yml', 'veto', 'tools/release/veto.py'),
+                    ('.github/workflows/broken.yml', 'rollback', 'tools/release/rollback.py'),
+                ],
+            )
 
     def test_corrupt_or_missing_gate_record_cannot_skip_the_watchdog(self):
         jobs = yaml.safe_load((ROOT / '.github/workflows/live-path-watchdog.yml').read_text())['jobs']

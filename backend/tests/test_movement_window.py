@@ -177,6 +177,8 @@ class _RecordingSession:
             if targeted:
                 return _Result(self.core_max_counts["= NULL" in sql])
         rowcount = self._rowcounts.pop(0) if self._rowcounts else 0
+        if "WHERE id > :unbank_cursor" in sql:
+            return _Result(rowcount, [0, 0, rowcount])
         if sql.startswith("UPDATE futures_outcomes"):
             ids = self.retired_ids[self.retirement_index]
             self.retirement_index += 1
@@ -244,6 +246,11 @@ def run_task(monkeypatch):
             "record_task_failure",
         ):
             monkeypatch.setattr(redis_state_mod, fn_name, lambda *a, **k: None)
+
+        import app.tasks as tasks_mod
+
+        monkeypatch.setattr(tasks_mod, "_load_unbank_cursor", lambda: 0)
+        monkeypatch.setattr(tasks_mod, "_save_unbank_cursor", lambda _c: True)
 
         result = update_max_movement.run(heavy=heavy)
         return result, session
@@ -723,13 +730,16 @@ def test_each_prepare_read_is_bounded_by_the_budget_left_and_then_restored(
         MOVEMENT_OPENING_TIMEOUT_MS,
         MOVEMENT_RECOMPUTE_DEADLINE_SECONDS,
         MOVEMENT_TAIL_DEADLINE_SECONDS,
+        MOVEMENT_UNBANK_PAGE_TIMEOUT_MS,
     )
 
     budget = f"{(MOVEMENT_RETIRE_BUDGET_SECONDS - 30) * 1000}ms"
     # B-5: the seventh read is the full recompute's, bounded by its own deadline.
     recompute = f"{(MOVEMENT_RECOMPUTE_DEADLINE_SECONDS - 30) * 1000}ms"
     bank_budget = f"{(MOVEMENT_BANK_DEADLINE_SECONDS - 30) * 1000}ms"
-    tail_budget = f"{(MOVEMENT_TAIL_DEADLINE_SECONDS - 30) * 1000}ms"
+    tail_budget = (
+        f"{min(MOVEMENT_UNBANK_PAGE_TIMEOUT_MS, (MOVEMENT_TAIL_DEADLINE_SECONDS - 30) * 1000)}ms"
+    )
     assert len(session.prepares) == 7, session.prepares
     assert session.statement_budgets == (
         [f"{MOVEMENT_OPENING_TIMEOUT_MS}ms"]
@@ -2177,8 +2187,8 @@ def test_a_market_out_of_claim_scope_loses_its_bank(run_task) -> None:
     assert f"jsonb_exists(fm_cand.market_metadata, '{DATED_BASIS_METADATA_KEY}')" in sql, (
         f"the unbank is not scoped to markets that actually carry a bank: {sql}"
     )
-    assert "fm_cand.id % :unbank_slices = :unbank_slice" in sql, (
-        f"the unbank must stay sliced across runs: {sql}"
+    assert "WHERE id > :unbank_cursor" in sql and "ORDER BY id ASC LIMIT :unbank_page_size" in sql, (
+        f"the unbank must walk by PK cursor in bounded pages: {sql}"
     )
     assert "LIMIT :unbank_batch" in sql and "FOR NO KEY UPDATE OF fm_cand SKIP LOCKED" in sql, (
         f"the unbank must stay batched and non-blocking: {sql}"

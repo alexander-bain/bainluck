@@ -21,11 +21,21 @@ nonisolated struct DiscoverGuestFeedbackGate: Equatable, Sendable {
         return startedWith == current
     }
 
-    /// Call 71 (#14193 Part 2a): guest horizontal swipes never reach the server,
-    /// so they never animate the card, paint "More/Less like this", or open a
-    /// sign-in sheet.
+    /// Call 71 (#14193 Part 2a) + 612 / Call 133: full two-way preference swipe
+    /// feedback (`More like this` / `Less like this` + persisted interaction)
+    /// belongs to resolved signed-in readers only.
     static func allowsSwipeFeedback(startedWith: AuthState, current: AuthState) -> Bool {
         allowsFeedback(startedWith: startedWith, current: current)
+    }
+
+    /// 612 / Call 133: signed-out left swipes dismiss the card for the current
+    /// visit only (in memory, nothing stored against an id), and stay disabled
+    /// while auth is `.resolving` or changes mid-gesture.
+    static func allowsSessionDismissSwipe(startedWith: AuthState, current: AuthState) -> Bool {
+        if allowsFeedback(startedWith: startedWith, current: current) {
+            return true
+        }
+        return startedWith == .signedOut && current == .signedOut
     }
 
     static func showsSwipeFeedbackUI(current: AuthState) -> Bool {

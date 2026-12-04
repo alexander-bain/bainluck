@@ -31,9 +31,10 @@ nonisolated struct GameActivitySnapshot: Codable, Hashable, Sendable {
     let homeColorHex: String?
     let awayColorHex: String?
     let periodLabel: String?
-    /// The producer's admitted in-play projected final and its own label
-    /// ("Projected final"), live games only: both sides or neither, never
-    /// confused with the actual score above it.
+    /// Admitted projected final and its label ("Projected final"), before start
+    /// or while live (`#14525`); a live snapshot refuses any pregame label, and
+    /// a final has its real score only. Both sides or neither, never confused
+    /// with the actual score beside it.
     let projectedHomeScore: Int?
     let projectedAwayScore: Int?
     let projectionLabel: String?
@@ -380,13 +381,18 @@ nonisolated struct GameActivitySnapshot: Codable, Hashable, Sendable {
               (1...24).contains(text.count) else { return nil }
         return text
     }
-    /// A whole projected pair with its label while the game is live; a final
-    /// has its real score and nothing projected.
+    /// A whole projected pair with its label before start or while live; a live
+    /// snapshot refuses any pregame label, and a final keeps its real score only.
     private static func cleanProjection(home: Int?, away: Int?, label: String?,
                                         lifecycle: Lifecycle) -> (home: Int, away: Int, label: String)? {
-        guard lifecycle == .live, let home, let away, home >= 0, away >= 0,
+        guard lifecycle == .live || lifecycle == .scheduled,
+              let home, let away, home >= 0, away >= 0,
               let text = label?.trimmingCharacters(in: .whitespacesAndNewlines),
               (1...40).contains(text.count) else { return nil }
+        let lower = text.lowercased()
+        if lifecycle == .live && (lower.contains("pregame") || lower.contains("before scheduled start")) {
+            return nil
+        }
         return (home, away, text)
     }
     private static func validProbability(_ value: Double?) -> Double? {

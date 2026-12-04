@@ -303,6 +303,7 @@ final class PinManager: ObservableObject {
                 return nil
             }
             addLocally(type: type, id: id)
+            AnonymousFunnelCounts608A.shared.recordFirstFollow()
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             #endif

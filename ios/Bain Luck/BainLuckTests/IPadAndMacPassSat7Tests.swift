@@ -888,8 +888,8 @@ final class IPadAndMacPassSat7Tests: XCTestCase {
         let data = try XCTUnwrap(cg.dataProvider?.data) as Data
         let bpr = cg.bytesPerRow
         var widestBlackRun = 0
-        // Scan rows y = 500..900 for the widest contiguous near-black run (the 50 pt tall Apple sign-in button)
-        for y in 500..<min(900, cg.height) {
+        // Scan rows y = 500..cg.height for the widest contiguous near-black run (the 50 pt tall Apple sign-in button)
+        for y in 500..<cg.height {
             var run = 0
             for x in 0..<cg.width {
                 let off = y * bpr + x * 4

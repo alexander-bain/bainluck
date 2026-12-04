@@ -554,6 +554,8 @@ struct OddsChartView: View {
     /// `ScoreDifferentialChartView`, the other chart on this page, has taken the
     /// same `event.sport` since it was written.
     var sportKey: String?
+    var venueClosedNoWinner: Bool = false
+    var authorityPeriod: String? = nil
     /// #9483 tennis (Design C3) — the page's scoreboard (`event.homeScore` /
     /// `awayScore`; sets in tennis, `SportVocab.scoreboardUnit`). Read only by
     /// the full-size tennis header's result line, never by a reading.
@@ -925,6 +927,8 @@ struct OddsChartView: View {
          homeTeamLogo: String? = nil, awayTeamLogo: String? = nil,
          homeTeamAbbrev: String? = nil, awayTeamAbbrev: String? = nil,
          sportKey: String? = nil,
+         venueClosedNoWinner: Bool = false,
+         authorityPeriod: String? = nil,
          homeScore: Int? = nil,
          awayScore: Int? = nil,
          servedSettledResult: String? = nil,
@@ -962,6 +966,8 @@ struct OddsChartView: View {
         self.homeTeamAbbrev = homeTeamAbbrev
         self.awayTeamAbbrev = awayTeamAbbrev
         self.sportKey = sportKey
+        self.venueClosedNoWinner = venueClosedNoWinner
+        self.authorityPeriod = authorityPeriod
         self.homeScore = homeScore
         self.awayScore = awayScore
         self.servedSettledResult = servedSettledResult
@@ -1080,15 +1086,32 @@ struct OddsChartView: View {
     /// surface earns its chrome — and the precedent is one line further down THIS
     /// page, where a game with no markets says so in a single sentence and draws
     /// nothing else.
+    private var isEndedNoResult: Bool {
+        EventState.isEndedWithoutResult(
+            status,
+            commenceTime: commenceTime?.asDate,
+            sportKey: sportKey,
+            venueSettled: venueSettled,
+            venueClosedNoWinner: venueClosedNoWinner,
+            authorityPeriod: authorityPeriod
+        )
+    }
+
     private var noReadingsNote: some View {
         HStack(spacing: 8) {
             Image(systemName: "chart.xyaxis.line")
                 .font(.caption)
                 .foregroundStyle(DS.textSecondaryReadable)
-            Text(Self.noReadingsLine(
-                status: status,
-                venueSettled: venueSettled,
-                commenceTime: commenceTime?.asDate))
+            Group {
+                if isEndedNoResult {
+                    Text("No win probability readings for this game.")
+                } else {
+                    Text(Self.noReadingsLine(
+                        status: status,
+                        venueSettled: venueSettled,
+                        commenceTime: commenceTime?.asDate))
+                }
+            }
                 .font(.caption)
                 .foregroundStyle(DS.textSecondaryReadable)
             Spacer()
@@ -1254,7 +1277,8 @@ struct OddsChartView: View {
                         range: drawnRange,
                         hasAnyPointInRange: !dataPoints.isEmpty,
                         allIsDrawable: Self.hasDrawableLine(in: enrichedPoints),
-                        status: status
+                        status: status,
+                        endedWithoutResult: isEndedNoResult
                     ))
                         .font(.caption)
                         .multilineTextAlignment(.center)
@@ -1435,7 +1459,8 @@ struct OddsChartView: View {
                                 range: drawnRange,
                                 hasAnyPointInRange: !dataPoints.isEmpty,
                                 allIsDrawable: Self.hasDrawableLine(in: enrichedPoints),
-                                status: status
+                                status: status,
+                                endedWithoutResult: isEndedNoResult
                             ))
                                 .font(.callout)
                                 .multilineTextAlignment(.center)
@@ -1663,6 +1688,9 @@ struct OddsChartView: View {
             .font(.subheadline)
             .fontWeight(.semibold)
             .foregroundStyle(.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.55)
+            .allowsTightening(true)
             // The title is the one thing in this row that must never be clipped;
             // the picker and controls are all fixed-size, so without this SwiftUI
             // takes the space out of the only flexible child.
@@ -2670,6 +2698,18 @@ struct OddsChartView: View {
                                                  halfStroke: strokeStyleForSource(Self.primarySource(in: dataPoints),
                                                                                   sources: sources).lineWidth / 2)
                         }
+                    } else if isEndedNoResult, soccerThreeLine == nil,
+                              let realEnd = Self.latestPoint(
+                                in: dataPoints.filter { !$0.isLiveEdge },
+                                source: Self.primarySource(in: dataPoints)
+                              ) {
+                        endedNoResultEndLabel9483(
+                            (date: realEnd.date, probability: realEnd.probability),
+                            sides: axis.sides,
+                            proxy: proxy,
+                            plotFrame: plotFrame,
+                            color: colorForSource(Self.primarySource(in: dataPoints), sources: sources)
+                        )
                     }
                     if let tennis {
                         TennisHeldReadingMarker9483(pin: tennisPin, selection: selection, series: tennis,
@@ -3861,9 +3901,10 @@ struct OddsChartView: View {
         range: OddsTimeRange,
         hasAnyPointInRange: Bool,
         allIsDrawable: Bool,
-        status: String?
+        status: String?,
+        endedWithoutResult: Bool = false
     ) -> String {
-        let over = EventState.isFinished(status)
+        let over = EventState.isFinished(status) || endedWithoutResult
         guard range == .sinceStart else {
             guard hasAnyPointInRange else { return "No probability data available" }
             return over
@@ -5527,13 +5568,23 @@ extension OddsChartView {
     /// home-only line never names an away side (#10318, #5271). Nil for a value
     /// off the scale: no label rather than a made-up one.
     static func endLabelText9483(probability: Double, sides: ChartProbabilityAxis9483.Sides,
-                                 homeShort: String, awayShort: String) -> String? {
+                                 homeShort: String, awayShort: String,
+                                 endedAt: Date? = nil, timeZone: TimeZone = .autoupdatingCurrent) -> String? {
         guard probability.isFinite, probability >= 0, probability <= 1 else { return nil }
         let twoSided = sides == .homeAndAway
         let printed = GamePlayCardView.printedLabels(home: probability, away: twoSided ? 1 - probability : nil,
                                                      gameFinished: true)
-        if twoSided, probability < 0.5, let away = printed.away { return "\(awayShort) \(away)" }
-        return "\(homeShort) \(printed.home)"
+        let base: String
+        if twoSided, probability < 0.5, let away = printed.away {
+            base = "\(awayShort) \(away)"
+        } else {
+            base = "\(homeShort) \(printed.home)"
+        }
+        guard let endedAt else { return base }
+        var style = Date.FormatStyle.dateTime.hour().minute()
+        style.timeZone = timeZone
+        let formattedTime = endedAt.formatted(style).replacingOccurrences(of: "\u{202F}", with: " ")
+        return "\(base) · \(formattedTime)"
     }
 
     /// #11449 — A finished match whose settled outcome is a draw never stamps
@@ -5567,10 +5618,12 @@ extension OddsChartView {
     /// is the result: it is the last recorded chance.
     static func endKeyReading9483(_ end: (date: Date, probability: Double), ink: PrimaryInk9483,
                                   sides: ChartProbabilityAxis9483.Sides,
-                                  homeShort: String, awayShort: String) -> String? {
+                                  homeShort: String, awayShort: String,
+                                  endedAt: Date? = nil, timeZone: TimeZone = .autoupdatingCurrent) -> String? {
         guard ink.draws(date: end.date, probability: end.probability) else { return nil }
         return endLabelText9483(probability: end.probability, sides: sides,
-                                homeShort: homeShort, awayShort: awayShort)
+                                homeShort: homeShort, awayShort: awayShort,
+                                endedAt: endedAt, timeZone: timeZone)
     }
 
     /// This chart's key reading. A finished page has no live edge (the stream
@@ -5582,7 +5635,7 @@ extension OddsChartView {
         guard let end = Self.finishedEnd9483(
             dataPoints: dataPoints,
             checkpoints: checkpoints,
-            finished: EventState.isFinished(status),
+            finished: EventState.isFinished(status) || isEndedNoResult,
             settledDraw: Self.isSettledDraw9483(
                 status: status,
                 homeScore: homeScore,
@@ -5593,7 +5646,8 @@ extension OddsChartView {
               let text = Self.endKeyReading9483(
                 end, ink: Self.primaryInk9483(dataPoints: dataPoints, checkpoints: checkpoints,
                                               gameStart: gameStartDate),
-                sides: pageAxisSides9483, homeShort: homeShort, awayShort: awayShort)
+                sides: pageAxisSides9483, homeShort: homeShort, awayShort: awayShort,
+                endedAt: isEndedNoResult ? end.date : nil, timeZone: chartTimeZone)
         else { return nil }
         return (text: text, ink: endLabelInk9483(probability: end.probability, sides: pageAxisSides9483))
     }
@@ -5793,6 +5847,64 @@ extension OddsChartView {
         return runs.filter { !$0.isEmpty }
     }
 
+    /// #14432 (563: A) — static endpoint dot + timestamped label for an
+    /// `Ended · no result reported` game whose chart ends at its last real point.
+    @ViewBuilder
+    private func endedNoResultEndLabel9483(
+        _ end: (date: Date, probability: Double),
+        sides: ChartProbabilityAxis9483.Sides,
+        proxy: ChartProxy,
+        plotFrame: CGRect,
+        color: Color
+    ) -> some View {
+        if let x = proxy.position(forX: end.date),
+           let y = proxy.position(forY: end.probability),
+           x >= 0, x <= plotFrame.width, y >= 0, y <= plotFrame.height {
+            Circle()
+                .fill(color)
+                .overlay(Circle().stroke(Color.systemBackground, lineWidth: 1.5))
+                .frame(width: Self.endDotDiameter9483, height: Self.endDotDiameter9483)
+                .position(x: plotFrame.minX + x, y: plotFrame.minY + y)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+            if let text = Self.endLabelText9483(
+                probability: end.probability,
+                sides: sides,
+                homeShort: homeShort,
+                awayShort: awayShort,
+                endedAt: end.date,
+                timeZone: chartTimeZone
+            ) {
+                let size = Self.endLabelSize9483(text, fontSize: axisFontSize)
+                let minCenterX = size.width / 2 + 4
+                let maxCenterX = max(minCenterX, plotFrame.width - size.width / 2 - 4)
+                let centerX = min(max(x - Self.endLabelGap9483 - size.width / 2, minCenterX), maxCenterX)
+                let minCenterY = Self.endLabelTopReserve9483 + size.height / 2
+                let maxCenterY = max(minCenterY, plotFrame.height - size.height / 2 - 4)
+                let aboveY = y - size.height / 2 - 6
+                let belowY = y + size.height / 2 + 12
+                let rawY = aboveY >= minCenterY ? aboveY : belowY
+                let centerY = min(max(rawY, minCenterY), maxCenterY)
+                Text(text)
+                    .font(.system(size: axisFontSize, weight: .semibold))
+                    .foregroundStyle(endLabelInk9483(probability: end.probability, sides: sides))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, Self.endLabelPlatePadding9483 + 2)
+                    .padding(.vertical, 1.5)
+                    .background(Color.systemBackground.opacity(0.92), in: RoundedRectangle(cornerRadius: 4))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(Color.secondary.opacity(0.22), lineWidth: 0.5)
+                    )
+                    .position(x: plotFrame.minX + centerX, y: plotFrame.minY + centerY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
     @ViewBuilder
     private func finishedEndLabel9483(_ end: (date: Date, probability: Double), line: [ChartDataPoint],
                                       ink: PrimaryInk9483, sides: ChartProbabilityAxis9483.Sides,
@@ -5815,7 +5927,9 @@ extension OddsChartView {
                     .accessibilityHidden(true)
             }
             if let text = Self.endLabelText9483(probability: end.probability, sides: sides,
-                                                homeShort: homeShort, awayShort: awayShort) {
+                                                homeShort: homeShort, awayShort: awayShort,
+                                                endedAt: isEndedNoResult ? end.date : nil,
+                                                timeZone: chartTimeZone) {
                 let size = Self.endLabelSize9483(text, fontSize: axisFontSize)
                 let runs = ink.runs.flatMap { Self.screenRuns9483($0, proxy: proxy) }
                 let marks = Self.screenRuns9483(ink.marks, proxy: proxy).flatMap { $0 }

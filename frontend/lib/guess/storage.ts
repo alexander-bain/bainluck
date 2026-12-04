@@ -24,7 +24,29 @@ export interface SavedGame {
 // is still read as a fallback and cleared alongside its set.
 const SLOT = "bainluck_guess_v1";
 const SLOT_PREFIX = `${SLOT}:`;
+const PLAYER_NAME_SLOT = "bainluck_guess_player_name_v1";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
+
+export function loadLastPlayerName(): string {
+  try {
+    const raw = window.localStorage.getItem(PLAYER_NAME_SLOT);
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim().slice(0, 12);
+    return trimmed && trimmed.toLowerCase() !== "you" ? trimmed : "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveLastPlayerName(name: string): void {
+  try {
+    const trimmed = name.trim().slice(0, 12);
+    if (!trimmed || trimmed.toLowerCase() === "you") return;
+    window.localStorage.setItem(PLAYER_NAME_SLOT, trimmed);
+  } catch {
+    // Storage is a convenience. A phone that refuses it still plays.
+  }
+}
 
 /** Finished daily `/guess` games and boards are kept with no 30-day deletion (470: A). */
 export function pruneExpiredSavedGames(): void {

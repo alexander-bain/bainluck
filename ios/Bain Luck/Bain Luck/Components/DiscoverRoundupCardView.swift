@@ -89,19 +89,23 @@ struct DiscoverRoundupCardView: View {
 
     private var cardSurface: some View {
         VStack(alignment: .leading, spacing: 14) {
-            headerSection
-
-            if model.presentation == .strip {
-                stripRowsSection
+            if !model.boxOfficeFilms14555.isEmpty {
+                FilmBoxOfficeCardView14555(films: model.boxOfficeFilms14555, showsChromeCard: false)
             } else {
-                standardRowsSection
-            }
+                headerSection
 
-            if let countLine = model.countLine {
-                Text(countLine)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(secondaryReadableInk)
-                    .fixedSize(horizontal: false, vertical: true)
+                if model.presentation == .strip {
+                    stripRowsSection
+                } else {
+                    standardRowsSection
+                }
+
+                if let countLine = model.countLine {
+                    Text(countLine)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(secondaryReadableInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             footerSection
