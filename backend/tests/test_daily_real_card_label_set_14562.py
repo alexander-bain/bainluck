@@ -12,7 +12,7 @@ from sqlalchemy import BigInteger, create_engine
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, defer, sessionmaker
 
 from app.main import app
 from app.models.models import RankingGrade, RankingSlateSnapshot, User
@@ -32,10 +32,17 @@ def _compile_bigint_sqlite(_type, compiler, **_kw):
 
 
 class _AsyncSessionAdapter:
-    def __init__(self, sync_session: Session):
+    def __init__(self, sync_session: Session, *, defer_missing_categories_col: bool = False):
         self._s = sync_session
+        self._defer_missing_categories_col = defer_missing_categories_col
 
     async def execute(self, statement, params=None):
+        if (
+            self._defer_missing_categories_col
+            and hasattr(statement, "column_descriptions")
+            and any(desc.get("entity") is User for desc in statement.column_descriptions)
+        ):
+            statement = statement.options(defer(User.label_allowed_categories))
         if params is not None:
             return self._s.execute(statement, params)
         return self._s.execute(statement)
@@ -99,9 +106,6 @@ def _setup_db(*, add_categories_column: bool = True):
     engine = create_engine("sqlite:///:memory:")
     for tbl in (User.__table__, RankingSlateSnapshot.__table__, RankingGrade.__table__):
         tbl.create(engine)
-    if add_categories_column:
-        with engine.begin() as conn:
-            conn.exec_driver_sql("ALTER TABLE users ADD COLUMN label_allowed_categories TEXT")
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     sync_db = SessionLocal()
 
@@ -128,12 +132,29 @@ def _setup_db(*, add_categories_column: bool = True):
     )
     sync_db.add_all([owner, helper_a, helper_b])
     sync_db.commit()
+
+    with engine.begin() as conn:
+        cols = {str(r[1]) for r in conn.exec_driver_sql("PRAGMA table_info(users)").fetchall()}
+        has_col = "label_allowed_categories" in cols
+        if add_categories_column and not has_col:
+            conn.exec_driver_sql("ALTER TABLE users ADD COLUMN label_allowed_categories TEXT")
+        elif not add_categories_column and has_col:
+            conn.exec_driver_sql("ALTER TABLE users DROP COLUMN label_allowed_categories")
+
     return sync_db, owner, helper_a, helper_b
 
 
-def _install_auth_and_db(monkeypatch, sync_db: Session, users_by_tok: dict[str, User]):
+def _install_auth_and_db(
+    monkeypatch,
+    sync_db: Session,
+    users_by_tok: dict[str, User],
+    *,
+    defer_missing_categories_col: bool = False,
+):
     async def _override_db():
-        yield _AsyncSessionAdapter(sync_db)
+        yield _AsyncSessionAdapter(
+            sync_db, defer_missing_categories_col=defer_missing_categories_col
+        )
 
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_db_rw] = _override_db
@@ -380,7 +401,12 @@ async def test_owner_category_limit_enforced_across_daily_and_static_batches(
 async def test_access_levels_graceful_before_migration_column_exists(monkeypatch) -> None:
     """Before PR #14574 migration merges, reads succeed cleanly (None) and writes fail loudly with 409."""
     sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=False)
-    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-a": helper_a})
+    _install_auth_and_db(
+        monkeypatch,
+        sync_db,
+        {"tok-owner": owner, "tok-a": helper_a},
+        defer_missing_categories_col=True,
+    )
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
