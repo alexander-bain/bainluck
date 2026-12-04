@@ -177,6 +177,8 @@ class _RecordingSession:
             if targeted:
                 return _Result(self.core_max_counts["= NULL" in sql])
         rowcount = self._rowcounts.pop(0) if self._rowcounts else 0
+        if "WHERE id > :unbank_cursor" in sql:
+            return _Result(rowcount, [0, 0, rowcount])
         if sql.startswith("UPDATE futures_outcomes"):
             ids = self.retired_ids[self.retirement_index]
             self.retirement_index += 1
