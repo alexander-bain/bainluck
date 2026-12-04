@@ -42,6 +42,7 @@ from app.services.futures_chart_cache import (
 )
 from app.utils import futures_page_cache as _futures_page_cache
 from app.utils import futures_price_screen, movement_pool, probability_to_american
+from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.futures_chart_budget import (
     BYPASS_OFF_PATH_CHART_GATE,
     CURRENT_CHART_DEADLINE,
@@ -11844,7 +11845,7 @@ def _format_market_summary(market: FuturesMarket, source_count_map: dict = None)
     result = {
         "id": market.id,
         "name": market.name,
-        "sport": market.sport.key if market.sport else None,
+        "sport": resolved_futures_sport_key(market),
         # #6444 — see `_format_market_detail`; the summary serves the same field
         # to the same readers and must not disagree with the detail beside it.
         "sport_name": (
@@ -13412,6 +13413,7 @@ def _format_market_detail(
         except Exception:
             edition_instant = None
     edition_year = str(edition_instant.year) if edition_instant else None
+    resolved_sport_key = resolved_futures_sport_key(market)
     try:
         from app.utils.concept_links import (
             derive_market_category_page,
@@ -13441,7 +13443,7 @@ def _format_market_detail(
         # page. The frontend picks the first of concept/hub/category/sport that's set.
         category_page = derive_market_category_page(market.llm_sport_category)
         sport_page_key = derive_market_sport_page_key(
-            market.sport.key if market.sport else None,
+            resolved_sport_key,
             market.llm_sport_category,
         )
     except Exception:
@@ -13473,7 +13475,7 @@ def _format_market_detail(
             else clean_market_display_name(futures_reader_name(market))
         ),
         "description": market.description,
-        "sport": market.sport.key if market.sport else None,
+        "sport": resolved_sport_key,
         # #6444: `/api/futures/61182733` served `sport_name: "tennis_other"` —
         # the machine key printed where a league brand belongs. The web guards
         # this client-side (`servedSportNameIsRaw`), native does not, so the

@@ -730,6 +730,9 @@ ENFORCED_TASKS = frozenset({
     # #14482 / 574: A: daily /guess nightly card writer + morning freeze/Call 116 fallback.
     "write_guess_daily_cards",         # terminal + reason + cards_written + spend caps
     "guess_daily_maintenance",         # terminal + reason + fallback_used
+    # #14515: Discover candidate base + Sports-day upcoming prewarm; a pass where
+    # every Sports-day target failed and 0 keys filled must fail loudly, not read GREEN.
+    "precompute_discover_candidate_base",
     # #14564 / 606: A, 609: A: return forecast + morning grading.
     "compute_guess_return_forecast",   # terminal + status + estimated_cost_usd
     "grade_guess_return_forecast",     # terminal + n_graded + model_beats_plain
@@ -764,6 +767,23 @@ def verdict_for(task_name: str, result: Any) -> TaskVerdict:
             return TaskVerdict(
                 PARTIAL, f"complete_with:rejected={rejected_count}", authoritative=True
             )
+    if task_name == "precompute_discover_candidate_base" and isinstance(result, dict):
+        sd = result.get("sports_day")
+        if isinstance(sd, dict):
+            sd_failed = _as_int(sd.get("failed")) or 0
+            sd_warmed = _as_int(sd.get("warmed")) or 0
+            if sd.get("outcome") == "error" or (sd_failed > 0 and sd_warmed == 0):
+                return TaskVerdict(
+                    FAILED,
+                    f"sports_day_zero_filled:failed={sd_failed}",
+                    authoritative=True,
+                )
+            if sd_failed > 0 and verdict.verdict == COMPLETE:
+                return TaskVerdict(
+                    PARTIAL,
+                    f"sports_day_partial:warmed={sd_warmed},failed={sd_failed}",
+                    authoritative=True,
+                )
     if task_name in ENFORCED_TASKS:
         return verdict
     return TaskVerdict(

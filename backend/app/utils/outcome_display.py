@@ -44,10 +44,11 @@ _PLACEHOLDER_FAMILY_RE = re.compile(
     r"\s+[A-Z]{1,2}$"
 )
 _PLACEHOLDER_TEAM_RE = re.compile(r"^Team\s+[A-Z]$")
-# Party alone also enumerates NUMERICALLY (measured: "Party 2".."Party 40" in one
-# 40-way coalition ladder). Deliberately NOT generalized to the other roles: a
-# numbered driver or player is a real identity ("Driver 44"), a numbered party is not.
-_PLACEHOLDER_NUMBERED_PARTY_RE = re.compile(r"^Party\s+\d{1,3}$")
+# Party and Leader also enumerate NUMERICALLY (measured: "Party 2".."Party 40" in one
+# 40-way coalition ladder; "Leader 1".."Leader 40" on "Venezuela leader end of 2026?",
+# #14561 / LIVE 147). Deliberately NOT generalized to Driver/Player: "Driver 44" is a
+# real identity, whereas a numbered party/leader slot is not.
+_PLACEHOLDER_NUMBERED_PARTY_RE = re.compile(r"^(?:Party|Leader)\s+\d{1,3}$")
 # Legacy Polymarket garbage ("player AB", "player ABC") — case-insensitive, up to 3.
 _LEGACY_PLAYER_RE = re.compile(r"^player\s+[A-Z]{1,3}$", re.IGNORECASE)
 # #993 L2-43: bare 1-2 uppercase-letter opaque codes ("AR", "BF", "W") — the

@@ -16,10 +16,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Mapping
 
+from app.utils.daily_label_set import (
+    filter_batch_spec_by_categories,
+    mix_spec_items,
+)
 from app.utils.label_batch_mixing import (
+    compute_check_score,
     compute_peer_agreement,
+    evaluate_single_check_answer as evaluate_single_check_answer,
     is_signed_in_grader,
-    mix_batch_items,
     score_labeler_checks,
     strip_check_answers,
 )
@@ -1219,16 +1224,28 @@ def get_batch_spec(batch_id: str) -> dict[str, Any] | None:
     return UNIFIED_LABEL_BATCHES.get(batch_id)
 
 
-def get_mixed_batch_items(batch_id: str) -> list[dict[str, Any]]:
+def get_mixed_batch_items(
+    batch_id: str,
+    *,
+    spec_override: Mapping[str, Any] | None = None,
+    allowed_categories: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Return deterministically mixed batch items including server-side check metadata."""
-    spec = UNIFIED_LABEL_BATCHES[batch_id]
-    return mix_batch_items(
-        spec["real_items"],
-        planted_items=spec["planted_items"],
-        known_clean_items=spec["known_clean_items"],
-        seed=f"506a:{batch_id}",
-        first_slot_real=True,
-    )
+    spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
+    if allowed_categories:
+        spec = filter_batch_spec_by_categories(spec, allowed_categories)
+    return mix_spec_items(spec, seed_override=f"506a:{batch_id}")
+
+
+def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
+    examples = spec.get("examples")
+    if examples:
+        return list(examples)
+    surface = str(spec.get("surface") or "")
+    for static_spec in UNIFIED_LABEL_BATCHES.values():
+        if static_spec.get("surface") == surface and static_spec.get("examples"):
+            return list(static_spec["examples"])
+    return []
 
 
 def build_batch_payload(
@@ -1236,10 +1253,16 @@ def build_batch_payload(
     *,
     completed_keys: set[str] | None = None,
     include_completed: bool = False,
+    spec_override: Mapping[str, Any] | None = None,
+    allowed_categories: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build client-safe payload for ``GET /api/admin/ranking/label/batch/{batch_id}``."""
-    spec = UNIFIED_LABEL_BATCHES[batch_id]
-    mixed = get_mixed_batch_items(batch_id)
+    spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
+    mixed = get_mixed_batch_items(
+        batch_id,
+        spec_override=spec,
+        allowed_categories=allowed_categories,
+    )
     done_keys = completed_keys or set()
     visible_raw = (
         mixed
@@ -1256,7 +1279,8 @@ def build_batch_payload(
         "intro": spec["intro"],
         "instructions": list(spec["instructions"]),
         "choices": list(spec["choices"]),
-        "examples": list(spec["examples"]),
+        "examples": _batch_examples(spec),
+        "allowed_categories": allowed_categories if allowed_categories else spec.get("allowed_categories"),
         "total_items": len(mixed),
         "already_completed": len({item["item_key"] for item in mixed} & done_keys),
         "items": items,
@@ -1265,12 +1289,48 @@ def build_batch_payload(
 
 def list_batches_payload(
     completed_by_surface_slate: dict[tuple[str, str], set[str]] | None = None,
+    *,
+    daily_spec: Mapping[str, Any] | None = None,
+    allowed_categories: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build lightweight catalog summary for the batch picker."""
     counts = completed_by_surface_slate or {}
     out: list[dict[str, Any]] = []
+    if daily_spec is not None:
+        daily_id = str(daily_spec["batch_id"])
+        mixed_daily = get_mixed_batch_items(
+            daily_id,
+            spec_override=daily_spec,
+            allowed_categories=allowed_categories,
+        )
+        done_daily = len(
+            counts.get((str(daily_spec["surface"]), daily_id), set())
+            & {m["item_key"] for m in mixed_daily}
+        )
+        out.append(
+            {
+                "batch_id": daily_id,
+                "surface": daily_spec["surface"],
+                "question_kind": daily_spec["question_kind"],
+                "title": daily_spec["title"],
+                "short_label": daily_spec["short_label"],
+                "intro": daily_spec["intro"],
+                "example_count": len(_batch_examples(daily_spec)),
+                "allowed_categories": (
+                    allowed_categories
+                    if allowed_categories
+                    else daily_spec.get("allowed_categories")
+                ),
+                "total_items": len(mixed_daily),
+                "completed_count": done_daily,
+            }
+        )
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
-        mixed = get_mixed_batch_items(batch_id)
+        mixed = get_mixed_batch_items(
+            batch_id,
+            spec_override=spec,
+            allowed_categories=allowed_categories,
+        )
         done = len(counts.get((spec["surface"], batch_id), set()) & {m["item_key"] for m in mixed})
         out.append(
             {
@@ -1280,7 +1340,7 @@ def list_batches_payload(
                 "title": spec["title"],
                 "short_label": spec["short_label"],
                 "intro": spec["intro"],
-                "example_count": len(spec["examples"]),
+                "example_count": len(_batch_examples(spec)),
                 "total_items": len(mixed),
                 "completed_count": done,
             }
@@ -1318,10 +1378,16 @@ def summarize_batch_rows(
     *,
     grader: str | None = None,
     include_all_labelers: bool = True,
+    spec_override: Mapping[str, Any] | None = None,
+    allowed_categories: list[str] | None = None,
 ) -> dict[str, Any]:
     """Summarize completion, peer agreement, check metrics, and expert-vs-helper split."""
-    spec = UNIFIED_LABEL_BATCHES[batch_id]
-    mixed = get_mixed_batch_items(batch_id)
+    spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
+    mixed = get_mixed_batch_items(
+        batch_id,
+        spec_override=spec,
+        allowed_categories=allowed_categories,
+    )
     mixed_by_key = {item["item_key"]: item for item in mixed}
     check_specs = {
         key: item
@@ -1414,6 +1480,7 @@ def summarize_batch_rows(
         "peer_agreement_rate": focus_peer["peer_agreement_rate"],
         "other_labeler_count": focus_peer["other_labeler_count"],
         "check_performance": focus_checks,
+        "check_score": compute_check_score(focus_checks),
         "helper_rows_kept_apart": True,
         "labelers": visible_labeler_rows,
         "expert_labeler_count": sum(1 for row in labeler_rows if row["expert"]),
@@ -1444,16 +1511,29 @@ def build_owner_label_results(
     rows_by_batch: Mapping[str, list[dict[str, Any]]],
     *,
     user_labels: Mapping[str, str] | None = None,
+    extra_specs: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Assemble owner-only per-helper summaries and per-card answers across all 3 label sets (#14559)."""
+    """Assemble owner-only per-helper summaries and per-card answers across all label sets (#14559, #14562)."""
     labels_map = dict(user_labels or {})
     batches_out: list[dict[str, Any]] = []
     helper_index: dict[str, dict[str, Any]] = {}
 
+    ordered_specs: list[tuple[str, Mapping[str, Any]]] = []
+    if extra_specs:
+        for batch_id in sorted(extra_specs.keys(), reverse=True):
+            ordered_specs.append((batch_id, extra_specs[batch_id]))
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
+        ordered_specs.append((batch_id, spec))
+
+    for batch_id, spec in ordered_specs:
         raw_rows = list(rows_by_batch.get(batch_id) or [])
-        summary = summarize_batch_rows(batch_id, raw_rows, include_all_labelers=True)
-        mixed = get_mixed_batch_items(batch_id)
+        summary = summarize_batch_rows(
+            batch_id,
+            raw_rows,
+            include_all_labelers=True,
+            spec_override=spec,
+        )
+        mixed = get_mixed_batch_items(batch_id, spec_override=spec)
         mixed_by_key = {item["item_key"]: item for item in mixed}
 
         enriched_labelers: list[dict[str, Any]] = []

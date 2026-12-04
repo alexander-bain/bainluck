@@ -3710,3 +3710,261 @@ def test_heavy_sync_workflow_verifies_heroku_push_and_release():
     assert ".github/scripts/check_heroku_push.py" in code
     assert "--require-release-done --verify-api" in code
     assert "--app bainluck-heavy" in code
+
+
+# --------------------------------------------------------------------------
+# #14549 — warn on #14274 when a HOLD leaves a new schedule entry uncarried
+# >= 60 min or before its next due time
+# --------------------------------------------------------------------------
+
+_BEAT_V1 = """
+HEAVY_TASKS = {"app.tasks.rebuild"}
+celery_app.conf.beat_schedule = {
+    "existing-job": {
+        "task": "app.tasks.existing",
+        "schedule": crontab(minute=15, hour=6),
+    },
+}
+"""
+
+_BEAT_WITH_GUESS_WRITER = """
+HEAVY_TASKS = {"app.tasks.rebuild"}
+celery_app.conf.beat_schedule = {
+    "existing-job": {
+        "task": "app.tasks.existing",
+        "schedule": crontab(minute=15, hour=6),
+    },
+    "write-guess-daily-cards": {
+        "task": "app.tasks.write_guess_daily_cards",
+        "schedule": crontab(minute=0, hour=3),
+    },
+}
+"""
+
+
+def test_schedule_hold_notice_fires_after_60_minutes_on_faked_hold(tmp_path):
+    v1, v2 = _git_repo(tmp_path, (_BEAT_V1, {}), (_BEAT_WITH_GUESS_WRITER, {}))
+    now = datetime(2026, 1, 15, 2, 10, tzinfo=timezone.utc)
+    changed = sync.changed_beat_entries(_BEAT_V1, _BEAT_WITH_GUESS_WRITER, now)
+    assert changed and changed[0]["name"] == "write-guess-daily-cards"
+    assert changed[0]["next_due_utc"] == datetime(2026, 1, 15, 3, 0, tzinfo=timezone.utc)
+
+    # Faked hold >= 60 minutes uncarried, even if next due were hours away -> fires
+    notice = sync.schedule_hold_notice(
+        heavy_live=v1,
+        main_live=v2,
+        changed_entries=changed,
+        schedule_change_age_min=75.0,
+        hold_reason="12 of 12 releases in 24h cap",
+        now=now,
+        next_sync_earliest_utc=datetime(2026, 1, 15, 2, 38, tzinfo=timezone.utc),
+    )
+    assert notice is not None
+    assert "write-guess-daily-cards" in notice
+    assert "03:00 UTC" in notice and "7:00 PM PST" in notice
+    assert v1[:10] in notice and v2[:10] in notice
+    assert f"<!-- heavy-schedule-hold:{v1[:10]}:{v2[:10]} -->" in notice
+
+
+def test_schedule_hold_notice_warns_before_first_due_when_hold_crosses_due_time():
+    now = datetime(2026, 1, 15, 2, 46, tzinfo=timezone.utc)  # 14 min before 03:00 UTC
+    changed = sync.changed_beat_entries(_BEAT_V1, _BEAT_WITH_GUESS_WRITER, now)
+    assert changed and changed[0]["next_due_utc"] == datetime(2026, 1, 15, 3, 0, tzinfo=timezone.utc)
+
+    # Change landed only 20 min ago (< 60m), but next sync band at 04:38 UTC misses 03:00 UTC
+    next_win = sync.next_sync_window_utc(now, heavy_releases_24h=12)
+    assert next_win == datetime(2026, 1, 15, 4, 38, tzinfo=timezone.utc)
+    notice = sync.schedule_hold_notice(
+        heavy_live=B,
+        main_live=A,
+        changed_entries=changed,
+        schedule_change_age_min=20.0,
+        hold_reason="heavy already has 12 releases in last 24h",
+        now=now,
+        next_sync_earliest_utc=next_win,
+    )
+    assert notice is not None
+    assert "write-guess-daily-cards" in notice
+    assert "03:00 UTC" in notice
+
+
+def test_schedule_hold_notice_stays_quiet_when_no_schedule_change_or_safely_before_due():
+    now = datetime(2026, 1, 15, 1, 10, tzinfo=timezone.utc)  # 03:00 UTC is 110m away
+    assert sync.schedule_hold_notice(
+        heavy_live=B,
+        main_live=A,
+        changed_entries=[],
+        schedule_change_age_min=120.0,
+        hold_reason="band closed",
+        now=now,
+    ) is None
+
+    changed = sync.changed_beat_entries(_BEAT_V1, _BEAT_WITH_GUESS_WRITER, now)
+    next_win = sync.next_sync_window_utc(now, heavy_release_age_min=170)  # 01:38 UTC < 03:00 UTC
+    assert next_win == datetime(2026, 1, 15, 1, 38, tzinfo=timezone.utc)
+    assert sync.schedule_hold_notice(
+        heavy_live=B,
+        main_live=A,
+        changed_entries=changed,
+        schedule_change_age_min=15.0,
+        hold_reason="outside window",
+        now=now,
+        next_sync_earliest_utc=next_win,
+    ) is None
+
+
+def test_cli_schedule_hold_notice_handles_faked_hold_repo_and_workflow_wires_it(tmp_path):
+    # Note: --now is deliberately absent (pinned by test_the_cli_has_no_now_flag);
+    # test the CLI path end-to-end on a 2-commit repo with an interval schedule (always due soon).
+    interval_v2 = """
+HEAVY_TASKS = {"app.tasks.rebuild"}
+celery_app.conf.beat_schedule = {
+    "existing-job": {
+        "task": "app.tasks.existing",
+        "schedule": crontab(minute=15, hour=6),
+    },
+    "write-guess-daily-cards": {
+        "task": "app.tasks.write_guess_daily_cards",
+        "schedule": 120.0,
+    },
+}
+"""
+    v1, v2 = _git_repo(tmp_path, (_BEAT_V1, {}), (interval_v2, {}))
+    out = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "schedule-hold-notice",
+            "--from",
+            v1,
+            "--to",
+            v2,
+            "--hold-reason",
+            "daily cap 12 reached",
+            "--heavy-releases-24h",
+            "12",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert out.returncode == 0
+    assert "write-guess-daily-cards" in out.stdout
+    assert f"<!-- heavy-schedule-hold:{v1[:10]}:{v2[:10]} -->" in out.stdout
+
+    wf = WORKFLOW.read_text()
+    assert "issues: write" in wf
+    assert "notify_schedule_hold" in wf
+    assert "schedule-hold-notice" in wf
+
+
+def _extract_notify_schedule_hold() -> str:
+    lines = _workflow_code().splitlines()
+    start = next(
+        i for i, ln in enumerate(lines) if ln.strip() == "notify_schedule_hold() {"
+    )
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == " " * 10 + "}")
+    return "\n".join(ln[10:] for ln in lines[start : end + 1])
+
+
+def test_notify_schedule_hold_dedups_by_time_across_80_newer_comments(tmp_path):
+    fn_code = _extract_notify_schedule_hold()
+    assert "graphql" not in fn_code
+    assert "comments(last:" not in fn_code
+    assert "gh api --paginate" in fn_code
+    assert "since=${since_iso}" in fn_code
+
+    repo_dir = tmp_path / "repo"
+    (repo_dir / "scripts").mkdir(parents=True)
+    marker = f"<!-- heavy-schedule-hold:{B[:10]}:{A[:10]} -->"
+    (repo_dir / "scripts" / "heavy_sync_decision.py").write_text(
+        f"print('Heavy sync hold notice {marker}')\n"
+    )
+
+    comments_path = tmp_path / "comments.json"
+    comments_path.write_text("[]")
+    queries_path = tmp_path / "queries.json"
+    queries_path.write_text("[]")
+
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    gh_stub = stub_bin / "gh"
+    gh_stub.write_text(
+        f"""#!{sys.executable}
+import json, sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+args = sys.argv[1:]
+assert args and args[0] == "api", args
+assert "graphql" not in args, f"unexpected graphql lookup: {{args}}"
+comments_file = Path({str(comments_path)!r})
+queries_file = Path({str(queries_path)!r})
+comments = json.loads(comments_file.read_text())
+
+if "-X" in args and args[args.index("-X") + 1] == "POST":
+    body = sys.stdin.read().strip()
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    comments.append({{"body": body, "created_at": now_iso, "kind": "hold_notice"}})
+    comments_file.write_text(json.dumps(comments))
+    sys.exit(0)
+
+assert "--paginate" in args, f"REST comment scan must paginate: {{args}}"
+url = next(a for a in args[1:] if a.startswith("repos/"))
+parsed = urlparse(url)
+qs = parse_qs(parsed.query)
+assert qs.get("per_page") == ["100"], qs
+since_raw = qs["since"][0]
+since_dt = datetime.fromisoformat(since_raw.replace("Z", "+00:00"))
+delta_s = (datetime.now(timezone.utc) - since_dt).total_seconds()
+assert 4 * 3600 - 120 <= delta_s <= 4 * 3600 + 120, delta_s
+
+queries = json.loads(queries_file.read_text())
+queries.append(url)
+queries_file.write_text(json.dumps(queries))
+
+for c in comments:
+    c_dt = datetime.fromisoformat(c["created_at"].replace("Z", "+00:00"))
+    if c_dt >= since_dt:
+        print(c["body"])
+"""
+    )
+    gh_stub.chmod(0o755)
+
+    runner = tmp_path / "run_notify.sh"
+    runner.write_text(
+        "set -uo pipefail\n"
+        f'ANCESTOR=true\nMAIN_LIVE="{A}"\nHEAVY_LIVE="{B}"\n'
+        'GITHUB_REPOSITORY="alexander-bain/bainluck"\nNOW_ISSUE="14274"\n'
+        + fn_code
+        + '\nnotify_schedule_hold "daily cap 12 reached"\n'
+    )
+    env = {**os.environ, "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"}
+
+    # Run 1: empty thread -> posts 1 notice
+    p1 = subprocess.run(["bash", str(runner)], cwd=repo_dir, env=env, capture_output=True, text=True, timeout=30)
+    assert p1.returncode == 0, p1.stderr
+    comments = json.loads(comments_path.read_text())
+    assert [c["kind"] for c in comments] == ["hold_notice"]
+
+    # Seed 80 newer comments after the notice (all inside the last 2 hours)
+    now_utc = datetime.now(timezone.utc)
+    for i in range(80):
+        ts = (now_utc - timedelta(minutes=80 - i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        comments.append({"body": f"lane update #{i}", "created_at": ts, "kind": "noise"})
+    comments_path.write_text(json.dumps(comments))
+
+    # Run 2: 80 newer comments pushed the notice past 30 items, but still within 4h -> posts nothing
+    p2 = subprocess.run(["bash", str(runner)], cwd=repo_dir, env=env, capture_output=True, text=True, timeout=30)
+    assert p2.returncode == 0, p2.stderr
+    comments = json.loads(comments_path.read_text())
+    assert sum(1 for c in comments if c["kind"] == "hold_notice") == 1
+
+    # Age the first notice outside the 4h lookback window -> Run 3 posts a fresh notice
+    comments[0]["created_at"] = (now_utc - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    comments_path.write_text(json.dumps(comments))
+    p3 = subprocess.run(["bash", str(runner)], cwd=repo_dir, env=env, capture_output=True, text=True, timeout=30)
+    assert p3.returncode == 0, p3.stderr
+    comments = json.loads(comments_path.read_text())
+    assert sum(1 for c in comments if c["kind"] == "hold_notice") == 2

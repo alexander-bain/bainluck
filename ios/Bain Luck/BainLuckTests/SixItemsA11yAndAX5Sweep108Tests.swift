@@ -663,6 +663,19 @@ final class SixItemsA11yAndAX5Sweep108Tests: XCTestCase {
         }
         """
         let prefs = try makeDecoder().decode(PreferencesResponse.self, from: Data(prefsJSON.utf8))
+        let defaultPrefsRes = try await captureAndWalk(
+            view: PreferencesView(loadedPrefsForTest: prefs),
+            name: "05-preferences-default-390-light",
+            width: 390,
+            height: 1600,
+            horizontalSizeClass: .compact,
+            colorScheme: .light,
+            dynamicTypeSize: .large
+        )
+        XCTAssertTrue(
+            defaultPrefsRes.truncatedOCR.isEmpty,
+            "Preferences default light truncated: \(defaultPrefsRes.truncatedOCR)"
+        )
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let suffix = scheme == .dark ? "dark" : "light"
             let res = try await captureAndWalk(
@@ -676,6 +689,10 @@ final class SixItemsA11yAndAX5Sweep108Tests: XCTestCase {
             )
             print("SWEEP_PREFS_AX5_\(suffix.uppercased())_TRUNC:", res.truncatedOCR)
             print("SWEEP_PREFS_VO_390_\(suffix.uppercased())_HEAD:", Array(res.allLabels.prefix(15)))
+            XCTAssertTrue(
+                res.truncatedOCR.isEmpty,
+                "Preferences AX5 \(suffix) truncated: \(res.truncatedOCR)"
+            )
         }
     }
 }

@@ -11,7 +11,6 @@ permissions:
   contents: read
   actions: read
   issues: write
-  deployments: write
 jobs:
   select:
     runs-on: ubuntu-latest
@@ -2669,56 +2668,117 @@ jobs:
         node-version: '20'
     - name: Contract fixtures (no dependencies, no browser, no network)
       run: npm run contract
-  veto:
+  notify-failure:
     needs:
     - select
+    - change-scope
     - backend-tests
     - shard-completeness
     - database-integration
     - search-recall
     - frontend-build
     - e2e-contract
-    if: always() && needs.select.outputs.live == 'true' && (needs.backend-tests.result != 'success' || needs.shard-completeness.result != 'success'
-      || needs.database-integration.result != 'success' || needs.search-recall.result != 'success' || needs.frontend-build.result != 'success'
-      || needs.e2e-contract.result != 'success')
+    if: always() && !cancelled() && needs.select.outputs.live == 'true' && (needs.change-scope.result == 'failure' || needs.backend-tests.result == 'failure'
+      || needs.shard-completeness.result == 'failure' || needs.database-integration.result == 'failure' || needs.search-recall.result == 'failure'
+      || needs.frontend-build.result == 'failure' || needs.e2e-contract.result == 'failure')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
       CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
+      NOW_ISSUE: ${{ vars.NOW_ISSUE }}
+      WATCHDOG_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      WATCHDOG_RUN_ID: ${{ github.run_id }}
+      RESULT_CHANGE_SCOPE: ${{ needs.change-scope.result }}
+      RESULT_BACKEND_TESTS: ${{ needs.backend-tests.result }}
+      RESULT_SHARD_COMPLETENESS: ${{ needs.shard-completeness.result }}
+      RESULT_DATABASE_INTEGRATION: ${{ needs.database-integration.result }}
+      RESULT_SEARCH_RECALL: ${{ needs.search-recall.result }}
+      RESULT_FRONTEND_BUILD: ${{ needs.frontend-build.result }}
+      RESULT_E2E_CONTRACT: ${{ needs.e2e-contract.result }}
     steps:
     - uses: actions/checkout@v6
-    - name: Persist the failing source before waiting for provider locks
-      run: 'python3 tools/release/veto.py --candidate-sha "$CANDIDATE_SHA" --reason "live-path full-suite watchdog failed"
+    - name: Post watchdog failure line on now-lines issue
+      run: |
+        python3 - <<'NOTIFY'
+        import json, os, subprocess
+        from pathlib import Path
 
-        '
-  rollback:
+        issue_num = (os.environ.get('NOW_ISSUE') or '').strip()
+        if not issue_num:
+            now_file = Path('.github/now-lines-issue.txt')
+            issue_num = now_file.read_text().strip() if now_file.is_file() else '14274'
+
+        job_results = [
+            ('change-scope', os.environ.get('RESULT_CHANGE_SCOPE', '')),
+            ('backend-tests', os.environ.get('RESULT_BACKEND_TESTS', '')),
+            ('shard-completeness', os.environ.get('RESULT_SHARD_COMPLETENESS', '')),
+            ('database-integration', os.environ.get('RESULT_DATABASE_INTEGRATION', '')),
+            ('search-recall', os.environ.get('RESULT_SEARCH_RECALL', '')),
+            ('frontend-build', os.environ.get('RESULT_FRONTEND_BUILD', '')),
+            ('e2e-contract', os.environ.get('RESULT_E2E_CONTRACT', '')),
+        ]
+        failed_jobs = [name for name, res in job_results if res == 'failure']
+        if not failed_jobs:
+            print('No failed watchdog jobs recorded; skipping notification.')
+            raise SystemExit(0)
+
+        sha_short = os.environ.get('CANDIDATE_SHA', '')[:8]
+        run_id = os.environ.get('WATCHDOG_RUN_ID', '')
+        run_url = os.environ.get('WATCHDOG_RUN_URL', '')
+        repo = os.environ.get('GITHUB_REPOSITORY', 'alexander-bain/bainluck')
+        marker = f'actions/runs/{run_id}' if run_id else ''
+
+        if marker:
+            existing = subprocess.run(
+                ['gh', 'api', f'repos/{repo}/issues/{issue_num}/comments', '--paginate', '--jq', '.[].body'],
+                capture_output=True, text=True, check=False,
+            )
+            if existing.returncode == 0 and marker in existing.stdout:
+                print(f'Failure line already posted for run {run_id}.')
+                raise SystemExit(0)
+
+        jobs_text = ', '.join(failed_jobs)
+        line = f'Watchdog · FAILED on `{sha_short}`: failed job(s): {jobs_text} ({run_url}). Rollback is manual (598: A).'
+        subprocess.run(
+            ['gh', 'issue', 'comment', issue_num, '--repo', repo, '--body', line],
+            check=True,
+        )
+        NOTIFY
+    - name: Signal Better Stack watchdog failure
+      env:
+        BETTERSTACK_HEARTBEAT_LIVE_WATCHDOG: ${{ secrets.BETTERSTACK_HEARTBEAT_LIVE_WATCHDOG }}
+      run: |
+        if [ -n "${BETTERSTACK_HEARTBEAT_LIVE_WATCHDOG:-}" ]; then
+          curl -fsS --max-time 10 -o /dev/null "${BETTERSTACK_HEARTBEAT_LIVE_WATCHDOG}/fail" 2>/dev/null || echo "::warning::Better Stack failure signal failed"
+        fi
+  notify-cancelled:
     needs:
     - select
+    - change-scope
     - backend-tests
     - shard-completeness
     - database-integration
     - search-recall
     - frontend-build
     - e2e-contract
-    - veto
-    if: always() && needs.select.outputs.live == 'true' && (needs.backend-tests.result != 'success' || needs.shard-completeness.result != 'success'
-      || needs.database-integration.result != 'success' || needs.search-recall.result != 'success' || needs.frontend-build.result != 'success'
-      || needs.e2e-contract.result != 'success')
+    if: always() && needs.select.outputs.live == 'true' && needs.change-scope.result != 'failure' && needs.backend-tests.result != 'failure'
+      && needs.shard-completeness.result != 'failure' && needs.database-integration.result != 'failure' && needs.search-recall.result != 'failure'
+      && needs.frontend-build.result != 'failure' && needs.e2e-contract.result != 'failure' && (cancelled() || needs.change-scope.result == 'cancelled'
+      || needs.backend-tests.result == 'cancelled' || needs.shard-completeness.result == 'cancelled' || needs.database-integration.result == 'cancelled'
+      || needs.search-recall.result == 'cancelled' || needs.frontend-build.result == 'cancelled' || needs.e2e-contract.result == 'cancelled')
     runs-on: ubuntu-latest
-    concurrency:
-      group: heroku-deploy
-      cancel-in-progress: false
+    timeout-minutes: 5
     env:
-      HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
-      GH_TOKEN: ${{ github.token }}
-      NOW_ISSUE: ${{ vars.NOW_ISSUE }}
+      CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
+      WATCHDOG_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-    - uses: actions/checkout@v6
-    - name: Rollback only the exact failing deployment
-      env:
-        CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
-        PROVIDER: heroku
-      run: 'python3 tools/release/rollback.py --provider "$PROVIDER" --candidate-sha "$CANDIDATE_SHA" --reason "live-path full-suite watchdog
-        failed"
-
-        '
+    - name: Record cancelled/superseded run as did not run
+      run: |
+        echo "Live-path watchdog did not run (cancelled/superseded) on ${CANDIDATE_SHA:0:8}."
+        {
+          echo "## Live-path full-suite watchdog: did not run"
+          echo "- Commit: \`${CANDIDATE_SHA:0:8}\`"
+          echo "- Status: cancelled or superseded; nothing fires downstream."
+          echo "- Run: $WATCHDOG_RUN_URL"
+        } >> "$GITHUB_STEP_SUMMARY"

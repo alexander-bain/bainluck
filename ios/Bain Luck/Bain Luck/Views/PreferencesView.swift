@@ -555,40 +555,58 @@ struct PreferencesView: View {
     }
 
     private func teamCard(_ item: FavoriteItem) -> some View {
-        HStack(spacing: 12) {
-            TeamLogoView(
-                url: item.logoUrl,
-                teamName: item.teamName,
-                color: .accentColor,
-                size: 36
-            )
+        let logo = TeamLogoView(
+            url: item.logoUrl,
+            teamName: item.teamName,
+            color: .accentColor,
+            size: 36
+        )
+        let labels = VStack(alignment: .leading, spacing: 2) {
+            Text(item.teamName)
+                .font(.subheadline)
+                .fontWeight(.medium)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.teamName)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
+            if let sport = item.sportKey {
+                Text(sportDisplayName(for: sport))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        let removeButton = Button(role: .destructive) {
+            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
+                viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
+            }
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.secondary.opacity(0.5))
+                .font(.system(size: 18))
+        }
+        .buttonStyle(.plain)
 
-                if let sport = item.sportKey {
-                    Text(sportDisplayName(for: sport))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                // Give long team names full card width at AX sizes so words
+                // wrap on spaces instead of hyphenating mid-word beside logo + ×.
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        logo
+                        Spacer(minLength: 8)
+                        removeButton
+                    }
+                    labels
+                }
+            } else {
+                HStack(spacing: 12) {
+                    logo
+                    labels
+                    Spacer(minLength: 8)
+                    removeButton
                 }
             }
-
-            Spacer()
-
-            Button(role: .destructive) {
-                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
-                    viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
-                }
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary.opacity(0.5))
-                    .font(.system(size: 18))
-            }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

@@ -97,8 +97,40 @@ export interface UnifiedBatchSummaryOption {
   completed_count: number;
 }
 
+export interface CheckScoreSummary {
+  checks_correct: number;
+  checks_total: number;
+  accuracy_pct: number | null;
+}
+
+export interface AnswerCheckFeedback {
+  is_check: boolean;
+  check_kind?: "planted" | "known_clean" | null;
+  caught?: boolean;
+  expected_answer?: string | null;
+  line?: string;
+}
+
+export interface UnifiedLabelAnswerResponse {
+  status: string;
+  batch_id: string;
+  surface: string;
+  item_key: string;
+  position: number;
+  answer: string;
+  grader: string;
+  expert: boolean;
+  check_feedback?: AnswerCheckFeedback;
+  check_score?: CheckScoreSummary;
+  daily_streak?: number;
+}
+
 export interface UnifiedBatchListResponse {
   grader: string | null;
+  daily_status_message?: string | null;
+  daily_streak?: number;
+  flagged_resolved_count?: number;
+  flagged_resolved_message?: string | null;
   batches: UnifiedBatchSummaryOption[];
 }
 
@@ -114,6 +146,10 @@ export interface UnifiedBatchDetailResponse {
   examples: UnifiedLabelExample[];
   total_items: number;
   already_completed: number;
+  check_score?: CheckScoreSummary;
+  daily_streak?: number;
+  flagged_resolved_count?: number;
+  flagged_resolved_message?: string | null;
   items: UnifiedLabelItem[];
 }
 
@@ -157,6 +193,8 @@ export interface UnifiedLabelSummaryResponse {
   peer_agreement_rate: number | null;
   other_labeler_count: number;
   check_performance: CheckPerformance;
+  check_score?: CheckScoreSummary;
+  daily_streak?: number;
   helper_rows_kept_apart: boolean;
   labelers?: LabelerSummaryRow[];
   expert_labeler_count: number;
@@ -213,9 +251,43 @@ export interface OwnerLabelBatchResults {
   cards: OwnerLabelCardRow[];
 }
 
+export interface FlaggedCardNote {
+  answer: string;
+  display_name: string;
+  note: string;
+}
+
+export interface FlaggedCardListItem {
+  item_key: string;
+  title: string;
+  headline?: string | null;
+  category: string;
+  date_line: string;
+  source: string;
+  drop_count: number;
+  fix_count: number;
+  keep_count: number;
+  flag_count: number;
+  helpers_agreed: number;
+  majority_answer: string;
+  notes: FlaggedCardNote[];
+  status: "left_discover" | "updated" | "still_live";
+  status_label: string;
+  last_flagged_at: string | null;
+}
+
+export interface DailyFlaggedList {
+  day: string;
+  flagged_count: number;
+  items: FlaggedCardListItem[];
+  issue_title: string;
+  issue_markdown: string;
+}
+
 export interface OwnerLabelResultsResponse {
   helpers: OwnerLabelHelperRow[];
   batches: OwnerLabelBatchResults[];
+  flagged_lists?: DailyFlaggedList[];
 }
 
 export const GRADER_NAME_STORAGE_KEY = "bainluck_unified_label_grader";

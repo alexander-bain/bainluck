@@ -6,18 +6,22 @@ import SwiftUI
 /// or `DS.textOnAccent` (nothing fainter).
 struct FilmBoxOfficeCardView14555: View {
     let films: [FilmBoxOfficeCardData14555]
+    var showsChromeCard: Bool = true
     var onLike: (() -> Void)?
     var onShare: (() -> Void)?
 
     @State private var selectedIndex: Int
+    @State private var inspectedRangeIndex: Int?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         data: FilmBoxOfficeCardData14555,
+        showsChromeCard: Bool = true,
         onLike: (() -> Void)? = nil,
         onShare: (() -> Void)? = nil
     ) {
         self.films = [data]
+        self.showsChromeCard = showsChromeCard
         self.onLike = onLike
         self.onShare = onShare
         self._selectedIndex = State(initialValue: 0)
@@ -26,10 +30,12 @@ struct FilmBoxOfficeCardView14555: View {
     init(
         films: [FilmBoxOfficeCardData14555],
         initialSelectedIndex: Int = 0,
+        showsChromeCard: Bool = true,
         onLike: (() -> Void)? = nil,
         onShare: (() -> Void)? = nil
     ) {
         self.films = films
+        self.showsChromeCard = showsChromeCard
         self.onLike = onLike
         self.onShare = onShare
         let clamped = films.isEmpty ? 0 : max(0, min(films.count - 1, initialSelectedIndex))
@@ -50,34 +56,48 @@ struct FilmBoxOfficeCardView14555: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let content = VStack(alignment: .leading, spacing: 14) {
             if films.count > 1 {
                 filmSwitcherRow
             }
 
-            // Stack all films so the tallest film sets the intrinsic height; switching pills never jumps layout.
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(films.enumerated()), id: \.element.id) { index, film in
-                    let isActive = index == activeIndex
-                    filmBody(for: film)
-                        .opacity(isActive ? 1 : 0)
-                        .allowsHitTesting(isActive)
-                        .accessibilityHidden(!isActive)
+            if showsChromeCard {
+                // Stack all films so standalone Way B pill switching keeps one fixed height.
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(films.enumerated()), id: \.element.id) { index, film in
+                        let isActive = index == activeIndex
+                        filmBody(for: film)
+                            .opacity(isActive ? 1 : 0)
+                            .allowsHitTesting(isActive)
+                            .accessibilityHidden(!isActive)
+                    }
                 }
+            } else if films.indices.contains(activeIndex) {
+                // Size tightly to the active film inside DiscoverRoundupCardView so
+                // a taller sibling film never creates a blank band above the footer.
+                filmBody(for: films[activeIndex])
             }
 
-            Divider()
-                .overlay(DS.border)
-            footerRow
+            if showsChromeCard {
+                Divider()
+                    .overlay(DS.border)
+                footerRow
+            }
         }
-        .padding(16)
-        .background(DS.cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(DS.border, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.06), radius: 10, x: 0, y: 4)
+
+        if showsChromeCard {
+            content
+                .padding(16)
+                .background(DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 20))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.06), radius: 10, x: 0, y: 4)
+        } else {
+            content
+        }
     }
 
     // MARK: - Subviews
@@ -89,6 +109,7 @@ struct FilmBoxOfficeCardView14555: View {
                     let isSelected = index == activeIndex
                     Button {
                         selectedIndex = index
+                        inspectedRangeIndex = nil
                     } label: {
                         Text(film.shortPillTitle)
                             .font(.footnote.weight(.semibold))
@@ -214,6 +235,7 @@ struct FilmBoxOfficeCardView14555: View {
             .font(.subheadline.weight(.bold))
             .foregroundStyle(DS.textOnAccent)
             .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(DS.blueReadable, in: Capsule())
@@ -236,31 +258,52 @@ struct FilmBoxOfficeCardView14555: View {
         .background(DS.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 14))
     }
 
+    @ViewBuilder
     private func columnsChart(for film: FilmBoxOfficeCardData14555) -> some View {
-        let columns = Array(film.ranges.prefix(4))
+        let columns = film.ranges
         let resolvedLeader = FilmBoxOfficeCard14555.leaderIndex(in: columns)
+        let activeInspected: Int? = {
+            guard let inspectedRangeIndex, columns.indices.contains(inspectedRangeIndex) else { return nil }
+            return inspectedRangeIndex
+        }()
         let maxPct = max(1, columns.map(\.percent).max() ?? 1)
+        let isDenseSlate = columns.count > 4
+        let usesHorizontalOverflow = isDenseSlate && dynamicTypeSize.isAccessibilitySize
 
-        return VStack(spacing: 8) {
-            HStack(alignment: .bottom, spacing: 8) {
+        let barAndAxis = VStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: isDenseSlate ? 3 : 8) {
                 ForEach(Array(columns.enumerated()), id: \.element.id) { index, item in
                     let isLeader = (index == resolvedLeader)
+                    let isTapped = (index == activeInspected)
+                    let isEmphasized = isTapped || (activeInspected == nil && isLeader)
                     let ratio = Double(item.percent) / Double(maxPct)
-                    let barHeight = max(16, CGFloat(ratio) * columnAreaHeight)
+                    let barHeight: CGFloat = item.percent == 0
+                        ? 6
+                        : max(16, CGFloat(ratio) * columnAreaHeight)
+                    let pctText = FilmBoxOfficeCard14555.columnPercentText(item.percent, isOpenMarket: film.isOpenMarket)
 
-                    VStack(spacing: 6) {
-                        Text("\(item.percent)%")
-                            .font(.subheadline.weight(isLeader ? .bold : .semibold))
-                            .foregroundStyle(isLeader ? DS.blueReadable : DS.textPrimary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                    Button {
+                        inspectedRangeIndex = (inspectedRangeIndex == index) ? nil : index
+                    } label: {
+                        VStack(spacing: 6) {
+                            Text(pctText)
+                                .font((isDenseSlate ? Font.footnote : Font.subheadline).weight(isEmphasized ? .bold : .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(isEmphasized ? DS.blueReadable : DS.textPrimary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: isDenseSlate, vertical: false)
 
-                        columnBarShape(isLeader: isLeader)
-                            .frame(height: barHeight)
+                            columnBarShape(isLeader: isEmphasized, isEmptyMarket: item.percent == 0)
+                                .frame(height: barHeight)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .bottom)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(item.label), \(item.percent) percent")
+                    .buttonStyle(.plain)
+                    .frame(minWidth: usesHorizontalOverflow ? 64 : 0)
+                    .accessibilityLabel("\(item.label), \(FilmBoxOfficeCard14555.spokenPercentText(item.percent, isOpenMarket: film.isOpenMarket))")
+                    .accessibilityHint("Shows range label")
+                    .accessibilityAddTraits(isTapped ? [.isButton, .isSelected] : .isButton)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -269,34 +312,120 @@ struct FilmBoxOfficeCardView14555: View {
                 .fill(DS.border)
                 .frame(height: 1)
 
-            HStack(alignment: .top, spacing: 6) {
-                ForEach(Array(columns.enumerated()), id: \.element.id) { index, item in
-                    let isLeader = (index == resolvedLeader)
-                    Text(item.label)
-                        .font(.caption2.weight(isLeader ? .bold : .semibold))
-                        .foregroundStyle(isLeader ? DS.textPrimary : DS.textSecondaryReadable)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(dynamicTypeSize >= .xxxLarge ? nil : 1)
-                        .minimumScaleFactor(0.82)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity)
+            if isDenseSlate {
+                denseAxisLabelsRow(
+                    columns: columns,
+                    leaderIndex: resolvedLeader,
+                    inspectedIndex: activeInspected
+                )
+            } else {
+                HStack(alignment: .top, spacing: 6) {
+                    ForEach(Array(columns.enumerated()), id: \.element.id) { index, item in
+                        let isLeader = (index == resolvedLeader)
+                        Text(item.label)
+                            .font(.caption2.weight(isLeader ? .bold : .semibold))
+                            .foregroundStyle(isLeader ? DS.textPrimary : DS.textSecondaryReadable)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(dynamicTypeSize >= .xxxLarge ? nil : 1)
+                            .minimumScaleFactor(0.82)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity)
+                    }
                 }
+            }
+
+            if isDenseSlate, let activeIdx = activeInspected {
+                let tapped = columns[activeIdx]
+                HStack(spacing: 6) {
+                    Text(tapped.label)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                    Text("·")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Text(FilmBoxOfficeCard14555.columnPercentText(tapped.percent, isOpenMarket: film.isOpenMarket))
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(DS.blueReadable)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(DS.trackBg, in: Capsule())
+                .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         .padding(.top, 2)
+
+        if usesHorizontalOverflow {
+            ScrollView(.horizontal, showsIndicators: false) {
+                barAndAxis
+            }
+        } else {
+            barAndAxis
+        }
     }
 
     @ViewBuilder
-    private func columnBarShape(isLeader: Bool) -> some View {
+    private func denseAxisLabelsRow(
+        columns: [FilmBoxOfficeRange14555],
+        leaderIndex: Int?,
+        inspectedIndex: Int?
+    ) -> some View {
+        let highlightIndex = inspectedIndex ?? leaderIndex
+        let showMiddle: Int? = {
+            guard let hi = highlightIndex, hi > 0, hi < columns.count - 1 else { return nil }
+            return hi
+        }()
+
+        HStack(alignment: .top, spacing: 8) {
+            if let first = columns.first {
+                let leftHighlighted = (highlightIndex == 0)
+                Text(first.label)
+                    .font(.caption2.weight(leftHighlighted ? .bold : .semibold))
+                    .foregroundStyle(leftHighlighted ? DS.textPrimary : DS.textSecondaryReadable)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            Spacer(minLength: 8)
+
+            if columns.count > 1, let last = columns.last {
+                let rightHighlighted = (highlightIndex == columns.count - 1)
+                Text(last.label)
+                    .font(.caption2.weight(rightHighlighted ? .bold : .semibold))
+                    .foregroundStyle(rightHighlighted ? DS.textPrimary : DS.textSecondaryReadable)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .overlay {
+            if let midIdx = showMiddle {
+                GeometryReader { geo in
+                    let rawCenter = geo.size.width * FilmBoxOfficeCard14555.denseLeaderCenterFraction(
+                        index: midIdx,
+                        count: columns.count
+                    )
+                    let clampedX = min(max(rawCenter, geo.size.width * 0.24), geo.size.width * 0.76)
+                    Text(columns[midIdx].label)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .position(x: clampedX, y: geo.size.height * 0.5)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func columnBarShape(isLeader: Bool, isEmptyMarket: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8)
         if isLeader {
             shape
                 .fill(DS.blue)
         } else {
             shape
-                .fill(DS.blue.opacity(0.18))
+                .fill(DS.blue.opacity(isEmptyMarket ? 0.12 : 0.18))
                 .overlay(
-                    shape.strokeBorder(DS.blue.opacity(0.55), lineWidth: 1.5)
+                    shape.strokeBorder(DS.blue.opacity(isEmptyMarket ? 0.70 : 0.55), lineWidth: 1.5)
                 )
         }
     }
