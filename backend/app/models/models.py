@@ -4065,7 +4065,7 @@ class GuessReturnModelRun(Base):
     day_pt: Mapped[date] = mapped_column(Date, primary_key=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     model_name: Mapped[str] = mapped_column(String(80), nullable=False)
-    plain_rate_pct: Mapped[int] = mapped_column(Integer, nullable=False, server_default="25")
+    plain_rate_pct: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     rules_json: Mapped[dict] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), nullable=False
     )
@@ -4129,7 +4129,7 @@ class GuessReturnDailyGrade(Base):
     day_pt: Mapped[date] = mapped_column(Date, primary_key=True)
     n_graded: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     actual_return_rate: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    plain_rate_pct: Mapped[int] = mapped_column(Integer, nullable=False, server_default="25")
+    plain_rate_pct: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     model_brier: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     plain_brier: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     model_beats_plain: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)

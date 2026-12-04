@@ -375,7 +375,7 @@ export interface GuessEvalSummaryInput {
       day: string;
       n_graded: number;
       actual_return_rate: number | null;
-      plain_rate_pct: number;
+      plain_rate_pct: number | null;
       model_brier: number | null;
       plain_brier: number | null;
       model_beats_plain: boolean | null;
@@ -388,7 +388,7 @@ export interface GuessEvalSummaryInput {
       day: string;
       status: string;
       model_name: string;
-      plain_rate_pct: number;
+      plain_rate_pct: number | null;
       estimated_cost_usd: number;
       cap_usd: number;
     } | null;

@@ -43,7 +43,6 @@ RETURN_FORECAST_RETENTION_DAYS = 60
 RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD = 20
 RETURN_FORECAST_REAL_MIN_N = 100
 RETURN_FORECAST_OBSERVED_WINDOW_DAYS = 28
-DEFAULT_PLAIN_RATE_PCT = 25
 TOO_FEW_PLAYERS_LINE = (
     "Too few players so far to say. Come back tomorrow and you are one of the first we count."
 )
@@ -166,7 +165,7 @@ def sanitize_basis_text(text: Any, fallback: str = "Based on what you played tod
 
 
 def build_settlement_line(predicted_pct: int, returned: bool) -> str:
-    pct = clamp_pct(predicted_pct, low=1, high=99, default=DEFAULT_PLAIN_RATE_PCT)
+    pct = clamp_pct(predicted_pct, low=0, high=100, default=0)
     if returned:
         return f"We said {pct}%. You came back."
     return f"We said {pct}%. You sat that one out."
@@ -381,7 +380,7 @@ def compute_session_return_forecast(
 
 
 def compute_brier_scores(
-    rows: Sequence[tuple[int, int, bool]],
+    rows: Sequence[tuple[int, Optional[int], bool]],
 ) -> tuple[Optional[float], Optional[float], Optional[bool]]:
     """Return `(model_brier, plain_brier, model_beats_plain)` over settled `(pred_pct, plain_pct, returned)` tuples."""
     if not rows:
@@ -389,13 +388,17 @@ def compute_brier_scores(
     n = len(rows)
     model_sq = 0.0
     plain_sq = 0.0
+    has_all_plain = all(plain_pct is not None for _, plain_pct, _ in rows)
     for pred_pct, plain_pct, returned in rows:
         actual = 1.0 if returned else 0.0
-        p_m = clamp_pct(pred_pct, low=1, high=99, default=DEFAULT_PLAIN_RATE_PCT) / 100.0
-        p_b = clamp_pct(plain_pct, low=1, high=99, default=DEFAULT_PLAIN_RATE_PCT) / 100.0
+        p_m = clamp_pct(pred_pct, low=0, high=100, default=0) / 100.0
         model_sq += (p_m - actual) ** 2
-        plain_sq += (p_b - actual) ** 2
+        if has_all_plain and plain_pct is not None:
+            p_b = clamp_pct(plain_pct, low=0, high=100, default=0) / 100.0
+            plain_sq += (p_b - actual) ** 2
     model_brier = round(model_sq / n, 6)
+    if not has_all_plain:
+        return model_brier, None, None
     plain_brier = round(plain_sq / n, 6)
     return model_brier, plain_brier, model_brier < plain_brier
 
@@ -417,7 +420,7 @@ async def _upsert_model_run(
     target_day: date,
     status: str,
     model_name: str,
-    plain_rate_pct: int,
+    plain_rate_pct: Optional[int],
     rules: dict[str, Any],
     prompt_tokens: int,
     completion_tokens: int,
@@ -466,15 +469,6 @@ async def run_nightly_return_forecast(
     now = reference_time if reference_time.tzinfo is not None else reference_time.replace(tzinfo=timezone.utc)
     cutoff_as_of_day = target_day - timedelta(days=1)
 
-    latest_grade = await db.scalar(
-        select(GuessReturnDailyGrade).order_by(GuessReturnDailyGrade.day_pt.desc()).limit(1)
-    )
-    plain_rate_pct = (
-        clamp_pct(latest_grade.plain_rate_pct, low=1, high=99, default=DEFAULT_PLAIN_RATE_PCT)
-        if latest_grade is not None
-        else DEFAULT_PLAIN_RATE_PCT
-    )
-
     outcomes_start = target_day - timedelta(days=14)
     total_settled_14d = int(
         await db.scalar(
@@ -489,6 +483,13 @@ async def run_nightly_return_forecast(
 
     observed_bases_28d = await compute_observed_return_bases(db, as_of_day=cutoff_as_of_day)
     rules = normalize_rules({"observed_bases": observed_bases_28d})
+    plain_entry = observed_bases_28d.get("plain") or {}
+    plain_rate_pct: Optional[int] = (
+        int(plain_entry["pct"])
+        if int(plain_entry.get("n", 0) or 0) >= RETURN_FORECAST_REAL_MIN_N
+        and plain_entry.get("pct") is not None
+        else None
+    )
 
     model_name = "counts_only"
     prompt_tokens = 0
@@ -598,11 +599,21 @@ async def run_morning_return_forecast_grade(
         returned_user_ids.update(int(u) for u in pr_uids if u is not None)
 
     run_row = await db.get(GuessReturnModelRun, graded_day)
-    prior_plain_pct = (
-        int(run_row.plain_rate_pct)
-        if run_row is not None
-        else DEFAULT_PLAIN_RATE_PCT
-    )
+    plain_rate_pct: Optional[int] = None
+    has_observed_plain = False
+    if run_row is not None and isinstance(run_row.rules_json, Mapping):
+        observed = run_row.rules_json.get("observed_bases")
+        if isinstance(observed, Mapping):
+            plain_entry = observed.get("plain")
+            if isinstance(plain_entry, Mapping):
+                has_observed_plain = True
+                if (
+                    int(plain_entry.get("n", 0) or 0) >= RETURN_FORECAST_REAL_MIN_N
+                    and plain_entry.get("pct") is not None
+                ):
+                    plain_rate_pct = max(0, min(100, int(plain_entry["pct"])))
+    if not has_observed_plain and run_row is not None and run_row.plain_rate_pct is not None:
+        plain_rate_pct = max(0, min(100, int(run_row.plain_rate_pct)))
 
     n_graded = len(forecasts)
     returned_count = 0
@@ -614,7 +625,6 @@ async def run_morning_return_forecast_grade(
             returned_count += 1
 
     actual_rate = round(returned_count / n_graded, 6) if n_graded > 0 else None
-    plain_rate_pct = clamp_pct(round(actual_rate * 100), low=1, high=99, default=prior_plain_pct) if actual_rate is not None else prior_plain_pct
     score_rows = [
         (int(f_row.predicted_pct), plain_rate_pct, bool(f_row.returned_next_day))
         for f_row in forecasts
@@ -650,7 +660,11 @@ async def run_morning_return_forecast_grade(
     recent_grades = (
         await db.scalars(
             select(GuessReturnDailyGrade)
-            .where(GuessReturnDailyGrade.day_pt <= graded_day, GuessReturnDailyGrade.model_brier.is_not(None))
+            .where(
+                GuessReturnDailyGrade.day_pt <= graded_day,
+                GuessReturnDailyGrade.model_brier.is_not(None),
+                GuessReturnDailyGrade.plain_brier.is_not(None),
+            )
             .order_by(GuessReturnDailyGrade.day_pt.desc())
             .limit(14)
         )

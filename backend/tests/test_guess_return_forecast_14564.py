@@ -525,6 +525,7 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
     run_row = db_sess.get(GuessReturnModelRun, day)
     assert run_row is not None
     assert run_row.model_name == "counts_only"
+    assert run_row.plain_rate_pct is None
     assert run_row.estimated_cost_usd == 0.0
     assert "observed_bases" in run_row.rules_json
 
@@ -536,9 +537,11 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
     assert grade_res["terminal"] == "complete"
     assert grade_res["n_graded"] == 2
     assert grade_res["actual_return_rate"] == 0.5
-    assert grade_res["plain_rate_pct"] == 50
-    assert grade_res["trailing_14d_days"] == 14
-    assert grade_res["model_behind_plain_14d"] is True
+    assert grade_res["plain_rate_pct"] is None
+    assert grade_res["plain_brier"] is None
+    assert grade_res["model_beats_plain"] is None
+    assert grade_res["trailing_14d_days"] == 13
+    assert grade_res["model_behind_plain_14d"] is False
     assert grade_res["pruned_old_forecasts"] >= 1
 
     u1_row = db_sess.query(GuessReturnUserForecast).filter_by(day_pt=day, user_id=1).one()
@@ -769,3 +772,77 @@ async def test_today_and_yesterday_first_day_players_excluded_from_observed_coun
         app.dependency_overrides.clear()
         db_sess.close()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_morning_grade_uses_prior_plain_rate_and_scores_accurate_forecasts_ahead():
+    """Fable review #2/#3: grade compares against prior plain rate (never realised rate) and stays None when unknown."""
+    engine = create_engine("sqlite:///:memory:")
+    _create_forecast_tables(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+
+    graded_day = date(2026, 12, 4)
+    next_day = date(2026, 12, 5)
+    now = datetime(2026, 12, 6, 15, 15, tzinfo=timezone.utc)
+
+    # Prior plain forecast known before graded_day is 30% (200 first-day players, 60 came back).
+    # Realised return rate on graded_day will be 50% (1 of 2 returned), which must NOT overwrite plain_rate_pct.
+    db_sess.add(User(id=201, email="ret@example.com", access_level="user"))
+    db_sess.add(User(id=202, email="miss@example.com", access_level="user"))
+    db_sess.add(
+        GuessReturnModelRun(
+            day_pt=graded_day,
+            status="counts_ready",
+            model_name="counts_only",
+            plain_rate_pct=30,
+            rules_json={
+                "observed_bases": {
+                    "plain": {"key": "plain", "n": 200, "returned": 60, "pct": 30, "margin_pct": 6, "sentence": None}
+                }
+            },
+        )
+    )
+    db_sess.add_all(
+        [
+            GuessReturnUserForecast(
+                day_pt=graded_day,
+                user_id=201,
+                predicted_pct=85,
+                basis_text="Accurate high forecast.",
+                signals_json={"self_yes": True},
+                played_at=now - timedelta(days=2),
+            ),
+            GuessReturnUserForecast(
+                day_pt=graded_day,
+                user_id=202,
+                predicted_pct=15,
+                basis_text="Accurate low forecast.",
+                signals_json={"self_no": True},
+                played_at=now - timedelta(days=2),
+            ),
+            GuessReturnUserForecast(
+                day_pt=next_day,
+                user_id=201,
+                predicted_pct=None,
+                basis_text=TOO_FEW_PLAYERS_LINE,
+                signals_json={},
+                played_at=now - timedelta(days=1),
+            ),
+        ]
+    )
+    db_sess.commit()
+
+    grade_res = await run_morning_return_forecast_grade(
+        async_db,
+        graded_day=graded_day,
+        reference_time=now,
+    )
+    assert grade_res["n_graded"] == 2
+    assert grade_res["actual_return_rate"] == 0.5
+    assert grade_res["plain_rate_pct"] == 30
+    assert grade_res["model_beats_plain"] is True
+    assert grade_res["model_brier"] < grade_res["plain_brier"]
+
+    db_sess.close()
+    engine.dispose()

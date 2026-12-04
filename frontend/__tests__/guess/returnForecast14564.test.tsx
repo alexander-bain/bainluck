@@ -363,6 +363,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
   it.each([
     {
       place: "in-play card",
+      expectSelfPrompt: false,
       screenSelector: '[data-testid="card"]',
       makeState: () => ({
         packId: DAILY_PACK.id,
@@ -375,6 +376,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     },
     {
       place: "step-end summary",
+      expectSelfPrompt: false,
       screenSelector: '[data-testid="step-end"]',
       makeState: () => {
         const alex = emptyEntry(DAILY_PACK, "Alex", "here");
@@ -394,6 +396,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     },
     {
       place: "results",
+      expectSelfPrompt: true,
       screenSelector: '[data-testid="share"]',
       makeState: () => ({
         packId: DAILY_PACK.id,
@@ -412,7 +415,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     },
   ])(
     "prints no percentage or bare '%' in $place when fewer than 100 players exist (n = 99)",
-    async ({ makeState, screenSelector }) => {
+    async ({ makeState, screenSelector, expectSelfPrompt }) => {
       saveGame(makeState());
       installFetchMock("first_session", "under_100");
       await act(async () => {
@@ -432,7 +435,11 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
       expect(host.querySelector('[data-testid="return-forecast-pct"]')).toBeNull();
       expect(card?.textContent ?? "").not.toContain("%");
       expect(host.querySelector('[data-testid="return-forecast-basis"]')?.textContent).toBe(TOO_FEW_PLAYERS_LINE);
-      expect(host.querySelector('[data-testid="return-self-forecast"]')).not.toBeNull();
+      if (expectSelfPrompt) {
+        expect(host.querySelector('[data-testid="return-self-forecast"]')).not.toBeNull();
+      } else {
+        expect(host.querySelector('[data-testid="return-self-forecast"]')).toBeNull();
+      }
     },
   );
 });

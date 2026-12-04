@@ -255,7 +255,9 @@ export default function AdminEvalsStrip({
                     <td className="py-1 pr-2 text-right tabular-nums">
                       {row.actual_return_rate != null ? `${Math.round(row.actual_return_rate * 100)}%` : "—"}
                     </td>
-                    <td className="py-1 pr-2 text-right tabular-nums">{row.plain_rate_pct}%</td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.plain_rate_pct != null ? `${row.plain_rate_pct}%` : "—"}
+                    </td>
                     <td className="py-1 pr-2 text-right tabular-nums">
                       {row.model_brier != null ? row.model_brier.toFixed(3) : "—"}
                     </td>

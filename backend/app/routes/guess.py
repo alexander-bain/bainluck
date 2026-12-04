@@ -1168,7 +1168,7 @@ async def get_guess_admin_eval_summary(
                 "day": g.day_pt.isoformat(),
                 "n_graded": int(g.n_graded or 0),
                 "actual_return_rate": g.actual_return_rate,
-                "plain_rate_pct": int(g.plain_rate_pct or 25),
+                "plain_rate_pct": int(g.plain_rate_pct) if g.plain_rate_pct is not None else None,
                 "model_brier": g.model_brier,
                 "plain_brier": g.plain_brier,
                 "model_beats_plain": g.model_beats_plain,
@@ -1189,7 +1189,9 @@ async def get_guess_admin_eval_summary(
                 "day": run_row.day_pt.isoformat(),
                 "status": run_row.status,
                 "model_name": run_row.model_name,
-                "plain_rate_pct": int(run_row.plain_rate_pct or 25),
+                "plain_rate_pct": (
+                    int(run_row.plain_rate_pct) if run_row.plain_rate_pct is not None else None
+                ),
                 "estimated_cost_usd": float(run_row.estimated_cost_usd or 0.0),
                 "cap_usd": float(run_row.cap_usd or MAX_RETURN_FORECAST_COST_USD_PER_DAY),
             }
