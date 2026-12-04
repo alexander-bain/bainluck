@@ -32,12 +32,14 @@ extension GameActivitySnapshot {
                   scoreObservedAt: scoreObservedAt, probabilityObservedAt: probabilityObservedAt)
     }
 
-    /// First slice follows a started game. Upcoming/opening-line pricing is not
-    /// presented as a live forecast, and a phone receipt never dates a score.
+    /// Follows a scheduled or started game (`#14525` adds pregame before kickoff).
+    /// Opening-line pricing is never presented as a blended forecast, and a phone
+    /// receipt never dates a score.
     @MainActor
     static func liveActivityReading(for event: EventDetail, now: Date = Date()) -> GameActivitySnapshot? {
         let lifecycle = activityLifecycle(for: event.status)
-        guard lifecycle == .live || lifecycle == .suspended || lifecycle == .final || lifecycle == .closed else {
+        guard lifecycle == .live || lifecycle == .suspended || lifecycle == .scheduled
+            || lifecycle == .final || lifecycle == .closed else {
             return nil
         }
         guard lifecycle != .suspended || EventState.isSuspendedAndStarted(
@@ -82,20 +84,38 @@ extension GameActivitySnapshot {
         // that IS a clock is dropped.
         let chip = PeriodLabel.normalize(event.espn?.period ?? "", sport: event.sport)
         let period = chip.isEmpty || chip.contains(":") || chip.contains("'") ? nil : chip
-        // #10864 — the page's own admitted in-play pair (Alex, Oct 23: "Prominent
-        // probabilities and projected final scores"). A withheld or absent
-        // object prints nothing here, as it prints nothing on the page.
-        var projected: LiveProjectedFinalAdmission2920.Printed?
-        if case .admitted(let printed) = LiveProjectedFinal2920.page(event, now: now) { projected = printed }
+        // #10864 / #14525 — live games use only the page's own admitted in-play
+        // pair (#2920), never pregame or bare `projected_*`; scheduled games use
+        // the event card's pregame pair (`ScheduledCardProjectedFinal12616`).
+        let canGrade = EventState.canStillBeGraded(event.status, commenceTime: event.commenceTime?.asDate)
+        var projected: (home: Int, away: Int, label: String)?
+        if lifecycle == .live, case .admitted(let printed) = LiveProjectedFinal2920.page(event, now: now) {
+            projected = (home: printed.home, away: printed.away, label: printed.label)
+        } else if lifecycle == .scheduled,
+                  let pair = ScheduledCardProjectedFinal12616.resolve(
+                    odds: event.currentOdds,
+                    sportKey: event.sport,
+                    homeChance: canGrade ? home : nil,
+                    awayChance: canGrade ? away : nil
+                  ) {
+            let label = FinalForecastComparison11296.unit(forSport: event.sport) == "goals"
+                ? "Projected final (90 min)"
+                : "Projected final"
+            projected = (home: pair.home, away: pair.away, label: label)
+        }
         let pregame = pregameReading(for: event)
+        let showsLiveOrFinalScore = lifecycle != .scheduled
         return GameActivitySnapshot(
             eventID: event.id, homeTeam: event.homeTeam, awayTeam: event.awayTeam,
-            lifecycle: lifecycle, homeScore: event.homeScore, awayScore: event.awayScore,
+            lifecycle: lifecycle,
+            homeScore: showsLiveOrFinalScore ? event.homeScore : nil,
+            awayScore: showsLiveOrFinalScore ? event.awayScore : nil,
             homeProbability: home, awayProbability: away,
             sport: event.sport,
             // All three values are immutable fields from the same served response.
             // An orphan clock, partial tuple or absent attribution proves no age.
-            scoreObservedAt: event.homeScore.map({ $0 >= 0 }) == true
+            scoreObservedAt: showsLiveOrFinalScore
+                && event.homeScore.map({ $0 >= 0 }) == true
                 && event.awayScore.map({ $0 >= 0 }) == true
                 && event.scoreSource?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 ? event.scoreObservedAt?.asDate : nil,

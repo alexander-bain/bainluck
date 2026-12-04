@@ -117,6 +117,31 @@ struct GameActivityReading {
         let pair = TeamShortName.shortPair(away: snapshot.awayTeam, home: snapshot.homeTeam, sportKey: snapshot.sport)
         return side == .home ? pair.home : pair.away
     }
+    /// #14525 — projected final pair and its label, mirroring the event card's
+    /// `Proj.` column before the game starts and while live (never on finals).
+    var projectionPair: (away: Int, home: Int)? {
+        guard matches, (phase == .before || phase == .during),
+              snapshot.lifecycle != .suspended,
+              let home = snapshot.projectedHomeScore,
+              let away = snapshot.projectedAwayScore,
+              snapshot.projectionLabel != nil else { return nil }
+        return (away, home)
+    }
+    var hasProjection: Bool { projectionPair != nil }
+    func projectedScore(_ side: Side) -> Int? {
+        projectionPair.map { side == .home ? $0.home : $0.away }
+    }
+    func projectedText(_ side: Side) -> String? {
+        projectedScore(side).map(String.init)
+    }
+    /// Exact column header word from `CompactGameCard12616.columnHeaders`.
+    var projectionColumnHeader: String { "Proj." }
+    var projectionBannerText: String? {
+        guard let pair = projectionPair,
+              let label = snapshot.projectionLabel else { return nil }
+        let prefix = label.contains("90 min") ? "Projected (90 min)" : "Projected"
+        return "\(prefix): \(badge(.away)) \(pair.away) \u{2013} \(badge(.home)) \(pair.home)"
+    }
     /// Direction 209 — after a game, each side's pregame chance ("42%"), as the
     /// page's Pregame column prints it. Nothing before or during a game.
     func pregameText(_ side: Side) -> String? {
@@ -362,6 +387,10 @@ struct GameActivityReading {
     func rowSpoken(_ side: Side) -> String {
         var parts = [name(side)]
         if showsScore { parts.append(score(side).map { "\($0)" } ?? "score unavailable") }
+        if let projected = projectedText(side) {
+            let label = snapshot.projectionLabel ?? "projected final"
+            parts.append("\(label) \(projected)")
+        }
         if let now = nowText(side) { parts.append("\(spokenProbabilityText(now)) chance to win") }
         if let pregame = pregameText(side) { parts.append("\(spokenProbabilityText(pregame)) chance before the game") }
         if let verdict = verdict(side) { parts.append(verdict) }
@@ -449,15 +478,21 @@ struct GameActivityLockMetrics {
     let nameSize: CGFloat
     let headerSize: CGFloat
     let footerSize: CGFloat
+    let hasProjection: Bool
 
     var scoreWidth: CGFloat {
-        ceil(48 * (headerSize / HeadlineStyleTable199.headerBaseSize(.lockScreen)))
+        let base: CGFloat = hasProjection ? 42 : 48
+        return ceil(base * (headerSize / HeadlineStyleTable199.headerBaseSize(.lockScreen)))
+    }
+    var projectedWidth: CGFloat {
+        ceil(42 * (headerSize / HeadlineStyleTable199.headerBaseSize(.lockScreen)))
     }
     var pregameWidth: CGFloat {
         ceil(64 * (headerSize / HeadlineStyleTable199.headerBaseSize(.lockScreen)))
     }
     var nowWidth: CGFloat {
-        ceil(78 * (nowSize / HeadlineStyleTable199.nowBaseSize(.lockScreen)))
+        let base: CGFloat = hasProjection ? 64 : 78
+        return ceil(base * (nowSize / HeadlineStyleTable199.nowBaseSize(.lockScreen)))
     }
     var tickWidth: CGFloat { 18 }
 }
@@ -466,6 +501,7 @@ struct GameActivityLockMetrics {
 @available(iOS 17.0, *)
 struct GameActivityLockScreenView: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .title3) private var rawNowSize: CGFloat = HeadlineStyleTable199.nowBaseSize(.lockScreen)
     @ScaledMetric(relativeTo: .body) private var rawScoreProminentSize: CGFloat = HeadlineStyleTable199.secondNumberBaseSize(.lockScreen, prominent: true)
     @ScaledMetric(relativeTo: .subheadline) private var rawScoreRegularSize: CGFloat = HeadlineStyleTable199.secondNumberBaseSize(.lockScreen, prominent: false)
@@ -474,6 +510,14 @@ struct GameActivityLockScreenView: View {
     @ScaledMetric(relativeTo: .caption2) private var rawFooterSize: CGFloat = HeadlineStyleTable199.quietTextBaseSize(.lockScreen)
     let reading: GameActivityReading
 
+    private var stacksProjection: Bool {
+        reading.hasProjection && dynamicTypeSize.isAccessibilitySize
+    }
+
+    private var showsInlineProjection: Bool {
+        reading.hasProjection && !stacksProjection
+    }
+
     private var metrics: GameActivityLockMetrics {
         GameActivityLockMetrics(
             nowSize: min(rawNowSize, 26),
@@ -481,7 +525,8 @@ struct GameActivityLockScreenView: View {
             scoreRegularSize: min(rawScoreRegularSize, 18),
             nameSize: min(rawNameSize, 18),
             headerSize: min(rawHeaderSize, 14),
-            footerSize: min(rawFooterSize, 13)
+            footerSize: min(rawFooterSize, 13),
+            hasProjection: showsInlineProjection
         )
     }
 
@@ -494,11 +539,25 @@ struct GameActivityLockScreenView: View {
             }
             if reading.matches {
                 VStack(spacing: 3) {
-                    if reading.showsScore || reading.pair != nil || (reading.phase == .after && reading.hasPregame) {
-                        GameActivityColumnLabels(reading: reading, metrics: m)
+                    if reading.showsScore || reading.pair != nil || showsInlineProjection || (reading.phase == .after && reading.hasPregame) {
+                        GameActivityColumnLabels(
+                            reading: reading,
+                            metrics: m,
+                            showsInlineProjection: showsInlineProjection
+                        )
                     }
-                    GameActivityTeamRow(reading: reading, side: .away, metrics: m)
-                    GameActivityTeamRow(reading: reading, side: .home, metrics: m)
+                    GameActivityTeamRow(
+                        reading: reading,
+                        side: .away,
+                        metrics: m,
+                        showsInlineProjection: showsInlineProjection
+                    )
+                    GameActivityTeamRow(
+                        reading: reading,
+                        side: .home,
+                        metrics: m,
+                        showsInlineProjection: showsInlineProjection
+                    )
                 }
                 if let pair = reading.pair {
                     let colors = reading.barColors(onDark: scheme == .dark)
@@ -514,6 +573,14 @@ struct GameActivityLockScreenView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if stacksProjection, let line = reading.projectionBannerText {
+                    Text(line)
+                        .font(HeadlineStyleTable199.quietText(.lockScreen, monospacedDigits: true, scaledSize: m.footerSize))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 GameActivityFooter(reading: reading, alignment: .leading, scaledSize: m.footerSize, allowsWrap: true)
@@ -534,6 +601,7 @@ struct GameActivityTeamRow: View {
     let reading: GameActivityReading
     let side: GameActivityReading.Side
     let metrics: GameActivityLockMetrics
+    var showsInlineProjection: Bool = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
@@ -556,6 +624,14 @@ struct GameActivityTeamRow: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: metrics.pregameWidth, alignment: .trailing)
             }
+            if reading.phase == .before, showsInlineProjection, let projected = reading.projectedText(side) {
+                Text(projected)
+                    .font(HeadlineStyleTable199.secondNumbers(.lockScreen, prominent: false, scaledSize: metrics.scoreRegularSize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: metrics.projectedWidth, alignment: .trailing)
+            }
             if reading.showsScore {
                 let isFinalWinner = reading.phase == .after && reading.losingSide != side
                 Text(reading.scoreText(side))
@@ -568,6 +644,14 @@ struct GameActivityTeamRow: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: metrics.scoreWidth, alignment: .trailing)
+            }
+            if reading.phase == .during, showsInlineProjection, let projected = reading.projectedText(side) {
+                Text(projected)
+                    .font(HeadlineStyleTable199.secondNumbers(.lockScreen, prominent: false, scaledSize: metrics.scoreRegularSize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: metrics.projectedWidth, alignment: .trailing)
             }
             if let now = reading.nowText(side) {
                 // #199 / 200-B / #12999 — "Now" is the largest thing, always in the team's colour.
@@ -601,19 +685,26 @@ struct GameActivityTeamRow: View {
     }
 }
 
-/// #199 — the page headline's column labels, in its words and case: "Score"
-/// and "Now" (`EventSportHeadlines12472.LiveColumnHeaders`). Every header stays
-/// on one line and never wraps or cuts (#12999).
+/// #199 / #14525 — the page headline's column labels, in the card's own words
+/// and case (`CompactGameCard12616.columnHeaders`): `Proj.` + `Chance` before,
+/// `Score` + `Proj.` + `Now` during play, and `Pregame` + `Final` after (#12999).
 @available(iOS 17.0, *)
 struct GameActivityColumnLabels: View {
     let reading: GameActivityReading
     let metrics: GameActivityLockMetrics
+    var showsInlineProjection: Bool = false
 
     var body: some View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
             switch reading.phase {
             case .before:
+                if showsInlineProjection {
+                    Text(reading.projectionColumnHeader)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: metrics.projectedWidth, alignment: .trailing)
+                }
                 Text("Chance")
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -624,6 +715,12 @@ struct GameActivityColumnLabels: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .frame(minWidth: metrics.scoreWidth, alignment: .trailing)
+                }
+                if showsInlineProjection {
+                    Text(reading.projectionColumnHeader)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: metrics.projectedWidth, alignment: .trailing)
                 }
                 if reading.pair != nil {
                     Text("Now")
