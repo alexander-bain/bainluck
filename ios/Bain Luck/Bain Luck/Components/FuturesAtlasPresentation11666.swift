@@ -1481,7 +1481,7 @@ struct FuturesAtlasHeadlineCard192A: View {
         color: Color
     ) -> some View {
         switch row.displayValue {
-        case .chance, .probabilityBound:
+        case .chance:
             Text(row.displayValue.primaryLabel)
                 .font(.callout.weight(.bold).monospacedDigit())
                 .foregroundStyle(color)
@@ -1493,6 +1493,11 @@ struct FuturesAtlasHeadlineCard192A: View {
             Text(row.displayValue.primaryLabel)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(DS.textSecondary)
+        case .probabilityBound(let bound):
+            Text(bound)
+                .font(.callout.weight(.bold).monospacedDigit())
+                .foregroundStyle(color)
+                .accessibilityLabel(spokenProbabilityText(bound))
         }
     }
 }
