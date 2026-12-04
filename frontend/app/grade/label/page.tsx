@@ -20,8 +20,8 @@ import {
   batchFromSearch,
   batchSummaryPath,
   batchesPath,
-  formatCheckFeedbackLines,
   formatPeerMatchLine,
+  formatPlainCheckResultLines,
   labelRequestInit,
   markExamplesCompleted,
   normalizeLabelerName,
@@ -50,7 +50,7 @@ export default function UnifiedLabelPage() {
   }, []);
 
   return (
-    <AdminAuthProvider minLevel="labeler">
+    <AdminAuthProvider minLevel="labeler" allowSecretFallback={false}>
       <UnifiedLabelSession />
     </AdminAuthProvider>
   );
@@ -356,6 +356,13 @@ function UnifiedLabelSession() {
           <div className="mt-2 space-y-2">
             {batches.map((b) => {
               const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
+              const remaining = Math.max(0, b.total_items - b.completed_count);
+              const progressBadge =
+                b.total_items > 0 && remaining === 0
+                  ? "Done"
+                  : b.completed_count > 0
+                    ? `${remaining} left`
+                    : `${b.example_count} examples · ${b.total_items} cards`;
               return (
                 <button
                   key={b.batch_id}
@@ -370,7 +377,7 @@ function UnifiedLabelSession() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-text-primary">{b.title}</span>
                     <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
-                      {b.example_count} examples · {b.total_items} cards
+                      {progressBadge}
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-text-secondary-strong">{b.short_label}</p>
@@ -379,25 +386,54 @@ function UnifiedLabelSession() {
             })}
           </div>
 
-          <button
-            type="button"
-            disabled={!cleanName || loading}
-            onClick={() => void startBatch("examples")}
-            className="mt-5 w-full min-h-[52px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
-          >
-            Start 5 practice examples
-          </button>
-
-          {alreadyDidExamples && (
-            <button
-              type="button"
-              disabled={!cleanName || loading}
-              onClick={() => void startBatch("batch")}
-              className="mt-2.5 w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
-            >
-              Already practiced on this phone — jump to real cards
-            </button>
-          )}
+          {(() => {
+            const remainingCount = selectedBatchMeta
+              ? Math.max(0, selectedBatchMeta.total_items - selectedBatchMeta.completed_count)
+              : 0;
+            const batchIsDone = Boolean(
+              selectedBatchMeta && selectedBatchMeta.total_items > 0 && remainingCount === 0,
+            );
+            const skipExamplesFirst = Boolean(
+              alreadyDidExamples || (selectedBatchMeta && selectedBatchMeta.completed_count > 0),
+            );
+            if (skipExamplesFirst) {
+              const primaryLabel = batchIsDone
+                ? "View summary"
+                : selectedBatchMeta && selectedBatchMeta.completed_count > 0
+                  ? `Continue (${remainingCount} left)`
+                  : "Start real cards";
+              return (
+                <>
+                  <button
+                    type="button"
+                    disabled={!cleanName || loading}
+                    onClick={() => void startBatch("batch")}
+                    className="mt-5 w-full min-h-[52px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
+                  >
+                    {primaryLabel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!cleanName || loading}
+                    onClick={() => void startBatch("examples")}
+                    className="mt-2.5 w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
+                  >
+                    Review {selectedBatchMeta?.example_count ?? 5} practice examples
+                  </button>
+                </>
+              );
+            }
+            return (
+              <button
+                type="button"
+                disabled={!cleanName || loading}
+                onClick={() => void startBatch("examples")}
+                className="mt-5 w-full min-h-[52px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
+              >
+                Start 5 practice examples
+              </button>
+            );
+          })()}
 
           {error && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
         </div>
@@ -568,37 +604,43 @@ function UnifiedLabelSession() {
     <Shell showAdminFooterLinks={showAdminFooterLinks}>
       <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-          Batch Complete
+          Finished
         </p>
         <h1 className="mt-1 text-xl font-semibold text-text-primary">
           {summary
-            ? `${summary.done_count} of ${summary.total_items} done, ${grader}.`
-            : `Batch saved, ${grader}.`}
+            ? `${summary.done_count} of ${summary.total_items} cards finished, ${grader}.`
+            : `All saved, ${grader}.`}
         </h1>
 
         {summary && (
           <div className="mt-4 space-y-3">
+            {(() => {
+              const checkLines = formatPlainCheckResultLines(summary.check_performance);
+              if (checkLines.length === 0) return null;
+              return (
+                <div className="rounded-lg border border-surface-border bg-surface-deep p-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                    Your result
+                  </p>
+                  <div className="mt-1 space-y-1">
+                    {checkLines.map((line) => (
+                      <p key={line} className="text-sm font-medium text-text-primary">
+                        {line}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="rounded-lg border border-surface-border bg-surface-deep p-3">
               <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-                Agreement with others
+                How your answers compare
               </p>
               <p className="mt-1 text-sm text-text-primary">
                 {formatPeerMatchLine(summary)}
               </p>
             </div>
-
-            {formatCheckFeedbackLines(summary.check_performance).length > 0 && (
-              <div className="rounded-lg border border-surface-border bg-surface-deep p-3">
-                <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-                  Built-in check cards
-                </p>
-                <ul className="mt-1 space-y-1 text-sm text-text-primary">
-                  {formatCheckFeedbackLines(summary.check_performance).map((line) => (
-                    <li key={line}>• {line}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
 
             <p className="text-xs leading-relaxed text-text-secondary-strong">
               {summary.grader_expert

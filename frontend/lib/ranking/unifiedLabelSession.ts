@@ -291,6 +291,25 @@ export function formatCheckFeedbackLines(checks: CheckPerformance): string[] {
   return lines;
 }
 
+export function formatPlainCheckResultLines(checks: CheckPerformance): string[] {
+  const lines: string[] = [];
+  if (checks.planted_seen > 0) {
+    lines.push(
+      `You caught ${checks.planted_caught} of the ${checks.planted_seen} planted ${
+        checks.planted_seen === 1 ? "mistake" : "mistakes"
+      }.`,
+    );
+  }
+  if (checks.false_alarms > 0) {
+    lines.push(
+      `You flagged ${checks.false_alarms} ${
+        checks.false_alarms === 1 ? "card" : "cards"
+      } that ${checks.false_alarms === 1 ? "was" : "were"} fine.`,
+    );
+  }
+  return lines;
+}
+
 export function readCompletedExamplesMap(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(EXAMPLES_DONE_STORAGE_KEY);
