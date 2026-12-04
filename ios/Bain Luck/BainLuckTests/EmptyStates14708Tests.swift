@@ -63,7 +63,7 @@ final class EmptyStates14708Tests: XCTestCase {
         XCTAssertEqual(nothingYet.resultsEmptyNote, "No completed matches yet.")
         XCTAssertEqual(
             nothingYet.propsEmptyNote,
-            "No curated markets on this tournament yet — they appear here as Kalshi and Polymarket open them."
+            "No markets on this tournament yet. They appear here as they open."
         )
 
         // 2. Could not be shown (matches returned by feed, none could be drawn because players lacked 2 sides/winner)
@@ -95,7 +95,7 @@ final class EmptyStates14708Tests: XCTestCase {
         XCTAssertTrue(couldNotBeShown.results.isEmpty)
         XCTAssertEqual(
             couldNotBeShown.resultsEmptyNote,
-            "Completed matches came back from the feed, but none could be shown."
+            "We have results for this tournament but can't show them right now."
         )
         XCTAssertNotEqual(couldNotBeShown.resultsEmptyNote, "No completed matches yet.")
 
@@ -122,9 +122,22 @@ final class EmptyStates14708Tests: XCTestCase {
         """
         let finished = TournamentHubPresentation(response: try decodeHub(finishedTournamentJSON))
         XCTAssertEqual(finished.resultsEmptyNote, "No completed matches were recorded for this tournament.")
-        XCTAssertEqual(finished.propsEmptyNote, "No curated markets were opened for this tournament.")
+        XCTAssertEqual(finished.propsEmptyNote, "No markets were opened for this tournament.")
         XCTAssertFalse(finished.resultsEmptyNote?.localizedCaseInsensitiveContains("yet") ?? true)
-        XCTAssertFalse(finished.propsEmptyNote?.localizedCaseInsensitiveContains("as Kalshi") ?? true)
         XCTAssertFalse(finished.propsEmptyNote?.localizedCaseInsensitiveContains("open them") ?? true)
+
+        for note in [
+            nothingYet.resultsEmptyNote,
+            nothingYet.propsEmptyNote,
+            couldNotBeShown.resultsEmptyNote,
+            couldNotBeShown.propsEmptyNote,
+            finished.resultsEmptyNote,
+            finished.propsEmptyNote,
+        ].compactMap({ $0 }) {
+            XCTAssertFalse(note.localizedCaseInsensitiveContains("curated"), "Disallowed word 'curated' in: \(note)")
+            XCTAssertFalse(note.localizedCaseInsensitiveContains("feed"), "Disallowed word 'feed' in: \(note)")
+            XCTAssertFalse(note.localizedCaseInsensitiveContains("kalshi"), "Disallowed venue 'kalshi' in: \(note)")
+            XCTAssertFalse(note.localizedCaseInsensitiveContains("polymarket"), "Disallowed venue 'polymarket' in: \(note)")
+        }
     }
 }

@@ -254,7 +254,7 @@ nonisolated struct TournamentHubPresentation: Equatable, Sendable {
         results = Array(finished)
         if finished.isEmpty {
             if !rawResults.isEmpty {
-                resultsEmptyNote = "Completed matches came back from the feed, but none could be shown."
+                resultsEmptyNote = "We have results for this tournament but can't show them right now."
             } else if allBoardsDecided {
                 resultsEmptyNote = "No completed matches were recorded for this tournament."
             } else {
@@ -287,8 +287,8 @@ nonisolated struct TournamentHubPresentation: Equatable, Sendable {
         props = Array(shownProps)
         if shownProps.isEmpty {
             propsEmptyNote = allBoardsDecided
-                ? "No curated markets were opened for this tournament."
-                : "No curated markets on this tournament yet — they appear here as Kalshi and Polymarket open them."
+                ? "No markets were opened for this tournament."
+                : "No markets on this tournament yet. They appear here as they open."
         } else {
             propsEmptyNote = nil
         }
