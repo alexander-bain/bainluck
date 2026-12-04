@@ -18,6 +18,19 @@ from app.services.database import Base
 from app.utils.rate_limit import _is_exempt
 
 
+@pytest.fixture(autouse=True)
+def _freeze_funnel_clock(monkeypatch):
+    from app.routes import funnel as _funnel_mod
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = datetime(2026, 12, 4, 20, 0, 0, tzinfo=timezone.utc)
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(_funnel_mod, "datetime", _FrozenDatetime)
+
+
 class _SyncAsyncSession:
     def __init__(self, session):
         self._session = session
