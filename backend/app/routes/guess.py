@@ -18,16 +18,30 @@ import logging
 import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import GuessDailyEdition, GuessGroupEntry
-from app.routes.admin_utils import _check_admin_secret, admin_account_identity
+from app.dependencies.auth import get_optional_user
+from app.models.models import (
+    GuessCardRating,
+    GuessCardUserRating,
+    GuessDailyEdition,
+    GuessGroupEntry,
+    User,
+)
+from app.routes.admin_utils import (
+    _admin_user_emails,
+    _admin_user_ids,
+    _check_admin_secret,
+    admin_account_identity,
+)
 from app.services.database import get_db, get_db_rw
 from app.utils.guess_daily import (
     GROUP_LOCK_NS,
@@ -61,6 +75,9 @@ _CLIENT_WINDOW_S = 300
 _CLIENT_LIMIT = 8
 _GROUP_WINDOW_S = 60
 _GROUP_LIMIT = 20
+_RATE_WINDOW_S = 3600
+_RATE_LIMIT = 60
+_RATE_DEDUP_WINDOW_S = 86400
 _SALT_TTL_S = 172800
 _PUBLIC_BOARD_CACHE_TTL_S = 60
 _PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v1:"
@@ -304,6 +321,288 @@ class GuessEntrySubmission(BaseModel):
     nickname: str = Field(..., min_length=1, max_length=32)
     answers: list[int] = Field(..., min_length=15, max_length=15)
     step_times: list[int] = Field(..., min_length=3, max_length=3)
+
+
+class GuessCardRatingRequest(BaseModel):
+    """Per-card thumbs and 5-face roast rating (#14482 Part 2, 581: C, 588: A)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    day: date
+    card_id: str = Field(..., min_length=1, max_length=80)
+    target: Literal["card", "roast"]
+    vote: Literal["up", "down", "no", "okay", "good", "funny", "too_good"]
+
+    @model_validator(mode="after")
+    def _validate_vote_for_target(self) -> "GuessCardRatingRequest":
+        if self.target == "card" and self.vote not in ("up", "down"):
+            raise ValueError("Card ratings only accept 'up' or 'down'.")
+        if self.target == "roast" and self.vote not in (
+            "no",
+            "okay",
+            "good",
+            "funny",
+            "too_good",
+        ):
+            raise ValueError(
+                "Roast ratings only accept 'no', 'okay', 'good', 'funny', or 'too_good'."
+            )
+        return self
+
+
+_RATING_COL_BY_KEY: dict[tuple[str, str], str] = {
+    ("card", "up"): "card_up",
+    ("card", "down"): "card_down",
+    ("roast", "no"): "roast_no",
+    ("roast", "okay"): "roast_okay",
+    ("roast", "good"): "roast_good",
+    ("roast", "funny"): "roast_funny",
+    ("roast", "too_good"): "roast_too_good",
+}
+
+
+async def _enforce_rate_burst_limit(request: Request) -> str:
+    now_s = int(time.time())
+    salt = await _get_daily_rate_limit_salt(now_s)
+    bucket = _ephemeral_client_bucket(request, salt)
+    client_count = await _hit_window(f"rate:{bucket}", _RATE_WINDOW_S, now_s)
+    if client_count > _RATE_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many ratings sent from here right now. Please try again later.",
+        )
+    return bucket
+
+
+async def _claim_rate_vote_slot(
+    bucket: str, day_pt_val: date, card_id: str, target: str
+) -> bool:
+    """Hold one vote per `(reader_bucket, day, card_id, target)` for 24h (zero PII)."""
+    dedup_key = f"guess_rl:rate_once:{day_pt_val.isoformat()}:{bucket}:{card_id}:{target}"
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is not None:
+        try:
+            claimed = await asyncio.wait_for(
+                redis_cli.set(dedup_key, "1", nx=True, ex=_RATE_DEDUP_WINDOW_S),
+                timeout=1.0,
+            )
+            return bool(claimed)
+        except Exception:
+            pass
+
+    now_s = int(time.time())
+    if len(_MEM_BUCKETS) > 2048:
+        stale = [k for k, (exp, _) in _MEM_BUCKETS.items() if k.startswith("guess_rl:rate_once:") and exp <= now_s]
+        for k in stale[:1024]:
+            _MEM_BUCKETS.pop(k, None)
+        if len(_MEM_BUCKETS) > 2048:
+            _MEM_BUCKETS.clear()
+
+    existing = _MEM_BUCKETS.get(dedup_key)
+    if existing is not None and existing[0] > now_s:
+        return False
+    _MEM_BUCKETS[dedup_key] = (now_s + _RATE_DEDUP_WINDOW_S, 1)
+    return True
+
+
+async def _release_rate_vote_slot(
+    bucket: str, day_pt_val: date, card_id: str, target: str
+) -> None:
+    """Release a claimed 24h guest vote slot when the DB write fails."""
+    dedup_key = f"guess_rl:rate_once:{day_pt_val.isoformat()}:{bucket}:{card_id}:{target}"
+    _MEM_BUCKETS.pop(dedup_key, None)
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is not None:
+        try:
+            await asyncio.wait_for(redis_cli.delete(dedup_key), timeout=1.0)
+        except Exception as exc:
+            # Best-effort cleanup during an already-failing request; local fallback is cleared.
+            logger.warning("guess_rate_slot_release_failed err=%s", type(exc).__name__)
+
+
+async def _increment_aggregate_card_rating(
+    db: AsyncSession,
+    *,
+    day_pt_val: date,
+    card_id: str,
+    target: str,
+    vote: str,
+    now_utc: datetime,
+) -> None:
+    col_name = _RATING_COL_BY_KEY[(target, vote)]
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = None
+    dialect_name = bind.dialect.name if bind is not None else ""
+
+    if dialect_name == "postgresql":
+        insert_vals = {
+            "day_pt": day_pt_val,
+            "card_id": card_id,
+            "card_up": 1 if col_name == "card_up" else 0,
+            "card_down": 1 if col_name == "card_down" else 0,
+            "roast_no": 1 if col_name == "roast_no" else 0,
+            "roast_okay": 1 if col_name == "roast_okay" else 0,
+            "roast_good": 1 if col_name == "roast_good" else 0,
+            "roast_funny": 1 if col_name == "roast_funny" else 0,
+            "roast_too_good": 1 if col_name == "roast_too_good" else 0,
+            "updated_at": now_utc,
+        }
+        col_attr = getattr(GuessCardRating, col_name)
+        stmt = (
+            pg_insert(GuessCardRating)
+            .values(**insert_vals)
+            .on_conflict_do_update(
+                index_elements=["day_pt", "card_id"],
+                set_={
+                    col_name: col_attr + 1,
+                    "updated_at": now_utc,
+                },
+            )
+        )
+        await db.execute(stmt)
+        return
+
+    existing_row = await db.scalar(
+        select(GuessCardRating).where(
+            GuessCardRating.day_pt == day_pt_val,
+            GuessCardRating.card_id == card_id,
+        )
+    )
+    if existing_row is None:
+        db.add(
+            GuessCardRating(
+                day_pt=day_pt_val,
+                card_id=card_id,
+                card_up=1 if col_name == "card_up" else 0,
+                card_down=1 if col_name == "card_down" else 0,
+                roast_no=1 if col_name == "roast_no" else 0,
+                roast_okay=1 if col_name == "roast_okay" else 0,
+                roast_good=1 if col_name == "roast_good" else 0,
+                roast_funny=1 if col_name == "roast_funny" else 0,
+                roast_too_good=1 if col_name == "roast_too_good" else 0,
+                updated_at=now_utc,
+            )
+        )
+    else:
+        setattr(existing_row, col_name, int(getattr(existing_row, col_name) or 0) + 1)
+        existing_row.updated_at = now_utc
+
+
+@router.post("/rate")
+async def rate_guess_card(
+    payload: GuessCardRatingRequest,
+    request: Request,
+    current_user: Optional[User] = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Record one card/roast rating: per-account row + aggregate total when signed in, aggregate-only for guests."""
+    reader_bucket = await _enforce_rate_burst_limit(request)
+
+    edition = await db.scalar(
+        select(GuessDailyEdition).where(GuessDailyEdition.day_pt == payload.day)
+    )
+    if (
+        edition is None
+        or not isinstance(edition.pack_json, dict)
+        or edition.pack_json.get("status") == "draft"
+    ):
+        raise HTTPException(status_code=404, detail="Daily edition not found.")
+
+    clean_cid = payload.card_id.strip()
+    matched_card = next(
+        (
+            c
+            for c in (edition.pack_json.get("cards") or ())
+            if isinstance(c, dict) and str(c.get("id") or "") == clean_cid
+        ),
+        None,
+    )
+    if matched_card is None:
+        raise HTTPException(status_code=404, detail="Card not found in edition.")
+
+    if payload.target == "roast" and matched_card.get("kind") not in ("chance", "count", "duo"):
+        raise HTTPException(
+            status_code=422, detail="Only slider cards show roast lines to rate."
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    guest_slot_claimed = False
+    if current_user is not None:
+        user_id = int(current_user.id)
+        existing_id = await db.scalar(
+            select(GuessCardUserRating.id).where(
+                GuessCardUserRating.user_id == user_id,
+                GuessCardUserRating.day_pt == payload.day,
+                GuessCardUserRating.card_id == clean_cid,
+                GuessCardUserRating.target == payload.target,
+            )
+        )
+        if existing_id is not None:
+            return {
+                "status": "already_recorded",
+                "day": payload.day.isoformat(),
+                "card_id": clean_cid,
+                "target": payload.target,
+                "vote": payload.vote,
+            }
+        try:
+            async with db.begin_nested():
+                db.add(
+                    GuessCardUserRating(
+                        user_id=user_id,
+                        day_pt=payload.day,
+                        card_id=clean_cid,
+                        target=payload.target,
+                        vote=payload.vote,
+                        created_at=now_utc,
+                    )
+                )
+        except IntegrityError:
+            return {
+                "status": "already_recorded",
+                "day": payload.day.isoformat(),
+                "card_id": clean_cid,
+                "target": payload.target,
+                "vote": payload.vote,
+            }
+    else:
+        if not await _claim_rate_vote_slot(reader_bucket, payload.day, clean_cid, payload.target):
+            return {
+                "status": "already_recorded",
+                "day": payload.day.isoformat(),
+                "card_id": clean_cid,
+                "target": payload.target,
+                "vote": payload.vote,
+            }
+        guest_slot_claimed = True
+
+    try:
+        await _increment_aggregate_card_rating(
+            db,
+            day_pt_val=payload.day,
+            card_id=clean_cid,
+            target=payload.target,
+            vote=payload.vote,
+            now_utc=now_utc,
+        )
+        await db.commit()
+    except Exception:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        if guest_slot_claimed:
+            await _release_rate_vote_slot(reader_bucket, payload.day, clean_cid, payload.target)
+        raise
+
+    return {
+        "status": "recorded",
+        "day": payload.day.isoformat(),
+        "card_id": clean_cid,
+        "target": payload.target,
+        "vote": payload.vote,
+    }
 
 
 class GuessSoloEntrySubmission(BaseModel):
@@ -671,6 +970,20 @@ async def list_hidden_guess_entries(
     }
 
 
+def _is_missing_table_error(exc: Exception) -> bool:
+    orig = getattr(exc, "orig", exc)
+    pgcode = str(getattr(orig, "pgcode", "") or getattr(exc, "pgcode", "") or "")
+    if pgcode == "42P01":
+        return True
+    msg = f"{orig} {exc}".lower()
+    return (
+        "no such table" in msg
+        or "does not exist" in msg
+        or "undefinedtable" in msg
+        or "undefined table" in msg
+    )
+
+
 @router.get(
     "/admin/eval-summary",
     dependencies=[Depends(admin_account_identity)],
@@ -720,14 +1033,101 @@ async def get_guess_admin_eval_summary(
         )
     ).all()
 
+    ratings_available = True
+    ratings_error: Optional[str] = None
+    try:
+        rating_rows = (
+            await db.scalars(
+                select(GuessCardRating).where(
+                    GuessCardRating.day_pt >= start_day,
+                    GuessCardRating.day_pt <= target_end,
+                )
+            )
+        ).all()
+    except (OperationalError, ProgrammingError) as exc:
+        # Allow callers (including rolling-deploy reads & isolated tests) before migration finishes,
+        # while reporting unavailability explicitly instead of masquerading as zeros.
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        rating_rows = ()
+        ratings_available = False
+        if _is_missing_table_error(exc):
+            ratings_error = "table_missing"
+            logger.warning("eval-summary guess_card_ratings unavailable (table_missing): %s", exc)
+        else:
+            ratings_error = "query_failed"
+            logger.exception("eval-summary guess_card_ratings query failed: %s", exc)
+
+    signed_in_level_counts = {"owner": 0, "helper": 0, "other": 0}
+    signed_in_ratings_available = True
+    signed_in_ratings_error: Optional[str] = None
+    try:
+        user_rating_rows = (
+            await db.scalars(
+                select(GuessCardUserRating).where(
+                    GuessCardUserRating.day_pt >= start_day,
+                    GuessCardUserRating.day_pt <= target_end,
+                )
+            )
+        ).all()
+        user_ids = sorted(
+            {
+                int(r.user_id)
+                for r in user_rating_rows
+                if getattr(r, "user_id", None) is not None
+            }
+        )
+        users_by_id: dict[int, User] = {}
+        if user_ids:
+            u_rows = (await db.scalars(select(User).where(User.id.in_(user_ids)))).all()
+            users_by_id = {int(u.id): u for u in u_rows}
+        owner_ids = _admin_user_ids()
+        owner_emails = _admin_user_emails()
+        for r_row in user_rating_rows:
+            uid = getattr(r_row, "user_id", None)
+            u_row = users_by_id.get(int(uid)) if uid is not None else None
+            lvl = str(getattr(u_row, "access_level", "") or "").strip().lower()
+            is_owner = (
+                (int(uid) in owner_ids if uid is not None else False)
+                or str(getattr(u_row, "email", "") or "").strip().lower() in owner_emails
+                or lvl == "owner"
+            )
+            if is_owner:
+                signed_in_level_counts["owner"] += 1
+            elif lvl in ("labeler", "helper"):
+                signed_in_level_counts["helper"] += 1
+            else:
+                signed_in_level_counts["other"] += 1
+    except (OperationalError, ProgrammingError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        signed_in_level_counts = {"owner": 0, "helper": 0, "other": 0}
+        signed_in_ratings_available = False
+        if _is_missing_table_error(exc):
+            signed_in_ratings_error = "table_missing"
+            logger.warning(
+                "eval-summary guess_card_user_ratings unavailable (table_missing): %s", exc
+            )
+        else:
+            signed_in_ratings_error = "query_failed"
+            logger.exception("eval-summary guess_card_user_ratings query failed: %s", exc)
+
     summary = summarize_guess_eval_window(
         editions_by_day,
         entries,
         end_day=target_end,
         days=days,
+        ratings=rating_rows,
+        signed_in_level_counts=signed_in_level_counts,
     )
     return {
         "authorized": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "ratings_available": ratings_available,
+        "ratings_error": ratings_error,
+        "signed_in_ratings_available": signed_in_ratings_available,
+        "signed_in_ratings_error": signed_in_ratings_error,
         **summary,
     }

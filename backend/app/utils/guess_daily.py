@@ -2378,11 +2378,13 @@ def summarize_guess_eval_window(
     *,
     end_day: date,
     days: int = 7,
+    ratings: Optional[Sequence[Any]] = None,
+    signed_in_level_counts: Optional[Mapping[str, int]] = None,
 ) -> dict[str, Any]:
-    """Aggregate read-only /guess eval counts across stored tables (#14082, #12619).
+    """Aggregate read-only /guess eval counts across stored tables (#14082, #12619, #14482).
 
     Privacy invariant: NEVER returns nicknames, group codes, raw answers, or
-    individual entry scores — aggregate counts, shares, and step medians only.
+    individual entry/rating rows — aggregate counts, shares, and step medians only.
     """
     safe_days = max(1, min(30, int(days)))
     start_day = end_day - timedelta(days=safe_days - 1)
@@ -2391,6 +2393,29 @@ def summarize_guess_eval_window(
     entries_by_day: dict[date, list[Any]] = {d: [] for d in day_list}
     boards_by_day: dict[date, dict[str, int]] = {d: {} for d in day_list}
     day_pairs: dict[date, set[tuple[str, str]]] = {d: set() for d in day_list}
+    ratings_by_day: dict[date, list[dict[str, Any]]] = {d: [] for d in day_list}
+
+    for r_row in ratings or ():
+        r_day = _row_field(r_row, "day_pt", None)
+        if not isinstance(r_day, date) or r_day < start_day or r_day > end_day:
+            continue
+        cid = str(_row_field(r_row, "card_id", "") or "").strip()
+        if not cid:
+            continue
+        ratings_by_day[r_day].append(
+            {
+                "card_id": cid,
+                "card_up": max(0, int(_row_field(r_row, "card_up", 0) or 0)),
+                "card_down": max(0, int(_row_field(r_row, "card_down", 0) or 0)),
+                "roast_no": max(0, int(_row_field(r_row, "roast_no", 0) or 0)),
+                "roast_okay": max(0, int(_row_field(r_row, "roast_okay", 0) or 0)),
+                "roast_good": max(0, int(_row_field(r_row, "roast_good", 0) or 0)),
+                "roast_funny": max(0, int(_row_field(r_row, "roast_funny", 0) or 0)),
+                "roast_too_good": max(0, int(_row_field(r_row, "roast_too_good", 0) or 0)),
+            }
+        )
+    for d in day_list:
+        ratings_by_day[d].sort(key=lambda item: item["card_id"])
 
     for row in entries:
         if _row_field(row, "hidden_at", None) is not None:
@@ -2409,14 +2434,28 @@ def summarize_guess_eval_window(
     per_day: list[dict[str, Any]] = []
     for d in day_list:
         board_counts = boards_by_day[d]
+        day_card_ratings = ratings_by_day[d]
         per_day.append(
             {
                 "day": d.isoformat(),
                 "finished_games_joined_board": len(entries_by_day[d]),
                 "boards_with_two_or_more": sum(1 for c in board_counts.values() if c >= 2),
                 "total_boards": len(board_counts),
+                "card_ratings": day_card_ratings,
             }
         )
+
+    total_card_up = sum(c["card_up"] for d in day_list for c in ratings_by_day[d])
+    total_card_down = sum(c["card_down"] for d in day_list for c in ratings_by_day[d])
+    total_roast_by_face = {
+        "no": sum(c["roast_no"] for d in day_list for c in ratings_by_day[d]),
+        "okay": sum(c["roast_okay"] for d in day_list for c in ratings_by_day[d]),
+        "good": sum(c["roast_good"] for d in day_list for c in ratings_by_day[d]),
+        "funny": sum(c["roast_funny"] for d in day_list for c in ratings_by_day[d]),
+        "too_good": sum(c["roast_too_good"] for d in day_list for c in ratings_by_day[d]),
+    }
+    total_roast_ratings = sum(total_roast_by_face.values())
+    rated_cards_in_window = sum(len(ratings_by_day[d]) for d in day_list)
 
     finished_in_window = sum(item["finished_games_joined_board"] for item in per_day)
     boards_2plus_in_window = sum(item["boards_with_two_or_more"] for item in per_day)
@@ -2532,6 +2571,18 @@ def summarize_guess_eval_window(
         round(repeat_count / prior_day_pairs, 4) if prior_day_pairs > 0 else None
     )
 
+    total_ratings_in_window = (
+        total_card_up + total_card_down + total_roast_ratings
+    )
+    level_counts = signed_in_level_counts or {}
+    owner_ratings = max(0, int(level_counts.get("owner", 0) or 0))
+    helper_ratings = max(0, int(level_counts.get("helper", 0) or 0))
+    other_signed_in_ratings = max(0, int(level_counts.get("other", 0) or 0))
+    signed_out_ratings = max(
+        0,
+        total_ratings_in_window - (owner_ratings + helper_ratings + other_signed_in_ratings),
+    )
+
     return {
         "window_days": safe_days,
         "start_day": start_day.isoformat(),
@@ -2563,6 +2614,19 @@ def summarize_guess_eval_window(
             "prior_day_pairs": prior_day_pairs,
             "share": repeat_share,
             "note": "A nickname is not a person, so this is a floor on returning to the same board the next day.",
+        },
+        "card_ratings": {
+            "total_card_up": total_card_up,
+            "total_card_down": total_card_down,
+            "total_roast_by_face": total_roast_by_face,
+            "total_roast_ratings": total_roast_ratings,
+            "rated_cards": rated_cards_in_window,
+            "by_account_level": {
+                "owner": owner_ratings,
+                "helper": helper_ratings,
+                "other": other_signed_in_ratings,
+                "signed_out": signed_out_ratings,
+            },
         },
         "cannot_count_note": (
             "Server tables hold finished games that joined a board only; starts, "
