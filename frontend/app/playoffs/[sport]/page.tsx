@@ -7,6 +7,7 @@ import { fetchChampionshipGrid, fetchGolfSchedule } from "@/lib/api";
 import TournamentProgressionTable from "@/components/TournamentProgressionTable";
 import { SkeletonGrid } from "@/components/SkeletonCard";
 import ErrorMessage from "@/components/ErrorMessage";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import { gridCellsToProgression } from "@/lib/gridCellState";
 import { conferenceSectionHeadings } from "@/lib/playoffConferenceSections";
 import { formatMovementPointsLikeSentence } from "@/lib/probabilityDisplay";
@@ -603,7 +604,11 @@ export default function PlayoffGridPage({
   const gridStale = gridData?.stale === true && !gridDegraded;
 
   // Fetch golf schedule (only for golf)
-  const { data: golfSchedule } = useSWR(
+  const {
+    data: golfSchedule,
+    error: golfScheduleError,
+    mutate: retryGolfSchedule,
+  } = useSWR(
     slug === "golf" ? "golf-schedule" : null,
     () => fetchGolfSchedule(),
     { refreshInterval: 300000 } // 5 min
@@ -699,6 +704,18 @@ export default function PlayoffGridPage({
         {/* Golf schedule section */}
         {slug === "golf" && golfSchedule && (
           <GolfScheduleSection schedule={golfSchedule} />
+        )}
+        {slug === "golf" && golfScheduleError && !golfSchedule && (
+          <section className="mb-6">
+            <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-3">
+              Schedule
+            </h2>
+            <FailedReadNotice
+              compact
+              message="Couldn't load."
+              onRetry={() => void retryGolfSchedule()}
+            />
+          </section>
         )}
 
         {/* Source badges + conference filter */}

@@ -9,6 +9,7 @@ import { toTitleCaseAcronymSafe } from "@/lib/titleCase";
 import { isRenderedMove } from "@/lib/probabilityDisplay";
 import { categoryEmoji } from "@/lib/categoryEmoji";
 import type { FuturesBrowseItem } from "@/lib/types";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 
 /**
  * How long the in-category search box waits for typing to settle before it asks
@@ -42,10 +43,12 @@ function formatCategoryName(s: string): string {
 export default function CategoryBrowser() {
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
 
-  const { data: categoriesData, isLoading } = useSWR(
-    "futures-categories",
-    fetchFuturesCategories,
-  );
+  const {
+    data: categoriesData,
+    error: categoriesError,
+    isLoading,
+    mutate: retryCategories,
+  } = useSWR("futures-categories", fetchFuturesCategories);
 
   const toggleCategory = useCallback((key: string) => {
     setExpandedCategory(prev => prev === key ? null : key);
@@ -58,6 +61,15 @@ export default function CategoryBrowser() {
           <div key={i} className="h-16 bg-surface-card rounded-card border border-surface-border animate-pulse" />
         ))}
       </div>
+    );
+  }
+
+  if (categoriesError && !categoriesData) {
+    return (
+      <FailedReadNotice
+        message="Couldn't load categories."
+        onRetry={() => void retryCategories()}
+      />
     );
   }
 
@@ -156,7 +168,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
     setAllItems([]);
   };
 
-  const { data, isLoading } = useSWR(
+  const { data, error: marketsError, isLoading, mutate: retryMarkets } = useSWR(
     ["futures-browse", category, offset, committedQuery, sort],
     () => fetchFuturesBrowse({
       category,
@@ -273,7 +285,15 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
         </div>
       )}
 
-      {!isLoading && allItems.length === 0 && (
+      {!isLoading && marketsError && (
+        <FailedReadNotice
+          compact
+          message="Couldn't load these markets."
+          onRetry={() => void retryMarkets()}
+        />
+      )}
+
+      {!isLoading && !marketsError && allItems.length === 0 && (
         <p className="text-xs text-text-muted py-4 text-center">No markets found</p>
       )}
 
