@@ -152,8 +152,8 @@ struct NativeFeedEndCard: View {
     /// So: only name the gesture when there is no button to press instead.
     static func bodyCopy(hasRefreshAction: Bool) -> String {
         hasRefreshAction
-            ? "New markets surface roughly every couple of hours."
-            : "New markets surface roughly every couple of hours — pull to refresh."
+            ? "That is every market in your feed right now."
+            : "That is every market in your feed right now — pull to refresh."
     }
 
     /// Pure presentation rule, unit-tested (#1472).
