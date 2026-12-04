@@ -25,10 +25,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveGame } from "@/lib/guess/storage";
-import {
-  evaluateReturnForecast,
-  resolveAndSaveLocalReturnSettlement,
-} from "@/lib/guess/returnForecast";
+import { evaluateReturnForecast, resolveLocalReturnStage } from "@/lib/guess/returnForecast";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,7 +49,53 @@ async function flushUi(rounds = 3): Promise<void> {
   }
 }
 
-describe("#14564 return forecast & settlement", () => {
+function installFetchMock(stage: "first_session" | "first_return" | "done" = "first_session") {
+  globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.includes("/api/guess/return-forecast")) {
+      return mockJsonResponse(200, {
+        mode: stage === "first_session" ? "session" : "account",
+        stage,
+        day: DAILY_PACK.id,
+        base_pct: 24,
+        basis: "Based on what you played today.",
+        rules: {
+          base_pct: 24,
+          base_basis: "Based on what you played today.",
+          deltas: {
+            easy_finished: { delta: 6, reason: "Finished the Easy cards." },
+            all_finished: { delta: 12, reason: "Finished all 15 cards." },
+          },
+        },
+        yesterday:
+          stage === "first_return"
+            ? {
+                day: "2026-12-03",
+                predicted_pct: 38,
+                returned: true,
+                line: "We said 38%. You came back.",
+              }
+            : null,
+      });
+    }
+    if (url.includes("/api/guess/board")) {
+      return mockJsonResponse(200, {
+        day: DAILY_PACK.id,
+        edition_code: DAILY_PACK.code,
+        steps: DAILY_PACK.steps.map((s) => ({ name: s.name })),
+        total_count: 0,
+        page: 1,
+        page_size: 20,
+        total_pages: 1,
+        entries: [],
+        me: null,
+      });
+    }
+    return mockJsonResponse(200, {});
+  }) as unknown as typeof fetch;
+}
+
+describe("#14564 Call 134 — first-session return forecast and once-only first-return grade", () => {
   let host: HTMLDivElement;
   let root: Root | null = null;
 
@@ -76,19 +119,19 @@ describe("#14564 return forecast & settlement", () => {
     jest.useRealTimers();
   });
 
-  it("moves forecast with session actions, always gives a plain basis without 'cohort', and settles return & miss", () => {
+  it("uses only Call 134 sentences, grades first return once (return or miss), and disappears afterward", () => {
     const cfg = {
       mode: "session" as const,
+      stage: "first_session" as const,
       day: "2026-12-04",
-      base_pct: 25,
+      base_pct: 24,
       basis: "Daily cohort baseline.",
       rules: {
-        base_pct: 25,
-        base_basis: "Daily cohort baseline.",
+        base_pct: 24,
+        base_basis: "Based on what you played today.",
         deltas: {
           easy_finished: { delta: 6, reason: "Finished the Easy cards." },
           all_finished: { delta: 12, reason: "Finished all 15 cards." },
-          shared_link: { delta: 9, reason: "Sent a link to friends." },
         },
       },
       yesterday: null,
@@ -96,34 +139,34 @@ describe("#14564 return forecast & settlement", () => {
 
     const s0 = evaluateReturnForecast(cfg, {});
     const s1 = evaluateReturnForecast(cfg, { easy_finished: true });
-    const s2 = evaluateReturnForecast(cfg, { easy_finished: true, all_finished: true, shared_link: true });
-    expect(s1.pct).toBeGreaterThan(s0.pct);
-    expect(s2.pct).toBeGreaterThan(s1.pct);
-    expect(s0.basis).toBeTruthy();
-    expect(s0.basis.toLowerCase()).not.toContain("cohort");
-    expect(s2.basis).toContain("Finished all 15 cards.");
+    const s2 = evaluateReturnForecast(cfg, { easy_finished: true, all_finished: true });
+    expect(s0.pct).toBe(24);
+    expect(s0.basis).toBe("Based on what you played today.");
+    expect(s1.pct).toBe(30);
+    expect(s1.basis).toBe("Finished the Easy cards.");
+    expect(s2.pct).toBe(42);
+    expect(s2.basis).toBe("Finished the Easy cards. Finished all 15 cards.");
 
-    // Signed-out settlement: consecutive day -> came back; skipped day -> missed
-    localStorage.setItem(
-      "guess-return-forecast-v1",
-      JSON.stringify({ day: "2026-12-03", pct: 38, basis: "Based on today's game." }),
-    );
-    const returned = resolveAndSaveLocalReturnSettlement("2026-12-04", 44, "Finished all 15 cards.");
-    expect(returned?.line).toBe("We said 38%. You came back.");
+    // First session saves forecast, first return grades once, second return is permanently done.
+    localStorage.clear();
+    expect(resolveLocalReturnStage("2026-12-03", 38)).toEqual({ stage: "first_session", line: null });
+    expect(resolveLocalReturnStage("2026-12-04", 24)).toEqual({
+      stage: "first_return",
+      line: "We said 38%. You came back.",
+    });
+    expect(resolveLocalReturnStage("2026-12-05", 24)).toEqual({ stage: "done", line: null });
 
-    localStorage.setItem(
-      "guess-return-forecast-v1",
-      JSON.stringify({ day: "2026-12-01", pct: 38, basis: "Based on today's game." }),
-    );
-    const missed = resolveAndSaveLocalReturnSettlement("2026-12-04", 44, "Finished all 15 cards.");
-    expect(missed?.line).toBe("We said 38%. You sat that one out.");
+    // Skipped day prints "You sat that one out." then stops appearing.
+    localStorage.clear();
+    expect(resolveLocalReturnStage("2026-12-01", 38)).toEqual({ stage: "first_session", line: null });
+    expect(resolveLocalReturnStage("2026-12-04", 24)).toEqual({
+      stage: "first_return",
+      line: "We said 38%. You sat that one out.",
+    });
+    expect(resolveLocalReturnStage("2026-12-04", 24)).toEqual({ stage: "done", line: null });
   });
 
-  it("renders forecast while playing, after results, and shows next-visit settlement in ChanceGame", async () => {
-    localStorage.setItem(
-      "guess-return-forecast-v1",
-      JSON.stringify({ day: "2026-12-03", pct: 38, basis: "Based on yesterday." }),
-    );
+  it("shows forecast during first session only, hides card on first return while showing one-line grade, and hides both afterward", async () => {
     const alex = {
       ...emptyEntry(DAILY_PACK, "Alex", "here"),
       guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
@@ -138,55 +181,49 @@ describe("#14564 return forecast & settlement", () => {
       link: [],
     });
 
-    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.includes("/api/guess/return-forecast")) {
-        return mockJsonResponse(200, {
-          mode: "session",
-          day: DAILY_PACK.id,
-          base_pct: 24,
-          basis: "Based on today's game.",
-          rules: {
-            base_pct: 24,
-            base_basis: "Based on today's game.",
-            deltas: {
-              easy_finished: { delta: 6, reason: "Finished the Easy cards." },
-              medium_finished: { delta: 8, reason: "Finished Medium too." },
-              all_finished: { delta: 12, reason: "Finished all 15 cards." },
-            },
-          },
-          yesterday: null,
-        });
-      }
-      if (url.includes("/api/guess/board")) {
-        return mockJsonResponse(200, {
-          day: DAILY_PACK.id,
-          edition_code: DAILY_PACK.code,
-          steps: DAILY_PACK.steps.map((s) => ({ name: s.name })),
-          total_count: 0,
-          page: 1,
-          page_size: 20,
-          total_pages: 1,
-          entries: [],
-          me: null,
-        });
-      }
-      return mockJsonResponse(200, {});
-    }) as unknown as typeof fetch;
-
+    // 1. First session: shows forecast card, no settlement line
+    installFetchMock("first_session");
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
     });
     await flushUi(5);
+    expect(host.querySelector('[data-testid="return-forecast-card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("42%");
+    expect(host.querySelector('[data-testid="return-forecast-basis"]')?.textContent).toBe(
+      "Finished the Easy cards. Finished all 15 cards.",
+    );
+    expect(host.querySelector('[data-testid="return-settlement"]')).toBeNull();
 
-    const card = host.querySelector('[data-testid="return-forecast-card"]');
-    expect(card).not.toBeNull();
-    expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("57%");
-    const basisText = host.querySelector('[data-testid="return-forecast-basis"]')?.textContent ?? "";
-    expect(basisText).toContain("Finished all 15 cards.");
-    expect(basisText.toLowerCase()).not.toContain("cohort");
+    await act(async () => {
+      root?.unmount();
+    });
+    root = createRoot(host);
+
+    // 2. First return (next day): shows one-line grade, NO forecast card
+    localStorage.setItem(
+      "guess-return-forecast-v1",
+      JSON.stringify({ firstDay: "2026-12-03", pct: 38, gradedDay: null }),
+    );
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi(5);
+    expect(host.querySelector('[data-testid="return-forecast-card"]')).toBeNull();
     expect(host.querySelector('[data-testid="return-settlement"]')?.textContent).toBe(
       "We said 38%. You came back.",
     );
+
+    await act(async () => {
+      root?.unmount();
+    });
+    root = createRoot(host);
+
+    // 3. Subsequent visit ("done"): neither forecast card nor settlement appears
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi(5);
+    expect(host.querySelector('[data-testid="return-forecast-card"]')).toBeNull();
+    expect(host.querySelector('[data-testid="return-settlement"]')).toBeNull();
   });
 });

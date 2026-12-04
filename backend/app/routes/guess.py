@@ -44,6 +44,7 @@ from app.utils.guess_return_forecast import (
     MAX_RETURN_FORECAST_COST_USD_PER_DAY,
     RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD,
     build_settlement_line,
+    compute_session_return_forecast,
     normalize_rules,
     sanitize_basis_text,
 )
@@ -1224,7 +1225,7 @@ async def get_guess_return_forecast(
     current_user: Optional[User] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Serve stored nightly return-forecast rules (zero LLM calls, signed-out safe; #14564)."""
+    """Serve first-session return-forecast rules and once-only first-return grade (Call 134, #14564)."""
     day = today_pt()
     rules = normalize_rules(DEFAULT_SESSION_RULES)
     try:
@@ -1239,6 +1240,7 @@ async def get_guess_return_forecast(
     except (OperationalError, ProgrammingError):
         return {
             "mode": "session",
+            "stage": "first_session",
             "day": day.isoformat(),
             "base_pct": int(rules["base_pct"]),
             "basis": sanitize_basis_text(rules.get("base_basis")),
@@ -1249,48 +1251,50 @@ async def get_guess_return_forecast(
     base_pct = int(rules["base_pct"])
     basis = sanitize_basis_text(rules.get("base_basis"))
     mode = "session"
+    stage = "first_session"
     yesterday_payload: Optional[dict] = None
 
     if current_user is not None:
         uid = int(current_user.id)
         try:
-            user_today = await db.scalar(
-                select(GuessReturnUserForecast).where(
-                    GuessReturnUserForecast.user_id == uid,
-                    GuessReturnUserForecast.day_pt == day,
-                )
-            )
-            if user_today is not None:
-                mode = "account"
-                base_pct = int(user_today.predicted_pct)
-                basis = sanitize_basis_text(user_today.basis_text, basis)
-
-            prev_row = await db.scalar(
+            first_row = await db.scalar(
                 select(GuessReturnUserForecast)
                 .where(
                     GuessReturnUserForecast.user_id == uid,
-                    GuessReturnUserForecast.day_pt < day,
+                    GuessReturnUserForecast.day_pt <= day,
                 )
-                .order_by(GuessReturnUserForecast.day_pt.desc())
+                .order_by(GuessReturnUserForecast.day_pt.asc())
                 .limit(1)
             )
-            if prev_row is not None:
-                returned = (
-                    True
-                    if prev_row.day_pt == day - timedelta(days=1)
-                    else bool(prev_row.returned_next_day)
-                )
-                yesterday_payload = {
-                    "day": prev_row.day_pt.isoformat(),
-                    "predicted_pct": int(prev_row.predicted_pct),
-                    "returned": returned,
-                    "line": build_settlement_line(int(prev_row.predicted_pct), returned),
-                }
+            if first_row is not None:
+                mode = "account"
+                if first_row.day_pt == day:
+                    stage = "first_session"
+                    base_pct = int(first_row.predicted_pct)
+                    basis = sanitize_basis_text(first_row.basis_text, basis)
+                else:
+                    sig = first_row.signals_json if isinstance(first_row.signals_json, dict) else {}
+                    if sig.get("grade_shown"):
+                        stage = "done"
+                    else:
+                        stage = "first_return"
+                        returned = (
+                            True
+                            if first_row.day_pt == day - timedelta(days=1)
+                            else bool(first_row.returned_next_day)
+                        )
+                        yesterday_payload = {
+                            "day": first_row.day_pt.isoformat(),
+                            "predicted_pct": int(first_row.predicted_pct),
+                            "returned": returned,
+                            "line": build_settlement_line(int(first_row.predicted_pct), returned),
+                        }
         except (OperationalError, ProgrammingError):
             yesterday_payload = None
 
     return {
         "mode": mode,
+        "stage": stage,
         "day": day.isoformat(),
         "base_pct": base_pct,
         "basis": basis,
@@ -1300,12 +1304,12 @@ async def get_guess_return_forecast(
 
 
 class ReturnForecastActivityIn(BaseModel):
-    """Signed-in /guess play checkpoint so morning grading counts actual return to the game (#14564)."""
+    """Signed-in /guess first-session checkpoint and first-return grade acknowledgement (Call 134)."""
 
     model_config = ConfigDict(extra="forbid")
 
     day_pt: Optional[date] = None
-    stage: Literal["started", "easy_finished", "all_finished"] = "started"
+    stage: Literal["started", "easy_finished", "all_finished", "grade_shown"] = "started"
 
 
 @router.post("/return-forecast/activity")
@@ -1314,7 +1318,7 @@ async def record_guess_return_activity(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_rw),
 ):
-    """Mark a signed-in user as having started or finished today's /guess game."""
+    """Record first-session play or mark the one-time first-return grade as shown."""
     day = body.day_pt or today_pt()
     if abs((day - today_pt()).days) > 1:
         raise HTTPException(status_code=422, detail="day_pt out of range")
@@ -1322,41 +1326,78 @@ async def record_guess_return_activity(
     uid = int(current_user.id)
 
     try:
-        existing = await db.scalar(
-            select(GuessReturnUserForecast).where(
-                GuessReturnUserForecast.user_id == uid,
-                GuessReturnUserForecast.day_pt == day,
-            )
+        first_row = await db.scalar(
+            select(GuessReturnUserForecast)
+            .where(GuessReturnUserForecast.user_id == uid)
+            .order_by(GuessReturnUserForecast.day_pt.asc())
+            .limit(1)
         )
-        if existing is None:
-            run_row = await db.scalar(
-                select(GuessReturnModelRun)
-                .where(GuessReturnModelRun.day_pt <= day)
-                .order_by(GuessReturnModelRun.day_pt.desc())
-                .limit(1)
-            )
-            rules = normalize_rules(run_row.rules_json if run_row and isinstance(run_row.rules_json, dict) else None)
+        run_row = await db.scalar(
+            select(GuessReturnModelRun)
+            .where(GuessReturnModelRun.day_pt <= day)
+            .order_by(GuessReturnModelRun.day_pt.desc())
+            .limit(1)
+        )
+        rules = normalize_rules(run_row.rules_json if run_row and isinstance(run_row.rules_json, dict) else None)
+
+        if first_row is None:
+            if body.stage == "grade_shown":
+                return {"recorded": False, "day": day.isoformat(), "stage": body.stage}
+            sig = {
+                "stage": body.stage,
+                "easy_finished": body.stage in ("easy_finished", "all_finished"),
+                "all_finished": body.stage == "all_finished",
+            }
+            eval_res = compute_session_return_forecast(rules, sig)
             db.add(
                 GuessReturnUserForecast(
                     day_pt=day,
                     user_id=uid,
-                    predicted_pct=int(rules["base_pct"]),
-                    basis_text=sanitize_basis_text(rules.get("base_basis")),
-                    signals_json={"play_days": 1, "stage": body.stage},
+                    predicted_pct=int(eval_res["pct"]),
+                    basis_text=sanitize_basis_text(eval_res["basis"]),
+                    signals_json=sig,
                     played_at=now,
                     created_at=now,
                 )
             )
+            await db.commit()
+        elif first_row.day_pt == day:
+            if body.stage != "grade_shown":
+                sig = dict(first_row.signals_json) if isinstance(first_row.signals_json, dict) else {}
+                sig["stage"] = body.stage
+                sig["easy_finished"] = bool(sig.get("easy_finished")) or body.stage in (
+                    "easy_finished",
+                    "all_finished",
+                )
+                sig["all_finished"] = bool(sig.get("all_finished")) or body.stage == "all_finished"
+                eval_res = compute_session_return_forecast(rules, sig)
+                await db.execute(
+                    sa_update(GuessReturnUserForecast)
+                    .where(GuessReturnUserForecast.id == first_row.id)
+                    .values(
+                        played_at=first_row.played_at or now,
+                        predicted_pct=int(eval_res["pct"]),
+                        basis_text=sanitize_basis_text(eval_res["basis"]),
+                        signals_json=sig,
+                    )
+                )
+                await db.commit()
         else:
-            sig = dict(existing.signals_json) if isinstance(existing.signals_json, dict) else {}
-            sig["stage"] = body.stage
-            sig["play_days"] = max(1, int(sig.get("play_days") or 0))
-            await db.execute(
-                sa_update(GuessReturnUserForecast)
-                .where(GuessReturnUserForecast.id == existing.id)
-                .values(played_at=existing.played_at or now, signals_json=sig)
-            )
-        await db.commit()
+            sig = dict(first_row.signals_json) if isinstance(first_row.signals_json, dict) else {}
+            update_vals: dict = {}
+            if day == first_row.day_pt + timedelta(days=1) and first_row.returned_next_day is not True:
+                update_vals["returned_next_day"] = True
+                update_vals["settled_at"] = first_row.settled_at or now
+            if body.stage == "grade_shown" and not sig.get("grade_shown"):
+                sig["grade_shown"] = True
+                update_vals["signals_json"] = sig
+            if update_vals:
+                await db.execute(
+                    sa_update(GuessReturnUserForecast)
+                    .where(GuessReturnUserForecast.id == first_row.id)
+                    .values(**update_vals)
+                )
+                await db.commit()
     except (OperationalError, ProgrammingError):
         await db.rollback()
         return {"recorded": False}

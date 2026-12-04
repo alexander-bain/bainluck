@@ -1,11 +1,13 @@
-// Live "Chance you're back tomorrow" forecast & device settlement for `/guess` (#14564, 606: A, 609: A).
+// First-session "Chance you're back tomorrow" forecast & once-only first-return grade (#14564, Call 134).
 //
 // Zero model calls happen during play: `fetchReturnForecast` reads stored nightly weights
-// (plus account forecast/settlement when signed in), and `evaluateReturnForecast` updates
-// the live percentage and plain-English basis as the player acts in this session.
-// Signed-out settlement reads only from `localStorage` (`569: A`).
+// (plus first-session/first-return state when signed in), and `evaluateReturnForecast` updates
+// the percentage during the first session only. On the player's first return it is graded once
+// in one line; after that neither the forecast nor the grade appears again.
 
 import { API_URL } from "../api";
+
+export type ReturnForecastStage = "first_session" | "first_return" | "done";
 
 export interface ReturnRuleDelta {
   delta: number;
@@ -20,6 +22,7 @@ export interface ReturnForecastRules {
 
 export interface ReturnForecastResponse {
   mode: "session" | "account";
+  stage?: ReturnForecastStage;
   day: string;
   base_pct: number;
   basis: string;
@@ -34,11 +37,7 @@ export interface ReturnForecastResponse {
 
 export interface SessionReturnSignals {
   easy_finished?: boolean;
-  medium_finished?: boolean;
   all_finished?: boolean;
-  rated_card?: boolean;
-  shared_link?: boolean;
-  joined_group?: boolean;
 }
 
 export interface EvaluatedReturnForecast {
@@ -51,11 +50,7 @@ const DEFAULT_RULES: ReturnForecastRules = {
   base_basis: "Based on what you played today.",
   deltas: {
     easy_finished: { delta: 6, reason: "Finished the Easy cards." },
-    medium_finished: { delta: 8, reason: "Finished Medium too." },
     all_finished: { delta: 12, reason: "Finished all 15 cards." },
-    rated_card: { delta: 5, reason: "Shared your take on a card." },
-    shared_link: { delta: 9, reason: "Sent a link to friends." },
-    joined_group: { delta: 7, reason: "Played on a group board." },
   },
 };
 
@@ -89,6 +84,7 @@ function previousPtDay(dayIso: string): string | null {
 export function defaultReturnForecastConfig(day: string): ReturnForecastResponse {
   return {
     mode: "session",
+    stage: "first_session",
     day,
     base_pct: DEFAULT_RULES.base_pct,
     basis: DEFAULT_RULES.base_basis,
@@ -101,13 +97,12 @@ export function evaluateReturnForecast(
   config: ReturnForecastResponse,
   signals: SessionReturnSignals,
 ): EvaluatedReturnForecast {
-  const isAccount = config.mode === "account";
   const base = Number.isFinite(config.base_pct) ? config.base_pct : DEFAULT_RULES.base_pct;
   const rules = config.rules ?? DEFAULT_RULES;
   let pct = base;
   const activeReasons: string[] = [];
 
-  for (const key of ["easy_finished", "medium_finished", "all_finished", "rated_card", "shared_link", "joined_group"] as const) {
+  for (const key of ["easy_finished", "all_finished"] as const) {
     if (!signals[key]) continue;
     const rule = rules.deltas?.[key] ?? DEFAULT_RULES.deltas[key];
     if (!rule) continue;
@@ -115,8 +110,8 @@ export function evaluateReturnForecast(
     activeReasons.push(sanitizeReturnBasis(rule.reason, DEFAULT_RULES.base_basis));
   }
 
-  const baseReason = sanitizeReturnBasis(isAccount ? config.basis : rules.base_basis || config.basis);
-  const basis = activeReasons.length > 0 ? sanitizeReturnBasis(`${baseReason} ${activeReasons.join(" ")}`, baseReason) : baseReason;
+  const baseReason = sanitizeReturnBasis(rules.base_basis || config.basis);
+  const basis = activeReasons.length > 0 ? sanitizeReturnBasis(activeReasons.join(" "), baseReason) : baseReason;
   return {
     pct: clampPct(pct, 5, 95),
     basis,
@@ -124,43 +119,104 @@ export function evaluateReturnForecast(
 }
 
 interface StoredLocalForecast {
-  day: string;
+  firstDay: string;
   pct: number;
-  basis: string;
+  gradedDay: string | null;
 }
 
-export function resolveAndSaveLocalReturnSettlement(
-  currentDay: string,
-  currentPct: number,
-  currentBasis: string,
-): { day: string; predictedPct: number; returned: boolean; line: string } | null {
+export interface LocalReturnResolution {
+  stage: ReturnForecastStage;
+  line: string | null;
+}
+
+function readStoredForecast(): StoredLocalForecast | null {
   if (typeof window === "undefined" || !window.localStorage) return null;
-  let settlement: { day: string; predictedPct: number; returned: boolean; line: string } | null = null;
-  try {
-    const raw = window.localStorage.getItem(LOCAL_STORE_NAME);
-    if (raw) {
-      const prev = JSON.parse(raw) as Partial<StoredLocalForecast>;
-      if (typeof prev.day === "string" && typeof prev.pct === "number" && prev.day < currentDay) {
-        const expectedPrev = previousPtDay(currentDay);
-        const returned = expectedPrev !== null && prev.day === expectedPrev;
-        settlement = {
-          day: prev.day,
-          predictedPct: clampPct(prev.pct, 1, 99),
-          returned,
-          line: buildLocalSettlementLine(prev.pct, returned),
-        };
-      }
-    }
-    const nextPayload: StoredLocalForecast = {
-      day: currentDay,
-      pct: clampPct(currentPct, 5, 95),
-      basis: sanitizeReturnBasis(currentBasis),
-    };
-    window.localStorage.setItem(LOCAL_STORE_NAME, JSON.stringify(nextPayload));
-  } catch {
-    return null;
+  const raw = window.localStorage.getItem(LOCAL_STORE_NAME);
+  if (!raw) return null;
+  const parsed = JSON.parse(raw) as Partial<StoredLocalForecast & { day?: string }>;
+  const firstDay =
+    typeof parsed.firstDay === "string"
+      ? parsed.firstDay
+      : typeof parsed.day === "string"
+        ? parsed.day
+        : null;
+  if (!firstDay || typeof parsed.pct !== "number") return null;
+  return {
+    firstDay,
+    pct: clampPct(parsed.pct, 1, 99),
+    gradedDay: typeof parsed.gradedDay === "string" ? parsed.gradedDay : null,
+  };
+}
+
+export function resolveLocalReturnStage(currentDay: string, currentPct: number): LocalReturnResolution {
+  if (typeof window === "undefined" || !window.localStorage) {
+    return { stage: "first_session", line: null };
   }
-  return settlement;
+  try {
+    const prev = readStoredForecast();
+    if (!prev) {
+      window.localStorage.setItem(
+        LOCAL_STORE_NAME,
+        JSON.stringify({
+          firstDay: currentDay,
+          pct: clampPct(currentPct, 5, 95),
+          gradedDay: null,
+        } satisfies StoredLocalForecast),
+      );
+      return { stage: "first_session", line: null };
+    }
+    if (prev.gradedDay !== null) {
+      return { stage: "done", line: null };
+    }
+    if (prev.firstDay === currentDay) {
+      window.localStorage.setItem(
+        LOCAL_STORE_NAME,
+        JSON.stringify({
+          firstDay: currentDay,
+          pct: clampPct(currentPct, 5, 95),
+          gradedDay: null,
+        } satisfies StoredLocalForecast),
+      );
+      return { stage: "first_session", line: null };
+    }
+    if (prev.firstDay < currentDay) {
+      const expectedPrev = previousPtDay(currentDay);
+      const returned = expectedPrev !== null && prev.firstDay === expectedPrev;
+      window.localStorage.setItem(
+        LOCAL_STORE_NAME,
+        JSON.stringify({
+          firstDay: prev.firstDay,
+          pct: prev.pct,
+          gradedDay: currentDay,
+        } satisfies StoredLocalForecast),
+      );
+      return {
+        stage: "first_return",
+        line: buildLocalSettlementLine(prev.pct, returned),
+      };
+    }
+    return { stage: "first_session", line: null };
+  } catch {
+    return { stage: "first_session", line: null };
+  }
+}
+
+export function updateFirstSessionReturnPct(currentDay: string, currentPct: number): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  try {
+    const prev = readStoredForecast();
+    if (!prev || prev.gradedDay !== null || prev.firstDay !== currentDay) return;
+    window.localStorage.setItem(
+      LOCAL_STORE_NAME,
+      JSON.stringify({
+        firstDay: currentDay,
+        pct: clampPct(currentPct, 5, 95),
+        gradedDay: null,
+      } satisfies StoredLocalForecast),
+    );
+  } catch {
+    // Storage failures never affect gameplay.
+  }
 }
 
 export async function fetchReturnForecast(fallbackDay: string): Promise<ReturnForecastResponse> {
@@ -185,8 +241,11 @@ export async function fetchReturnForecast(fallbackDay: string): Promise<ReturnFo
     if (typeof data.base_pct !== "number" || typeof data.basis !== "string" || !data.rules) {
       return defaultReturnForecastConfig(fallbackDay);
     }
+    const stage: ReturnForecastStage =
+      data.stage === "first_return" || data.stage === "done" ? data.stage : "first_session";
     return {
       mode: data.mode === "account" ? "account" : "session",
+      stage,
       day: typeof data.day === "string" ? data.day : fallbackDay,
       base_pct: clampPct(data.base_pct, 5, 95),
       basis: sanitizeReturnBasis(data.basis),
@@ -200,7 +259,7 @@ export async function fetchReturnForecast(fallbackDay: string): Promise<ReturnFo
 
 export async function recordReturnForecastPlayActivity(
   dayPt: string,
-  stage: "started" | "easy_finished" | "all_finished",
+  stage: "started" | "easy_finished" | "all_finished" | "grade_shown",
 ): Promise<void> {
   if (typeof window === "undefined") return;
   try {

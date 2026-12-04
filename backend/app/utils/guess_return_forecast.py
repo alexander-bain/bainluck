@@ -1,14 +1,13 @@
-"""Nightly return-forecast model and morning grading for /guess (#14564, Rulings 606: A, 609: A).
+"""Nightly first-session return forecast and morning grading for /guess (#14564, Call 134).
 
 Privacy & cost invariants:
 - No LLM call is ever executed inside an HTTP request handler; live reads only
-  read stored `GuessReturnModelRun` / `GuessReturnUserForecast` rows.
+  read stored `GuessReturnModelRun` / first-session `GuessReturnUserForecast` rows.
+- The forecast shows during a person's first session only, is graded once in one
+  line on their first return, and never appears again after that.
 - Signed-out players never have personal identity or cross-day server tracking:
-  their forecast rests strictly on this session's actions and stored daily
-  aggregate rules, and next-day settlement stays in device storage (569: A).
-- Signed-in players may also draw on their own stored games, ratings, pins, and
-  follows.
-- Every forecast carries a plain-English `basis` string (never `"cohort"`).
+  their first-session forecast and first-return settlement stay in device storage (569: A).
+- Every forecast carries one of our owned plain-English sentences (never `"cohort"`).
 - Nightly model budget is hard-capped at `MAX_RETURN_FORECAST_COST_USD_PER_DAY` ($0.50).
 """
 
@@ -32,7 +31,6 @@ from app.models.models import (
     GuessReturnDailyGrade,
     GuessReturnModelRun,
     GuessReturnUserForecast,
-    UserFavorite,
     UserPin,
     UserPrediction,
 )
@@ -57,11 +55,7 @@ DEFAULT_SESSION_RULES: dict[str, Any] = {
     "base_basis": "Based on what you played today.",
     "deltas": {
         "easy_finished": {"delta": 6, "reason": "Finished the Easy cards."},
-        "medium_finished": {"delta": 8, "reason": "Finished Medium too."},
         "all_finished": {"delta": 12, "reason": "Finished all 15 cards."},
-        "rated_card": {"delta": 5, "reason": "Shared your take on a card."},
-        "shared_link": {"delta": 9, "reason": "Sent a link to friends."},
-        "joined_group": {"delta": 7, "reason": "Played on a group board."},
     },
 }
 
@@ -120,19 +114,12 @@ def compute_session_return_forecast(
     rules: Optional[Mapping[str, Any]],
     signals: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Compute a live session return forecast + plain basis from stored rules and session flags."""
+    """Compute a first-session return forecast + plain basis from stored rules and session flags."""
     norm = normalize_rules(rules)
     sig = signals or {}
     pct = int(norm["base_pct"])
     reasons: list[str] = []
-    for key in (
-        "easy_finished",
-        "medium_finished",
-        "all_finished",
-        "rated_card",
-        "shared_link",
-        "joined_group",
-    ):
+    for key in ("easy_finished", "all_finished"):
         if sig.get(key):
             spec = norm["deltas"][key]
             pct += int(spec["delta"])
@@ -199,11 +186,10 @@ def _build_nightly_prompt(
 ) -> list[dict[str, str]]:
     """Build aggregate-only prompt expecting JSON NUMBERS ONLY (all UI prose is ours)."""
     system_prompt = (
-        "You calibrate next-day player return weights for Bain Luck's /guess game from aggregate outcomes.\n"
+        "You calibrate next-day first-session return weights for Bain Luck's /guess game from aggregate outcomes.\n"
         'Return JSON NUMBERS ONLY (no prose strings): '
         '{"base_pct": int (5..85), '
-        '"deltas": {"easy_finished": int (-20..25), "medium_finished": int (-20..25), "all_finished": int (-20..25), "rated_card": int (-20..25), "shared_link": int (-20..25), "joined_group": int (-20..25)}, '
-        '"signed_in_bonus": {"has_game_history": int (-10..20), "has_rating_history": int (-10..20), "has_follows_or_pins": int (-10..20)}}.'
+        '"deltas": {"easy_finished": int (-20..25), "all_finished": int (-20..25)}}.'
     )
     user_payload: dict[str, Any] = {
         "target_day": target_day.isoformat(),
@@ -219,155 +205,6 @@ def _build_nightly_prompt(
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps(user_payload, separators=(",", ":"))},
     ]
-
-
-async def _gather_signed_in_signals(
-    db: AsyncSession, *, window_start: date, target_day: date
-) -> dict[int, dict[str, Any]]:
-    """Read signed-in users' own recent plays, ratings, follows, pins, and predictions (609: A)."""
-    per_user: dict[int, dict[str, Any]] = {}
-
-    def _bucket(uid: int) -> dict[str, Any]:
-        return per_user.setdefault(
-            uid,
-            {
-                "play_days": set(),
-                "rating_days": set(),
-                "rating_count": 0,
-                "follows": 0,
-                "pins": 0,
-                "predictions": 0,
-            },
-        )
-
-    play_rows = (
-        await db.execute(
-            select(GuessReturnUserForecast.user_id, GuessReturnUserForecast.day_pt).where(
-                GuessReturnUserForecast.day_pt >= window_start,
-                GuessReturnUserForecast.day_pt < target_day,
-                GuessReturnUserForecast.played_at.is_not(None),
-            )
-        )
-    ).all()
-    for uid, p_day in play_rows:
-        _bucket(int(uid))["play_days"].add(p_day)
-
-    try:
-        async with db.begin_nested():
-            piece4_rows = (
-                await db.execute(
-                    text(
-                        "SELECT user_id, day_pt FROM guess_user_plays "
-                        "WHERE day_pt >= :start_day AND day_pt < :end_day"
-                    ),
-                    {"start_day": window_start, "end_day": target_day},
-                )
-            ).all()
-        for uid, p_day in piece4_rows:
-            if uid is not None and p_day is not None:
-                _bucket(int(uid))["play_days"].add(p_day)
-    except (OperationalError, ProgrammingError):
-        pass
-
-    rating_rows = (
-        await db.execute(
-            select(GuessCardUserRating.user_id, GuessCardUserRating.day_pt).where(
-                GuessCardUserRating.day_pt >= window_start,
-                GuessCardUserRating.day_pt < target_day,
-            )
-        )
-    ).all()
-    for uid, r_day in rating_rows:
-        b = _bucket(int(uid))
-        b["rating_days"].add(r_day)
-        b["rating_count"] += 1
-
-    fav_rows = (
-        await db.execute(
-            select(UserFavorite.user_id, func.count(UserFavorite.id)).group_by(UserFavorite.user_id)
-        )
-    ).all()
-    for uid, cnt in fav_rows:
-        _bucket(int(uid))["follows"] = int(cnt or 0)
-
-    pin_rows = (
-        await db.execute(select(UserPin.user_id, func.count(UserPin.id)).group_by(UserPin.user_id))
-    ).all()
-    for uid, cnt in pin_rows:
-        _bucket(int(uid))["pins"] = int(cnt or 0)
-
-    pred_rows = (
-        await db.execute(
-            select(UserPrediction.user_id, func.count(UserPrediction.id))
-            .where(UserPrediction.user_id.is_not(None))
-            .group_by(UserPrediction.user_id)
-        )
-    ).all()
-    for uid, cnt in pred_rows:
-        if uid is not None:
-            _bucket(int(uid))["predictions"] = int(cnt or 0)
-
-    out: dict[int, dict[str, Any]] = {}
-    for uid, data in per_user.items():
-        if (
-            data["play_days"]
-            or data["rating_count"] > 0
-            or data["follows"] > 0
-            or data["pins"] > 0
-            or data["predictions"] > 0
-        ):
-            out[uid] = {
-                "play_days": len(data["play_days"]),
-                "rating_days": len(data["rating_days"]),
-                "rating_count": int(data["rating_count"]),
-                "follows": int(data["follows"]),
-                "pins": int(data["pins"]),
-                "predictions": int(data["predictions"]),
-            }
-    return out
-
-
-def _score_signed_in_user(
-    rules: Mapping[str, Any],
-    sig: Mapping[str, Any],
-    *,
-    signed_in_bonus: Mapping[str, Any],
-) -> tuple[int, str]:
-    base_pct = int(rules["base_pct"])
-
-    def _bonus(key: str, default: int) -> int:
-        try:
-            return max(-10, min(20, int(signed_in_bonus.get(key, default))))
-        except (TypeError, ValueError):
-            return default
-
-    game_bonus = _bonus("has_game_history", 10)
-    hist_bonus = _bonus("has_rating_history", 6)
-    follow_bonus = _bonus("has_follows_or_pins", 6)
-
-    reasons: list[str] = []
-    pct = base_pct
-    play_days = int(sig.get("play_days") or 0)
-    rating_days = int(sig.get("rating_days") or 0)
-    if play_days > 0:
-        pct += game_bonus + min(15, max(0, (play_days - 1) * 4))
-        reasons.append(f"You played on {play_days} recent day{'s' if play_days != 1 else ''}.")
-    if rating_days > 0:
-        pct += hist_bonus + (0 if play_days > 0 else min(10, max(0, (rating_days - 1) * 3)))
-        if play_days == 0:
-            reasons.append(f"You rated cards on {rating_days} recent day{'s' if rating_days != 1 else ''}.")
-    if int(sig.get("follows") or 0) > 0 or int(sig.get("pins") or 0) > 0:
-        pct += follow_bonus
-        reasons.append("You follow teams or pinned topics.")
-    if int(sig.get("predictions") or 0) > 0:
-        pct += 4
-        reasons.append("You made predictions on Discover recently.")
-
-    basis = sanitize_basis_text(
-        " ".join(reasons) if reasons else rules["base_basis"],
-        str(rules["base_basis"]),
-    )
-    return clamp_pct(pct, low=5, high=95, default=base_pct), basis
 
 
 async def _upsert_model_run(
@@ -412,40 +249,6 @@ async def _upsert_model_run(
         existing.created_at = created_at
 
 
-async def _upsert_user_forecast(
-    db: AsyncSession,
-    *,
-    target_day: date,
-    user_id: int,
-    predicted_pct: int,
-    basis_text: str,
-    signals: dict[str, Any],
-    created_at: datetime,
-) -> None:
-    existing = await db.scalar(
-        select(GuessReturnUserForecast).where(
-            GuessReturnUserForecast.day_pt == target_day,
-            GuessReturnUserForecast.user_id == user_id,
-        )
-    )
-    if existing is None:
-        db.add(
-            GuessReturnUserForecast(
-                day_pt=target_day,
-                user_id=user_id,
-                predicted_pct=predicted_pct,
-                basis_text=basis_text,
-                signals_json=signals,
-                created_at=created_at,
-            )
-        )
-    else:
-        existing.predicted_pct = predicted_pct
-        existing.basis_text = basis_text
-        existing.signals_json = signals
-        existing.created_at = created_at
-
-
 async def _gather_14d_training_aggregates(
     db: AsyncSession, *, target_day: date
 ) -> tuple[int, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -461,28 +264,9 @@ async def _gather_14d_training_aggregates(
         )
     ).all()
 
-    def _has_signal(sig: Mapping[str, Any], key: str) -> bool:
-        if key == "has_game_history":
-            return int(sig.get("play_days") or 0) > 0
-        if key == "has_rating_history":
-            return int(sig.get("rating_days") or 0) > 0
-        if key == "has_follows_or_pins":
-            return (int(sig.get("follows") or 0) + int(sig.get("pins") or 0)) > 0
-        if key == "has_predictions":
-            return int(sig.get("predictions") or 0) > 0
-        return bool(sig.get(key))
-
     tracked_signals = (
-        "has_game_history",
-        "has_rating_history",
-        "has_follows_or_pins",
-        "has_predictions",
         "easy_finished",
-        "medium_finished",
         "all_finished",
-        "rated_card",
-        "shared_link",
-        "joined_group",
     )
     signal_stats: dict[str, dict[str, dict[str, int]]] = {
         k: {
@@ -499,7 +283,7 @@ async def _gather_14d_training_aggregates(
             total_returned += 1
         sig = row.signals_json if isinstance(row.signals_json, Mapping) else {}
         for key in tracked_signals:
-            bucket = signal_stats[key]["with_signal" if _has_signal(sig, key) else "without_signal"]
+            bucket = signal_stats[key]["with_signal" if bool(sig.get(key)) else "without_signal"]
             bucket["n"] += 1
             if returned:
                 bucket["returned"] += 1
@@ -608,11 +392,6 @@ async def run_nightly_return_forecast(
     )
 
     rules = normalize_rules(None)
-    signed_in_bonus: dict[str, Any] = {
-        "has_game_history": 10,
-        "has_rating_history": 6,
-        "has_follows_or_pins": 6,
-    }
     model_name = resolve_model(RETURN_FORECAST_TASK_NAME, today=now.date())
     prompt_tokens = 0
     completion_tokens = 0
@@ -659,8 +438,6 @@ async def run_nightly_return_forecast(
             parsed = _extract_json_dict(raw_content)
             if parsed is not None:
                 rules = normalize_rules(parsed)
-                if isinstance(parsed.get("signed_in_bonus"), Mapping):
-                    signed_in_bonus = dict(parsed["signed_in_bonus"])
                 status = "model_ready"
             else:
                 status = "fallback_parse_error"
@@ -684,21 +461,8 @@ async def run_nightly_return_forecast(
         created_at=now,
     )
 
-    user_signals = await _gather_signed_in_signals(db, window_start=window_start, target_day=target_day)
-    users_written = 0
-    for uid, sig in sorted(user_signals.items()):
-        pct, basis = _score_signed_in_user(rules, sig, signed_in_bonus=signed_in_bonus)
-        await _upsert_user_forecast(
-            db,
-            target_day=target_day,
-            user_id=uid,
-            predicted_pct=pct,
-            basis_text=basis,
-            signals=sig,
-            created_at=now,
-        )
-        users_written += 1
-
+    # Call 134: return forecasts are strictly first-session only (written via live first-session activity),
+    # so nightly batch calibrates `GuessReturnModelRun` rules without writing repeat-day user forecasts.
     await db.commit()
     return {
         "terminal": "complete",
@@ -706,7 +470,7 @@ async def run_nightly_return_forecast(
         "target_day": target_day.isoformat(),
         "status": status,
         "settled_outcomes_14d": total_settled_14d,
-        "users_written": users_written,
+        "users_written": 0,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "estimated_cost_usd": cost_usd,

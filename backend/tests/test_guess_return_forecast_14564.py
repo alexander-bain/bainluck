@@ -1,4 +1,4 @@
-"""Tests for #14564 (606: A, 609: A) — return forecast, nightly $0.50 cap, morning grading."""
+"""Tests for #14564 (Call 134: first-session return forecast + one-line first-return grade + nightly Brier gate)."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ from app.services import llm_request
 from app.services.database import get_db, get_db_rw
 from app.services.llm_request import MemoryBudgetLedger, set_ledger
 from app.utils.guess_return_forecast import (
+    DEFAULT_SESSION_RULES,
     MAX_RETURN_FORECAST_COST_USD_PER_DAY,
     RETURN_FORECAST_RETENTION_DAYS,
     build_settlement_line,
@@ -134,34 +135,36 @@ def _create_forecast_tables(engine):
     )
 
 
-def test_basis_always_present_and_model_prose_ignored():
+def test_call_134_only_kept_sentences_and_model_prose_ignored():
+    assert set(DEFAULT_SESSION_RULES["deltas"].keys()) == {"easy_finished", "all_finished"}
     res = compute_session_return_forecast(
         {
             "base_pct": 25,
             "base_basis": "Model tried to inject cohort or lines here.",
             "deltas": {
-                "all_finished": {"delta": 14, "reason": "Model prose ignored for cohort."},
-                "rated_card": 7,
+                "easy_finished": {"delta": 6, "reason": "Model prose ignored for cohort."},
+                "all_finished": 14,
             },
         },
-        {"all_finished": True, "rated_card": True},
+        {"easy_finished": True, "all_finished": True},
     )
-    assert res["pct"] == 46
-    assert res["basis"] == "Finished all 15 cards. Shared your take on a card."
+    assert res["pct"] == 45
+    assert res["basis"] == "Finished the Easy cards. Finished all 15 cards."
     assert "cohort" not in res["basis"].lower()
-    assert "lines" not in res["basis"].lower()
-    norm = normalize_rules({"base_basis": "Bad prose", "deltas": {"rated_card": 6}})
+    norm = normalize_rules({"base_basis": "Bad prose", "deltas": {"easy_finished": 7}})
     assert norm["base_basis"] == "Based on what you played today."
-    assert norm["deltas"]["rated_card"]["reason"] == "Shared your take on a card."
+    assert norm["deltas"]["easy_finished"]["reason"] == "Finished the Easy cards."
     assert sanitize_basis_text("", "Based on what you played today.") == "Based on what you played today."
     assert build_settlement_line(38, True) == "We said 38%. You came back."
     assert build_settlement_line(38, False) == "We said 38%. You sat that one out."
 
 
 @pytest.mark.asyncio
-async def test_return_forecast_endpoint_never_calls_llm_and_separates_signed_out_vs_signed_in(
+async def test_return_forecast_endpoint_first_session_then_one_grade_then_done(
     monkeypatch,
 ):
+    from app.routes import guess as guess_route
+
     engine = create_engine("sqlite:///:memory:")
     _create_forecast_tables(engine)
     db_sess = sessionmaker(bind=engine)()
@@ -173,22 +176,25 @@ async def test_return_forecast_endpoint_never_calls_llm_and_separates_signed_out
     monkeypatch.setattr(llm_request, "complete_chat_detailed", _forbid_llm)
     monkeypatch.setattr(llm_request, "complete_chat", _forbid_llm)
 
-    today = date.today()
-    yesterday = today - timedelta(days=1)
+    day1 = date(2026, 12, 4)
+    day2 = date(2026, 12, 5)
+    day3 = date(2026, 12, 6)
+    monkeypatch.setattr(guess_route, "today_pt", lambda: day1)
+
     user = User(id=42, email="player42@example.com", access_level="user")
     db_sess.add(user)
     db_sess.add(
         GuessReturnModelRun(
-            day_pt=today,
+            day_pt=day1,
             status="model_ready",
             model_name="gpt-4o-mini",
             plain_rate_pct=25,
             rules_json={
-                "base_pct": 27,
-                "base_basis": "Based on today's game.",
+                "base_pct": 24,
+                "base_basis": "Based on what you played today.",
                 "deltas": {
-                    "easy_finished": {"delta": 7, "reason": "Finished the Easy cards."},
-                    "all_finished": {"delta": 13, "reason": "Finished all 15 cards."},
+                    "easy_finished": {"delta": 6, "reason": "Finished the Easy cards."},
+                    "all_finished": {"delta": 12, "reason": "Finished all 15 cards."},
                 },
             },
             prompt_tokens=100,
@@ -197,56 +203,59 @@ async def test_return_forecast_endpoint_never_calls_llm_and_separates_signed_out
             cap_usd=MAX_RETURN_FORECAST_COST_USD_PER_DAY,
         )
     )
-    db_sess.add(
-        GuessReturnUserForecast(
-            day_pt=yesterday,
-            user_id=42,
-            predicted_pct=38,
-            basis_text="You played and rated games across 2 recent days.",
-            signals_json={"rating_days": 2},
-            returned_next_day=True,
-            settled_at=datetime.now(timezone.utc),
-        )
-    )
-    db_sess.add(
-        GuessReturnUserForecast(
-            day_pt=today,
-            user_id=42,
-            predicted_pct=61,
-            basis_text="You follow teams or pinned markets on your account.",
-            signals_json={"follows": 2},
-        )
-    )
     db_sess.commit()
 
-    async def _override_get_db():
-        yield async_db
-
-    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_db] = lambda: async_db
+    app.dependency_overrides[get_db_rw] = lambda: async_db
     try:
-        # 1. Signed-out request: reads only session rules + aggregate basis, zero account/yesterday leakage
+        # 1. Signed-out request: first_session rules only
         app.dependency_overrides[get_optional_user] = lambda: None
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             r_anon = await client.get("/api/guess/return-forecast")
         assert r_anon.status_code == 200
         d_anon = r_anon.json()
         assert d_anon["mode"] == "session"
-        assert d_anon["base_pct"] == 27
-        assert d_anon["basis"]
-        assert "cohort" not in json.dumps(d_anon).lower()
+        assert d_anon["stage"] == "first_session"
+        assert d_anon["base_pct"] == 24
+        assert d_anon["basis"] == "Based on what you played today."
         assert d_anon["yesterday"] is None
+        assert "cohort" not in json.dumps(d_anon).lower()
 
-        # 2. Signed-in request: returns personal stored forecast + yesterday's settlement line
+        # 2. Signed-in first session: activity checkpoints update the single Day 1 row
         app.dependency_overrides[get_optional_user] = lambda: user
+        app.dependency_overrides[get_current_user] = lambda: user
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            r_auth = await client.get("/api/guess/return-forecast")
-        assert r_auth.status_code == 200
-        d_auth = r_auth.json()
-        assert d_auth["mode"] == "account"
-        assert d_auth["base_pct"] == 61
-        assert "pinned markets" in d_auth["basis"]
-        assert d_auth["yesterday"]["line"] == "We said 38%. You came back."
-        assert "cohort" not in json.dumps(d_auth).lower()
+            await client.post("/api/guess/return-forecast/activity", json={"day_pt": "2026-12-04", "stage": "started"})
+            await client.post("/api/guess/return-forecast/activity", json={"day_pt": "2026-12-04", "stage": "all_finished"})
+            r_day1 = await client.get("/api/guess/return-forecast")
+        assert r_day1.status_code == 200
+        d_day1 = r_day1.json()
+        assert d_day1["stage"] == "first_session"
+        assert d_day1["mode"] == "account"
+        assert d_day1["base_pct"] == 42  # 24 + 6 + 12
+        assert d_day1["basis"] == "Finished the Easy cards. Finished all 15 cards."
+        assert d_day1["yesterday"] is None
+
+        # 3. First return (Dec 5): graded once in one line; no second forecast row created
+        monkeypatch.setattr(guess_route, "today_pt", lambda: day2)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_day2 = await client.get("/api/guess/return-forecast")
+            await client.post("/api/guess/return-forecast/activity", json={"day_pt": "2026-12-05", "stage": "started"})
+            await client.post("/api/guess/return-forecast/activity", json={"day_pt": "2026-12-05", "stage": "grade_shown"})
+            r_day2_after = await client.get("/api/guess/return-forecast")
+        d_day2 = r_day2.json()
+        assert d_day2["stage"] == "first_return"
+        assert d_day2["yesterday"]["line"] == "We said 42%. You came back."
+        assert r_day2_after.json()["stage"] == "done"
+        assert r_day2_after.json()["yesterday"] is None
+        assert db_sess.query(GuessReturnUserForecast).filter_by(user_id=42).count() == 1
+
+        # 4. Subsequent day (Dec 6): stays done permanently
+        monkeypatch.setattr(guess_route, "today_pt", lambda: day3)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_day3 = await client.get("/api/guess/return-forecast")
+        assert r_day3.json()["stage"] == "done"
+        assert r_day3.json()["yesterday"] is None
     finally:
         app.dependency_overrides.clear()
         db_sess.close()
@@ -254,9 +263,7 @@ async def test_return_forecast_endpoint_never_calls_llm_and_separates_signed_out
 
 
 @pytest.mark.asyncio
-async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_and_prunes_60d(
-    monkeypatch,
-):
+async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_and_prunes_60d():
     engine = create_engine("sqlite:///:memory:")
     _create_forecast_tables(engine)
     db_sess = sessionmaker(bind=engine)()
@@ -271,22 +278,16 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
             User(id=2, email="secret-bob@example.com", display_name="Bob Private", access_level="user"),
             GuessCardUserRating(
                 user_id=1,
-                day_pt=date(2026, 12, 3),
+                day_pt=date(2026, 12, 5),
                 card_id="c1",
                 target="card",
                 vote="up",
-            ),
-            UserPin(
-                user_id=2,
-                pin_type="event",
-                target_id=777,
-                created_at=datetime(2026, 12, 3, 18, 0, tzinfo=timezone.utc),
             ),
         ]
     )
     db_sess.commit()
 
-    # 1. Empty settled outcomes table -> ZERO model calls, status='no_outcomes_yet', spend=$0
+    # 1. Empty settled outcomes -> ZERO model calls
     empty_calls: list[dict] = []
     empty_client = SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: empty_calls.append(kw)))
@@ -302,24 +303,24 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
     assert res_empty["estimated_cost_usd"] == 0.0
     assert len(empty_calls) == 0
 
-    # 2. Few outcomes (< 20) -> ZERO model calls, status='too_few_outcomes', spend=$0
+    # 2. Fewer than 20 outcomes -> ZERO model calls
     db_sess.add_all(
         [
             GuessReturnUserForecast(
                 day_pt=date(2026, 11, 22),
                 user_id=1,
                 predicted_pct=42,
-                basis_text="You played on 2 recent days.",
-                signals_json={"play_days": 2, "rating_days": 1, "follows": 1},
+                basis_text="Finished the Easy cards. Finished all 15 cards.",
+                signals_json={"easy_finished": True, "all_finished": True},
                 returned_next_day=True,
                 settled_at=now,
             ),
             GuessReturnUserForecast(
                 day_pt=date(2026, 11, 22),
                 user_id=2,
-                predicted_pct=28,
-                basis_text="You follow teams or pinned topics.",
-                signals_json={"play_days": 0, "rating_days": 0, "pins": 1},
+                predicted_pct=24,
+                basis_text="Based on what you played today.",
+                signals_json={"easy_finished": False, "all_finished": False},
                 returned_next_day=False,
                 settled_at=now,
             ),
@@ -342,30 +343,43 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
     assert res_few["estimated_cost_usd"] == 0.0
     assert len(few_calls) == 0
 
-    # 3. Seed >= 20 settled outcomes across 14d (10 with play_days/follows >= 5 per side;
-    #    only 1 with predictions so has_predictions must be omitted from the model table).
+    # 3. Seed >= 20 settled first-session outcomes (>= 5 per side for easy_finished / all_finished)
     for idx in range(18):
         uid = 100 + idx
         db_sess.add(User(id=uid, email=f"bulk{uid}@example.com", access_level="user"))
-        has_hist = idx < 9
-        has_pred = idx == 0
+        fin = idx < 9
         db_sess.add(
             GuessReturnUserForecast(
                 day_pt=date(2026, 11, 23 + (idx % 7)),
                 user_id=uid,
-                predicted_pct=40 if has_hist else 26,
-                basis_text="Based on what you played today.",
-                signals_json={
-                    "play_days": 2 if has_hist else 0,
-                    "rating_days": 0,
-                    "follows": 1 if has_hist else 0,
-                    "predictions": 1 if has_pred else 0,
-                },
+                predicted_pct=42 if fin else 24,
+                basis_text="Finished the Easy cards. Finished all 15 cards." if fin else "Based on what you played today.",
+                signals_json={"easy_finished": fin, "all_finished": fin},
                 returned_next_day=(idx % 2 == 0),
                 settled_at=now,
             )
         )
-    # Also seed an expired (>60d) row to verify morning pruning
+    # Seed Dec 4 first-session rows to be morning-graded on Dec 6, plus an expired (>60d) row
+    db_sess.add_all(
+        [
+            GuessReturnUserForecast(
+                day_pt=day,
+                user_id=1,
+                predicted_pct=42,
+                basis_text="Finished all 15 cards.",
+                signals_json={"easy_finished": True, "all_finished": True},
+                played_at=now,
+            ),
+            GuessReturnUserForecast(
+                day_pt=day,
+                user_id=2,
+                predicted_pct=24,
+                basis_text="Based on what you played today.",
+                signals_json={},
+                played_at=now,
+            ),
+        ]
+    )
     expired_day = day - timedelta(days=RETURN_FORECAST_RETENTION_DAYS + 5)
     db_sess.add(
         GuessReturnUserForecast(
@@ -404,10 +418,9 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
             "base_pct": 28,
             "base_basis": "Model invented prose with cohort and lines.",
             "deltas": {
-                "all_finished": 14,
-                "rated_card": {"delta": 7, "reason": "Model prose for rated_card"},
+                "easy_finished": 8,
+                "all_finished": {"delta": 14, "reason": "Model prose for all_finished"},
             },
-            "signed_in_bonus": {"has_game_history": 11, "has_rating_history": 6, "has_follows_or_pins": -4},
         }
         return SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
@@ -428,17 +441,13 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
     assert res_night["cap_usd"] == 0.50
     assert res_night["estimated_cost_usd"] <= 0.50
     assert len(model_calls) == 1
-    assert res_night["users_written"] == 2
+    assert res_night["users_written"] == 0
 
     sent_blob = json.dumps(model_calls[0]["messages"])
     sent_payload = json.loads(model_calls[0]["messages"][1]["content"])
     assert "signal_outcomes_14d" in sent_payload
-    assert "has_game_history" in sent_payload["signal_outcomes_14d"]["signals"]
-    assert "has_follows_or_pins" in sent_payload["signal_outcomes_14d"]["signals"]
-    # Signal with < 5 people on either side must stay suppressed from the model prompt
-    assert "has_predictions" not in sent_payload["signal_outcomes_14d"]["signals"]
-    assert "has_rating_history" not in sent_payload["signal_outcomes_14d"]["signals"]
-    assert "morning_grades_14d" in sent_blob
+    assert "easy_finished" in sent_payload["signal_outcomes_14d"]["signals"]
+    assert "all_finished" in sent_payload["signal_outcomes_14d"]["signals"]
     assert "secret-alice" not in sent_blob
     assert "Alice Private" not in sent_blob
     assert "user_id" not in sent_blob
@@ -446,25 +455,7 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
     run_row = db_sess.get(GuessReturnModelRun, day)
     assert run_row is not None
     assert run_row.rules_json["base_basis"] == "Based on what you played today."
-    assert run_row.rules_json["deltas"]["rated_card"]["reason"] == "Shared your take on a card."
-
-    # Simulate user 1 playing Dec 5 game WITHOUT rating via POST /api/guess/return-forecast/activity
-    from app.routes import guess as guess_route
-
-    monkeypatch.setattr(guess_route, "today_pt", lambda: date(2026, 12, 5))
-    app.dependency_overrides[get_db] = lambda: async_db
-    app.dependency_overrides[get_db_rw] = lambda: async_db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1, email="secret-alice@example.com")
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            act_resp = await client.post(
-                "/api/guess/return-forecast/activity",
-                json={"day_pt": "2026-12-05", "stage": "started"},
-            )
-            assert act_resp.status_code == 200
-            assert act_resp.json()["recorded"] is True
-    finally:
-        app.dependency_overrides.clear()
+    assert run_row.rules_json["deltas"]["all_finished"]["reason"] == "Finished all 15 cards."
 
     grade_res = await run_morning_return_forecast_grade(
         async_db,
