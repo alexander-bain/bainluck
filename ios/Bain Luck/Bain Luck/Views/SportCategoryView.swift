@@ -209,6 +209,62 @@ struct SportCategoryView: View {
                         }
                     }
                 }
+            } else if viewModel.leagueMarketsFailed {
+                Section {
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Couldn't load league markets.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button {
+                                    Task { await viewModel.retryLeagueMarkets() }
+                                } label: {
+                                    if viewModel.retryingLeagueMarkets {
+                                        ProgressView()
+                                            .frame(minHeight: 44, alignment: .leading)
+                                    } else {
+                                        Text("Try again")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DS.blueReadable)
+                                            .frame(minHeight: 44, alignment: .leading)
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(viewModel.retryingLeagueMarkets)
+                            }
+                        } else {
+                            HStack(spacing: 12) {
+                                Text("Couldn't load league markets.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                Button {
+                                    Task { await viewModel.retryLeagueMarkets() }
+                                } label: {
+                                    if viewModel.retryingLeagueMarkets {
+                                        ProgressView()
+                                            .frame(minHeight: 44)
+                                    } else {
+                                        Text("Try again")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DS.blueReadable)
+                                            .frame(minHeight: 44)
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(viewModel.retryingLeagueMarkets)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("sportCategory.leagueMarkets.failedRow")
+                    .noteReviewPromptTrouble12304()
+                } header: {
+                    Label("Futures & Markets", systemImage: "chart.bar.doc.horizontal")
+                }
             }
 
             if viewModel.hasMore {
