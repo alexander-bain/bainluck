@@ -85,18 +85,18 @@ def rig(monkeypatch):
 
 PHOTO = ("https://images.pexels.com/photos/1/a.jpeg?auto=compress&w=1200", 1200, 800)
 
-#: The cert's own specimen: "Presidents Cup Winner", `llm_sport_category='golf'`.
-PRESIDENTS_CUP = (109001, "Presidents Cup Winner", "golf", None)
+#: A non-sports 2-candidate #4962 specimen ("Federal Election Winner", `llm_sport_category='politics'`).
+ELECTION_SPECIMEN = (109001, "Federal Election Winner", "politics", None)
 
 
 @pytest.mark.asyncio
 async def test_the_qualified_query_goes_first_and_the_bare_one_is_never_asked(rig):
-    session, asked = rig([PRESIDENTS_CUP], lambda _q: PHOTO)
+    session, asked = rig([ELECTION_SPECIMEN], lambda _q: PHOTO)
 
     stats = await enrich_markets.enrich_market_images(limit=10)
 
     assert asked == [
-        "Presidents Cup golf"
+        "Federal Election politics"
     ], "the category-qualified query must be the one that fetched the picture"
     assert stats["found"] == 1 and stats["requests"] == 1
     assert session.updates == 1
@@ -105,20 +105,20 @@ async def test_the_qualified_query_goes_first_and_the_bare_one_is_never_asked(ri
 @pytest.mark.asyncio
 async def test_the_bare_query_is_the_fallback_when_the_qualified_one_finds_nothing(rig):
     _session, asked = rig(
-        [PRESIDENTS_CUP],
-        lambda q: None if q == "Presidents Cup golf" else PHOTO,
+        [ELECTION_SPECIMEN],
+        lambda q: None if q == "Federal Election politics" else PHOTO,
     )
 
     stats = await enrich_markets.enrich_market_images(limit=10)
 
-    assert asked == ["Presidents Cup golf", "Presidents Cup"]
+    assert asked == ["Federal Election politics", "Federal Election"]
     assert stats["found"] == 1, "the row lost a picture it would have had before #4962"
     assert stats["requests"] == 2
 
 
 @pytest.mark.asyncio
 async def test_a_row_costs_at_most_two_requests_even_when_nothing_is_found(rig):
-    _session, asked = rig([PRESIDENTS_CUP], lambda _q: None)
+    _session, asked = rig([ELECTION_SPECIMEN], lambda _q: None)
 
     stats = await enrich_markets.enrich_market_images(limit=10)
 
@@ -141,7 +141,7 @@ async def test_a_row_with_no_category_signal_asks_exactly_once(rig):
 @pytest.mark.asyncio
 async def test_the_pass_never_spends_more_requests_than_its_limit(rig):
     # Four rows, every qualified query missing, so each row wants two requests.
-    rows = [(i, f"Presidents Cup {i} Winner", "golf", None) for i in range(4)]
+    rows = [(i, f"Federal Election {i} Winner", "politics", None) for i in range(4)]
     _session, asked = rig(rows, lambda _q: None)
 
     stats = await enrich_markets.enrich_market_images(limit=3)
@@ -167,12 +167,12 @@ async def test_the_budget_is_requests_not_rows_so_a_clean_pass_is_unchanged(rig)
 @pytest.mark.asyncio
 async def test_a_blank_query_row_is_skipped_without_spending_a_request(rig):
     _session, asked = rig(
-        [(1, "Will the A?", None, None), PRESIDENTS_CUP], lambda _q: PHOTO
+        [(1, "Will the A?", None, None), ELECTION_SPECIMEN], lambda _q: PHOTO
     )
 
     await enrich_markets.enrich_market_images(limit=10)
 
-    assert asked == ["Presidents Cup golf"]
+    assert asked == ["Federal Election politics"]
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +205,6 @@ class TestTheRepickInterlock:
     def test_both_filed_rows_get_a_different_query(self):
         script = self._script()
         for name, category in [
-            ("Presidents Cup Winner", "golf"),
             ("Will Taylor Swift meet with Pope Leo XIV before 2027?", "entertainment"),
         ]:
             old, new, changed = script.query_changed(name, category)
@@ -246,7 +245,7 @@ class TestTheRepickInterlock:
         old, new, changed = script.query_changed(name, category, fetched)
         assert (old, new, changed) == (
             "Packers Lions football",
-            "american football game",
+            "american football stadium field",
             True,
         )
 

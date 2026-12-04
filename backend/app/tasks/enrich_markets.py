@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from app.services.llm_models import resolve_model
 from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat, complete_chat_detailed
 from app.tasks.base import get_task_session
+from app.utils.discover_image_policy import is_blocked_pexels_photo
 from app.utils.futures_market_snapshot import reader_change_24h  # #10248
 from app.utils.image_dimensions import delivered_dimensions
 from app.utils.cu_event_facts import (
@@ -502,70 +503,49 @@ def _category_words(category: str | None) -> str:
     return token.replace("_", " ")
 
 
-#: #10326. A game's NAME is its two teams, and a team name is the one thing a stock
-#: photo library reads literally: "Packers vs. Lions" (futures_markets 61040985,
-#: `llm_sport_category='football'`) was illustrated with a close-up of a lioness.
-#: The #4962 qualifier does not rescue it — measured against the live Pexels API on
-#: 2026-10-03, "Packers Lions football" returns that same lioness (32775211) first
-#: and four more lions after it; "Bears Eagles football" returns five bald eagles;
-#: "Dolphins Rams football" returns four dolphins. Pexels holds no team photographs
-#: to find, so a game asks for its SPORT. Each phrase below was measured the same
-#: day and its top five were all that sport ("basketball game" returned arcades,
-#: hence "match"). A sport not listed keeps the name query.
-_GAME_SPORT_QUERIES = {
-    "football": "american football game",
-    "soccer": "soccer match",
-    "basketball": "basketball match",
-    "baseball": "baseball game",
-    "hockey": "ice hockey game",
-    "tennis": "tennis match",
-    "mma": "mixed martial arts fight",
-    "boxing": "boxing match",
-    "esports": "esports gaming",
-    "cricket": "cricket match",
+#: #14624 (extending #10326): Pexels holds no photographs of real athletes or
+#: teams — sports futures and head-to-head games alike must ask Pexels for the
+#: venue or equipment (court, ball, stadium, ring, trophy), never people or
+#: player/team names. Kept aliased as `_GAME_SPORT_QUERIES` for existing callers.
+_SPORT_VENUE_EQUIPMENT_QUERIES = {
+    "football": "american football stadium field",
+    "soccer": "soccer stadium pitch",
+    "basketball": "basketball court hoop",
+    "baseball": "baseball stadium field",
+    "hockey": "ice hockey rink puck",
+    "tennis": "tennis court ball",
+    "golf": "golf course green",
+    "mma": "mma octagon arena",
+    "boxing": "boxing ring gloves",
+    "esports": "esports arena stage",
+    "cricket": "cricket stadium pitch",
+    "racing": "motorsport racetrack",
+    "f1": "formula racing circuit",
+    "nascar": "motorsport racetrack",
+    "rugby": "rugby pitch ball",
+    "volleyball": "volleyball court net",
+    "table_tennis": "table tennis paddle table",
+    "sports": "sports stadium trophy",
+    "sport": "sports stadium trophy",
 }
+_GAME_SPORT_QUERIES = _SPORT_VENUE_EQUIPMENT_QUERIES
 _HEAD_TO_HEAD = re.compile(r"\s(?:vs\.?|v\.?|@)\s", re.IGNORECASE)
 
 
 def _image_query_candidates(
     name: str, category: str | None, *, linked_to_game: bool = False
 ) -> list[str]:
-    """The Pexels queries to try for this market, best first (#4962).
+    """The Pexels queries to try for this market, best first (#4962, #10326, #14624).
 
-    THE DEFECT THIS EXISTS FOR — futures_markets "Presidents Cup Winner",
-    `llm_sport_category='golf'`. `_extract_image_keywords` correctly reduces the
-    name to "Presidents Cup", and Pexels correctly answers a question nobody
-    asked: measured 2026-09-18 03:4xZ, the top five for "Presidents Cup" are the
-    White House, the White House again, Mount Rushmore, Mount Rushmore again,
-    and one golf course. The words in the NAME are not enough to say which
-    Presidents Cup this is, and we knew which one all along — the category said
-    golf and nothing read it. For the same read, "Presidents Cup golf" returns
-    five golf photographs.
-
-    So the category is carried as an INDEPENDENT RELEVANCE SIGNAL, not as a
-    fallback. It only ever appeared when the name had been reduced to nothing
-    (`_extract_image_keywords`'s last two lines), which is the one case where it
-    can no longer disambiguate anything.
-
-    TWO CANDIDATES, AND THE SECOND IS THE OLD BEHAVIOUR EXACTLY. Narrowing a
-    stock-photo query can narrow it to zero, and a market with no picture is
-    worse than a market with a loose one. So the qualified query is TRIED first
-    and the bare name query is the fallback — a row can only gain a picture it
-    would not have had, never lose one. The cost is at most ONE extra Pexels
-    request per row that the qualified query found nothing for, bounded by the
-    task's own `limit` (200 per fire, 6 fires a day) against a 200 req/hr quota.
-
-    The two are de-duplicated rather than assumed distinct: a name that reduces
-    to its own category ("Will the A?" + politics) must not search "politics
-    politics", and a name that already says "golf" gains nothing from repeating
-    it.
-
-    A HEAD-TO-HEAD GAME (#10326) asks for its sport and nothing else — see
-    `_GAME_SPORT_QUERIES`. `linked_to_game` is the row's `event_id IS NOT NULL`;
-    the name's own "A vs. B" covers a row the matcher has not linked yet.
+    Any sports market in ``_SPORT_VENUE_EQUIPMENT_QUERIES`` (game or future)
+    asks Pexels only for its venue/equipment phrase so neither team nicknames
+    nor unlinked sports futures (e.g. ``2027 Women's Australian Open Winner``)
+    pull people stock photos. Non-sports categories keep the ``#4962``
+    category-qualified query first with bare name fallback.
     """
-    sport_query = _GAME_SPORT_QUERIES.get((category or "").strip().lower())
-    if sport_query and (linked_to_game or _HEAD_TO_HEAD.search(name or "")):
+    _ = (linked_to_game, _HEAD_TO_HEAD)  # signature / regex kept compatible
+    sport_query = _SPORT_VENUE_EQUIPMENT_QUERIES.get((category or "").strip().lower())
+    if sport_query:
         return [sport_query]
     base = _extract_image_keywords(name, category)
     if not base.strip():
@@ -614,7 +594,13 @@ async def _fetch_pexels_image(query: str) -> tuple[str, int, int] | None:
             # reject tiny images, prefer photos with alt text (better indexed)
             best = None
             best_score = -1
+            allowed_photos: list[dict[str, Any]] = []
             for photo in photos:
+                src = photo.get("src") or {}
+                candidate_url = src.get("large") or src.get("medium")
+                if is_blocked_pexels_photo(candidate_url) or is_blocked_pexels_photo(photo.get("url")):
+                    continue
+                allowed_photos.append(photo)
                 w = photo.get("width", 0)
                 h = photo.get("height", 0)
                 if w < 400 or h < 250:
@@ -630,10 +616,12 @@ async def _fetch_pexels_image(query: str) -> tuple[str, int, int] | None:
                     best = photo
 
             if not best:
-                best = photos[0]
+                if not allowed_photos:
+                    return None
+                best = allowed_photos[0]
 
             url = best["src"].get("large", best["src"]["medium"])
-            if not url:
+            if not url or is_blocked_pexels_photo(url):
                 return None
             return url, best.get("width") or 0, best.get("height") or 0
     except Exception as e:

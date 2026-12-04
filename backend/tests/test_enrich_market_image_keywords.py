@@ -144,30 +144,26 @@ class TestTheOriginalFiledSpecimenIsPinned:
     """
 
     def test_the_golf_signal_reaches_pexels(self):
-        first = _image_query_candidates("Presidents Cup Winner", "golf")[0]
-        assert "golf" in first.split(), (
-            f"the original #4962 specimen still asks Pexels {first!r} — the row "
-            "knew it was golf and the query did not"
-        )
-        assert "Presidents" in first and "Cup" in first
+        # #14624: golf markets ask Pexels directly for venue/equipment, never Presidents Cup.
+        assert _image_query_candidates("Presidents Cup Winner", "golf") == [
+            "golf course green"
+        ]
 
     def test_the_name_query_is_unchanged_and_is_still_the_fallback(self):
-        # The repair may not cost a row a picture it would have had.
-        candidates = _image_query_candidates("Presidents Cup Winner", "golf")
-        assert candidates[-1] == _extract_image_keywords("Presidents Cup Winner", "golf")
-        assert candidates[-1] == "Presidents Cup"
-        assert len(candidates) == 2
+        # For non-sports categories (#4962), the repair may not cost a row a picture it would have had.
+        candidates = _image_query_candidates("Federal Election Winner", "politics")
+        assert candidates[-1] == _extract_image_keywords("Federal Election Winner", "politics")
+        assert candidates == ["Federal Election politics", "Federal Election"]
 
 
 class TestTheCategoryIsCarriedAsWords:
     def test_an_underscored_machine_token_becomes_words(self):
-        # `table_tennis` is 2,762 imageless open rows. "table_tennis" is not a
-        # word anybody photographs.
-        first = _image_query_candidates("Wang Chuqin to win", "table_tennis")[0]
-        assert first.endswith("table tennis")
+        # Non-sports underscored tokens become space-separated words.
+        first = _image_query_candidates("Home prices surge", "real_estate")[0]
+        assert first.endswith("real estate")
         assert "_" not in first
 
-    @pytest.mark.parametrize("category", ["other", "sports", "sport", "", None, "   "])
+    @pytest.mark.parametrize("category", ["other", "", None, "   "])
     def test_a_category_that_pictures_nothing_is_not_appended(self, category):
         candidates = _image_query_candidates("Manchester United title", category)
         assert candidates == [_extract_image_keywords("Manchester United title", category)]
@@ -177,8 +173,8 @@ class TestTheCategoryIsCarriedAsWords:
         assert len(candidates) == 1, f"asked Pexels for golf twice: {candidates!r}"
 
     def test_only_the_missing_half_of_a_two_word_category_is_added(self):
-        first = _image_query_candidates("Tennis table showdown", "table_tennis")[0]
-        assert first.split().count("table") == 1
+        first = _image_query_candidates("Estate tax reform", "real_estate")[0]
+        assert first.lower().split().count("estate") == 1
 
     def test_the_all_grammar_fallback_does_not_search_its_category_twice(self):
         # `_extract_image_keywords` already answers "politics" here.
@@ -208,10 +204,10 @@ class TestEveryCandidateListIsUsable:
         assert len(candidates) <= 2
         assert all(c.strip() for c in candidates)
         assert len(set(candidates)) == len(candidates)
-        if candidates and " vs" in name and category in _GAME_SPORT_QUERIES:
-            # #10326: a head-to-head game asks for its sport ONLY. Its old name
-            # query is the team names, which is the defect, so it is no fallback.
-            assert candidates == [_GAME_SPORT_QUERIES[category]]
+        cat_token = (category or "").strip().lower()
+        if candidates and cat_token in _GAME_SPORT_QUERIES:
+            # #14624: sports markets (games and futures) ask only for venue/equipment.
+            assert candidates == [_GAME_SPORT_QUERIES[cat_token]]
         elif candidates:
             # The last candidate is always exactly what this task asked for
             # before the qualifier existed — that is what makes it a fallback.

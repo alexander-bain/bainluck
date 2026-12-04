@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FeaturedMarketCapture, FuturesMarket
+from app.utils.discover_image_policy import filter_refused_image_url
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ async def capture_kalshi_featured(
             external_id=ext_id[:200],
             matched_market_id=market_id,
             category=category,
-            url=url,
+            url=filter_refused_image_url(url),
             rank=rank,
             volume_24h=float(volume) if volume else None,
             captured_at=now,
@@ -143,7 +144,7 @@ async def capture_polymarket_featured(
             external_id=ext_id[:200],
             matched_market_id=market_id,
             category=category,
-            url=url,
+            url=filter_refused_image_url(url),
             rank=rank,
             volume_24h=float(volume) if volume else None,
             captured_at=now,

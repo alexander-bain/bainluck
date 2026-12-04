@@ -21,6 +21,7 @@ from app.models import FuturesMarket
 from app.services import get_db
 from app.utils.futures_liveness import market_reads_settled
 from app.utils.discover_image_policy import (
+    filter_refused_image_url,
     resolve_discover_market_image,
     sanitize_entertainment_response_images,
 )
@@ -480,7 +481,7 @@ def _market_row(
         name=market.name,
         category=getattr(market, "llm_sport_category", None) or "entertainment",
         top_outcomes=_top_outcomes_payload,
-        image_url=market.image_url,
+        image_url=filter_refused_image_url(market.image_url),
     )
     return {
         **_ladder_headline(market, priced),
