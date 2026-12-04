@@ -2,15 +2,16 @@ import type { Metadata } from "next";
 
 import { defaultShareCard } from "@/lib/shareCard";
 
+const ECONOMICS_DESCRIPTION =
+  "What's likely next for the economy, each as one clear percentage: Fed rates, inflation, GDP, recession, jobs and the stock indexes.";
+
 export const metadata: Metadata = {
   title: "Economic Forecasts",
-  description:
-    "Economic prediction markets — Fed rate path, inflation, GDP, recession odds, jobs data, and market indices from Kalshi and Polymarket.",
+  description: ECONOMICS_DESCRIPTION,
   alternates: { canonical: "/economics" },
   openGraph: {
     title: "Economic Forecasts — Bain Luck",
-    description:
-      "Economic prediction markets — Fed rates, inflation, GDP, recession odds, and market indices.",
+    description: ECONOMICS_DESCRIPTION,
     url: "/economics",
     // LAT-P278: explicit, not inherited. `/discover/stats` proved the
     // root card does not reliably reach a route that declares its own
@@ -20,8 +21,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "Economic Forecasts — Bain Luck",
-    description:
-      "Economic prediction markets — Fed rates, inflation, GDP, recession odds, and market indices.",
+    description: ECONOMICS_DESCRIPTION,
     images: defaultShareCard().map((c) => c.url),
   },
 };

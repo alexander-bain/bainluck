@@ -1,6 +1,10 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { Metadata } from "next";
+import {
+  SITE_DEFAULT_DESCRIPTION,
+  SITE_DEFAULT_TITLE,
+} from "@/lib/siteShareMeta";
 
 const FRONTEND_DIR = path.resolve(__dirname, "../..");
 const APP_DIR = path.join(FRONTEND_DIR, "app");
@@ -49,6 +53,34 @@ function imageTargetKey(raw: string): string {
   // keeps the clean route path; strip purely opaque hash-only query strings.
   const isBareHashQuery = /^\?[0-9a-f]{8,}$/i.test(parsed.search);
   return `${parsed.origin}${parsed.pathname}${isBareHashQuery ? "" : parsed.search}`;
+}
+
+const VENUE_NAME_RE =
+  /\b(?:kalshi|polymarket|sportsbooks?|bookmakers?|draftkings|fanduel|betmgm|caesars|bovada|betonline|betrivers|espn)\b/i;
+
+const VENUE_ALLOWLIST_LAYOUTS = new Set(["calibration/layout.tsx"]);
+
+function findVenueViolations(metadataObj: Metadata): string[] {
+  const fields: Array<[string, unknown]> = [
+    ["title", metadataObj.title],
+    ["description", metadataObj.description],
+    ["openGraph.title", metadataObj.openGraph?.title],
+    ["openGraph.description", metadataObj.openGraph?.description],
+    ["twitter.title", metadataObj.twitter?.title],
+    ["twitter.description", metadataObj.twitter?.description],
+  ];
+  const hits: string[] = [];
+  for (const [label, value] of fields) {
+    if (typeof value === "string" && VENUE_NAME_RE.test(value)) {
+      hits.push(`${label}: ${value}`);
+    } else if (value && typeof value === "object") {
+      const titleObj = value as { default?: unknown; template?: unknown };
+      if (typeof titleObj.default === "string" && VENUE_NAME_RE.test(titleObj.default)) {
+        hits.push(`${label}.default: ${titleObj.default}`);
+      }
+    }
+  }
+  return hits;
 }
 
 const UPDATED_LAYOUT_ROUTES = [
@@ -179,6 +211,59 @@ describe("openGraph / twitter metadata parity (#14649)", () => {
       expect(meta(guessHtml, "twitter:description")).toBe(
         meta(guessHtml, "og:description")
       );
+
+      const sportHtml = fs.readFileSync(path.join(BUILT_HTML_DIR, "sport.html"), "utf8");
+      const sportTitleMatch = sportHtml.match(/<title[^>]*>(.*?)<\/title>/i);
+      expect(sportTitleMatch?.[1]).toBe("Sports | Bain Luck");
     }
   );
+
+  it("no layout metadata title or description names a venue (except /calibration)", () => {
+    const layoutFiles = walk(APP_DIR, (name) => name === "layout.tsx");
+    expect(layoutFiles.length).toBeGreaterThanOrEqual(20);
+
+    const offending: string[] = [];
+    for (const file of layoutFiles) {
+      const rel = path.relative(APP_DIR, file).split(path.sep).join("/");
+      if (VENUE_ALLOWLIST_LAYOUTS.has(rel)) continue;
+      const cleaned = stripComments(fs.readFileSync(file, "utf8"));
+      if (VENUE_NAME_RE.test(cleaned)) {
+        // Also inspect imported metadata when exported statically so keyword
+        // arrays vs titles/descriptions are distinguished cleanly.
+        offending.push(rel);
+      }
+    }
+    // Verify static metadata objects directly for root copy + public section layouts
+    const directHits: string[] = [
+      ...findVenueViolations({
+        title: SITE_DEFAULT_TITLE,
+        description: SITE_DEFAULT_DESCRIPTION,
+      }).map((h) => `root:${h}`),
+    ];
+    const directRoutes = ["sport", ...UPDATED_LAYOUT_ROUTES] as const;
+    for (const route of directRoutes) {
+      if (VENUE_ALLOWLIST_LAYOUTS.has(`${route}/layout.tsx`)) continue;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mod = require(`@/app/${route}/layout`) as { metadata?: Metadata };
+      if (mod.metadata) {
+        directHits.push(
+          ...findVenueViolations(mod.metadata).map((h) => `${route}:${h}`)
+        );
+      }
+    }
+
+    expect(directHits).toEqual([]);
+    expect(offending).toEqual([]);
+  });
+
+  it("negative control: catches venue names in layout metadata descriptions", () => {
+    const leaky: Metadata = {
+      title: "Sports Odds",
+      description: "Odds from Kalshi, Polymarket, and sportsbooks.",
+      openGraph: { title: "Sports Odds", description: "Via ESPN and DraftKings." },
+      twitter: { title: "Sports Odds", description: "Via Kalshi." },
+    };
+    const hits = findVenueViolations(leaky);
+    expect(hits.length).toBe(3);
+  });
 });

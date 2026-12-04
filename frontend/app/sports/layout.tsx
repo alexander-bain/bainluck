@@ -2,15 +2,16 @@ import type { Metadata } from "next";
 
 import { defaultShareCard } from "@/lib/shareCard";
 
+const SPORTS_DESCRIPTION =
+  "Live game probabilities across every major sport, each as one clear percentage. Follow how they change while the game is played.";
+
 export const metadata: Metadata = {
   title: "Sports Odds",
-  description:
-    "Live game probabilities from 20+ sportsbooks, Kalshi, Polymarket, ESPN, and stat models — translated into simple percentages.",
+  description: SPORTS_DESCRIPTION,
   alternates: { canonical: "/sports" },
   openGraph: {
     title: "Sports Odds — Bain Luck",
-    description:
-      "Live game probabilities from 20+ sportsbooks, Kalshi, Polymarket, ESPN, and stat models.",
+    description: SPORTS_DESCRIPTION,
     url: "/sports",
     // LAT-P278: explicit, not inherited. `/discover/stats` proved the
     // root card does not reliably reach a route that declares its own
@@ -20,8 +21,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "Sports Odds — Bain Luck",
-    description:
-      "Live game probabilities from 20+ sportsbooks, Kalshi, Polymarket, ESPN, and stat models.",
+    description: SPORTS_DESCRIPTION,
     images: defaultShareCard().map((c) => c.url),
   },
 };
