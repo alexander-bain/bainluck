@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -73,6 +73,8 @@ def _make_event(
     home_score: int | None = None,
     away_score: int | None = None,
     tags: list[str] | None = None,
+    llm_importance: str = "normal",
+    raw_ei: float | None = None,
 ) -> Event:
     sources = (
         {
@@ -99,7 +101,8 @@ def _make_event(
         closing_away_probability=round(1.0 - home_prob, 4) if home_prob is not None else None,
         win_probability_sources=sources,
         event_tags=tags or [],
-        llm_importance="normal",
+        llm_importance=llm_importance,
+        raw_ei=raw_ei,
     )
 
 
@@ -122,10 +125,13 @@ def test_resolve_sports_day_window_partitions_days_handles_dst_and_rejects_bad_i
     dst_today = resolve_sports_day_window("2025-11-02", tz="America/Los_Angeles", now=dst_now)
     assert dst_today.day_end_utc - dst_today.day_start_utc == timedelta(hours=25)
 
-    # Numeric offset bucketing rounds to 15-minute buckets for cache reuse.
+    # Resolved UTC window + sorted sport IDs drive cache keys, so IANA tz and -480 share a key.
     off_w = resolve_sports_day_window("2025-01-14", utc_offset_minutes=-480, now=now)
     assert off_w.day_start_utc == yest.day_start_utc
-    assert "off_-480" in sports_day_cache_key(off_w)
+    assert sports_day_cache_key(off_w) == sports_day_cache_key(yest)
+    assert sports_day_cache_key(yest, sport_ids=[5, 1]) == sports_day_cache_key(
+        off_w, sport_ids=[1, 5, 1]
+    )
 
     for bad_args in (
         ("not-a-date", None, None),
@@ -133,6 +139,7 @@ def test_resolve_sports_day_window_partitions_days_handles_dst_and_rejects_bad_i
         ("2025-01-28", "America/Los_Angeles", None),  # > 8 days future
         ("2025-01-15", "Mars/Olympus_Mons", None),    # unknown IANA tz
         ("2025-01-15", None, -900),                   # invalid UTC offset
+        ("2025-01-15", None, -466),                   # non-15-minute offset
     ):
         with pytest.raises(ValueError):
             resolve_sports_day_window(
@@ -168,7 +175,9 @@ def test_sort_and_dedupe_sports_day_items_never_repeats_ids_and_ranks_highest_fi
 @pytest.mark.asyncio
 async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats_or_drops(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level("WARNING")
     now = datetime(2025, 1, 15, 20, 0, tzinfo=timezone.utc)  # Jan 15 12:00 PM PST
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine, tables=[Sport.__table__, Event.__table__])
@@ -198,6 +207,7 @@ async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats
                 ),
                 # Yesterday late-night PT (Jan 15 06:30Z = Jan 14 10:30 PM PST):
                 # belongs to Jan 14 in America/Los_Angeles and Jan 15 in UTC!
+                # Marked marquee + high raw_ei so cap=1 keeps this later marquee game.
                 _make_event(
                     id_=102,
                     sport_id=1,
@@ -208,6 +218,8 @@ async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats
                     home_prob=0.45,
                     home_score=104,
                     away_score=109,
+                    llm_importance="marquee",
+                    raw_ei=91.0,
                 ),
                 # Yesterday esports final — must be excluded from Sports tab.
                 _make_event(
@@ -328,7 +340,9 @@ async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats
     monkeypatch.setattr(
         _rc, "bounded_redis_call", lambda fn, **_kw: _run_redis_fn(fn)
     )
-    monkeypatch.setattr(_rc, "schedule_background", lambda coro: coro.close())
+    monkeypatch.setattr(
+        _rc, "schedule_background", lambda coro: asyncio.ensure_future(coro)
+    )
 
     async def _override_db():
         with SessionLocal() as s:
@@ -352,6 +366,8 @@ async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats
             assert body_yest["timezone"] == "America/Los_Angeles"
             yest_ids = {item["data"]["id"] for item in body_yest["items"]}
             assert yest_ids == {101, 102}
+            assert body_yest["candidate_count"] == 2
+            assert body_yest["truncated"] is False
             assert body_yest["total"] == len(body_yest["items"]) == 2
             # Public item contract: zero underscore keys leaked.
             assert not any(k.startswith("_") for it in body_yest["items"] for k in it["data"])
@@ -374,7 +390,9 @@ async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats
             assert r_today_utc.status_code == 200
             assert {it["data"]["id"] for it in r_today_utc.json()["items"]} == {102, 201}
 
-            # 4. Sunday future day returns priced NFL game 301 and excludes unpriced 302.
+            # 4. Sunday future day returns priced NFL game 301 and excludes unpriced 302,
+            # logging the dropped candidate ID loudly.
+            caplog.clear()
             r_sun = await client.get(
                 "/api/feed/sports-day",
                 params={"day": "2025-01-19", "tz_offset_minutes": -480},
@@ -382,11 +400,15 @@ async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats
             assert r_sun.status_code == 200, r_sun.text
             sun_body = r_sun.json()
             assert sun_body["day_kind"] == "future"
+            assert sun_body["candidate_count"] == 2
+            assert sun_body["truncated"] is False
+            assert sun_body["total"] == 1
             assert [it["data"]["id"] for it in sun_body["items"]] == [301]
+            assert "sports_day scoring dropped" in caplog.text
+            assert "302" in caplog.text
 
-            # 5. Warm cache hit returns cached response without executing SQL.
-            win_yest = resolve_sports_day_window("2025-01-14", tz="America/Los_Angeles", now=now)
-            redis_store[sports_day_cache_key(win_yest)] = json.dumps(body_yest)
+            # 5. Cache key shares tz=America/Los_Angeles and utc_offset_minutes=-480!
+            await asyncio.sleep(0)
             r_hit = await client.get(
                 "/api/feed/sports-day",
                 params={"day": "2025-01-14", "tz": "America/Los_Angeles"},
@@ -395,7 +417,65 @@ async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats
             assert r_hit.headers.get("X-Feed-Cache") == "hit"
             assert r_hit.json() == body_yest
 
-            # 6. Validation errors return HTTP 400 cleanly.
+            r_off_hit = await client.get(
+                "/api/feed/sports-day",
+                params={"day": "2025-01-14", "utc_offset_minutes": -480},
+            )
+            assert r_off_hit.status_code == 200
+            assert r_off_hit.headers.get("X-Feed-Cache") == "hit"
+            assert r_off_hit.json() == {**body_yest, "timezone": "UTC-08:00"}
+
+            # 6. Sport filter resolves sorted IDs (nba / NBA / basketball_nba share cache)
+            # and escapes % and _ wildcards cleanly.
+            r_sp1 = await client.get(
+                "/api/feed/sports-day",
+                params={"day": "2025-01-14", "tz": "America/Los_Angeles", "sport": "nba"},
+            )
+            assert r_sp1.status_code == 200
+            assert r_sp1.headers.get("X-Feed-Cache") == "miss"
+            assert {it["data"]["id"] for it in r_sp1.json()["items"]} == {101, 102}
+            await asyncio.sleep(0)
+
+            for alias in ("NBA", "basketball_nba"):
+                r_alias = await client.get(
+                    "/api/feed/sports-day",
+                    params={"day": "2025-01-14", "tz": "America/Los_Angeles", "sport": alias},
+                )
+                assert r_alias.status_code == 200
+                assert r_alias.headers.get("X-Feed-Cache") == "hit"
+                assert r_alias.json() == r_sp1.json()
+
+            for wildcard in ("%", "n_a"):
+                r_wc = await client.get(
+                    "/api/feed/sports-day",
+                    params={"day": "2025-01-14", "tz": "America/Los_Angeles", "sport": wildcard},
+                )
+                assert r_wc.status_code == 200
+                wc_body = r_wc.json()
+                assert wc_body["candidate_count"] == 0
+                assert wc_body["truncated"] is False
+                assert wc_body["total"] == 0
+                assert wc_body["items"] == []
+
+            # 7. Cap keeps later marquee/higher-EI games ahead of earlier ordinary ones
+            # and exposes candidate_count + truncated=True + warning log.
+            from app.utils import sports_day_feed as _sdf
+
+            redis_store.clear()
+            caplog.clear()
+            monkeypatch.setattr(_sdf, "SPORTS_DAY_SAFETY_CAP", 1)
+            r_cap = await client.get(
+                "/api/feed/sports-day",
+                params={"day": "2025-01-14", "tz": "America/Los_Angeles"},
+            )
+            assert r_cap.status_code == 200
+            cap_body = r_cap.json()
+            assert cap_body["candidate_count"] == 1
+            assert cap_body["truncated"] is True
+            assert [it["data"]["id"] for it in cap_body["items"]] == [102]
+            assert "truncated=True" in caplog.text
+
+            # 8. Validation errors (including non-15-minute offset -466) return HTTP 400.
             assert (await client.get("/api/feed/sports-day", params={"day": "2025-01-01"})).status_code == 400
             assert (await client.get("/api/feed/sports-day", params={"day": "bad-day"})).status_code == 400
             assert (
@@ -404,6 +484,13 @@ async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats
                     params={"day": "2025-01-14", "tz": "Bad/Zone"},
                 )
             ).status_code == 400
+            for bad_off in ({"utc_offset_minutes": -466}, {"tz_offset_minutes": -466}):
+                assert (
+                    await client.get(
+                        "/api/feed/sports-day",
+                        params={"day": "2025-01-14", **bad_off},
+                    )
+                ).status_code == 400
             assert (
                 await client.get(
                     "/api/feed/sports-day",

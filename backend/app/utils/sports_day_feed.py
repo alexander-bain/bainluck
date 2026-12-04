@@ -15,10 +15,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import json
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import defer, selectinload
 
 from app.models import Event, Sport
@@ -28,9 +28,14 @@ from app.utils.feed_event_candidates import deduplicated_event_ids
 
 SPORTS_DAY_PAST_LIMIT_DAYS = 2
 SPORTS_DAY_FUTURE_LIMIT_DAYS = 8
-SPORTS_DAY_SAFETY_CAP = 300
+SPORTS_DAY_SAFETY_CAP = 500
 SPORTS_DAY_PAST_TTL_SECONDS = 120
 SPORTS_DAY_ACTIVE_TTL_SECONDS = 60
+
+
+def escape_like_literal(raw: str) -> str:
+    """Escape LIKE/ILIKE wildcards ``\\``, ``%``, and ``_`` so inputs match literally."""
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 @dataclass(frozen=True)
@@ -52,6 +57,13 @@ def _resolve_timezone(
     utc_offset_minutes: Optional[int] = None,
 ) -> tuple[Any, str, str]:
     """Return ``(tzinfo, display_label, cache_bucket)`` or raise ``ValueError``."""
+    if utc_offset_minutes is not None:
+        offset_val = int(utc_offset_minutes)
+        if offset_val < -720 or offset_val > 840:
+            raise ValueError("utc_offset_minutes must be between -720 and 840")
+        if offset_val % 15 != 0:
+            raise ValueError("utc_offset_minutes must be a multiple of 15")
+
     clean_tz = (tz or "").strip()
     if clean_tz:
         try:
@@ -62,14 +74,12 @@ def _resolve_timezone(
         return zi, clean_tz, safe_bucket
 
     if utc_offset_minutes is not None:
-        if utc_offset_minutes < -720 or utc_offset_minutes > 840:
-            raise ValueError("utc_offset_minutes must be between -720 and 840")
-        bucket_minutes = (int(utc_offset_minutes) // 15) * 15
-        offset_tz = timezone(timedelta(minutes=int(utc_offset_minutes)))
-        sign = "+" if utc_offset_minutes >= 0 else "-"
-        abs_m = abs(int(utc_offset_minutes))
+        offset_val = int(utc_offset_minutes)
+        offset_tz = timezone(timedelta(minutes=offset_val))
+        sign = "+" if offset_val >= 0 else "-"
+        abs_m = abs(offset_val)
         label = f"UTC{sign}{abs_m // 60:02d}:{abs_m % 60:02d}"
-        return offset_tz, label, f"off_{bucket_minutes}"
+        return offset_tz, label, f"off_{offset_val}"
 
     return timezone.utc, "UTC", "UTC"
 
@@ -128,15 +138,31 @@ def resolve_sports_day_window(
     )
 
 
-def sports_day_cache_key(window: SportsDayWindow, *, sport_filter: Optional[str] = None) -> str:
-    """Return Redis + singleflight cache key for a resolved day/timezone/sport slice."""
-    sport_part = (sport_filter or "all").strip().lower() or "all"
-    return f"sports_day:v1:{window.day_iso}:{window.cache_bucket}:{sport_part}"
+def sports_day_cache_key(
+    window: SportsDayWindow,
+    *,
+    sport_ids: Optional[Sequence[int]] = None,
+) -> str:
+    """Return Redis + singleflight cache key on resolved UTC bounds and sport IDs."""
+    start_ts = int(window.day_start_utc.timestamp())
+    end_ts = int(window.day_end_utc.timestamp())
+    if sport_ids is None:
+        sport_part = "all"
+    elif not sport_ids:
+        sport_part = "none"
+    else:
+        ids_csv = "_".join(str(int(sid)) for sid in sorted({int(s) for s in sport_ids}))
+        sport_part = f"s_{ids_csv}"
+    return f"sports_day:v2:{window.day_kind}:{start_ts}:{end_ts}:{sport_part}"
 
 
 def sports_day_ttl_seconds(day_kind: str) -> int:
     """Return cache TTL for past vs active/future Sports days."""
-    return SPORTS_DAY_PAST_TTL_SECONDS if day_kind == "past" else SPORTS_DAY_ACTIVE_TTL_SECONDS
+    return (
+        SPORTS_DAY_PAST_TTL_SECONDS
+        if day_kind == "past"
+        else SPORTS_DAY_ACTIVE_TTL_SECONDS
+    )
 
 
 def sports_day_where_clauses(
@@ -166,7 +192,8 @@ def sports_day_where_clauses(
     if matching_sport_ids is not None:
         clauses.append(Event.sport_id.in_(matching_sport_ids))
     elif sport_filter:
-        clauses.append(Sport.key.ilike(f"%{sport_filter.strip()}%"))
+        escaped = escape_like_literal(sport_filter.strip())
+        clauses.append(Sport.key.ilike(f"%{escaped}%", escape="\\"))
     return clauses
 
 
@@ -176,14 +203,23 @@ def build_sports_day_candidate_query(
     now: datetime,
     sport_filter: Optional[str] = None,
     matching_sport_ids: Optional[list[int]] = None,
-    limit: int = SPORTS_DAY_SAFETY_CAP,
+    limit: Optional[int] = None,
 ):
     """Build single-roundtrip SQLAlchemy ``Select`` for one Sports tab day."""
+    effective_limit = SPORTS_DAY_SAFETY_CAP if limit is None else int(limit)
     clauses = sports_day_where_clauses(
         window,
         now=now,
         sport_filter=sport_filter,
         matching_sport_ids=matching_sport_ids,
+    )
+    status_rank = case((Event.status == "live", 0), else_=1)
+    importance_rank = case(
+        (Event.llm_importance == "championship", 0),
+        (Event.llm_importance == "playoff", 1),
+        (Event.llm_importance == "marquee", 2),
+        (Event.llm_importance == "high", 3),
+        else_=4,
     )
     return (
         select(Event)
@@ -193,8 +229,14 @@ def build_sports_day_candidate_query(
             defer(Event.box_score_data, raiseload=True),
         )
         .where(Event.id.in_(deduplicated_event_ids(clauses)))
-        .order_by(Event.commence_time.asc(), Event.id.asc())
-        .limit(limit)
+        .order_by(
+            status_rank.asc(),
+            importance_rank.asc(),
+            func.coalesce(Event.raw_ei, 0.0).desc(),
+            Event.commence_time.asc(),
+            Event.id.asc(),
+        )
+        .limit(effective_limit + 1)
     )
 
 

@@ -21023,9 +21023,11 @@ async def get_sports_day_feed(
     ``GET /api/feed?mode=sports``.
     """
     from app.utils import request_cache as _rc
+    from app.utils import sports_day_feed as _sdf
     from app.utils.sports_day_feed import (
         build_sports_day_candidate_query,
         decode_cached_sports_day_payload,
+        escape_like_literal,
         publish_sports_day_items,
         resolve_sports_day_window,
         sports_day_cache_key,
@@ -21055,7 +21057,38 @@ async def get_sports_day_feed(
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
 
-    cache_key = sports_day_cache_key(window, sport_filter=clean_sport)
+    matching_sport_ids: Optional[list[int]] = None
+    if clean_sport:
+        escaped_sport = escape_like_literal(clean_sport)
+        sport_rows = (
+            await db.execute(
+                select(Sport.id)
+                .where(
+                    ~Sport.key.ilike("esports%"),
+                    or_(Sport.group.is_(None), func.lower(Sport.group) != "esports"),
+                    Sport.key.ilike(f"%{escaped_sport}%", escape="\\"),
+                )
+                .order_by(Sport.id.asc())
+            )
+        ).scalars().all()
+        matching_sport_ids = sorted({int(sid) for sid in sport_rows})
+        if not matching_sport_ids:
+            empty_payload: dict[str, Any] = {
+                "day": window.day_iso,
+                "day_kind": window.day_kind,
+                "timezone": window.timezone_label,
+                "window_start_utc": window.day_start_utc.isoformat(),
+                "window_end_utc": window.day_end_utc.isoformat(),
+                "candidate_count": 0,
+                "truncated": False,
+                "total": 0,
+                "items": [],
+            }
+            _set_feed_cache_status(response, "miss")
+            _set_feed_timing_header(response, started_at)
+            return empty_payload
+
+    cache_key = sports_day_cache_key(window, sport_ids=matching_sport_ids)
     ttl_s = sports_day_ttl_seconds(window.day_kind)
 
     try:
@@ -21070,7 +21103,7 @@ async def get_sports_day_feed(
             if cached is not None:
                 _set_feed_cache_status(response, "hit")
                 _set_feed_timing_header(response, started_at)
-                return cached
+                return {**cached, "timezone": window.timezone_label}
 
     is_leader, sf_future = _rc.begin_build(cache_key)
     if not is_leader:
@@ -21081,30 +21114,32 @@ async def get_sports_day_feed(
         if isinstance(coalesced, dict):
             _set_feed_cache_status(response, "coalesced")
             _set_feed_timing_header(response, started_at)
-            return coalesced
+            return {**coalesced, "timezone": window.timezone_label}
         # If the leader timed out or failed, fall back to a fresh leader build.
         is_leader, sf_future = _rc.begin_build(cache_key)
 
     try:
-        matching_sport_ids: Optional[list[int]] = None
-        if clean_sport and isinstance(db, AsyncSession):
-            sport_rows = (
-                await db.execute(
-                    select(Sport.id).where(Sport.key.ilike(f"%{clean_sport}%"))
-                )
-            ).scalars().all()
-            matching_sport_ids = list(sport_rows)
-
-        if matching_sport_ids is not None and not matching_sport_ids:
-            events: list[Event] = []
-        else:
-            stmt = build_sports_day_candidate_query(
-                window,
-                now=now,
-                sport_filter=clean_sport,
-                matching_sport_ids=matching_sport_ids,
+        cap = int(_sdf.SPORTS_DAY_SAFETY_CAP)
+        stmt = build_sports_day_candidate_query(
+            window,
+            now=now,
+            sport_filter=clean_sport,
+            matching_sport_ids=matching_sport_ids,
+            limit=cap,
+        )
+        raw_events = list((await db.execute(stmt)).scalars().all())
+        truncated = len(raw_events) > cap
+        events = raw_events[:cap]
+        candidate_count = len(events)
+        if truncated:
+            logger.warning(
+                "sports_day cap reached: day=%s tz=%s sport_ids=%s cap=%d "
+                "truncated=True",
+                window.day_iso,
+                window.timezone_label,
+                matching_sport_ids,
+                cap,
             )
-            events = list((await db.execute(stmt)).scalars().all())
 
         scored_items: list[dict[str, Any]] = []
         if events:
@@ -21120,12 +21155,34 @@ async def get_sports_day_feed(
                 await _attach_feed_venue_settlement(db, scored_items, now)
             scored_items = publish_sports_day_items(scored_items, _publish_feed_item)
 
+        if len(scored_items) < candidate_count:
+            scored_ids: set[int] = set()
+            for card in scored_items:
+                raw_id = (card.get("data") or {}).get("id")
+                if raw_id is not None:
+                    scored_ids.add(int(raw_id))
+            dropped_ids = [
+                int(ev.id) for ev in events if int(ev.id) not in scored_ids
+            ]
+            logger.warning(
+                "sports_day scoring dropped %d/%d candidate(s): "
+                "day=%s tz=%s sport_ids=%s dropped_event_ids=%s",
+                len(dropped_ids),
+                candidate_count,
+                window.day_iso,
+                window.timezone_label,
+                matching_sport_ids,
+                dropped_ids[:50],
+            )
+
         payload: dict[str, Any] = {
             "day": window.day_iso,
             "day_kind": window.day_kind,
             "timezone": window.timezone_label,
             "window_start_utc": window.day_start_utc.isoformat(),
             "window_end_utc": window.day_end_utc.isoformat(),
+            "candidate_count": candidate_count,
+            "truncated": truncated,
             "total": len(scored_items),
             "items": scored_items,
         }
