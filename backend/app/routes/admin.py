@@ -14,9 +14,16 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy import text, func, delete, and_
 
 from app.models import Event, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot, MatchingOverride
-from app.models.models import BugReport, DiscoverInteraction, DiscoverReviewDecision, WinProbSnapshot
-from app.services import get_db
+from app.models.models import User
+from app.services import get_db, get_db_rw
 from app.utils import health_reads, probability_to_american
+from app.utils.daily_label_set import (
+    LABEL_CATEGORY_LABELS,
+    LABEL_CATEGORY_OPTIONS,
+    normalize_allowed_categories,
+    read_users_label_allowed_categories,
+    write_user_label_allowed_categories,
+)
 from app.utils.sport_keys import KALSHI_GAME_TICKER_PREFIXES
 
 from app.routes.admin_utils import _check_admin_secret, _check_admin_auth, _safe_send_task  # noqa: F401 — re-exported for backward compat
@@ -25,32 +32,199 @@ from app.routes.admin_utils import _check_admin_secret, _check_admin_auth, _safe
 # (kept on purpose for the backward-compat re-export, which `noqa` explains to
 # ruff but not to CodeQL) as a NEW note on this PR. A pre-existing intentional
 # import should not become a finding because an unrelated name joined its line.
-from app.routes.admin_utils import account_admin_email
+from app.routes.admin_utils import (
+    ACCESS_LEVELS,
+    account_access_level,
+    account_admin_email,
+    account_user_display_name,
+    account_user_email,
+    account_user_id,
+    effective_access_level,
+    normalize_access_level,
+    require_owner_account,
+)
+
+import logging
+
+_admin_logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
 @router.get("/whoami")
 async def admin_whoami(request: Request):
-    """Answer "is this caller an admin, and how?" — #5952.
-
-    The admin UI calls this ONCE on load with the Google account token the
-    reader is already signed in with. A 200 means the server recognised the
-    account and the dashboard can open without asking for a second password; a
-    403 means it did not, and the reader gets the secret prompt exactly as
-    before. The browser never decides this — it asks, and this route answers
-    from the same gate that protects every other admin endpoint.
-
-    It deliberately has no side effects, touches no table of its own, and
-    returns no secret: the email it echoes is the one the SERVER resolved from
-    the verified token, which is why it is safe to show and useless to forge.
-    """
+    """Answer "is this caller an admin, and how?" — #5952."""
     _check_admin_secret(None, request=request)
     email = account_admin_email(request)
     return {
         "authorized": True,
         "method": "account" if email else "token",
         "email": email,
+    }
+
+
+@router.get("/access-levels/me")
+async def admin_access_levels_me(request: Request):
+    """Answer "is this caller labeler+ / admin+ / owner, and at what level?" (#11996)."""
+    _check_admin_secret(None, request=request, min_level="labeler")
+    email = account_user_email(request)
+    display_name = account_user_display_name(request)
+    level = account_access_level(request)
+    user_id = account_user_id(request)
+    return {
+        "authorized": True,
+        "method": "account" if level is not None else "token",
+        "email": email,
+        "display_name": display_name,
+        "access_level": level if level is not None else "token",
+        "user_id": user_id,
+    }
+
+
+class AccessLevelUpdateIn(BaseModel):
+    access_level: str | None = Field(None, min_length=1, max_length=16)
+    label_allowed_categories: list[str] | None = None
+
+
+_CANONICAL_ACCESS_LEVELS: dict[str, str] = {
+    "reader": "reader",
+    "labeler": "labeler",
+    "admin": "admin",
+    "owner": "owner",
+}
+
+
+@router.get("/access-levels")
+async def list_account_access_levels(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Owner-only list of signed-in accounts, access levels, and helper category limits (#11996, #14562)."""
+    require_owner_account(request)
+    rows = (
+        await db.execute(select(User).order_by(User.id.asc()))
+    ).scalars().all()
+    cats_by_uid = await read_users_label_allowed_categories(
+        db, [int(u.id) for u in rows]
+    )
+    accounts = [
+        {
+            "id": int(u.id),
+            "email": u.email,
+            "display_name": u.display_name,
+            "access_level": normalize_access_level(getattr(u, "access_level", None)),
+            "effective_level": effective_access_level(u),
+            "label_allowed_categories": cats_by_uid.get(int(u.id)),
+            "created_at": u.created_at.isoformat() if u.created_at else None,
+        }
+        for u in rows
+    ]
+    return {
+        "accounts": accounts,
+        "levels": list(ACCESS_LEVELS),
+        "label_categories": list(LABEL_CATEGORY_OPTIONS),
+        "label_category_labels": dict(LABEL_CATEGORY_LABELS),
+    }
+
+
+@router.put("/access-levels/{user_id}")
+async def update_account_access_level(
+    user_id: int,
+    body: AccessLevelUpdateIn,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Owner-only endpoint to change access level and/or helper category limit with audit log (#11996, #14562)."""
+    actor_id, actor_email = require_owner_account(request)
+    has_level = "access_level" in body.model_fields_set and body.access_level is not None
+    has_cats = "label_allowed_categories" in body.model_fields_set
+    if not has_level and not has_cats:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide access_level and/or label_allowed_categories",
+        )
+
+    canonical_to_level: str | None = None
+    if has_level:
+        raw_target_level = str(body.access_level).strip().lower()
+        canonical_to_level = _CANONICAL_ACCESS_LEVELS.get(raw_target_level)
+        if canonical_to_level is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"access_level must be one of {ACCESS_LEVELS}",
+            )
+
+    next_categories: list[str] | None = None
+    if has_cats:
+        try:
+            next_categories = normalize_allowed_categories(
+                body.label_allowed_categories, strict=True
+            )
+        except ValueError as err:
+            raise HTTPException(status_code=422, detail=str(err)) from err
+
+    user = (
+        await db.execute(select(User).where(User.id == user_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    from_level = normalize_access_level(getattr(user, "access_level", None))
+    canonical_from_level = _CANONICAL_ACCESS_LEVELS.get(from_level, "reader")
+    existing_cats_map = await read_users_label_allowed_categories(db, [int(user.id)])
+    from_categories = existing_cats_map.get(int(user.id))
+    changed_at = datetime.now(timezone.utc).isoformat()
+
+    if canonical_to_level is not None:
+        user.access_level = canonical_to_level
+    else:
+        canonical_to_level = canonical_from_level
+
+    current_categories = from_categories
+    if has_cats:
+        wrote = await write_user_label_allowed_categories(db, int(user.id), next_categories)
+        if not wrote:
+            raise HTTPException(
+                status_code=409,
+                detail="Category limits require the label_allowed_categories database migration first",
+            )
+        current_categories = next_categories
+
+    await db.commit()
+
+    if has_level:
+        _admin_logger.info(
+            "access_level_change actor_user_id=%s target_user_id=%s "
+            "from_level=%s to_level=%s at=%s",
+            actor_id,
+            int(user.id),
+            canonical_from_level,
+            canonical_to_level,
+            changed_at,
+        )
+    if has_cats:
+        _admin_logger.info(
+            "label_categories_change actor_user_id=%s target_user_id=%s "
+            "from_categories=%s to_categories=%s at=%s",
+            actor_id,
+            int(user.id),
+            from_categories,
+            current_categories,
+            changed_at,
+        )
+    return {
+        "status": "ok",
+        "id": int(user.id),
+        "email": user.email,
+        "display_name": user.display_name,
+        "access_level": canonical_to_level,
+        "effective_level": effective_access_level(user),
+        "from_level": canonical_from_level,
+        "label_allowed_categories": current_categories,
+        "from_categories": from_categories,
+        "changed_by_user_id": actor_id,
+        "changed_by_email": actor_email,
+        "changed_at": changed_at,
     }
 
 

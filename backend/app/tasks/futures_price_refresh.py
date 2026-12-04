@@ -3394,6 +3394,7 @@ async def _fetch_polymarket_prices(
     stats: dict | None = None,
     refuted_out: dict | None = None,
     book_refused_out: set | None = None,
+    empty_live_books: dict[str, list[str]] | None = None,
 ) -> tuple[dict, dict]:
     """Prices for a batch of Polymarket event ids, keyed by event id.
 
@@ -3408,6 +3409,9 @@ async def _fetch_polymarket_prices(
     is either a list of priced items or :data:`VENUE_SETTLED`; a value in the
     second is the condition ids this pass was SERVED and the venue quotes no
     price for (#4000) — see :func:`_retire_unpriced_legs` below.
+
+    The 30-second poll can also collect explicit open, empty books with zero
+    lifetime trading for its linked player lines.
 
     ``refuted_out``, when given, is filled per priced event with
     ``polymarket._refused_leg_books`` — the fresh book of every leg this pass
@@ -3456,7 +3460,7 @@ async def _fetch_polymarket_prices(
     # brittle about formatting, but it is right about the rule.
     from app.tasks.polymarket import _unpriced_leg_external_ids
     from app.tasks.polymarket import _refused_leg_books  # #9399
-    from app.tasks.polymarket import polymarket_field_leg_resolved_no
+    from app.tasks.polymarket import polymarket_field_leg_resolved_no, submarket_is_open
     from app.utils.winner_field_coherence import field_is_incoherent
 
     raw_events = await service.get_events_by_ids(event_ids)
@@ -3478,6 +3482,16 @@ async def _fetch_polymarket_prices(
                 continue
             prob = _resolve_market_probability(market)
             if prob is None or prob <= 0:
+                if (
+                    empty_live_books is not None
+                    and market.condition_id
+                    and submarket_is_open(event, market)
+                    and market.accepting_orders
+                    and market.best_ask == 1
+                    and not _venue_quotes_this_leg(market)
+                    and market.volume == 0
+                ):
+                    empty_live_books.setdefault(str(event.id), []).append(market.condition_id)
                 # #5869. The refusal is a fact about this pass and it used to
                 # leave no trace at all: the row keeps its old number, the market
                 # still counts as `markets_priced`, and the run reports

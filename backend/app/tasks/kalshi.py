@@ -499,6 +499,15 @@ def kalshi_outcome_names(event_title, markets) -> dict[str, str]:
 # gate later in this module (both use 0.50).
 _KALSHI_TIGHT_SPREAD_MAX = 0.50
 
+# #14528: Below 0.50 is wide enough for a midpoint-vs-last_price cliff when a
+# standing market maker's bid hovers near ``ask - 0.50`` (e.g. Napa Rain
+# ``0.15..0.20 / 0.65`` with ``last_price = 0.62`` flips 20.5 pp every few
+# seconds between ``0.425`` and ``0.62``). Midpoint only outranks an unrefuted
+# trade when the book is genuinely tight (< 0.10, bounding any transition to
+# <= 5 pp); moderate two-sided books (< 0.50) still fall back to midpoint when
+# no unrefuted trade exists.
+_KALSHI_MIDPOINT_PREFERRED_SPREAD_MAX = 0.10
+
 # #6532 moved the book-refutation rule out to `app.utils.kalshi_empty_book`,
 # unchanged, because the serve layer must ask the identical question of a stored
 # price and a price policy that exists twice drifts. The write-side call below is
@@ -520,21 +529,24 @@ def _kalshi_yes_probability(
     illiquid weather/tech threshold markets these fabricated midpoints were
     captured as closing lines and inflated calibration MCE (#181). Priority:
 
-      1. tight two-sided book (both > 0 AND ask-bid < 0.50) -> midpoint
+      1. genuinely tight two-sided book (both > 0 AND ask-bid < 0.10) -> midpoint
       2. else a real trade the LIVE BOOK DOES NOT REFUTE -> last_price
-         (trade evidence beats a wide book, but never a book that moved past it
-         — see :func:`app.utils.kalshi_empty_book.book_refutes_price`, #5121)
-      3. else None. An ask alone supplies a ceiling.
+         (trade evidence beats a moderate/wide book, but never a book that
+         moved past it — see :func:`app.utils.kalshi_empty_book.book_refutes_price`,
+         #5121; #14528 avoids a 20+ pp cliff at the 0.50 boundary)
+      3. else moderate two-sided book (both > 0 AND ask-bid < 0.50) -> midpoint
+      4. else None. An ask alone supplies a ceiling.
 
     All inputs are decimal probabilities (0-1), matching kalshi_api parsing.
     """
-    if (
+    has_two_sided_book = (
         yes_bid is not None
         and yes_bid > 0
         and yes_ask is not None
         and yes_ask > 0
-        and (yes_ask - yes_bid) < _KALSHI_TIGHT_SPREAD_MAX
-    ):
+    )
+    spread = (yes_ask - yes_bid) if has_two_sided_book else None
+    if spread is not None and spread < _KALSHI_MIDPOINT_PREFERRED_SPREAD_MAX:
         return (yes_bid + yes_ask) / 2
     if (
         last_price is not None
@@ -542,6 +554,8 @@ def _kalshi_yes_probability(
         and not book_refutes_price(yes_bid, yes_ask, last_price)
     ):
         return last_price
+    if spread is not None and spread < _KALSHI_TIGHT_SPREAD_MAX:
+        return (yes_bid + yes_ask) / 2
     return None
 
 
@@ -2582,19 +2596,24 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                         outcome_id = result.scalar_one()
                         stats["outcomes_updated"] += 1
 
-                        # Create snapshot with Kalshi-specific data
-                        snapshot_stmt = pg_insert(FuturesOddsSnapshot).values(
-                            outcome_id=outcome_id,
-                            bookmaker="kalshi",
-                            probability=prob,
-                            american_odds=american,
-                            yes_bid=market.yes_bid,
-                            yes_ask=market.yes_ask,
-                            last_price=market.last_price,
-                            captured_at=now,
-                        )
-                        await session.execute(snapshot_stmt)
-                        stats["snapshots_created"] += 1
+                        # #14528: Do not insert pre-settlement ``prob`` snapshots for an
+                        # already-settled/graded leg (``settled_price`` set), otherwise every
+                        # 2h poll re-injects stale ``last_price`` points on finalized losing
+                        # legs (e.g. Grammy ``KXGRAMMY-BCCA69``) and inflates field normalization.
+                        if not settled_price:
+                            # Create snapshot with Kalshi-specific data
+                            snapshot_stmt = pg_insert(FuturesOddsSnapshot).values(
+                                outcome_id=outcome_id,
+                                bookmaker="kalshi",
+                                probability=prob,
+                                american_odds=american,
+                                yes_bid=market.yes_bid,
+                                yes_ask=market.yes_ask,
+                                last_price=market.last_price,
+                                captured_at=now,
+                            )
+                            await session.execute(snapshot_stmt)
+                            stats["snapshots_created"] += 1
 
                     # Third pass (#3518): record that the UNPRICED outcomes exist.
                     #

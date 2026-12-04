@@ -133,13 +133,15 @@ struct DiscoverView: View {
 
     init(
         macPlace: MacReadingPlace<DiscoverViewModel>? = nil,
-        machineryPreviewLoader: any MachineryPreviewLoading12288 = APIMachineryPreviewLoader12288()
+        machineryPreviewLoader: any MachineryPreviewLoading12288 = APIMachineryPreviewLoader12288(),
+        initialMachineryPreviewItems: [MachineryPreviewEntry] = []
     ) {
         self.macPlace = macPlace
         self.machineryPreviewLoader = machineryPreviewLoader
         _vm = StateObject(wrappedValue: macPlace?.models(orMake: { DiscoverView.makeViewModel() }) ?? DiscoverView.makeViewModel())
         _visibleCount = State(initialValue: macPlace?.revealedCount ?? 20)
         _navigationPath = State(initialValue: macPlace?.path ?? NavigationPath())
+        _machineryPreviewItems = State(initialValue: initialMachineryPreviewItems)
     }
 
     /// The view model this launch runs. Production: the ordinary client, network
@@ -166,7 +168,7 @@ struct DiscoverView: View {
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @StateObject private var likedStore = DiscoverLikedStore420D()
     @State private var visibleCount: Int
-    @State private var machineryPreviewItems: [MachineryPreviewEntry] = []
+    @State private var machineryPreviewItems: [MachineryPreviewEntry]
     @State private var machineryProposalVerdicts: [String: MachineryProposalVerdict14353] = [:]
     @State private var machineryGateRevision: Int = 0
     @State private var feedScrollTapGuard = DiscoverSwipeTapGuard13668()
@@ -669,16 +671,7 @@ struct DiscoverView: View {
             // Only account feedback invalidates personalized ranking (#9644).
             profileVersion &+= 1
         }
-        let actionName: String
-        switch action {
-        case .detailOpen: actionName = "open"
-        case .like: actionName = "like"
-        case .likeUndo: actionName = "like_undo"
-        case .unlike: actionName = "unlike"
-        case .share: actionName = "share"
-        case .contextExpand: actionName = "context_expand"
-        case .contextCollapse: actionName = "context_collapse"
-        }
+        let actionName = Self.interactionActionName(action)
         AnalyticsService.trackDiscoverCardAction(
             action: actionName,
             itemId: itemId(item),
@@ -709,6 +702,78 @@ struct DiscoverView: View {
                 itemId: rawItemId(item),
                 itemName: itemName(item),
                 category: itemCategory(item),
+                source: source,
+                timestamp: NativeDiscoverDebugState.timestamp()
+            )
+        )
+    }
+
+    private static func interactionActionName(_ action: NativeDiscoverAction) -> String {
+        switch action {
+        case .detailOpen: return "open"
+        case .like: return "like"
+        case .likeUndo: return "like_undo"
+        case .unlike: return "unlike"
+        case .share: return "share"
+        case .contextExpand: return "context_expand"
+        case .contextCollapse: return "context_collapse"
+        }
+    }
+
+    private func recordMachineryPreviewInteraction(
+        entry: MachineryPreviewEntry,
+        card: MachineryCardContract,
+        action: NativeDiscoverAction,
+        source: String
+    ) {
+        let startedWith = feedbackAuthState
+        let canLearn = DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: startedWith)
+        let category = Self.machineryPreviewCategory(for: entry)
+        let isSports = DiscoverCategory.sportsFeedbackCategories.contains(category)
+            || DiscoverCategory.sportsFeedbackCategories.contains(DiscoverCategory.token(forSport: category))
+            || category == "sports"
+        if canLearn {
+            var profile = interactionProfile ?? DiscoverInteractionProfile.load()
+            profile.record(
+                category: category,
+                action: action,
+                onSportsCard: isSports
+            )
+            interactionProfile = profile
+            profileVersion &+= 1
+        }
+        let actionName = Self.interactionActionName(action)
+        let bundleItemId = Self.machineryPreviewDismissKey(slug: card.slug)
+        AnalyticsService.trackDiscoverCardAction(
+            action: actionName,
+            itemId: bundleItemId,
+            itemType: "bundle",
+            category: category,
+            source: source
+        )
+        Task { @MainActor in
+            guard canLearn,
+                  DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) else { return }
+            let event = DiscoverInteractionEvent(
+                action: actionName,
+                itemType: "bundle",
+                itemId: card.slug,
+                category: category,
+                itemName: card.title,
+                score: 0,
+                rank: nil,
+                surface: "native",
+                source: source
+            )
+            _ = try? await APIClient.shared.recordDiscoverInteraction(event)
+        }
+        NativeDiscoverDebugState.recordInteraction(
+            NativeDiscoverDebugInteraction(
+                action: actionName,
+                itemType: "bundle",
+                itemId: card.slug,
+                itemName: card.title,
+                category: category,
                 source: source,
                 timestamp: NativeDiscoverDebugState.timestamp()
             )
@@ -2616,39 +2681,11 @@ struct DiscoverView: View {
                     .noteReviewPromptTrouble12304()
                 }
 
-                // Honest staleness banner (#1465): we are showing the last-good
-                // cached feed but the background refresh failed, so this is not
-                // confirmed-current. Never present stale data as fresh — surface a
-                // quiet, non-blocking retry rather than blanking the feed.
-                if vm.refreshFailedShowingCache, !vm.items.isEmpty {
-                    HStack(spacing: 12) {
-                        Image(systemName: "wifi.exclamationmark")
-                            .font(.title3)
-                            .foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Showing recent markets")
-                                .font(.caption.weight(.semibold))
-                            Text("Couldn't refresh — pull down or retry")
-                                .font(.caption2)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                        }
-                        Spacer()
-                        Button("Retry") {
-                            Task { await vm.load(mayReorder: false) }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.blue)
-                        .frame(minHeight: 44)
-                    }
-                    .padding(12)
-                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Showing recent markets. Couldn't refresh.")
-                    .accessibilityHint("Double-tap Retry to reload the latest feed")
-                    .noteReviewPromptTrouble12304()
-                }
+                // #14341: when revalidation fails over a cached deck, the honest
+                // "Showing recent markets" retry banner lives in a bottom
+                // `.safeAreaInset(edge: .bottom)` below the feed rather than at
+                // the top of the scroll stack, so its appearance never shifts
+                // cards down under the reader's thumb.
 
                 // Swipe hint (shown once, only when reader is signed in and can swipe for feedback — #14193 Call 71)
                 if DiscoverGuestFeedbackGate.shouldShowSwipeHint(authState: feedbackAuthState, hasDismissedHint: !showSwipeHint) {
@@ -2705,11 +2742,13 @@ struct DiscoverView: View {
                 let servedMachinerySlugs = Set(
                     vm.items.compactMap { $0.bundle?.roundupContract?.machineryCard?.slug }
                 )
-                let unservedPreviewItems = machineryPreviewItems.filter { entry in
-                    guard let slug = entry.machineryCard?.slug else { return false }
-                    return !servedMachinerySlugs.contains(slug)
-                }
-                let previewEntries = unservedPreviewItems.filter { $0.machineryCard != nil }
+                let unservedPreviewItems = Self.visibleMachineryPreviewEntries(
+                    machineryPreviewItems,
+                    servedSlugs: servedMachinerySlugs,
+                    dismissedAt: dismissedAt,
+                    now: Date().timeIntervalSince1970
+                )
+                let previewEntries = unservedPreviewItems
                 if GroupingMachineryGate12288.canAccessMachinery(user: authManager.user),
                    !previewEntries.isEmpty {
                     Group {
@@ -2717,17 +2756,7 @@ struct DiscoverView: View {
                             VStack(spacing: DiscoverMasonry.spacing) {
                                 ForEach(previewEntries) { entry in
                                     if let card = entry.machineryCard {
-                                        MachineryDiscoverEntryCardView(
-                                            card: card,
-                                            pairedMetricSet: entry.pairedMetricSet,
-                                            proposalControls: proposalControls(for: card),
-                                            onOpenContainer: { slug, _ in
-                                                navigationPath.append(Route.containerHub(slug: slug, name: entry.displayName))
-                                            },
-                                            onOpenMarket: { marketId in
-                                                navigationPath.append(Route.futuresDetail(id: marketId))
-                                            }
-                                        )
+                                        machineryPreviewCard(entry: entry, card: card)
                                     }
                                 }
                             }
@@ -2741,17 +2770,7 @@ struct DiscoverView: View {
                             ) { idx in
                                 let entry = previewEntries[idx]
                                 if let card = entry.machineryCard {
-                                    MachineryDiscoverEntryCardView(
-                                        card: card,
-                                        pairedMetricSet: entry.pairedMetricSet,
-                                        proposalControls: proposalControls(for: card),
-                                        onOpenContainer: { slug, _ in
-                                            navigationPath.append(Route.containerHub(slug: slug, name: entry.displayName))
-                                        },
-                                        onOpenMarket: { marketId in
-                                            navigationPath.append(Route.futuresDetail(id: marketId))
-                                        }
-                                    )
+                                    machineryPreviewCard(entry: entry, card: card)
                                 }
                             }
                         }
@@ -3024,6 +3043,53 @@ struct DiscoverView: View {
                     .padding(.horizontal)
                     .padding(.vertical, 6)
                 }
+            }
+        }
+        // #14341: placed in the bottom safe-area inset rather than at row 0 of
+        // the feed stack so a failed background refresh never pushes cards down.
+        // Not animated, matching `.safeAreaInset(edge: .top)` above.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if vm.refreshFailedShowingCache, !vm.items.isEmpty {
+                HStack(spacing: 12) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.title3)
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Showing recent markets")
+                            .font(.caption.weight(.semibold))
+                        Text("Couldn't refresh — pull down or retry")
+                            .font(.caption2)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Retry") {
+                        Task { await vm.load(mayReorder: false) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("discover-stale-retry-button")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    Color.cardBackground
+                        .overlay(Color.orange.opacity(0.08))
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                .frame(maxWidth: contentMaxWidth)
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Showing recent markets. Couldn't refresh.")
+                .accessibilityHint("Double-tap Retry to reload the latest feed")
+                .accessibilityIdentifier("discover-stale-retry-banner")
+                .noteReviewPromptTrouble12304()
             }
         }
         .overlay(alignment: .bottom) { debugCountsBadge }
@@ -3561,6 +3627,24 @@ struct DiscoverView: View {
     }
 
     private func likeCard(key: String, item: FeedItem?, source: String) {
+        performRightSwipeLike(key: key) {
+            if let item {
+                recordInteraction(for: item, action: .like, source: source)
+            }
+        }
+    }
+
+    private func likeCard(
+        machineryEntry entry: MachineryPreviewEntry,
+        card: MachineryCardContract,
+        source: String
+    ) {
+        performRightSwipeLike(key: Self.machineryPreviewLikeKey(slug: card.slug)) {
+            recordMachineryPreviewInteraction(entry: entry, card: card, action: .like, source: source)
+        }
+    }
+
+    private func performRightSwipeLike(key: String, emitLike: () -> Void) {
         guard DiscoverGuestFeedbackGate.allowsFeedback(startedWith: feedbackAuthState, current: feedbackAuthState) else {
             return
         }
@@ -3568,10 +3652,12 @@ struct DiscoverView: View {
         if resolution.nextLikedState {
             likedStore.markLiked(key)
         }
-        if resolution.emittedAction == "like", let item {
-            recordInteraction(for: item, action: .like, source: source)
+        if resolution.emittedAction == "like" {
+            emitLike()
         }
-        if showSwipeHint {
+        if feedbackAuthState == .signedOut {
+            inviteSignInForFeedback()
+        } else if showSwipeHint {
             ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
         }
@@ -3579,7 +3665,9 @@ struct DiscoverView: View {
 
     private func toggleLike(key: String, item: FeedItem?, source: String) {
         guard DiscoverGuestFeedbackGate.allowsFeedback(startedWith: feedbackAuthState, current: feedbackAuthState) else {
-            inviteSignInForFeedback()
+            if case .signedOut = feedbackAuthState {
+                showFeedbackSignIn = true
+            }
             return
         }
         let resolution = DiscoverLikeFeedbackRule420D.resolveHeartTap(wasLiked: likedStore.isLiked(key))
@@ -3696,17 +3784,193 @@ struct DiscoverView: View {
         )
     }
 
+    static func machineryPreviewLikeKey(slug: String) -> String {
+        "group:collection:\(slug.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    static func machineryPreviewDismissKey(slug: String) -> String {
+        "bundle:\(slug.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    static func machineryPreviewCategory(for entry: MachineryPreviewEntry) -> String {
+        let defined = entry.definition.category
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if !defined.isEmpty {
+            return defined
+        }
+        if let firstSegment = entry.machineryCard?.kicker
+            .split(separator: "·", maxSplits: 1)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           !firstSegment.isEmpty {
+            return firstSegment
+        }
+        return "other"
+    }
+
+    /// Preserves `#13111` follow-up 2: unpublished preview sets must never offer Copy Link or Share.
+    static func machineryPreviewShareURL(
+        entry: MachineryPreviewEntry,
+        card: MachineryCardContract
+    ) -> URL? {
+        guard entry.container?.state == .published else { return nil }
+        let slug = card.slug.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !slug.isEmpty else { return nil }
+        return URL(string: collectionShareURL(slug))
+    }
+
+    static func visibleMachineryPreviewEntries(
+        _ entries: [MachineryPreviewEntry],
+        servedSlugs: Set<String>,
+        dismissedAt: [String: TimeInterval],
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> [MachineryPreviewEntry] {
+        let cutoff = now - dismissTTL
+        return entries.filter { entry in
+            guard let card = entry.machineryCard else { return false }
+            let slug = card.slug.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !slug.isEmpty, !servedSlugs.contains(slug) else { return false }
+            let bundleKey = machineryPreviewDismissKey(slug: slug)
+            if let dismissed = dismissedAt[bundleKey], dismissed >= cutoff {
+                return false
+            }
+            if let bareDismissed = dismissedAt[slug], bareDismissed >= cutoff {
+                return false
+            }
+            return true
+        }
+    }
+
+    @ViewBuilder
+    private func machineryPreviewCard(
+        entry: MachineryPreviewEntry,
+        card: MachineryCardContract
+    ) -> some View {
+        DiscoverGroupedSwipeContainer13668(
+            onSwipeLeft: {
+                recordMachineryPreviewInteraction(
+                    entry: entry,
+                    card: card,
+                    action: .unlike,
+                    source: "swipe"
+                )
+                hideForSession(Self.machineryPreviewDismissKey(slug: card.slug))
+            },
+            onSwipeRight: {
+                likeCard(machineryEntry: entry, card: card, source: "swipe")
+            },
+            onRequiresSignIn: inviteSignInForFeedback
+        ) { tapGuard in
+            MachineryDiscoverEntryCardView(
+                card: card,
+                pairedMetricSet: entry.pairedMetricSet,
+                proposalControls: proposalControls(for: card),
+                onOpenContainer: { slug, _ in
+                    guard tapGuard.allowsTap() else { return }
+                    recordMachineryPreviewInteraction(
+                        entry: entry,
+                        card: card,
+                        action: .detailOpen,
+                        source: "card"
+                    )
+                    navigationPath.append(Route.containerHub(slug: slug, name: entry.displayName))
+                },
+                onOpenMarket: { marketId in
+                    guard tapGuard.allowsTap() else { return }
+                    recordMachineryPreviewInteraction(
+                        entry: entry,
+                        card: card,
+                        action: .detailOpen,
+                        source: "card"
+                    )
+                    navigationPath.append(Route.futuresDetail(id: marketId))
+                }
+            )
+            .environment(\.discoverCardLikeAction420D, machineryPreviewLikeAction(entry: entry, card: card))
+        }
+        .contextMenu {
+            discoverMachineryPreviewCardMenu(entry: entry, card: card)
+        }
+    }
+
+    private func machineryPreviewLikeAction(
+        entry: MachineryPreviewEntry,
+        card: MachineryCardContract
+    ) -> DiscoverCardLikeAction420D {
+        let key = Self.machineryPreviewLikeKey(slug: card.slug)
+        return DiscoverCardLikeAction420D(
+            itemKey: key,
+            isLiked: likedStore.isLiked(key),
+            pinType: nil,
+            pinId: nil,
+            shareURL: Self.machineryPreviewShareURL(entry: entry, card: card),
+            shareTitle: card.title,
+            shareMessage: card.title,
+            onToggle: { toggleMachineryPreviewLike(entry: entry, card: card, source: "card") },
+            onShare: {
+                recordMachineryPreviewInteraction(
+                    entry: entry,
+                    card: card,
+                    action: .share,
+                    source: ShareSurface.discoverCard.rawValue
+                )
+                ShareInstrumentation.recordShareOpened(
+                    itemType: "collection",
+                    itemId: card.slug,
+                    itemName: card.title,
+                    category: Self.machineryPreviewCategory(for: entry),
+                    surface: .discoverCard
+                )
+            }
+        )
+    }
+
+    private func toggleMachineryPreviewLike(
+        entry: MachineryPreviewEntry,
+        card: MachineryCardContract,
+        source: String
+    ) {
+        guard DiscoverGuestFeedbackGate.allowsFeedback(startedWith: feedbackAuthState, current: feedbackAuthState) else {
+            if case .signedOut = feedbackAuthState {
+                showFeedbackSignIn = true
+            }
+            return
+        }
+        let key = Self.machineryPreviewLikeKey(slug: card.slug)
+        let resolution = DiscoverLikeFeedbackRule420D.resolveHeartTap(wasLiked: likedStore.isLiked(key))
+        if resolution.nextLikedState {
+            likedStore.markLiked(key)
+            if resolution.emittedAction == "like" {
+                recordMachineryPreviewInteraction(entry: entry, card: card, action: .like, source: source)
+            }
+        } else {
+            likedStore.unmarkLiked(key)
+            if resolution.emittedAction == "like_undo" {
+                recordMachineryPreviewInteraction(entry: entry, card: card, action: .likeUndo, source: source)
+            }
+        }
+    }
+
     private func hideForSession(_ id: String) {
         hideForSession(ids: [id])
     }
 
     private func hideForSession(ids: [String]) {
-        // The context-menu path shares this store with swipe feedback. A guest
-        // must not persist rejects through either entry point (#9644).
-        guard case .signedIn = feedbackAuthState else { return }
+        // 612 / Call 133: when signed out, dismissing removes the card for this
+        // visit only (in memory, never persisted to UserDefaults) and offers
+        // the sign-in invite at most once per visit.
+        let isSignedIn: Bool = {
+            if case .signedIn = feedbackAuthState { return true }
+            return false
+        }()
+        guard isSignedIn || feedbackAuthState == .signedOut else { return }
         let now = Date().timeIntervalSince1970
         for id in ids { dismissedAt[id] = now }
-        Self.saveDismissed(dismissedAt)
+        if isSignedIn {
+            Self.saveDismissed(dismissedAt)
+        }
         // Bump BEFORE the groupedItems read below so the count reflects the
         // just-dismissed card (the memo would otherwise return the pre-dismiss
         // presentation).
@@ -3735,7 +3999,9 @@ struct DiscoverView: View {
            Self.undismissedEligibleCount(in: vm.items, dismissedAt: dismissedAt) < Self.feedFloor {
             Task { await vm.loadMoreIfNeeded() }
         }
-        if showSwipeHint {
+        if feedbackAuthState == .signedOut {
+            inviteSignInForFeedback()
+        } else if showSwipeHint {
             ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
         }
@@ -3850,6 +4116,10 @@ struct DiscoverView: View {
         theme: String?,
         collectionRef: FeedThemeCollectionRef?
     ) -> some View {
+        let isSignedIn: Bool = {
+            if case .signedIn = feedbackAuthState { return true }
+            return false
+        }()
         let lessLikeThisAction: () -> Void = {
             guard case .signedIn = feedbackAuthState else {
                 inviteSignInForFeedback()
@@ -3889,9 +4159,69 @@ struct DiscoverView: View {
                         )
                     }
                 },
-                onLessLikeThis: lessLikeThisAction
+                onLessLikeThis: isSignedIn ? lessLikeThisAction : nil
             )
-        } else {
+        } else if isSignedIn {
+            Button {
+                lessLikeThisAction()
+            } label: {
+                Label("Less Like This", systemImage: "hand.thumbsdown")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func discoverMachineryPreviewCardMenu(
+        entry: MachineryPreviewEntry,
+        card: MachineryCardContract
+    ) -> some View {
+        let isSignedIn: Bool = {
+            if case .signedIn = feedbackAuthState { return true }
+            return false
+        }()
+        let lessLikeThisAction: () -> Void = {
+            guard case .signedIn = feedbackAuthState else {
+                inviteSignInForFeedback()
+                return
+            }
+            recordMachineryPreviewInteraction(
+                entry: entry,
+                card: card,
+                action: .unlike,
+                source: "context_menu"
+            )
+            hideForSession(Self.machineryPreviewDismissKey(slug: card.slug))
+        }
+
+        if Self.machineryPreviewShareURL(entry: entry, card: card) != nil {
+            CollectionContextMenuItems(
+                slug: card.slug,
+                onCopyLink: {
+                    recordMachineryPreviewInteraction(
+                        entry: entry,
+                        card: card,
+                        action: .share,
+                        source: "copy_link"
+                    )
+                },
+                onShare: {
+                    recordMachineryPreviewInteraction(
+                        entry: entry,
+                        card: card,
+                        action: .share,
+                        source: ShareSurface.discoverCard.rawValue
+                    )
+                    ShareInstrumentation.recordShareOpened(
+                        itemType: "collection",
+                        itemId: card.slug,
+                        itemName: card.title,
+                        category: Self.machineryPreviewCategory(for: entry),
+                        surface: .discoverCard
+                    )
+                },
+                onLessLikeThis: isSignedIn ? lessLikeThisAction : nil
+            )
+        } else if isSignedIn {
             Button {
                 lessLikeThisAction()
             } label: {
@@ -3902,6 +4232,10 @@ struct DiscoverView: View {
 
     @ViewBuilder
     private func discoverCardMenu(_ item: FeedItem) -> some View {
+        let isSignedIn: Bool = {
+            if case .signedIn = feedbackAuthState { return true }
+            return false
+        }()
         CardContextMenu(
             item: item,
             shareURLStyle: .nativeCard,
@@ -3912,14 +4246,14 @@ struct DiscoverView: View {
             onShare: { _ in
                 recordInteraction(for: item, action: .share, source: ShareSurface.discoverCard.rawValue)
             },
-            onLessLikeThis: {
+            onLessLikeThis: isSignedIn ? {
                 guard case .signedIn = feedbackAuthState else {
                     inviteSignInForFeedback()
                     return
                 }
                 recordInteraction(for: item, action: .unlike, source: "context_menu")
                 hideForSession(itemId(item))
-            }
+            } : nil
         )
     }
 
@@ -5386,9 +5720,16 @@ private struct SwipeToDismiss<Content: View>: View {
             startedWith: effectiveStartAuth,
             current: feedbackAuthState
         )
-        let renderedOffset: CGFloat = allowsSwipeFeedback ? swipe.offset : 0
-        let renderedOpacity: Double = allowsSwipeFeedback ? swipe.opacity : 1
-        let isDraggingOrExiting = allowsSwipeFeedback && (abs(swipe.offset) > 0.5 || swipe.removing)
+        let allowsSessionDismissOnly = !allowsSwipeFeedback && DiscoverGuestFeedbackGate.allowsSessionDismissSwipe(
+            startedWith: effectiveStartAuth,
+            current: feedbackAuthState
+        )
+        let showsGuestLeftMove = allowsSessionDismissOnly && (swipe.offset < 0 || swipe.removing)
+        let renderedOffset: CGFloat = allowsSwipeFeedback ? swipe.offset : (showsGuestLeftMove ? swipe.offset : 0)
+        let renderedOpacity: Double = allowsSwipeFeedback ? swipe.opacity : (showsGuestLeftMove ? swipe.opacity : 1)
+        let isDraggingOrExiting = allowsSwipeFeedback
+            ? (abs(swipe.offset) > 0.5 || swipe.removing)
+            : (allowsSessionDismissOnly && (swipe.offset < -0.5 || swipe.removing))
         ZStack(alignment: swipe.overlayIsLeading ? .leading : .trailing) {
             if allowsSwipeFeedback, swipe.isHorizontal, abs(swipe.offset) > 2 {
                 let isRight = swipe.overlayIsLeading
@@ -5470,7 +5811,12 @@ private struct SwipeToDismiss<Content: View>: View {
                     }
                     let startedWith = feedbackStartedWith ?? .resolving
                     feedbackStartedWith = nil
-                    if !DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                    let allowsFullSwipe = DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState)
+                    let allowsGuestLeftDismiss = !allowsFullSwipe && DiscoverGuestFeedbackGate.allowsSessionDismissSwipe(
+                        startedWith: startedWith,
+                        current: feedbackAuthState
+                    )
+                    if !allowsFullSwipe && (!allowsGuestLeftDismiss || v.translation.width >= 0) {
                         ReduceMotionSupport.withMotion(.spring(response: 0.3), reduceMotion: accessibilityReduceMotion) {
                             swipe.settleAfterCommit()
                         }
@@ -5494,7 +5840,7 @@ private struct SwipeToDismiss<Content: View>: View {
                         swipe.settleAfterCommit()
                     } else {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            if DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                            if DiscoverGuestFeedbackGate.allowsSessionDismissSwipe(startedWith: startedWith, current: feedbackAuthState) {
                                 onSwipeLeft()
                             }
                             // Unconditional. If the row really left the feed this

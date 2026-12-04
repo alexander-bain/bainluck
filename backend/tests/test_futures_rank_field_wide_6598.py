@@ -52,6 +52,8 @@ untrue exemption, while a false negative is silent forever. Both were present
 and both are pinned by their own control below.
 """
 
+import ast
+from functools import lru_cache
 import os
 import re
 import sys
@@ -339,7 +341,8 @@ def test_the_stale_row_a_poll_never_saw_keeps_its_age(session):
 #                                     venue-closed withdrawal when no leg
 #                                     priced (#1826)
 #   tournament_price_refresh.py    1  one PARTITION BY statement per pass
-#   kalshi_ws.py                   1  per flush
+#   kalshi_ws.py                   2  per flush and when refreshing a live book
+#   venue_poll_30s.py              1  per repriced market or withdrawn player line
 #   polymarket_ws.py               2  per flush · the wide-book withdrawal (#9934)
 #   datagolf.py                    2  pre-tournament poll · live poll
 #   prediction_market_matching.py  2  the live poll's Kalshi and Polymarket arms
@@ -354,7 +357,8 @@ WIRED_WRITERS = {
     "tasks/polymarket.py": 2,
     "tasks/futures_price_refresh.py": 6,
     "tasks/tournament_price_refresh.py": 1,
-    "tasks/kalshi_ws.py": 1,
+    "tasks/kalshi_ws.py": 2,
+    "tasks/venue_poll_30s.py": 1,
     "tasks/polymarket_ws.py": 2,
     "tasks/datagolf.py": 2,
     "tasks/prediction_market_matching.py": 2,
@@ -476,6 +480,7 @@ def sql_set_assignment_targets(body: str) -> list[str]:
     return targets
 
 
+@lru_cache(maxsize=None)
 def _price_writing_modules():
     """Modules under `app/` that WRITE ``futures_outcomes.current_probability``.
 
@@ -512,7 +517,6 @@ def _price_writing_modules():
       shreds that clause and loses a genuine writer. Comments go before the
       split, not after.
     """
-    import ast
     import pathlib
 
     column = "current_probability"
@@ -545,8 +549,11 @@ def _price_writing_modules():
     writers = set()
     # `rglob`, so a writer added inside a sub-package is seen the day it lands.
     for path in sorted(root.rglob("*.py")):
+        src = path.read_text()
+        if column not in src:
+            continue
         try:
-            tree = ast.parse(path.read_text())
+            tree = ast.parse(src)
         except SyntaxError:  # pragma: no cover - not our file to fix
             continue
         key = path.relative_to(root).as_posix()
@@ -577,7 +584,7 @@ def _price_writing_modules():
                     for m in _SET_CLAUSE_RE.finditer(node.value)
                 ):
                     writers.add(key)
-    return writers
+    return frozenset(writers)
 
 
 def test_the_detector_finds_the_writers_this_ship_was_bounced_for():
@@ -818,8 +825,13 @@ def test_each_wired_writer_still_re_derives_at_every_boundary_it_claims():
         assert "from app.utils.futures_rank import" in src, (
             f"{module} does not import the field-wide re-rank"
         )
-        found = src.count("rerank_market_field_stmt(") + src.count(
-            "rerank_market_fields_stmt("
+        found = sum(
+            src.count(f"{statement}(")
+            for statement in (
+                "rerank_market_field_stmt",
+                "rerank_market_fields_stmt",
+                "rerank_market_field_skip_locked_stmt",
+            )
         )
         assert found == boundaries, (
             f"{module} re-derives the field at {found} boundaries, expected "

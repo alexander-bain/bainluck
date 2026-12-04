@@ -22,7 +22,7 @@ import hashlib
 import json
 import logging
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
 
 from sqlalchemy import select
@@ -34,20 +34,26 @@ from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat_de
 from app.utils.guess_daily import (
     LONGEST_LINE,
     MAX_OUTCOME_AGE,
+    PT_TZ,
+    _detail_is_open,
+    _parse_utc_datetime,
+    _read_outcome_percent,
     build_daily_pack,
     load_daily_schedule,
     resolve_card_from_markets,
+    today_pt,
 )
 
 logger = logging.getLogger(__name__)
 
 WRITER_TASK_NAME = "guess_daily_writer"
-MAX_WRITER_CALLS_PER_NIGHT = 4
-MAX_WRITER_TOKENS_PER_NIGHT = 24_000
-MAX_WRITER_COST_USD_PER_NIGHT = 0.25
-WRITER_MAX_OUTPUT_TOKENS = 2500
+MAX_WRITER_CALLS_PER_NIGHT = 5
+MAX_WRITER_TOKENS_PER_NIGHT = 48_000
+MAX_WRITER_COST_USD_PER_NIGHT = 1.00
+WRITER_MAX_OUTPUT_TOKENS = 6000
 WRITER_TEMPERATURE = 0.4
 MAX_CANDIDATES_PER_TOPIC = 12
+SECOND_LOOK_MAX_OUTPUT_TOKENS = 900
 
 ALLOWED_TOPICS: tuple[str, ...] = ("Sports", "Stars", "Odd stuff")
 ALLOWED_KINDS: frozenset[str] = frozenset({"side", "versus", "four", "leader", "chance"})
@@ -501,6 +507,47 @@ def _check_truth_grounding(
     return None
 
 
+def _check_exact_outcome_names(
+    template: Mapping[str, Any],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+    allowed_candidate_outcomes: Optional[Mapping[int, set[str]]] = None,
+) -> Optional[str]:
+    """Require every written card's outcome_name to match an exact verified candidate outcome."""
+    pairs: list[tuple[int, str]] = []
+    kind = str(template.get("kind") or "")
+    if kind in ("side", "four", "chance"):
+        src = template.get("source")
+        if isinstance(src, Mapping) and src.get("market_id") is not None:
+            pairs.append((int(src["market_id"]), str(src.get("outcome_name") or "")))
+    elif kind == "versus":
+        for opt in template.get("options") or ():
+            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
+                pairs.append((int(opt["market_id"]), str(opt.get("outcome_name") or "")))
+    elif kind == "leader" and template.get("market_id") is not None:
+        mid = int(template["market_id"])
+        for opt in template.get("options") or ():
+            if isinstance(opt, Mapping):
+                pairs.append((mid, str(opt.get("outcome_name") or "")))
+
+    for mid, oname in pairs:
+        detail = market_details.get(mid)
+        if not isinstance(detail, Mapping):
+            return f"market_not_playable:{mid}"
+        exact_names = {
+            str(o.get("name"))
+            for o in (detail.get("outcomes") or ())
+            if isinstance(o, Mapping) and o.get("name") is not None
+        }
+        if allowed_candidate_outcomes is not None and mid in allowed_candidate_outcomes:
+            valid_names = allowed_candidate_outcomes[mid] & exact_names
+        else:
+            valid_names = exact_names
+        if oname not in valid_names:
+            return f"outcome_not_found:{mid}:{oname}"
+    return None
+
+
 def validate_written_card(
     template: Mapping[str, Any],
     *,
@@ -509,6 +556,7 @@ def validate_written_card(
     reference_time: datetime,
     day_seed: str,
     played_fps: Mapping[str, Any] | set[str],
+    allowed_candidate_outcomes: Optional[Mapping[int, set[str]]] = None,
     reasons_out: Optional[list[str]] = None,
 ) -> bool:
     """Return True iff `template` passes zero-repeat, truth-grounding, copy, roast, and live market checks."""
@@ -569,6 +617,14 @@ def validate_written_card(
     if truth_err:
         return _reject(truth_err)
 
+    exact_err = _check_exact_outcome_names(
+        template,
+        market_details=market_details,
+        allowed_candidate_outcomes=allowed_candidate_outcomes,
+    )
+    if exact_err:
+        return _reject(exact_err)
+
     live_reasons: list[str] = []
     template_with_id = (
         template
@@ -622,6 +678,7 @@ def _assemble_day_entry(
     day_pt: date,
     market_details: Mapping[int, Mapping[str, Any]],
     reference_time: datetime,
+    failure_out: Optional[dict[str, str]] = None,
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
     day_str = day_pt.isoformat()
@@ -629,8 +686,14 @@ def _assemble_day_entry(
         step_key: [copy.deepcopy(c) for c in validated_by_step.get(step_key) or ()]
         for step_key in ("easy", "medium", "hard")
     }
-    if any(len(pools[step_key]) < 5 for step_key in ("easy", "medium", "hard")):
-        return None
+    for step_key in ("easy", "medium", "hard"):
+        if len(pools[step_key]) < 5:
+            if failure_out is not None:
+                failure_out["step"] = step_key
+                failure_out["reason"] = (
+                    f"pack builder needs at least 5 validated cards for step '{step_key}'"
+                )
+            return None
 
     chosen_primaries: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
     used_claim_fps: set[str] = set()
@@ -692,7 +755,26 @@ def _assemble_day_entry(
     try:
         build_daily_pack(day_pt, candidate_entry, market_details, reference_time)
     except Exception as exc:
-        logger.info("Written candidate pack for %s did not satisfy pack invariants: %s", day_str, exc)
+        msg = str(exc)
+        logger.info("Written candidate pack for %s did not satisfy pack invariants: %s", day_str, msg)
+        if failure_out is not None:
+            match = re.search(r"step '(easy|medium|hard)'", msg)
+            failed_step = match.group(1) if match else ("easy" if "Easy step" in msg else "")
+            if failed_step == "medium":
+                plain_reason = (
+                    "pack builder could not fit step 'medium': spread 'four' card answers "
+                    "across >10%, >20%, and >30% (not clustered at <=10%) so cards can take different answer positions"
+                )
+            elif failed_step == "easy" and "<50" in msg:
+                plain_reason = (
+                    "pack builder could not fit step 'easy': include 'side' cards on both "
+                    "sides of 50% (at least one <50% and one >50%)"
+                )
+            else:
+                label = f"step '{failed_step}'" if failed_step else "the pack"
+                plain_reason = f"pack builder could not fit {label}: {msg}"
+            failure_out["step"] = failed_step
+            failure_out["reason"] = plain_reason
         return None
     return candidate_entry
 
@@ -775,38 +857,50 @@ def _build_writer_messages(
 ) -> list[dict[str, str]]:
     step_guidance = {
         "easy": (
-            'Write ONLY "easy" step cards: 3-4 `"side"` cards (`source: {market_id, outcome_name}`, '
-            '`extras: [emoji1, emoji2]`, answer clearly above 58% or below 42%) and 2-3 `"versus"` cards '
-            '(`options: [{market_id, outcome_name, label, short, emoji}, ...]`, gap >= 8 pts, prompt `"Which is more likely?"`).'
+            'Write ONLY "easy" step cards: write ALL `count_requested` cards (5 primary + 2 spares = 7 on first call; '
+            '4 `"side"` cards — MUST include at least 2 clearly above 58% AND at least 2 clearly below 42% — '
+            'and 3 `"versus"` cards with 2 `options` from different markets with >= 8 pts gap, `prompt`: `"Which is more likely?"`). '
+            'Examples: '
+            '{"kind":"side","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🏀","extras":["🔥","🏆"],"source":{"market_id":1,"outcome_name":"Yes"}} '
+            'or {"kind":"versus","topic":"Stars","prompt":"Which is more likely?","short":"...","context":"One crisp sentence.","emoji":"🎬","options":[{"market_id":2,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎬"},{"market_id":3,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎤"}]}.'
         ),
         "medium": (
-            'Write ONLY "medium" step cards: 3-4 `"four"` cards (`source: {market_id, outcome_name}`, '
-            '`extras: [emoji1, emoji2]`) and 2-3 `"leader"` cards (4 distinct outcomes of one multi-outcome '
-            '`market_id`, `options: [{outcome_name, label, short, emoji}, ...]`).'
+            'Write ONLY "medium" step cards: write ALL `count_requested` cards (5 primary + 2 spares = 7 on first call; '
+            '4 `"four"` cards with `source {market_id, outcome_name}` '
+            'and 3 `"leader"` cards with top-level `market_id` + 4 distinct `options` from that market). '
+            'Examples: '
+            '{"kind":"four","topic":"Odd stuff","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"📈","extras":["📊","💼"],"source":{"market_id":1,"outcome_name":"Yes"}} '
+            'or {"kind":"leader","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🏆","market_id":4,"options":[{"outcome_name":"A","label":"...","short":"...","emoji":"🥇"},{"outcome_name":"B","label":"...","short":"...","emoji":"🥈"},{"outcome_name":"C","label":"...","short":"...","emoji":"🥉"},{"outcome_name":"D","label":"...","short":"...","emoji":"🏅"}]}.'
         ),
         "hard": (
-            'Write ONLY "hard" step cards: `"chance"` cards (`source: {market_id, outcome_name}`, '
-            '`extras: [emoji1, emoji2]`, `roastHigh`, `roastLow`).'
+            'Write ONLY "hard" step cards: write ALL `count_requested` `"chance"` cards (5 primary + 2 spares = 7 on first call; '
+            '`source: {market_id, outcome_name}`, `roastHigh`, `roastLow`). '
+            'Example: {"kind":"chance","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🎯","extras":["🔥","👀"],"source":{"market_id":1,"outcome_name":"Yes"},"roastHigh":"... {g} ...","roastLow":"... {n} ..."}.'
         ),
     }[target_step]
     system_prompt = (
         "You write original, witty, plain-English prediction cards for Bain Luck's daily /guess game.\n"
-        "Return strict JSON ONLY (no markdown fences, no commentary): {\"cards\": [ ... ]}.\n"
+        'Return compact strict JSON ONLY (no markdown fences, no commentary): {"cards":[...]}.\n'
         "Rules:\n"
         f"1. Step focus: {step_guidance}\n"
-        '2. Topics MUST be one of: "Sports", "Stars", "Odd stuff". Balance across all 3 topics using candidate field `t`.\n'
-        "3. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market question), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n"
+        '2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n'
+        "3. Balance across all 3 topics using candidate field `t`. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market title), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n"
         "4. TRUTH rules (strictly enforced in code):\n"
+        "   - Every `outcome_name` MUST copy an EXACT verbatim outcome string from that market's `o` list — never paraphrase or invent an outcome name.\n"
         "   - Use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for versus/leader), or key words from `q` for Yes/No.\n"
         "   - NEVER invent a month or year deadline; mention a month or year ONLY if `end` is non-null and matches that exact month and year.\n"
-        "5. Copy rules: <= 110 chars for `prompt` and `short`; NO jargon (no implied probability, american odds, moneyline, vig, kalshi, polymarket, sportsbook, parlay).\n"
-        '6. Roast rules for `chance`: use `{n}`/`{g}` and card subject words; NEVER end a roast on "world says" or "world said".\n'
+        "5. NO jargon (never use: implied probability, american odds, moneyline, vig, juice, parlay, kalshi, polymarket, sportsbook, betting market, prediction market, futures market).\n"
+        '6. Roast rules for `chance`: BOTH `roastHigh` AND `roastLow` MUST each repeat at least one exact 4+ letter keyword from `prompt`/`short`, include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n'
         "7. Include original comparison (`versus` / `leader`) cards; do not repeat `already_accepted_market_ids`."
     )
+    primaries_remaining = max(0, int(needed_count) - 2) if int(needed_count) > 2 else 0
+    spares_remaining = int(needed_count) - primaries_remaining
     user_payload: dict[str, Any] = {
         "target_day": target_day.isoformat(),
         "step": target_step,
         "count_requested": int(needed_count),
+        "primaries_needed": primaries_remaining,
+        "spares_needed": spares_remaining,
         "candidates": list(candidates),
     }
     if already_accepted_market_ids:
@@ -866,17 +960,136 @@ def _extract_json_cards(raw_content: str) -> list[dict[str, Any]]:
     return salvaged
 
 
+def _target_day_cutoff_utc(target_day: date) -> datetime:
+    """Return UTC instant of midnight ending `target_day` in Pacific Time."""
+    next_day = target_day + timedelta(days=1)
+    return datetime(next_day.year, next_day.month, next_day.day, 0, 0, 0, tzinfo=PT_TZ).astimezone(
+        timezone.utc
+    )
+
+
+def _detail_end_date_iso(detail: Mapping[str, Any]) -> Optional[str]:
+    for key in ("resolution_date", "end_date"):
+        dt = _parse_utc_datetime(detail.get(key))
+        if dt is not None:
+            return dt.astimezone(timezone.utc).date().isoformat()
+    return None
+
+
+def filter_candidate_pool_for_day(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+    target_day: date,
+    reference_time: datetime,
+    played_fps: Optional[Mapping[str, Any] | set[str]] = None,
+) -> list[dict[str, Any]]:
+    """Keep only candidates + exact outcomes that pass the pack validator for `target_day`.
+
+    Runs `_detail_is_open` at both `reference_time` and end-of-`target_day` PT
+    (so games starting/ending on or before `target_day`, stale titles, and
+    deadlines on/before `target_day` are excluded), and validates every outcome
+    through `_read_outcome_percent` (blocking settled, inactive, no-bid,
+    unsupported, stale, and extreme <1% / >99% / 0 / 100 markets).
+    """
+    ref_utc = reference_time if reference_time.tzinfo is not None else reference_time.replace(tzinfo=timezone.utc)
+    day_end_utc = _target_day_cutoff_utc(target_day)
+    played_set: set[str] = (
+        set(played_fps.keys())
+        if isinstance(played_fps, Mapping)
+        else (set(played_fps) if played_fps else set())
+    )
+
+    filtered: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+    for raw_cand in candidates:
+        raw_mid = raw_cand.get("id") if raw_cand.get("id") is not None else raw_cand.get("market_id")
+        if raw_mid is None:
+            continue
+        try:
+            mid = int(raw_mid)
+        except (TypeError, ValueError):
+            continue
+        if mid in seen_ids:
+            continue
+        detail = market_details.get(mid)
+        if not isinstance(detail, Mapping):
+            continue
+        if not _detail_is_open(detail, ref_utc) or not _detail_is_open(detail, day_end_utc):
+            continue
+        has_future_resolution = False
+        for rkey in ("end_date", "resolution_date"):
+            rdt = _parse_utc_datetime(detail.get(rkey))
+            if rdt is not None and rdt > day_end_utc:
+                has_future_resolution = True
+                break
+        blocked_by_commence = False
+        for key in ("event_commence_time", "game_start_time"):
+            dt = _parse_utc_datetime(detail.get(key))
+            if dt is not None and dt <= day_end_utc:
+                blocked_by_commence = True
+                break
+        if not blocked_by_commence and not has_future_resolution:
+            for key in ("commence_time", "start_time"):
+                dt = _parse_utc_datetime(detail.get(key))
+                if dt is not None and dt <= day_end_utc:
+                    blocked_by_commence = True
+                    break
+        if blocked_by_commence:
+            continue
+
+        valid_outcomes: list[tuple[str, int]] = []
+        seen_names: set[str] = set()
+        for row in detail.get("outcomes") or ():
+            if not isinstance(row, Mapping):
+                continue
+            exact_name = str(row.get("name") or "")
+            if not exact_name or exact_name in seen_names:
+                continue
+            if played_set:
+                fp = card_claim_fingerprint({"source": {"market_id": mid, "outcome_name": exact_name}})
+                if fp in played_set:
+                    continue
+            resolved = _read_outcome_percent(market_details, mid, exact_name, ref_utc)
+            if resolved is None:
+                continue
+            seen_names.add(exact_name)
+            valid_outcomes.append((exact_name, int(resolved[0])))
+
+        if not valid_outcomes:
+            continue
+        valid_outcomes.sort(key=lambda item: (-item[1], item[0]))
+        seen_ids.add(mid)
+        cand_out = copy.deepcopy(dict(raw_cand))
+        cand_out["id"] = mid
+        cand_out["q"] = str(cand_out.get("q") or detail.get("name") or "")[:120]
+        if not cand_out.get("t"):
+            cand_out["t"] = _classify_market_topic(
+                str(detail.get("name") or cand_out["q"]),
+                str(detail.get("category") or ""),
+                str(detail.get("llm_sport_category") or detail.get("sport_category") or ""),
+            )
+        cand_out["end"] = _detail_end_date_iso(detail)
+        cand_out["o"] = [[name, pct] for name, pct in valid_outcomes[:8]]
+        filtered.append(cand_out)
+    return filtered
+
+
 async def load_candidate_markets_for_writer(
     db: AsyncSession,
     *,
     reference_time: datetime,
+    target_day: Optional[date] = None,
     limit: int = 300,
     played_fps: Optional[Mapping[str, Any] | set[str]] = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
-    """Load topic-balanced, unplayed open futures markets + end dates for nightly writing."""
+    """Load topic-balanced, validator-verified candidate markets + end dates for `target_day`."""
     from app.utils.guess_daily import load_site_market_details
 
-    fresh_cutoff = reference_time - MAX_OUTCOME_AGE
+    ref_utc = reference_time if reference_time.tzinfo is not None else reference_time.replace(tzinfo=timezone.utc)
+    effective_day = target_day or (today_pt(ref_utc) + timedelta(days=1))
+    day_end_utc = _target_day_cutoff_utc(effective_day)
+    fresh_cutoff = ref_utc - MAX_OUTCOME_AGE
     played_set: set[str] = (
         set(played_fps.keys())
         if isinstance(played_fps, Mapping)
@@ -933,12 +1146,14 @@ async def load_candidate_markets_for_writer(
             {"outcome_name": oname, "pct": int(round(prob * 100))}
         )
 
-    per_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in ALLOWED_TOPICS}
-    meta_by_id: dict[int, Any] = {}
+    pre_by_topic: dict[str, list[tuple[Any, list[dict[str, Any]]]]] = {t: [] for t in ALLOWED_TOPICS}
     for r in rows:
         mid = int(r.id)
         outs = by_market.get(mid) or []
         if not outs:
+            continue
+        res_dt = _parse_utc_datetime(getattr(r, "resolution_date", None))
+        if res_dt is not None and res_dt <= day_end_utc:
             continue
         outs.sort(key=lambda item: (-item["pct"], item["outcome_name"]))
         topic = _classify_market_topic(
@@ -946,25 +1161,74 @@ async def load_candidate_markets_for_writer(
             str(r.category or ""),
             str(r.llm_sport_category or ""),
         )
-        if len(per_topic[topic]) >= MAX_CANDIDATES_PER_TOPIC:
-            continue
-        end_iso = (
-            r.resolution_date.astimezone(timezone.utc).date().isoformat()
-            if getattr(r, "resolution_date", None) is not None and r.resolution_date.tzinfo
-            else (r.resolution_date.date().isoformat() if getattr(r, "resolution_date", None) is not None else None)
-        )
-        meta_by_id[mid] = r.resolution_date
-        per_topic[topic].append(
-            {
-                "id": mid,
-                "t": topic,
-                "q": str(r.name or "")[:120],
-                "end": end_iso,
-                "o": [[item["outcome_name"], item["pct"]] for item in outs[:5]],
-            }
-        )
-        if all(len(per_topic[t]) >= MAX_CANDIDATES_PER_TOPIC for t in ALLOWED_TOPICS):
+        pre_by_topic[topic].append((r, outs))
+
+    per_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in ALLOWED_TOPICS}
+    details: dict[int, dict[str, Any]] = {}
+    topic_cursors = {t: 0 for t in ALLOWED_TOPICS}
+    inspected = 0
+    max_detail_checks = min(limit, 144)
+
+    while inspected < max_detail_checks and not all(
+        len(per_topic[t]) >= MAX_CANDIDATES_PER_TOPIC for t in ALLOWED_TOPICS
+    ):
+        batch_stubs: list[dict[str, Any]] = []
+        batch_res_dt: dict[int, Any] = {}
+        while len(batch_stubs) < 24 and inspected < max_detail_checks:
+            progressed = False
+            for topic in ALLOWED_TOPICS:
+                if len(per_topic[topic]) >= MAX_CANDIDATES_PER_TOPIC:
+                    continue
+                queue = pre_by_topic[topic]
+                idx = topic_cursors[topic]
+                if idx >= len(queue):
+                    continue
+                r, outs = queue[idx]
+                topic_cursors[topic] = idx + 1
+                progressed = True
+                inspected += 1
+                mid = int(r.id)
+                res_dt = getattr(r, "resolution_date", None)
+                end_iso = (
+                    res_dt.astimezone(timezone.utc).date().isoformat()
+                    if res_dt is not None and getattr(res_dt, "tzinfo", None)
+                    else (res_dt.date().isoformat() if res_dt is not None else None)
+                )
+                batch_res_dt[mid] = res_dt
+                batch_stubs.append(
+                    {
+                        "id": mid,
+                        "t": topic,
+                        "q": str(r.name or "")[:120],
+                        "end": end_iso,
+                        "o": [[item["outcome_name"], item["pct"]] for item in outs[:8]],
+                    }
+                )
+                if len(batch_stubs) >= 24 or inspected >= max_detail_checks:
+                    break
+            if not progressed:
+                break
+        if not batch_stubs:
             break
+
+        batch_details = await load_site_market_details(db, [int(c["id"]) for c in batch_stubs])
+        for mid, res_dt in batch_res_dt.items():
+            if mid in batch_details and res_dt is not None and not batch_details[mid].get("resolution_date"):
+                batch_details[mid]["resolution_date"] = res_dt.isoformat()
+        verified_batch = filter_candidate_pool_for_day(
+            batch_stubs,
+            market_details=batch_details,
+            target_day=effective_day,
+            reference_time=ref_utc,
+            played_fps=played_set,
+        )
+        for cand in verified_batch:
+            topic = str(cand.get("t") or "")
+            if topic in per_topic and len(per_topic[topic]) < MAX_CANDIDATES_PER_TOPIC:
+                per_topic[topic].append(cand)
+                mid = int(cand["id"])
+                if mid in batch_details:
+                    details[mid] = batch_details[mid]
 
     candidates: list[dict[str, Any]] = []
     for idx in range(MAX_CANDIDATES_PER_TOPIC):
@@ -972,12 +1236,21 @@ async def load_candidate_markets_for_writer(
             if idx < len(per_topic[topic]):
                 candidates.append(per_topic[topic][idx])
 
-    kept_ids = [int(c["id"]) for c in candidates]
-    details = await load_site_market_details(db, kept_ids) if kept_ids else {}
-    for mid, res_dt in meta_by_id.items():
-        if mid in details and res_dt is not None and not details[mid].get("resolution_date"):
-            details[mid]["resolution_date"] = res_dt.isoformat()
     return candidates, details
+
+
+def _response_stop_reason(resp: Any) -> Optional[str]:
+    choices = getattr(resp, "choices", None) or []
+    if choices:
+        finish = getattr(choices[0], "finish_reason", None)
+        return str(finish) if finish is not None else None
+    stop = getattr(resp, "stop_reason", None)
+    return str(stop) if stop is not None else None
+
+
+def _is_response_truncated(resp: Any) -> bool:
+    reason = (_response_stop_reason(resp) or "").strip().lower()
+    return reason in ("max_tokens", "length")
 
 
 def _extract_response_text(resp: Any) -> str:
@@ -1022,6 +1295,11 @@ def _extract_card_market_and_outcome_summary(card: Mapping[str, Any]) -> tuple[s
     return "none", "none"
 
 
+def _sanitize_log_text(value: Any) -> str:
+    """Strip any stray '%' and normalize whitespace so logs never display percentages."""
+    return " ".join(str(value or "").replace("%", "pct").split())
+
+
 def _log_writer_card(
     target_day: date,
     *,
@@ -1034,12 +1312,20 @@ def _log_writer_card(
     kind = str(card.get("kind") or "unknown")
     topic = str(card.get("topic") or "unknown")
     market_id_str, outcome_str = _extract_card_market_and_outcome_summary(card)
-    # Strip any stray '%' so log lines never display percentages even if echoed by the model.
-    prompt = " ".join(str(card.get("prompt") or "").replace("%", "pct").split())
-    short = " ".join(str(card.get("short") or "").replace("%", "pct").split())
+    prompt = _sanitize_log_text(card.get("prompt"))
+    short = _sanitize_log_text(card.get("short"))
+    roast_fmt = ""
+    roast_args: tuple[Any, ...] = ()
+    if kind == "chance":
+        raw_high = card.get("roastHigh") if card.get("roastHigh") is not None else card.get("roast_high")
+        raw_low = card.get("roastLow") if card.get("roastLow") is not None else card.get("roast_low")
+        roast_fmt = " roast_high=%r roast_low=%r"
+        roast_args = (_sanitize_log_text(raw_high), _sanitize_log_text(raw_low))
     if reason:
         logger.info(
-            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r reason=%s",
+            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r"
+            + roast_fmt
+            + " reason=%s",
             target_day.isoformat(),
             status,
             step,
@@ -1049,11 +1335,13 @@ def _log_writer_card(
             outcome_str,
             prompt,
             short,
+            *roast_args,
             reason,
         )
     else:
         logger.info(
-            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r",
+            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r"
+            + roast_fmt,
             target_day.isoformat(),
             status,
             step,
@@ -1063,6 +1351,7 @@ def _log_writer_card(
             outcome_str,
             prompt,
             short,
+            *roast_args,
         )
 
 
@@ -1080,6 +1369,179 @@ def _extract_usage_tokens(resp: Any) -> tuple[int, int]:
     return p, c
 
 
+def _extract_json_payload(raw_content: str) -> Optional[dict[str, Any]]:
+    """Parse a JSON object response, stripping optional markdown fences."""
+    text = str(raw_content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return dict(parsed) if isinstance(parsed, Mapping) else None
+
+
+def _build_second_look_card_summary(
+    idx: int,
+    card: Mapping[str, Any],
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Summarize one card and its ground-truth market facts (ZERO probabilities/percentages)."""
+    summary: dict[str, Any] = {
+        "idx": idx,
+        "kind": str(card.get("kind") or ""),
+        "topic": str(card.get("topic") or ""),
+        "prompt": str(card.get("prompt") or ""),
+        "short": str(card.get("short") or ""),
+    }
+    if summary["kind"] == "chance":
+        raw_high = card.get("roastHigh") if card.get("roastHigh") is not None else card.get("roast_high")
+        raw_low = card.get("roastLow") if card.get("roastLow") is not None else card.get("roast_low")
+        summary["roast_high"] = _sanitize_log_text(raw_high)
+        summary["roast_low"] = _sanitize_log_text(raw_low)
+    src = card.get("source")
+    if isinstance(src, Mapping):
+        try:
+            mid = int(src.get("market_id"))
+        except (TypeError, ValueError):
+            mid = 0
+        detail = market_details.get(mid, {})
+        summary["target"] = {
+            "market_id": mid,
+            "market_name": detail.get("name"),
+            "outcome_name": src.get("outcome_name"),
+            "end_date": detail.get("resolution_date"),
+        }
+    else:
+        opts = card.get("options")
+        fallback_mid = card.get("market_id")
+        option_rows: list[dict[str, Any]] = []
+        if isinstance(opts, Sequence) and not isinstance(opts, (str, bytes)):
+            for opt in opts:
+                if not isinstance(opt, Mapping):
+                    continue
+                raw_mid = opt.get("market_id") if opt.get("market_id") is not None else fallback_mid
+                try:
+                    opt_mid = int(raw_mid)
+                except (TypeError, ValueError):
+                    opt_mid = 0
+                detail = market_details.get(opt_mid, {})
+                option_rows.append(
+                    {
+                        "label": opt.get("label"),
+                        "short": opt.get("short"),
+                        "market_id": opt_mid,
+                        "market_name": detail.get("name"),
+                        "outcome_name": opt.get("outcome_name"),
+                        "end_date": detail.get("resolution_date"),
+                    }
+                )
+        summary["options"] = option_rows
+    return summary
+
+
+def _build_second_look_messages(
+    cards: Sequence[Mapping[str, Any]],
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> list[dict[str, str]]:
+    """Build prompt-vs-outcome grounding check messages (zero percentages sent)."""
+    system_prompt = (
+        "You verify factual grounding of /guess prediction cards against their underlying market "
+        "titles, outcome names, and end dates.\n"
+        "For each item in `cards`, verify:\n"
+        "1. `prompt`, `short`, and any option `label`/`short` match the named `outcome_name` and "
+        "`market_name` without inverting Yes/No, swapping winners/teams, or adding unsupported facts.\n"
+        "2. Any mentioned month, year, or deadline matches `end_date` (or does not invent one when null).\n"
+        "3. When `roast_high`/`roast_low` are present on a `chance` card, both lines stay consistent "
+        "with the card's topic, prompt, and outcome without contradicting them or inventing facts.\n"
+        'Return strict JSON ONLY: {"verdicts": [{"idx": 0, "ok": true, "reason": "ok"}, ...]}.\n'
+        'Set "ok": false with a brief reason whenever a card contradicts or departs from its target outcome.'
+    )
+    payload = {
+        "cards": [
+            _build_second_look_card_summary(idx, card, market_details)
+            for idx, card in enumerate(cards)
+        ]
+    }
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=True, separators=(",", ":"))},
+    ]
+
+
+def _run_second_look_check(
+    cards: Sequence[Mapping[str, Any]],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+    second_look_client: Any,
+    budget: JobBudget,
+    call_day: date,
+    target_day: date,
+    step_label: str,
+) -> tuple[dict[int, tuple[bool, str]], tuple[int, int, Optional[float]], bool]:
+    """Run the second-look model on mechanically valid cards and return per-idx verdicts."""
+    messages = _build_second_look_messages(cards, market_details)
+    try:
+        chat_res = complete_chat_detailed(
+            "guess_daily_second_look",
+            second_look_client,
+            messages=messages,
+            max_output_tokens=SECOND_LOOK_MAX_OUTPUT_TOKENS,
+            temperature=0.0,
+            max_retries=0,
+            job_budget=budget,
+            today=call_day,
+            response_format={"type": "json_object"},
+        )
+    except LLMCallRefused as exc:
+        logger.error(
+            "guess_daily_second_look_error day=%s step=%s err=LLMCallRefused: %s",
+            target_day.isoformat(),
+            step_label,
+            exc,
+        )
+        return {}, (0, 0, 0.0), True
+    except Exception as exc:
+        logger.error(
+            "guess_daily_second_look_error day=%s step=%s err=%s: %s",
+            target_day.isoformat(),
+            step_label,
+            type(exc).__name__,
+            exc,
+        )
+        return {}, (0, 0, 0.0), True
+
+    resp = chat_res.response
+    p_tok, c_tok = _extract_usage_tokens(resp)
+    cost_delta: Optional[float]
+    if chat_res.cost_usd is not None:
+        cost_delta = chat_res.cost_usd
+    else:
+        cost_delta = estimate_cost_usd(chat_res.model, getattr(resp, "usage", None))
+
+    payload = _extract_json_payload(_extract_response_text(resp))
+    raw_verdicts = payload.get("verdicts") if isinstance(payload, Mapping) else None
+    if not isinstance(raw_verdicts, list):
+        logger.error(
+            "guess_daily_second_look_error day=%s step=%s err=invalid_verdicts_json",
+            target_day.isoformat(),
+            step_label,
+        )
+        return {}, (p_tok, c_tok, cost_delta), True
+
+    verdicts: dict[int, tuple[bool, str]] = {}
+    for item in raw_verdicts:
+        if not isinstance(item, Mapping):
+            continue
+        raw_idx = item.get("idx")
+        if isinstance(raw_idx, bool) or not isinstance(raw_idx, int):
+            continue
+        ok = bool(item.get("ok"))
+        reason = _sanitize_log_text(item.get("reason")) or ("ok" if ok else "mismatch")
+        verdicts[raw_idx] = (ok, reason)
+    return verdicts, (p_tok, c_tok, cost_delta), False
+
+
 async def write_guess_daily_day(
     *,
     target_day: date,
@@ -1088,6 +1550,8 @@ async def write_guess_daily_day(
     played_fps: Mapping[str, Any] | set[str],
     reference_time: datetime,
     client: Any,
+    second_look_client: Any = None,
+    second_look_enabled: bool = True,
     max_calls: int = MAX_WRITER_CALLS_PER_NIGHT,
     max_tokens: int = MAX_WRITER_TOKENS_PER_NIGHT,
     max_cost_usd: float = MAX_WRITER_COST_USD_PER_NIGHT,
@@ -1099,6 +1563,22 @@ async def write_guess_daily_day(
     accepted_market_ids: set[int] = set()
     rejection_counts: dict[str, int] = {}
 
+    candidates = filter_candidate_pool_for_day(
+        candidates,
+        market_details=market_details,
+        target_day=target_day,
+        reference_time=reference_time,
+        played_fps=accepted_fps,
+    )
+    allowed_candidate_outcomes: dict[int, set[str]] = {
+        int(cand["id"]): {
+            str(item[0])
+            for item in (cand.get("o") or ())
+            if isinstance(item, (list, tuple)) and len(item) >= 1
+        }
+        for cand in candidates
+    }
+
     candidate_pool_per_topic: dict[str, int] = {t: 0 for t in ALLOWED_TOPICS}
     for cand in candidates:
         t = str(cand.get("t") or cand.get("topic") or "")
@@ -1106,12 +1586,27 @@ async def write_guess_daily_day(
             candidate_pool_per_topic[t] += 1
 
     llm_calls = 0
+    truncated_calls = 0
+    second_look_calls = 0
+    second_look_checked = 0
+    second_look_refused = 0
+    second_look_errors = 0
+    writer_prompt_tokens = 0
+    writer_completion_tokens = 0
+    writer_total_tokens = 0
+    writer_cost_usd = 0.0
+    second_look_prompt_tokens = 0
+    second_look_completion_tokens = 0
+    second_look_total_tokens = 0
+    second_look_cost_usd = 0.0
     prompt_tokens = 0
     completion_tokens = 0
     total_tokens = 0
     estimated_cost_usd = 0.0
     unknown_cost = False
     stopped_reason: Optional[str] = None
+    built_day_entry: Optional[dict[str, Any]] = None
+    builder_retry_step: Optional[str] = None
     budget = JobBudget(max_cost_usd)
     call_day = today or reference_time.date()
     step_cycle = ("easy", "medium", "hard")
@@ -1128,6 +1623,7 @@ async def write_guess_daily_day(
                 reference_time=reference_time,
             )
             if day_entry is not None:
+                built_day_entry = day_entry
                 break
         if total_tokens >= max_tokens:
             stopped_reason = "token_ceiling_reached"
@@ -1136,8 +1632,10 @@ async def write_guess_daily_day(
             stopped_reason = "no_candidate_markets"
             break
 
-        # Pick next step needing primaries first (<5), then any needing spares (<7).
-        if attempt_idx < len(step_cycle) and needed[step_cycle[attempt_idx]] > 0:
+        # Pick builder-named retry step first, then primaries (<5), then spares (<7).
+        if builder_retry_step in step_cycle:
+            target_step = builder_retry_step
+        elif attempt_idx < len(step_cycle) and needed[step_cycle[attempt_idx]] > 0:
             target_step = step_cycle[attempt_idx]
         else:
             incomplete_primaries = [s for s in step_cycle if len(validated_by_step[s]) < 5]
@@ -1145,7 +1643,7 @@ async def write_guess_daily_day(
                 target_step = max(incomplete_primaries, key=lambda s: needed[s])
             else:
                 target_step = max(step_cycle, key=lambda s: needed[s])
-        if needed[target_step] == 0:
+        if needed[target_step] == 0 and builder_retry_step != target_step:
             target_step = min(step_cycle, key=lambda s: len(validated_by_step[s]))
 
         messages = _build_writer_messages(
@@ -1179,6 +1677,9 @@ async def write_guess_daily_day(
         llm_calls += 1
         resp = chat_res.response
         p_tok, c_tok = _extract_usage_tokens(resp)
+        writer_prompt_tokens += p_tok
+        writer_completion_tokens += c_tok
+        writer_total_tokens += p_tok + c_tok
         prompt_tokens += p_tok
         completion_tokens += c_tok
         total_tokens += p_tok + c_tok
@@ -1188,12 +1689,32 @@ async def write_guess_daily_day(
             if cost_fallback is None:
                 unknown_cost = True
             else:
+                writer_cost_usd += cost_fallback
                 estimated_cost_usd += cost_fallback
         else:
+            writer_cost_usd += chat_res.cost_usd
             estimated_cost_usd += chat_res.cost_usd
 
         content = _extract_response_text(resp)
-        for raw_card in _extract_json_cards(content):
+        stop_reason = _response_stop_reason(resp)
+        truncated = _is_response_truncated(resp)
+        if truncated:
+            truncated_calls += 1
+            logger.warning(
+                "guess_daily_writer_answer_cut_off day=%s step=%s stop_reason=%s output_tokens=%d",
+                target_day.isoformat(),
+                target_step,
+                stop_reason or "max_tokens",
+                c_tok,
+            )
+        extracted_cards = _extract_json_cards(content)
+        cutoff_reported_this_call = False
+        if truncated and not extracted_cards:
+            rejection_counts["answer cut off"] = rejection_counts.get("answer cut off", 0) + 1
+            cutoff_reported_this_call = True
+        batch_seen_fps = set(accepted_fps)
+        pending_batch: list[tuple[str, dict[str, Any], str, str]] = []
+        for raw_card in extracted_cards:
             card = copy.deepcopy(dict(raw_card))
             kind = str(card.get("kind") or "")
             step_key = (
@@ -1202,13 +1723,16 @@ async def write_guess_daily_day(
                 else ("medium" if kind in ("four", "leader") else ("hard" if kind == "chance" else ""))
             )
             if not step_key:
-                rejection_counts["invalid_kind"] = rejection_counts.get("invalid_kind", 0) + 1
+                r_missing = "answer cut off" if truncated else "invalid_kind"
+                rejection_counts[r_missing] = rejection_counts.get(r_missing, 0) + 1
+                if r_missing == "answer cut off":
+                    cutoff_reported_this_call = True
                 _log_writer_card(
                     target_day,
                     status="refused",
                     step="unknown",
                     card=card,
-                    reason="invalid_kind",
+                    reason=r_missing,
                 )
                 continue
             claim_fp = card_claim_fingerprint(card)
@@ -1221,21 +1745,18 @@ async def write_guess_daily_day(
                 market_details=market_details,
                 reference_time=reference_time,
                 day_seed=target_day.isoformat(),
-                played_fps=accepted_fps,
+                played_fps=batch_seen_fps,
+                allowed_candidate_outcomes=allowed_candidate_outcomes,
                 reasons_out=reasons,
             ):
-                accepted_fps.add(claim_fp)
-                accepted_fps.add(tmpl_fp)
-                accepted_market_ids.update(_referenced_market_ids(card))
-                validated_by_step[step_key].append(card)
-                _log_writer_card(
-                    target_day,
-                    status="accepted",
-                    step=step_key,
-                    card=card,
-                )
+                batch_seen_fps.add(claim_fp)
+                batch_seen_fps.add(tmpl_fp)
+                pending_batch.append((step_key, card, claim_fp, tmpl_fp))
             else:
                 r = reasons[0] if reasons else "rejected"
+                if truncated and r in ("invalid_kind", "missing_copy_field", "missing_roast_line"):
+                    r = "answer cut off"
+                    cutoff_reported_this_call = True
                 rejection_counts[r] = rejection_counts.get(r, 0) + 1
                 _log_writer_card(
                     target_day,
@@ -1244,6 +1765,134 @@ async def write_guess_daily_day(
                     card=card,
                     reason=r,
                 )
+        if truncated and not cutoff_reported_this_call:
+            rejection_counts["answer cut off"] = rejection_counts.get("answer cut off", 0) + 1
+
+        if pending_batch:
+            if not second_look_enabled:
+                for step_key, card, claim_fp, tmpl_fp in pending_batch:
+                    accepted_fps.add(claim_fp)
+                    accepted_fps.add(tmpl_fp)
+                    accepted_market_ids.update(_referenced_market_ids(card))
+                    validated_by_step[step_key].append(card)
+                    _log_writer_card(
+                        target_day,
+                        status="accepted",
+                        step=step_key,
+                        card=card,
+                    )
+            elif second_look_client is None:
+                # Fail closed whenever second look is expected but no client could be built.
+                second_look_errors += 1
+                logger.error(
+                    "guess_daily_second_look_error second_look_unavailable day=%s step=%s",
+                    target_day.isoformat(),
+                    target_step,
+                )
+                for step_key, card, _claim_fp, _tmpl_fp in pending_batch:
+                    second_look_refused += 1
+                    rejection_counts["second_look_unverified"] = (
+                        rejection_counts.get("second_look_unverified", 0) + 1
+                    )
+                    _log_writer_card(
+                        target_day,
+                        status="refused",
+                        step=step_key,
+                        card=card,
+                        reason="second_look_unverified",
+                    )
+                stopped_reason = "second_look_unavailable"
+                break
+            else:
+                # Second-look calls are counted in `second_look_calls` separately from
+                # writer `max_calls` (at most 1 batch check per writer call, shared JobBudget).
+                verdicts, (sl_p, sl_c, sl_cost), sl_err = _run_second_look_check(
+                    [item[1] for item in pending_batch],
+                    market_details=market_details,
+                    second_look_client=second_look_client,
+                    budget=budget,
+                    call_day=call_day,
+                    target_day=target_day,
+                    step_label=target_step,
+                )
+                second_look_calls += 1
+                second_look_checked += len(pending_batch)
+                if sl_err:
+                    second_look_errors += 1
+                second_look_prompt_tokens += sl_p
+                second_look_completion_tokens += sl_c
+                second_look_total_tokens += sl_p + sl_c
+                prompt_tokens += sl_p
+                completion_tokens += sl_c
+                total_tokens += sl_p + sl_c
+                if sl_cost is None:
+                    unknown_cost = True
+                else:
+                    second_look_cost_usd += sl_cost
+                    estimated_cost_usd += sl_cost
+
+                for idx, (step_key, card, claim_fp, tmpl_fp) in enumerate(pending_batch):
+                    verdict = verdicts.get(idx)
+                    if verdict is None:
+                        r = "second_look_unverified"
+                        second_look_refused += 1
+                        rejection_counts[r] = rejection_counts.get(r, 0) + 1
+                        _log_writer_card(
+                            target_day,
+                            status="refused",
+                            step=step_key,
+                            card=card,
+                            reason=r,
+                        )
+                    elif not verdict[0]:
+                        r = "second_look_mismatch"
+                        second_look_refused += 1
+                        rejection_counts[r] = rejection_counts.get(r, 0) + 1
+                        logger.info(
+                            "guess_daily_second_look_mismatch day=%s step=%s id=%s detail=%r",
+                            target_day.isoformat(),
+                            step_key,
+                            card.get("id"),
+                            verdict[1],
+                        )
+                        _log_writer_card(
+                            target_day,
+                            status="refused",
+                            step=step_key,
+                            card=card,
+                            reason=r,
+                        )
+                    else:
+                        accepted_fps.add(claim_fp)
+                        accepted_fps.add(tmpl_fp)
+                        accepted_market_ids.update(_referenced_market_ids(card))
+                        validated_by_step[step_key].append(card)
+                        _log_writer_card(
+                            target_day,
+                            status="accepted",
+                            step=step_key,
+                            card=card,
+                        )
+
+        if all(len(validated_by_step[s]) >= 5 for s in step_cycle):
+            failure_info: dict[str, str] = {}
+            candidate_day = _assemble_day_entry(
+                validated_by_step,
+                day_pt=target_day,
+                market_details=market_details,
+                reference_time=reference_time,
+                failure_out=failure_info,
+            )
+            if candidate_day is not None:
+                built_day_entry = candidate_day
+                builder_retry_step = None
+                if all(len(validated_by_step[s]) >= 7 for s in step_cycle):
+                    break
+            else:
+                builder_retry_step = failure_info.get("step") or None
+                reason_txt = failure_info.get("reason")
+                if reason_txt:
+                    rejection_counts[reason_txt] = rejection_counts.get(reason_txt, 0) + 1
 
         if total_tokens >= max_tokens:
             stopped_reason = "token_ceiling_reached"
@@ -1255,9 +1904,18 @@ async def write_guess_daily_day(
         market_details=market_details,
         reference_time=reference_time,
     )
-    restatement_share, our_count, total_primaries = (
-        compute_restatement_share(day_entry) if day_entry is not None else (1.0, 0, 0)
-    )
+    if day_entry is None and built_day_entry is not None:
+        day_entry = built_day_entry
+    if day_entry is not None and stopped_reason == "token_ceiling_reached":
+        stopped_reason = None
+    if day_entry is None and stopped_reason is None and truncated_calls > 0:
+        stopped_reason = "answer cut off"
+    if day_entry is not None:
+        restatement_share, our_count, total_primaries = compute_restatement_share(day_entry)
+    else:
+        restatement_share = "not measured"
+        our_count = "not measured"
+        total_primaries = 0
     spares_written = (
         sum(len(day_entry["spares"][k]) for k in ("easy", "medium", "hard"))
         if day_entry is not None
@@ -1283,9 +1941,37 @@ async def write_guess_daily_day(
                 if t in cards_per_topic:
                     cards_per_topic[t] += 1
 
+    logger.info(
+        "guess_daily_writer_tokens day=%s writer_prompt_tokens=%d writer_completion_tokens=%d writer_total_tokens=%d writer_cost_usd=%.6f second_look_prompt_tokens=%d second_look_completion_tokens=%d second_look_total_tokens=%d second_look_cost_usd=%.6f total_tokens=%d total_cost_usd=%.6f",
+        target_day.isoformat(),
+        writer_prompt_tokens,
+        writer_completion_tokens,
+        writer_total_tokens,
+        writer_cost_usd,
+        second_look_prompt_tokens,
+        second_look_completion_tokens,
+        second_look_total_tokens,
+        second_look_cost_usd,
+        total_tokens,
+        estimated_cost_usd,
+    )
+
     metrics = {
         "llm_calls": llm_calls,
+        "truncated_calls": truncated_calls,
+        "second_look_calls": second_look_calls,
+        "second_look_checked": second_look_checked,
+        "second_look_refused": second_look_refused,
+        "second_look_errors": second_look_errors,
         "max_calls": max_calls,
+        "writer_prompt_tokens": writer_prompt_tokens,
+        "writer_completion_tokens": writer_completion_tokens,
+        "writer_total_tokens": writer_total_tokens,
+        "writer_cost_usd": None if unknown_cost else round(writer_cost_usd, 6),
+        "second_look_prompt_tokens": second_look_prompt_tokens,
+        "second_look_completion_tokens": second_look_completion_tokens,
+        "second_look_total_tokens": second_look_total_tokens,
+        "second_look_cost_usd": None if unknown_cost else round(second_look_cost_usd, 6),
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": total_tokens,

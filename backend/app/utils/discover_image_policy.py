@@ -64,6 +64,7 @@ BLOCKED_PEXELS_PHOTO_IDS: frozenset[str] = frozenset(
         "8850633",   # Duplicate "POLITICS" newspaper flatlay
         "8044086",   # Stock vocal microphone on Song of the Year
         "18326060",  # Stock tuxedo silhouette on Next James Bond actor
+        "41012782",  # #14624: refused stock photo on "Grand Slam Tennis" ("Who wins the Slam?")
     }
 )
 
@@ -695,6 +696,16 @@ def is_blocked_pexels_photo(url: str | None) -> bool:
     if not match:
         return False
     return match.group(1) in BLOCKED_PEXELS_PHOTO_IDS
+
+
+def filter_refused_image_url(url: str | None) -> str | None:
+    """Return None when ``url`` is an empty string or a refused stock photo (#14624)."""
+    if not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned or is_blocked_pexels_photo(cleaned):
+        return None
+    return cleaned
 
 
 def _palette_for(label: str, kind: str) -> tuple[str, str]:
@@ -1475,7 +1486,7 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
         roundup_meta = raw_data.get("roundup") if isinstance(raw_data.get("roundup"), dict) else None
         mc_meta = roundup_meta.get("machinery_card") if isinstance(roundup_meta, dict) else None
         explicit_mc_image = (
-            str(mc_meta.get("image_url") or "").strip() or None
+            filter_refused_image_url(mc_meta.get("image_url"))
             if isinstance(mc_meta, dict)
             else None
         )

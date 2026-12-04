@@ -10,12 +10,15 @@ final class SportCategoryViewModel: ObservableObject {
     @Published private(set) var loading = true
     @Published private(set) var error: String?
     @Published private(set) var loadingMore = false
+    @Published private(set) var loadMoreFailed = false
     @Published private(set) var hasMore = true
     @Published private(set) var leagueMarkets: LeagueMarketsResponse?
 
     let categoryKey: String
     private let pageSize = 50
     private let clock: () -> Date
+    private let feedFetch: @Sendable (_ sport: String?, _ category: String?, _ limit: Int, _ offset: Int, _ mode: String?) async throws -> FeedResponse
+    private let leagueMarketsFetch: @Sendable (_ sportKey: String) async throws -> LeagueMarketsResponse
 
     /// 498: A — all five non-sports categories use the shared `SportCategoryView`
     /// template backed by `/api/feed?category=<slug>`.
@@ -35,55 +38,94 @@ final class SportCategoryViewModel: ObservableObject {
         !usesCategoryFeed(for: categoryKey)
     }
 
-    init(categoryKey: String, clock: @escaping () -> Date = Date.init) {
+    init(
+        categoryKey: String,
+        clock: @escaping () -> Date = Date.init,
+        feedFetch: (@Sendable (_ sport: String?, _ category: String?, _ limit: Int, _ offset: Int, _ mode: String?) async throws -> FeedResponse)? = nil,
+        leagueMarketsFetch: (@Sendable (_ sportKey: String) async throws -> LeagueMarketsResponse)? = nil
+    ) {
         self.categoryKey = categoryKey
         self.clock = clock
+        self.feedFetch = feedFetch ?? { sport, category, limit, offset, mode in
+            try await APIClient.shared.fetchFeed(
+                sport: sport,
+                category: category,
+                limit: limit,
+                offset: offset,
+                mode: mode
+            )
+        }
+        self.leagueMarketsFetch = leagueMarketsFetch ?? { sportKey in
+            try await APIClient.shared.fetchLeagueMarkets(sportKey: sportKey)
+        }
     }
 
     func load() async {
         let isInitial = items.isEmpty && leagueMarkets == nil
         if isInitial { loading = true }
+        loadMoreFailed = false
 
         let useCategory = Self.usesCategoryFeed(for: categoryKey)
         let mode = Self.feedMode(for: categoryKey)
+        let shouldLoadMarkets = Self.loadsLeagueMarkets(for: categoryKey)
+        let key = categoryKey
+        let limit = pageSize
+        let fetchFeedFn = feedFetch
+        let fetchMarketsFn = leagueMarketsFetch
 
-        // #13001: publish whichever source arrives first so Tennis (`tennis_atp` + `tennis_wta`
-        // in ~0.4s) draws matches immediately without waiting 4s+ on `/api/feed`, and use
-        // `mode: "sports"` on sports category feeds (non-sports categories use `category=`).
-        await withTaskGroup(of: Void.self) { group in
-            if Self.loadsLeagueMarkets(for: categoryKey) {
-                group.addTask { @MainActor [weak self] in
-                    guard let self else { return }
-                    await self.loadLeagueMarkets()
-                    if !self.drawsNoRows {
-                        self.loading = false
-                    }
-                }
+        // #14341: run category feed and league markets concurrently and keep `loading = true`
+        // until both settle, then commit atomically so late sections never shove the list down
+        // or trigger a premature `loadMore(offset: 0)`.
+        async let marketsTask: LeagueMarketsResponse? = {
+            guard shouldLoadMarkets else { return nil }
+            if key == "tennis" {
+                async let atpTask = try? fetchMarketsFn("tennis_atp")
+                async let wtaTask = try? fetchMarketsFn("tennis_wta")
+                let parts = await [atpTask, wtaTask].compactMap { $0 }
+                guard !parts.isEmpty else { return nil }
+                return Self.mergeTourLeagueResponses(parts, sportKey: "tennis")
             }
-            group.addTask { @MainActor [weak self] in
-                guard let self else { return }
-                do {
-                    let feed = try await APIClient.shared.fetchFeed(
-                        sport: useCategory ? nil : self.categoryKey,
-                        category: useCategory ? self.categoryKey : nil,
-                        limit: self.pageSize,
-                        offset: 0,
-                        mode: mode
-                    )
-                    self.items = feed.items
-                    self.hasMore = feed.hasMore
-                    self.error = nil
-                    self.loading = false
-                    logger.info("Category \(self.categoryKey) loaded: \(self.items.count) items")
-                } catch {
-                    if isInitial && self.drawsNoRows {
-                        self.error = error.localizedDescription
-                    }
-                    self.loading = false
-                    logger.error("Category feed error: \(error)")
-                }
+            return try? await fetchMarketsFn(key)
+        }()
+
+        async let feedTask: Result<FeedResponse, Error> = {
+            do {
+                let feed = try await fetchFeedFn(
+                    useCategory ? nil : key,
+                    useCategory ? key : nil,
+                    limit,
+                    0,
+                    mode
+                )
+                return .success(feed)
+            } catch {
+                return .failure(error)
             }
+        }()
+
+        let (resolvedMarkets, feedResult) = await (marketsTask, feedTask)
+
+        if let resolvedMarkets {
+            leagueMarkets = resolvedMarkets
+            logger.info("League markets for \(self.categoryKey): \(resolvedMarkets.totalMarkets) total, \(resolvedMarkets.allGames.count) games")
         }
+
+        switch feedResult {
+        case .success(let feed):
+            items = feed.items
+            hasMore = feed.hasMore
+            error = nil
+            logger.info("Category \(self.categoryKey) loaded: \(self.items.count) items")
+        case .failure(let err):
+            if items.isEmpty {
+                hasMore = false
+            }
+            if isInitial && drawsNoRows {
+                self.error = err.localizedDescription
+            }
+            logger.error("Category feed error: \(err)")
+        }
+
         loading = false
     }
 
@@ -94,25 +136,30 @@ final class SportCategoryViewModel: ObservableObject {
         items = newItems
         self.leagueMarkets = leagueMarkets
         self.hasMore = hasMore
+        loadMoreFailed = false
         loading = false
     }
 
     func loadMore() async {
         guard !loadingMore, hasMore else { return }
         loadingMore = true
+        loadMoreFailed = false
         let useCategory = Self.usesCategoryFeed(for: categoryKey)
         do {
-            let feed = try await APIClient.shared.fetchFeed(
-                sport: useCategory ? nil : categoryKey,
-                category: useCategory ? categoryKey : nil,
-                limit: pageSize,
-                offset: items.count,
-                mode: Self.feedMode(for: categoryKey)
+            let feed = try await feedFetch(
+                useCategory ? nil : categoryKey,
+                useCategory ? categoryKey : nil,
+                pageSize,
+                items.count,
+                Self.feedMode(for: categoryKey)
             )
             items.append(contentsOf: feed.items)
             hasMore = feed.hasMore
             logger.info("Category \(self.categoryKey) loaded more: +\(feed.items.count), total \(self.items.count)")
         } catch {
+            // #14653: never mark a sport's list complete on a failed next-page read.
+            // Keep `hasMore` true and surface the footer retry row instead.
+            loadMoreFailed = !DiscoverViewModel.isCancellation(error)
             logger.error("Category load more error: \(error)")
         }
         loadingMore = false
@@ -194,8 +241,9 @@ final class SportCategoryViewModel: ObservableObject {
 
     var leagueLiveGames: [FeedEventData] {
         let seen = feedEventIDs
+        let now = clock()
         return (leagueMarkets?.allGames ?? []).filter {
-            !seen.contains($0.id) && EventState.section(of: $0) == .live
+            !seen.contains($0.id) && EventState.section(of: $0, now: now) == .live
         }
     }
 
@@ -213,8 +261,9 @@ final class SportCategoryViewModel: ObservableObject {
 
     var leagueRecentGames: [FeedEventData] {
         let seen = feedEventIDs
+        let now = clock()
         return (leagueMarkets?.allGames ?? []).filter {
-            !seen.contains($0.id) && EventState.section(of: $0) == .finished
+            !seen.contains($0.id) && EventState.section(of: $0, now: now) == .finished
         }
     }
 
@@ -225,7 +274,7 @@ final class SportCategoryViewModel: ObservableObject {
             && (leagueMarkets?.sections.values.allSatisfy(\.isEmpty) ?? true)
     }
 
-    static func mergeTourLeagueResponses(_ responses: [LeagueMarketsResponse], sportKey: String = "tennis") -> LeagueMarketsResponse {
+    nonisolated static func mergeTourLeagueResponses(_ responses: [LeagueMarketsResponse], sportKey: String = "tennis") -> LeagueMarketsResponse {
         var mergedSections: [String: [LeagueMarketItem]] = [:]
         var seenMarketIDs = Set<Int>()
         for r in responses {
@@ -257,26 +306,5 @@ final class SportCategoryViewModel: ObservableObject {
             upcomingGames: upcoming,
             recentResults: recent
         )
-    }
-
-    private func loadLeagueMarkets() async {
-        guard Self.loadsLeagueMarkets(for: categoryKey) else { return }
-        if categoryKey == "tennis" {
-            async let atpTask = try? APIClient.shared.fetchLeagueMarkets(sportKey: "tennis_atp")
-            async let wtaTask = try? APIClient.shared.fetchLeagueMarkets(sportKey: "tennis_wta")
-            let parts = await [atpTask, wtaTask].compactMap { $0 }
-            if !parts.isEmpty {
-                let merged = Self.mergeTourLeagueResponses(parts, sportKey: "tennis")
-                leagueMarkets = merged
-                logger.info("Tennis tour markets merged: \(merged.totalMarkets) markets, \(merged.allGames.count) matches")
-            }
-            return
-        }
-        do {
-            leagueMarkets = try await APIClient.shared.fetchLeagueMarkets(sportKey: categoryKey)
-            logger.info("League markets for \(self.categoryKey): \(self.leagueMarkets?.totalMarkets ?? 0) total")
-        } catch {
-            logger.debug("League markets not available for \(self.categoryKey): \(error)")
-        }
     }
 }

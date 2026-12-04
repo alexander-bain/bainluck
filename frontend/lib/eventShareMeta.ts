@@ -454,6 +454,7 @@ function statusLabel(event: EventShareMetaInput): string {
     weekday: "short",
     month: "short",
     day: "numeric",
+    timeZone: "America/Los_Angeles",
   });
 }
 

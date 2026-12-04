@@ -127,6 +127,13 @@ struct NativeFuturesDiscoverCard: View {
     /// numeral and the `.headline` name beneath it move together instead of
     /// drifting apart.
     @ScaledMetric(relativeTo: .largeTitle) private var heroNumeralSize: CGFloat = 52
+
+    private var resolvedHeroNumeralSize: CGFloat {
+        if isNarrowTwoColumn { return min(heroNumeralSize, 32) }
+        if dynamicTypeSize.isAccessibilitySize { return min(heroNumeralSize, 56) }
+        return heroNumeralSize
+    }
+    @ScaledMetric(relativeTo: .title3) private var heroUnitSizeAX: CGFloat = 20
     @ScaledMetric(relativeTo: .headline) private var cardTitleSizeAX: CGFloat = 17
     @ScaledMetric(relativeTo: .caption2) private var chipFontSizeAX: CGFloat = 11
     @ScaledMetric(relativeTo: .subheadline) private var shareIconSizeAX: CGFloat = 15
@@ -327,38 +334,53 @@ struct NativeFuturesDiscoverCard: View {
                 Spacer(minLength: 16)
 
                 if let leader {
-                    HStack(alignment: .bottom, spacing: 10) {
-                        // #1772: the hero numeral and the name below it used
-                        // to use DIFFERENT metrics — 52pt frozen over a
-                        // `.headline` that scales. Raise the text size and
-                        // only the name grew, the bottom-aligned HStack got
-                        // tight, and `minimumScaleFactor` compressed the
-                        // string until the trailing `%` read as a subscript.
-                        // That is the glyph in Alex's report #143.
-                        //
-                        // Both now ramp together. `%` is split into its own
-                        // Text because it is not a digit: inside a
-                        // `monospacedDigit()` run it kept proportional
-                        // metrics against black-weight numerals, so it was
-                        // the first glyph to lose width under compression.
+                    let isResolved = data.status == "resolved"
+                    let heroParts = leaderPercentParts
+                    let heroNumber = MarketChanceLabel14518.heroPercentNumber(
+                        probability: leader.probability,
+                        renderedPercent: renderedPercents.first ?? nil,
+                        isResolved: isResolved,
+                        activeFallback: "\(heroParts.marker ?? "")\(heroParts.digits)"
+                    )
+                    let heroPercentGroup = HStack(alignment: .firstTextBaseline, spacing: isNarrowTwoColumn ? 4 : 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            let heroParts = leaderPercentParts
-                            Text("\(heroParts.marker ?? "")\(heroParts.digits)")
-                                .font(.system(size: heroNumeralSize, weight: .black).monospacedDigit())
+                            Text(heroNumber)
+                                .font(.system(size: resolvedHeroNumeralSize, weight: .black).monospacedDigit())
+                                .fixedSize(horizontal: true, vertical: false)
                             Text("%")
-                                .font(.system(size: heroNumeralSize, weight: .black))
+                                .font(.system(size: resolvedHeroNumeralSize, weight: .black))
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                            .minimumScaleFactor(0.76)
-                            .lineLimit(1)
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(spokenProbabilityText("\(leaderPercentParts.marker ?? "")\(leaderPercentParts.digits)%"))
+                        if !isResolved {
+                            Text(MarketChanceLabel14518.unitWord)
+                                .font(
+                                    isNarrowTwoColumn
+                                        ? .caption.weight(.bold)
+                                        : (dynamicTypeSize.isAccessibilitySize
+                                            ? .system(size: min(heroUnitSizeAX, 24), weight: .bold)
+                                            : .title3.weight(.bold))
+                                )
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundStyle(.white.opacity(0.92))
+                        }
+                    }
+                    .minimumScaleFactor(isNarrowTwoColumn ? 0.55 : 0.72)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(
+                        MarketChanceLabel14518.heroAccessibilityLabel(
+                            probability: leader.probability,
+                            renderedPercent: renderedPercents.first ?? nil,
+                            isResolved: isResolved
+                        )
+                    )
 
+                    let leaderMark = data.resolvedSourceMark(for: leader)
+                    let movementAndMark = HStack(spacing: 8) {
                         MovementBadge(movement: leader.movement)
-                            .padding(.bottom, 8)
-
-                        let leaderMark = data.resolvedSourceMark(for: leader)
                         if let mark = SourceMarkButton(
                             leaderMark,
                             number: leaderMark?.state == .settled ? nil : leader.probability,
@@ -375,7 +397,23 @@ struct NativeFuturesDiscoverCard: View {
                                 }
                             }
                             .buttonStyle(.borderless)
-                            .padding(.bottom, 8)
+                        }
+                    }
+
+                    // Keep percent + "chance" + movement/source on one row whenever
+                    // they fit horizontally; stack movement/source cleanly beneath at
+                    // AX5 when the 52pt scaled numeral + "chance" fill the card width
+                    // so "chance" never compresses to "...".
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .bottom, spacing: 10) {
+                            heroPercentGroup
+                            movementAndMark
+                                .padding(.bottom, 8)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            heroPercentGroup
+                            movementAndMark
                         }
                     }
 
@@ -453,7 +491,29 @@ struct NativeFuturesDiscoverCard: View {
                         typeSize: dynamicTypeSize,
                         hasSourceMark: hasAnyRowMark
                     )
+                    let pricedRowCount = orderedRows.filter { row in
+                        let idx = row.originalIndex
+                        let hasRendered = percents.indices.contains(idx) && percents[idx] != nil
+                        return row.outcome.probability != nil || hasRendered
+                    }.count
+                    let showsColumnHeading = MarketChanceLabel14518.showsOutcomeColumnHeading(
+                        pricedOutcomeCount: pricedRowCount,
+                        isResolved: data.status == "resolved"
+                    )
                     VStack(spacing: 7) {
+                        if showsColumnHeading {
+                            HStack(spacing: FuturesOutcomeRowColumns.interColumnSpacing) {
+                                Spacer(minLength: 0)
+                                Text(MarketChanceLabel14518.outcomeColumnHeading)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .lineLimit(1)
+                                    .accessibilityAddTraits(.isHeader)
+                                if hasAnyRowMark && !dynamicTypeSize.isAccessibilitySize && !isNarrowTwoColumn {
+                                    Color.clear.frame(width: 22, height: 1)
+                                }
+                            }
+                        }
                         ForEach(orderedRows, id: \.outcome.id) { row in
                             let idx = row.originalIndex
                             outcomeRow(

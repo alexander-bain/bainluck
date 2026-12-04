@@ -203,6 +203,9 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
         content
             .onAppear {
                 followManager.setAuthenticated(authManager.isAuthenticated)
+                Task {
+                    await followManager.backfillMissingTeamSportKeys14514()
+                }
                 guard !didApplyLaunchLanding295A else { return }
                 didApplyLaunchLanding295A = true
                 navCoordinator.applyLaunchLanding295A(

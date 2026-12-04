@@ -3738,8 +3738,10 @@ def _project_public_set_summary(
     raw_href = collection_ref.get("href") or f"/collections/{slug}"
     href = str(raw_href).strip() or f"/collections/{slug}"
 
+    from app.utils.discover_image_policy import filter_refused_image_url
+
     raw_img = data.get("image_url")
-    image_url = str(raw_img).strip() if isinstance(raw_img, str) and raw_img.strip() else None
+    image_url = filter_refused_image_url(raw_img)
     raw_pres = data.get("image_presentation")
     image_presentation = (
         str(raw_pres).strip() if isinstance(raw_pres, str) and raw_pres.strip() else None

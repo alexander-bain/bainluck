@@ -9,13 +9,14 @@ struct PinManagementView: View {
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-    @State private var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
+    @State private var notificationAuthStatus: UNAuthorizationStatus = NotificationManager.shared.cachedAuthorizationStatus
+    private let notificationStatusReader: @Sendable () async -> UNAuthorizationStatus
     #if DEBUG
     @State private var pinGameAlertsStateForTest = false
     #endif
     #endif
     #if DEBUG
-    @StateObject private var vm = PinManagementView.makeViewModel()
+    @StateObject private var vm: PinManagementViewModel
 
     private static func makeViewModel() -> PinManagementViewModel {
         if let runtime = PinManagementRuntime9875.shared {
@@ -30,6 +31,12 @@ struct PinManagementView: View {
 
     init(focusType: String? = nil) {
         self.focusType = focusType
+        #if os(iOS)
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
+        #endif
+        #if DEBUG
+        _vm = StateObject(wrappedValue: Self.makeViewModel())
+        #endif
     }
 
     #if DEBUG && os(iOS)
@@ -42,6 +49,18 @@ struct PinManagementView: View {
         _gameAlertsEnabled = State(initialValue: gameAlertsEnabledForTest)
         _notificationAuthStatus = State(initialValue: notificationAuthStatusForTest)
         _pinGameAlertsStateForTest = State(initialValue: true)
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
+        _vm = StateObject(wrappedValue: Self.makeViewModel())
+    }
+
+    init(
+        focusType: String? = nil,
+        lookupForTest: @escaping PinManagementViewModel.Lookup = PinManagementViewModel.lookupPin,
+        notificationStatusReaderForTest: @escaping @Sendable () async -> UNAuthorizationStatus = { await NotificationManager.shared.notificationAuthorizationStatus() }
+    ) {
+        self.focusType = focusType
+        self.notificationStatusReader = notificationStatusReaderForTest
+        _vm = StateObject(wrappedValue: PinManagementViewModel(lookup: lookupForTest))
     }
     #endif
 
@@ -51,83 +70,41 @@ struct PinManagementView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if pinManager.loadState == .loading {
-                    HStack { ProgressView(); Text("Loading saved pins…") }
-                } else if pinManager.loadState == .failed {
-                    Section {
-                        Text("Couldn't refresh your saved pins. Known pins are shown below; you can still remove them.")
-                            .foregroundStyle(.secondary)
-                        Button("Retry saved pins") { Task { await pinManager.loadPins() } }
-                    }
-                }
-                if let feedback = pinManager.feedback {
-                    Text(feedback.message)
-                        .foregroundStyle(feedback.isWarning ? .orange : .secondary)
-                        .accessibilityIdentifier("pinManagementFeedback")
-                }
-                ForEach(orderedTypes, id: \.self) { type in
-                    let pins = pinManager.savedPins.filter { $0.type == type }
-                    Section(type == "event" ? "Games (\(pins.count))" : "Markets (\(pins.count))") {
-                        if pins.isEmpty {
-                            Text(pinManager.loadState == .loaded || pinManager.loadState == .local
-                                 ? "No saved \(type == "event" ? "games" : "markets")"
-                                 : "Saved \(type == "event" ? "games" : "markets") have not loaded yet")
-                                .foregroundStyle(.secondary)
+            Group {
+                if pinManager.loadState == .loading && pinManager.savedPins.isEmpty {
+                    ProgressView("Loading saved pins…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        if pinManager.loadState == .failed {
+                            Section {
+                                Text("Couldn't refresh your saved pins. Known pins are shown below; you can still remove them.")
+                                    .foregroundStyle(.secondary)
+                                Button("Retry saved pins") { Task { await pinManager.loadPins() } }
+                            }
                         }
-                        ForEach(pins) { pin in pinRow(pin) }
-                    }
-                }
-                #if os(iOS)
-                Section("Notifications") {
-                    Toggle(isOn: Binding(
-                        get: { gameAlertsEnabled },
-                        set: { enabled in
-                            gameAlertsEnabled = enabled
-                            if enabled {
-                                Task {
-                                    let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
-                                    notificationAuthStatus = status
-                                    gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
+                        if let feedback = pinManager.feedback {
+                            Text(feedback.message)
+                                .foregroundStyle(feedback.isWarning ? .orange : .secondary)
+                                .accessibilityIdentifier("pinManagementFeedback")
+                        }
+                        ForEach(orderedTypes, id: \.self) { type in
+                            let pins = pinManager.savedPins.filter { $0.type == type }
+                            Section(type == "event" ? "Games (\(pins.count))" : "Markets (\(pins.count))") {
+                                if pins.isEmpty {
+                                    Text(pinManager.loadState == .loaded || pinManager.loadState == .local
+                                         ? "No saved \(type == "event" ? "games" : "markets")"
+                                         : "Saved \(type == "event" ? "games" : "markets") have not loaded yet")
+                                        .foregroundStyle(.secondary)
                                 }
-                            } else {
-                                GameAlertsPreference13083.shared.setEnabled(false)
+                                ForEach(pins) { pin in pinRow(pin) }
                             }
                         }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Game alerts")
-                                .font(.body.weight(.medium))
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text(GameAlertsPreference13083.subtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .tint(Color.accentColor)
-                    .accessibilityIdentifier("pinManagement.gameAlertsToggle")
-
-                    if notificationAuthStatus == .denied {
-                        Button {
-                            GameAlertsPreference13083.openAppNotificationSettings()
-                        } label: {
-                            HStack(alignment: .center, spacing: 8) {
-                                Text(GameAlertsPreference13083.settingsOffActionTitle)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(Color.orange)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Color.orange)
-                            }
-                        }
-                        .accessibilityIdentifier("pinManagement.gameAlertsOpenSettings")
+                        #if os(iOS)
+                        notificationsSection
+                        #endif
                     }
                 }
-                #endif
             }
             .navigationTitle("Manage pins")
             #if os(iOS)
@@ -150,11 +127,11 @@ struct PinManagementView: View {
             #if DEBUG
             if !pinGameAlertsStateForTest {
                 gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-                notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+                notificationAuthStatus = await notificationStatusReader()
             }
             #else
             gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-            notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+            notificationAuthStatus = await notificationStatusReader()
             #endif
             #endif
             await pinManager.loadPins()
@@ -166,7 +143,7 @@ struct PinManagementView: View {
             guard !pinGameAlertsStateForTest else { return }
             #endif
             Task {
-                notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+                notificationAuthStatus = await notificationStatusReader()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .gameAlertsPreferenceDidChange13083)) { _ in
@@ -180,28 +157,90 @@ struct PinManagementView: View {
         .onChange(of: pinManager.identityGeneration) { _, _ in dismiss() }
     }
 
+    #if os(iOS)
+    private var notificationsSection: some View {
+        Section("Notifications") {
+            Toggle(isOn: Binding(
+                get: { gameAlertsEnabled },
+                set: { enabled in
+                    gameAlertsEnabled = enabled
+                    if enabled {
+                        Task {
+                            let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+                            notificationAuthStatus = status
+                            gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
+                        }
+                    } else {
+                        GameAlertsPreference13083.shared.setEnabled(false)
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Game alerts")
+                        .font(.body.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(GameAlertsPreference13083.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(Color.accentColor)
+            .accessibilityIdentifier("pinManagement.gameAlertsToggle")
+
+            if notificationAuthStatus == .denied {
+                Button {
+                    GameAlertsPreference13083.openAppNotificationSettings()
+                } label: {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(GameAlertsPreference13083.settingsOffActionTitle)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.orange)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.orange)
+                    }
+                }
+                .accessibilityIdentifier("pinManagement.gameAlertsOpenSettings")
+            }
+        }
+    }
+    #endif
+
     private func pinRow(_ pin: SavedPin) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                if case .available = vm.metadata[pin] {
+        let isAvailable: Bool = {
+            if case .available = vm.metadata[pin] { return true }
+            return false
+        }()
+        let isPending = vm.metadata[pin] == nil
+
+        return HStack(spacing: 12) {
+            Group {
+                if isAvailable || isPending {
                     NavigationLink(value: pin.type == "event"
                                    ? Route.eventDetail(id: pin.value) : Route.futuresDetail(id: pin.value)) {
                         Text(pin.displayTitle(for: vm.metadata[pin])).font(.body.weight(.medium))
                     }
+                    .disabled(!isAvailable)
                 } else {
-                    Text(pin.displayTitle(for: vm.metadata[pin])).font(.body.weight(.medium))
-                    switch vm.metadata[pin] {
-                    case .unavailable:
-                        Text("Details are no longer available. You can remove this pin.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    case .failed:
-                        Text("Couldn't load details. You can still remove this pin.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Button("Retry details") { Task { await vm.load(pinManager.savedPins, retryFailed: true) } }
-                            .font(.caption)
-                            .noteReviewPromptTrouble12304()
-                    default:
-                        Text("Loading details…").font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(pin.displayTitle(for: vm.metadata[pin])).font(.body.weight(.medium))
+                        switch vm.metadata[pin] {
+                        case .unavailable:
+                            Text("Details are no longer available. You can remove this pin.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        case .failed:
+                            Text("Couldn't load details. You can still remove this pin.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("Retry details") { Task { await vm.load(pinManager.savedPins, retryFailed: true) } }
+                                .font(.caption)
+                                .noteReviewPromptTrouble12304()
+                        default:
+                            EmptyView()
+                        }
                     }
                 }
             }
@@ -220,6 +259,7 @@ struct PinManagementView: View {
             .accessibilityLabel(pin.removeLabel(for: vm.metadata[pin]))
             .accessibilityIdentifier("removePin.\(pin.id)")
         }
+        .frame(minHeight: 44)
         .accessibilityIdentifier("savedPin.\(pin.id)")
     }
 }

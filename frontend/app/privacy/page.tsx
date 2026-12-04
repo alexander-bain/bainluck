@@ -72,11 +72,11 @@ export default function PrivacyPage() {
               Prediction Activity
             </h3>
             <p className="text-sm text-text-secondary leading-relaxed">
-              When you play the Higher/Lower prediction game, we save your
-              guesses, prediction accuracy, and streaks. This data is linked to
-              your account if you are signed in, or to an anonymous session
-              identifier if you are not. We use this data to display your
-              personal stats, leaderboard position, and prediction history.
+              When you play a Bain Luck game, we save your guesses, accuracy,
+              streaks, and ratings. This data is linked to your account if you
+              are signed in, or to an anonymous session identifier if you are
+              not. We use this data to display your personal stats, leaderboard
+              position, and prediction history.
             </p>
           </div>
 

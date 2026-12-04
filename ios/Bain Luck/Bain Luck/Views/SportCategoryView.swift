@@ -11,6 +11,7 @@ struct SportCategoryView: View {
     @StateObject private var viewModel: SportCategoryViewModel
     @EnvironmentObject private var pinManager: PinManager
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// Width available to the iPad card grid, in points. 0 until the first
     /// geometry pass resolves, which `DiscoverMasonry` reads as one column
@@ -18,15 +19,18 @@ struct SportCategoryView: View {
     @State private var gridWidth: CGFloat = 0
 
     private let isPreloadedForTest: Bool
+    private let runLoadOnAppearForTest: Bool
 
     init(
         categoryKey: String,
         categoryName: String,
-        preloadedViewModel: SportCategoryViewModel? = nil
+        preloadedViewModel: SportCategoryViewModel? = nil,
+        runLoadOnAppearForTest: Bool = false
     ) {
         self.categoryKey = categoryKey
         self.categoryName = categoryName
         self.isPreloadedForTest = (preloadedViewModel != nil)
+        self.runLoadOnAppearForTest = runLoadOnAppearForTest
         _viewModel = StateObject(wrappedValue: preloadedViewModel ?? SportCategoryViewModel(categoryKey: categoryKey))
     }
 
@@ -98,7 +102,7 @@ struct SportCategoryView: View {
             AnalyticsService.trackScreen(name: "sport_category", type: "category")
         }
         .task {
-            if !isPreloadedForTest {
+            if !isPreloadedForTest || runLoadOnAppearForTest {
                 await viewModel.load()
             }
         }
@@ -216,6 +220,42 @@ struct SportCategoryView: View {
                             Spacer()
                         }
                         .listRowBackground(Color.clear)
+                    } else if viewModel.loadMoreFailed {
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Couldn't load more right now.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Button("Try again") {
+                                        Task { await viewModel.loadMore() }
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                                    .buttonStyle(.borderless)
+                                    .frame(minHeight: 44, alignment: .leading)
+                                }
+                            } else {
+                                HStack(spacing: 12) {
+                                    Text("Couldn't load more right now.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 8)
+                                    Button("Try again") {
+                                        Task { await viewModel.loadMore() }
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                                    .buttonStyle(.borderless)
+                                    .frame(minHeight: 44)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("sportCategory.loadMore.failedRow")
+                        .noteReviewPromptTrouble12304()
                     } else {
                         Color.clear
                             .frame(height: 1)

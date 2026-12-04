@@ -172,13 +172,98 @@ def score_labeler_checks(
     }
 
 
+def compute_check_score(checks: Mapping[str, Any]) -> dict[str, Any]:
+    """Return running check-accuracy score (rewards accuracy on checks, never volume)."""
+    planted_seen = int(checks.get("planted_seen") or 0)
+    planted_caught = int(checks.get("planted_caught") or 0)
+    known_clean_seen = int(checks.get("known_clean_seen") or 0)
+    false_alarms = int(checks.get("false_alarms") or 0)
+    checks_total = planted_seen + known_clean_seen
+    checks_correct = planted_caught + max(0, known_clean_seen - false_alarms)
+    accuracy_pct = round((checks_correct * 100) / checks_total) if checks_total else None
+    return {
+        "checks_correct": checks_correct,
+        "checks_total": checks_total,
+        "accuracy_pct": accuracy_pct,
+    }
+
+
+def evaluate_single_check_answer(
+    item: Mapping[str, Any],
+    answer: str,
+) -> dict[str, Any]:
+    """Grade one already-submitted answer against a hidden check card (#14562 Item 2).
+
+    Only call AFTER the helper's answer has been committed so future check cards
+    never leak before they are answered.
+    """
+    kind = str(item.get("check_kind") or "").strip().lower()
+    if kind not in ("planted", "known_clean"):
+        return {"is_check": False}
+
+    ans = str(answer or "").strip().lower()
+    expected = str(item.get("expected_answer") or "").strip().lower()
+    raw_expl = str(item.get("check_explanation") or "").strip()
+    for prefix in ("Planted mistake:", "Known clean:"):
+        if raw_expl.lower().startswith(prefix.lower()):
+            raw_expl = raw_expl[len(prefix) :].strip()
+            break
+    if raw_expl:
+        raw_expl = raw_expl[0].upper() + raw_expl[1:]
+
+    if kind == "planted":
+        caught_set = {
+            str(a).strip().lower()
+            for a in (item.get("accepted_catch_answers") or (() if not expected else (expected,)))
+        }
+        caught = ans in caught_set
+        line = (
+            f"You caught a planted mistake. Good eye. {raw_expl}".strip()
+            if caught
+            else f"This one had a planted mistake. {raw_expl}".strip()
+        )
+    else:
+        alarm_set = {
+            str(a).strip().lower()
+            for a in (item.get("false_alarm_answers") or ())
+        }
+        caught = ans not in alarm_set
+        line = (
+            "This card was fine, and you kept it."
+            if caught
+            else "This card was fine."
+        )
+
+    return {
+        "is_check": True,
+        "check_kind": kind,
+        "caught": caught,
+        "expected_answer": expected or None,
+        "line": line,
+    }
+
+
+def is_signed_in_grader(grader: str | None) -> bool:
+    """Return True iff `grader` uses the signed-in account key ``user:<positive int>``."""
+    cleaned = str(grader or "").strip()
+    if not cleaned.startswith("user:"):
+        return False
+    suffix = cleaned[5:]
+    return suffix.isdigit() and int(suffix) > 0
+
+
 def compute_peer_agreement(
     grader: str,
     rows: Iterable[Mapping[str, Any]],
     *,
     excluded_keys: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Compute how often `grader` matched other labelers across overlapping cards.
+    """Compute how often `grader` matched signed-in peer accounts across overlapping cards.
+
+    Call 120 (#12538 / #14529): the legacy labels saved under typed names stay
+    untouched for completion/count reporting, while agreement between labelers
+    is counted within signed-in ``user:<id>`` accounts only so one person under
+    a legacy typed name and a signed-in account never counts as two peers agreeing.
 
     Expects deduplicated latest-per-(grader, item_key) dicts with keys
     ``grader``, ``item_key``, and ``grade`` (or ``answer``). Returns ``None``
@@ -186,6 +271,7 @@ def compute_peer_agreement(
     never report a made-up percentage.
     """
     excluded = set(excluded_keys)
+    grader_key = str(grader or "").strip()
     by_grader: dict[str, dict[str, str]] = {}
     for row in rows:
         g = str(row.get("grader") or "").strip()
@@ -195,8 +281,15 @@ def compute_peer_agreement(
             continue
         by_grader.setdefault(g, {})[key] = ans
 
-    mine = by_grader.get(grader, {})
-    others = {g: answers for g, answers in by_grader.items() if g != grader}
+    mine = by_grader.get(grader_key, {})
+    if is_signed_in_grader(grader_key):
+        others = {
+            g: answers
+            for g, answers in by_grader.items()
+            if g != grader_key and is_signed_in_grader(g)
+        }
+    else:
+        others = {}
 
     overlap = 0
     matched = 0

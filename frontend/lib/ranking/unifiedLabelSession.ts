@@ -12,10 +12,18 @@ export interface LabelChoiceSpec {
   hint: string;
 }
 
+export interface ReaderCardRow {
+  label: string;
+  percent?: number | null;
+  display_value?: string | null;
+}
+
+export type ReaderCardLayout = "binary" | "rows" | "bare";
+
 export interface ClaimTruthCardData {
   market_id: number;
   title: string;
-  source: string;
+  source?: string;
   category: string;
   date_line: string;
   outcomes: string[];
@@ -26,13 +34,19 @@ export interface ClaimTruthCardData {
 
 export interface ComparePairSide {
   label: string;
+  category?: string;
+  eyebrow_date?: string;
   title: string;
-  subtitle: string;
-  bullets: string[];
+  headline?: string | null;
+  layout?: ReaderCardLayout;
+  preview_rows?: ReaderCardRow[];
+  footer_note?: string | null;
+  subtitle?: string;
+  bullets?: string[];
 }
 
 export interface ComparePairCardData {
-  context_line: string;
+  context_line?: string;
   card_a: ComparePairSide;
   card_b: ComparePairSide;
   what_to_check: string[];
@@ -41,12 +55,15 @@ export interface ComparePairCardData {
 export interface KeepFixDropCardData {
   title: string;
   headline: string | null;
-  source: string;
+  source?: string;
   category: string;
   date_line: string;
-  probability_text: string | null;
+  layout?: ReaderCardLayout;
+  preview_rows?: ReaderCardRow[];
+  footer_note?: string | null;
+  probability_text?: string | null;
   outcomes: string[];
-  issue_context: string;
+  issue_context?: string;
   what_to_check: string[];
 }
 
@@ -80,8 +97,40 @@ export interface UnifiedBatchSummaryOption {
   completed_count: number;
 }
 
+export interface CheckScoreSummary {
+  checks_correct: number;
+  checks_total: number;
+  accuracy_pct: number | null;
+}
+
+export interface AnswerCheckFeedback {
+  is_check: boolean;
+  check_kind?: "planted" | "known_clean" | null;
+  caught?: boolean;
+  expected_answer?: string | null;
+  line?: string;
+}
+
+export interface UnifiedLabelAnswerResponse {
+  status: string;
+  batch_id: string;
+  surface: string;
+  item_key: string;
+  position: number;
+  answer: string;
+  grader: string;
+  expert: boolean;
+  check_feedback?: AnswerCheckFeedback;
+  check_score?: CheckScoreSummary;
+  daily_streak?: number;
+}
+
 export interface UnifiedBatchListResponse {
   grader: string | null;
+  daily_status_message?: string | null;
+  daily_streak?: number;
+  flagged_resolved_count?: number;
+  flagged_resolved_message?: string | null;
   batches: UnifiedBatchSummaryOption[];
 }
 
@@ -97,6 +146,10 @@ export interface UnifiedBatchDetailResponse {
   examples: UnifiedLabelExample[];
   total_items: number;
   already_completed: number;
+  check_score?: CheckScoreSummary;
+  daily_streak?: number;
+  flagged_resolved_count?: number;
+  flagged_resolved_message?: string | null;
   items: UnifiedLabelItem[];
 }
 
@@ -110,6 +163,19 @@ export interface CheckPerformance {
   known_total: number;
   known_exact_matches: number;
   known_accuracy: number | null;
+}
+
+export interface LabelerSummaryRow extends CheckPerformance {
+  grader: string;
+  display_name?: string;
+  expert: boolean;
+  pool: "expert_gold" | "helper_separate";
+  done_count: number;
+  total_items?: number;
+  last_answered_at: string | null;
+  peer_overlap_items: number;
+  peer_matched_items: number;
+  peer_agreement_rate: number | null;
 }
 
 export interface UnifiedLabelSummaryResponse {
@@ -127,9 +193,101 @@ export interface UnifiedLabelSummaryResponse {
   peer_agreement_rate: number | null;
   other_labeler_count: number;
   check_performance: CheckPerformance;
+  check_score?: CheckScoreSummary;
+  daily_streak?: number;
   helper_rows_kept_apart: boolean;
+  labelers?: LabelerSummaryRow[];
   expert_labeler_count: number;
   helper_labeler_count: number;
+}
+
+export interface OwnerLabelHelperSetRow extends LabelerSummaryRow {
+  batch_id: string;
+  title: string;
+  short_label: string;
+  total_items: number;
+}
+
+export interface OwnerLabelHelperRow {
+  grader: string;
+  display_name: string;
+  expert: boolean;
+  pool: "expert_gold" | "helper_separate";
+  last_answered_at: string | null;
+  sets: OwnerLabelHelperSetRow[];
+}
+
+export interface OwnerLabelCardAnswer {
+  grader: string;
+  display_name: string;
+  expert: boolean;
+  answer: string;
+  note: string;
+  graded_at: string | null;
+}
+
+export interface OwnerLabelCardRow {
+  item_key: string;
+  position: number;
+  kind: QuestionKind;
+  prompt: string;
+  card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
+  is_check: boolean;
+  check_kind?: "planted" | "known_clean" | null;
+  expected_answer?: string | null;
+  answers: OwnerLabelCardAnswer[];
+}
+
+export interface OwnerLabelBatchResults {
+  batch_id: string;
+  surface: string;
+  question_kind: QuestionKind;
+  title: string;
+  short_label: string;
+  total_items: number;
+  real_count: number;
+  check_count: number;
+  labelers: LabelerSummaryRow[];
+  cards: OwnerLabelCardRow[];
+}
+
+export interface FlaggedCardNote {
+  answer: string;
+  display_name: string;
+  note: string;
+}
+
+export interface FlaggedCardListItem {
+  item_key: string;
+  title: string;
+  headline?: string | null;
+  category: string;
+  date_line: string;
+  source: string;
+  drop_count: number;
+  fix_count: number;
+  keep_count: number;
+  flag_count: number;
+  helpers_agreed: number;
+  majority_answer: string;
+  notes: FlaggedCardNote[];
+  status: "left_discover" | "updated" | "still_live";
+  status_label: string;
+  last_flagged_at: string | null;
+}
+
+export interface DailyFlaggedList {
+  day: string;
+  flagged_count: number;
+  items: FlaggedCardListItem[];
+  issue_title: string;
+  issue_markdown: string;
+}
+
+export interface OwnerLabelResultsResponse {
+  helpers: OwnerLabelHelperRow[];
+  batches: OwnerLabelBatchResults[];
+  flagged_lists?: DailyFlaggedList[];
 }
 
 export const GRADER_NAME_STORAGE_KEY = "bainluck_unified_label_grader";
@@ -150,6 +308,24 @@ export function batchDetailPath(batchId: string, includeCompleted = false): stri
 
 export function batchSummaryPath(batchId: string): string {
   return `/api/admin/ranking/label/summary?batch_id=${encodeURIComponent(batchId)}`;
+}
+
+export function ownerLabelResultsPath(): string {
+  return "/api/admin/ranking/label/results";
+}
+
+export function formatLabelResultTimestampPT(iso: string | null): string {
+  if (!iso) return "—";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(dt);
+  return `${formatted} PT`;
 }
 
 export function labelRequestInit(grader: string | null): RequestInit | undefined {
@@ -182,6 +358,25 @@ export function formatCheckFeedbackLines(checks: CheckPerformance): string[] {
       checks.false_alarms === 0
         ? `Kept all ${checks.known_clean_seen} known-good checks clean (0 false alarms)`
         : `${checks.false_alarms} of ${checks.known_clean_seen} known-good checks flagged`,
+    );
+  }
+  return lines;
+}
+
+export function formatPlainCheckResultLines(checks: CheckPerformance): string[] {
+  const lines: string[] = [];
+  if (checks.planted_seen > 0) {
+    lines.push(
+      `You caught ${checks.planted_caught} of the ${checks.planted_seen} planted ${
+        checks.planted_seen === 1 ? "mistake" : "mistakes"
+      }.`,
+    );
+  }
+  if (checks.false_alarms > 0) {
+    lines.push(
+      `You flagged ${checks.false_alarms} ${
+        checks.false_alarms === 1 ? "card" : "cards"
+      } that ${checks.false_alarms === 1 ? "was" : "were"} fine.`,
     );
   }
   return lines;

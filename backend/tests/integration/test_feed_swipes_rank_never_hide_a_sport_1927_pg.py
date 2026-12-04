@@ -498,7 +498,14 @@ def _mlb_events(items):
     return [e for e in _events(items) if _sport_of(e) == NAH_SPORT]
 
 
-async def _swipe(maker, user, session_id, cards: list[dict]):
+async def _swipe(
+    maker,
+    user,
+    session_id,
+    cards: list[dict],
+    *,
+    expected_recorded: int | None = None,
+):
     """Drive the REAL interactions route — the only writer of swipe rows."""
     async with _client(maker, user, session_id) as ac:
         resp = await ac.post(
@@ -518,7 +525,8 @@ async def _swipe(maker, user, session_id, cards: list[dict]):
             },
         )
     assert resp.status_code == 200, resp.text[:500]
-    assert resp.json()["recorded"] == len(cards)
+    want = len(cards) if expected_recorded is None else expected_recorded
+    assert resp.json()["recorded"] == want
 
 
 # ---------------------------------------------------------------------------
@@ -669,10 +677,9 @@ async def test_what_a_yankees_swipe_actually_learns_is_bounded_and_not_team_targ
 
 
 async def test_anonymous_session_swipes_are_scoped_to_that_session(seed, pg):
-    """The session-only principal: the swipe is keyed on `x-session-id`, the
-    dismissed card is hidden on Discover for THAT session, baseball stays, and
-    a different session sees the untouched slate. Sports ignores Discover's
-    dismissals (#10001), so the swiping session's scoreboard keeps the card."""
+    """Decision 612 / Call 133: a signed-out Discover dismiss records nothing
+    (`recorded == 0`), so both the posting session and another session still
+    see the full untouched slate on Discover and Sports."""
     page = await _feed(pg, None, session_id=SESSION_A)
     target = next(e for e in _mlb_events(page) if _matchup(e) == "Yankees @ Twins")
     await _swipe(
@@ -680,13 +687,14 @@ async def test_anonymous_session_swipes_are_scoped_to_that_session(seed, pg):
         None,
         SESSION_A,
         [{"type": "event", "id": target["data"]["id"], "category": "baseball", "name": "Yankees vs Twins"}],
+        expected_recorded=0,
     )
     a = sorted(_matchup(e) for e in _mlb_events(await _feed(pg, None, session_id=SESSION_A)))
     b = sorted(_matchup(e) for e in _mlb_events(await _feed(pg, None, session_id=SESSION_B)))
     a_sports = sorted(
         _matchup(e) for e in _mlb_events(await _feed(pg, None, session_id=SESSION_A, mode="sports"))
     )
-    assert a == [m for m in MLB_SLATE if m != "Yankees @ Twins"], a
+    assert a == MLB_SLATE, a
     assert b == MLB_SLATE, b
     assert a_sports == MLB_SLATE, a_sports
 

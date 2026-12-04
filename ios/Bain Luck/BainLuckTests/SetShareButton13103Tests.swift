@@ -216,13 +216,63 @@ final class SetShareButton13103Tests: XCTestCase {
         let searchRowSource = try String(contentsOf: appRoot.appendingPathComponent("Views/SearchCollectionRow.swift"), encoding: .utf8)
         XCTAssertTrue(searchRowSource.contains("CollectionContextMenuItems("))
 
-        // #13111 follow-up 2: owner-only unpublished preview cards must NOT offer Copy Link or Share.
+        // #13111 follow-up 2: owner-only unpublished preview cards must NOT offer Copy Link or Share,
+        // even after #14193 Part 2b wires DiscoverGroupedSwipeContainer13668 + heart + Less Like This.
         let previewStart = try XCTUnwrap(discoverSource.range(of: "let unservedPreviewItems ="))
         let previewEnd = try XCTUnwrap(discoverSource.range(of: ".accessibilityIdentifier(\"discover.ownerMachineryPreview\")", range: previewStart.upperBound..<discoverSource.endIndex))
         let previewBlock = String(discoverSource[previewStart.lowerBound..<previewEnd.upperBound])
         XCTAssertFalse(previewBlock.contains("CollectionContextMenuItems("))
         XCTAssertFalse(previewBlock.contains(".contextMenu"))
+        XCTAssertTrue(discoverSource.contains("static func machineryPreviewShareURL("))
+        XCTAssertTrue(discoverSource.contains("guard entry.container?.state == .published else { return nil }"))
+        let menuStart = try XCTUnwrap(discoverSource.range(of: "private func discoverMachineryPreviewCardMenu("))
+        let menuEnd = try XCTUnwrap(discoverSource.range(of: "private func discoverCardMenu(", range: menuStart.upperBound..<discoverSource.endIndex))
+        let previewMenuBlock = String(discoverSource[menuStart.lowerBound..<menuEnd.upperBound])
+        XCTAssertTrue(previewMenuBlock.contains("if Self.machineryPreviewShareURL(entry: entry, card: card) != nil"))
         XCTAssertTrue(hubSource.contains("if isPubliclyShareable {"))
+
+        let previewCard = MachineryCardContract(
+            slug: "machinery-unpublished-test",
+            formId: .duelBar,
+            kicker: "Politics",
+            title: "Unpublished preview set"
+        )
+        let unpublishedContainer = try ContainerHubFixture.decode { $0["state"] = "unpublished" }
+        let publishedContainer = try ContainerHubFixture.decode { $0["state"] = "published" }
+        XCTAssertNil(
+            DiscoverView.machineryPreviewShareURL(
+                entry: MachineryPreviewEntry(
+                    slug: previewCard.slug,
+                    definition: MachineryPreviewDefinition(slug: previewCard.slug, name: previewCard.title),
+                    feedItem: nil,
+                    container: nil
+                ),
+                card: previewCard
+            )
+        )
+        XCTAssertNil(
+            DiscoverView.machineryPreviewShareURL(
+                entry: MachineryPreviewEntry(
+                    slug: previewCard.slug,
+                    definition: MachineryPreviewDefinition(slug: previewCard.slug, name: previewCard.title),
+                    feedItem: nil,
+                    container: unpublishedContainer
+                ),
+                card: previewCard
+            )
+        )
+        XCTAssertEqual(
+            DiscoverView.machineryPreviewShareURL(
+                entry: MachineryPreviewEntry(
+                    slug: previewCard.slug,
+                    definition: MachineryPreviewDefinition(slug: previewCard.slug, name: previewCard.title),
+                    feedItem: nil,
+                    container: publishedContainer
+                ),
+                card: previewCard
+            )?.absoluteString,
+            "https://bainluck.com/collections/machinery-unpublished-test"
+        )
     }
 
     func testSetLandingBarCarriesSetNameAndHeaderCarriesReasonInsteadOfPlumbingCount() throws {

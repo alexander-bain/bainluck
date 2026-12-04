@@ -625,6 +625,47 @@ enum EventState {
         return now.timeIntervalSince(commenceTime) <= silentLiveBoundSeconds(for: sportKey)
     }
 
+    /// True when the event is a started `suspended` fixture with no final result,
+    /// no venue settlement/closure, no authority stoppage word, and outside its
+    /// plausible live window (#14432 / 563: A — `"Ended · no result reported"`).
+    static func isEndedWithoutResult(
+        _ status: String?,
+        commenceTime: Date?,
+        sportKey: String? = nil,
+        venueSettled: Bool? = nil,
+        venueClosedNoWinner: Bool? = nil,
+        authorityPeriod: String? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        guard !isFinished(status) else { return false }
+        guard isSuspendedAndStarted(status, commenceTime: commenceTime, now: now) else { return false }
+        if showsVenueSettledVerdict(status, venueSettled: venueSettled, commenceTime: commenceTime, now: now) {
+            return false
+        }
+        if showsVenueClosedNoWinner(
+            status,
+            venueSettled: venueSettled,
+            venueClosedNoWinner: venueClosedNoWinner,
+            commenceTime: commenceTime,
+            now: now
+        ) {
+            return false
+        }
+        if authorityStoppageLabel(authorityPeriod) != nil
+            || authoritySourceStoppageLabel(authorityPeriod) != nil {
+            return false
+        }
+        return !isSilentWithinLiveWindow(
+            status,
+            commenceTime: commenceTime,
+            sportKey: sportKey,
+            venueSettled: venueSettled,
+            venueClosedNoWinner: venueClosedNoWinner,
+            authorityPeriod: authorityPeriod,
+            now: now
+        )
+    }
+
     /// #14177 (Decision 520: A Rule 1) — no section anywhere is named for paused games.
     static func liveSectionTitle(hasSuspended: Bool = false) -> String {
         _ = hasSuspended

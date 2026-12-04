@@ -37,6 +37,7 @@ async def run_write_guess_daily_cards(
     now_utc: Optional[datetime] = None,
     target_day: Optional[date] = None,
     client: Any = None,
+    second_look_client: Any = None,
 ) -> dict[str, Any]:
     """Write and stage tomorrow's PT /guess card draft under #14482 (574: A)."""
     now = now_utc or datetime.now(timezone.utc)
@@ -67,17 +68,47 @@ async def run_write_guess_daily_cards(
             "target_day": day.isoformat(),
             "cards_written": 0,
             "spares_written": 0,
-            "plain_restatement_share": 1.0,
+            "our_cards_count": "not measured",
+            "plain_restatement_share": "not measured",
             "llm_calls": 0,
+            "writer_prompt_tokens": 0,
+            "writer_completion_tokens": 0,
+            "writer_total_tokens": 0,
+            "writer_cost_usd": 0.0,
+            "second_look_prompt_tokens": 0,
+            "second_look_completion_tokens": 0,
+            "second_look_total_tokens": 0,
+            "second_look_cost_usd": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
             "total_tokens": 0,
             "estimated_cost_usd": 0.0,
         }
+
+    if second_look_client is None and client is not None:
+        from app.services.llm_models import MODELS, resolve_model
+
+        sl_model = resolve_model("guess_daily_second_look", today=now.date())
+        if MODELS[sl_model].provider == "anthropic":
+            from app.utils.discover_fun_scout import build_scout_anthropic_client
+
+            try:
+                second_look_client = build_scout_anthropic_client()
+            except Exception as exc:
+                logger.error("guess_daily_second_look_error unavailable: %s", exc)
+                second_look_client = None
+        else:
+            from app.services.llm import _get_client
+
+            second_look_client = _get_client()
+            if second_look_client is None:
+                logger.error("guess_daily_second_look_error client unavailable")
 
     # Point 5: read candidates & played claims, close DB session, THEN call model.
     async with get_task_session() as db:
         played_fps = await collect_all_played_fingerprints(db, day)
         candidates, market_details = await load_candidate_markets_for_writer(
-            db, reference_time=now, played_fps=played_fps
+            db, reference_time=now, target_day=day, played_fps=played_fps
         )
 
     day_entry, metrics = await write_guess_daily_day(
@@ -87,6 +118,7 @@ async def run_write_guess_daily_cards(
         played_fps=played_fps,
         reference_time=now,
         client=client,
+        second_look_client=second_look_client,
         today=now.date(),
     )
     if day_entry is None:

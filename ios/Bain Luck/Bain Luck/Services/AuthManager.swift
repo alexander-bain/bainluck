@@ -534,6 +534,7 @@ final class AuthManager: ObservableObject {
             self.error = nil
             self.lastAuthErrorDiagnostic = nil
             AnalyticsService.trackLogin(method: "apple")
+            AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: true)
             AnalyticsService.setUserId(String(response.user.id))
             AnalyticsService.setUserProperty("logged_in", forName: "login_status")
             logger.info("Apple sign-in successful: user \(response.user.id)")
@@ -589,6 +590,7 @@ final class AuthManager: ObservableObject {
             },
             onSuccessAnalytics: { userId in
                 AnalyticsService.trackLogin(method: "google")
+                AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: true)
                 AnalyticsService.setUserId(String(userId))
                 AnalyticsService.setUserProperty("logged_in", forName: "login_status")
             }

@@ -135,9 +135,10 @@ class _Recording:
         # The lock-free A4/A7 prepare reads (f44c689c88) select ids, none
         # prepared here; the retirement clock reads the transaction's time.
         clock = NOW if sql == "SELECT transaction_timestamp()" else None
+        stats = [0, 0, 0] if "WHERE id > :unbank_cursor" in sql else []
         return SimpleNamespace(
             rowcount=0,
-            scalars=lambda: SimpleNamespace(all=lambda: []),
+            scalars=lambda s=stats: SimpleNamespace(all=lambda: s),
             scalar_one=lambda: clock,
         )
 
@@ -147,10 +148,14 @@ class _Recording:
 
 @pytest.fixture
 def sweep(monkeypatch):
+    import app.tasks as tasks_mod
     import app.tasks.base as base_mod
     import app.tasks.futures_movers_warm as warm_mod
     import app.tasks.redis_state as redis_state_mod
     from app.tasks import update_max_movement
+
+    monkeypatch.setattr(tasks_mod, "_load_unbank_cursor", lambda: 0)
+    monkeypatch.setattr(tasks_mod, "_save_unbank_cursor", lambda _c: True)
 
     session = _Recording()
 

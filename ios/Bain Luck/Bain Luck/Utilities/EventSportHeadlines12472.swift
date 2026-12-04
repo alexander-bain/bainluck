@@ -1513,6 +1513,16 @@ enum EventSportHeadlines12472 {
             commenceTime: commenceDate,
             now: now
         )
+        let isEndedNoResult = !isFinished && !isVenueClosedNoWinner && !isVenueSettledOnly
+            && EventState.isEndedWithoutResult(
+                event.status,
+                commenceTime: commenceDate,
+                sportKey: event.sport,
+                venueSettled: event.venueSettled,
+                venueClosedNoWinner: event.venueClosedNoWinner,
+                authorityPeriod: event.espn?.period,
+                now: now
+            )
 
         let confidenceTier = Confidence.fromSources(
             sourceCount: event.winProbabilitySources?.count,
@@ -1778,6 +1788,9 @@ enum EventSportHeadlines12472 {
                 }
                 return "\(league) · Ended · no result reported"
             }
+            if isEndedNoResult {
+                return "\(league) · Ended · no result reported"
+            }
             let base = afterMetaText(league: league, event: event)
             if let extraMetaOutcome {
                 return "\(base) · \(extraMetaOutcome)"
@@ -1792,14 +1805,54 @@ enum EventSportHeadlines12472 {
             return slot.columns.isEmpty ? nil : slot
         }()
 
-        let columns: [ColumnSpec] = (tennisFinishedSets?.columns ?? []) + [
-            .init(role: .pregame, header: "Pregame"),
-            .init(role: .finalResult, header: "Final"),
-        ]
-        let finalHeaders = FinalColumnHeaders(pregame: "Pregame", finalLabel: "Final")
+        let hasPregameColumn = !awayPre.isEmpty || !homePre.isEmpty
+        let hasLastSeenScore = isEndedNoResult
+            && !isScoreless
+            && hasScore
+            && event.awayScore != nil
+            && event.homeScore != nil
 
-        let awayCells = (tennisFinishedSets?.awayCells ?? []) + [awayPre, awayFinalText]
-        let homeCells = (tennisFinishedSets?.homeCells ?? []) + [homePre, homeFinalText]
+        let columns: [ColumnSpec]
+        let liveHeaders: LiveColumnHeaders?
+        let finalHeaders: FinalColumnHeaders?
+        let awayCells: [String]
+        let homeCells: [String]
+        if isEndedNoResult {
+            var cols: [ColumnSpec] = []
+            var aCells: [String] = []
+            var hCells: [String] = []
+            if hasLastSeenScore, let aScore = event.awayScore, let hScore = event.homeScore {
+                cols.append(.init(role: .score, header: "Last seen"))
+                aCells.append("\(aScore)")
+                hCells.append("\(hScore)")
+            }
+            if hasPregameColumn {
+                cols.append(.init(role: .pregame, header: "Pregame"))
+                aCells.append(awayPre)
+                hCells.append(homePre)
+            }
+            columns = cols
+            awayCells = aCells
+            homeCells = hCells
+            liveHeaders = hasLastSeenScore
+                ? LiveColumnHeaders(
+                    score: "Last seen",
+                    projected: nil,
+                    pregame: hasPregameColumn ? "Pregame" : nil,
+                    now: ""
+                )
+                : nil
+            finalHeaders = nil
+        } else {
+            columns = (tennisFinishedSets?.columns ?? []) + [
+                .init(role: .pregame, header: "Pregame"),
+                .init(role: .finalResult, header: "Final"),
+            ]
+            finalHeaders = FinalColumnHeaders(pregame: "Pregame", finalLabel: "Final")
+            liveHeaders = nil
+            awayCells = (tennisFinishedSets?.awayCells ?? []) + [awayPre, awayFinalText]
+            homeCells = (tennisFinishedSets?.homeCells ?? []) + [homePre, homeFinalText]
+        }
 
         let awayRow = CompetitorRow(
             role: .away,
@@ -1843,7 +1896,7 @@ enum EventSportHeadlines12472 {
             rows: [awayRow, homeRow],
             bottomBar: nil,
             pregameColumnHeaders: nil,
-            liveColumnHeaders: nil,
+            liveColumnHeaders: liveHeaders,
             finalColumnHeaders: finalHeaders,
             away: makeCompatTeamRow(awayRow, projNumber: nil, liveScore: event.awayScore, pregameChance: awayPre.isEmpty ? nil : awayPre, chance: "", finalText: awayFinalText.isEmpty ? nil : awayFinalText),
             home: makeCompatTeamRow(homeRow, projNumber: nil, liveScore: event.homeScore, pregameChance: homePre.isEmpty ? nil : homePre, chance: "", finalText: homeFinalText.isEmpty ? nil : homeFinalText),
