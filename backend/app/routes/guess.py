@@ -28,12 +28,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies.auth import get_optional_user
+from app.dependencies.auth import get_current_user, get_optional_user
 from app.models.models import (
     GuessCardRating,
     GuessCardUserRating,
     GuessDailyEdition,
     GuessGroupEntry,
+    GuessUserPlay,
     User,
 )
 from app.routes.admin_utils import (
@@ -57,7 +58,9 @@ from app.utils.guess_daily import (
     score_solo_answers,
     slice_public_board_page,
     summarize_guess_eval_window,
+    summarize_user_play_stats,
     today_pt,
+    upsert_signed_in_user_play,
     validate_group_code,
     validate_nickname,
     GuessEditionNotFoundError,
@@ -652,8 +655,9 @@ async def submit_solo_guess_entry(
     payload: GuessSoloEntrySubmission,
     request: Request,
     db: AsyncSession = Depends(get_db_rw),
+    current_user: Optional[User] = Depends(get_optional_user),
 ):
-    """Accept and score a solo Step-1 (5 Easy cards) or full 15-card finish with no board write."""
+    """Accept and score a solo Step-1 (5 Easy cards) or full 15-card finish."""
     await _enforce_guess_client_burst_limit(request)
 
     try:
@@ -666,10 +670,100 @@ async def submit_solo_guess_entry(
     except GuessInvalidSubmissionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    if current_user is not None:
+        try:
+            async with db.begin_nested():
+                await upsert_signed_in_user_play(
+                    db,
+                    user_id=int(current_user.id),
+                    edition=edition,
+                    answers=payload.answers,
+                    step_times=payload.step_times,
+                )
+            await db.commit()
+        except (OperationalError, ProgrammingError) as exc:
+            if "guess_user_plays" not in str(exc):
+                raise
+            logger.warning("solo/entries guess_user_plays pending migration: %s", exc)
+
     return {
         "day": edition.day_pt.isoformat(),
         "edition_code": edition.edition_code,
         **scored,
+    }
+
+
+@router.post("/me/plays", status_code=200)
+async def save_my_guess_play(
+    payload: GuessSoloEntrySubmission,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Save and server-score one signed-in player's daily /guess answers (#14505 Piece 4)."""
+    await _enforce_guess_client_burst_limit(request)
+
+    try:
+        edition = await get_or_freeze_daily_edition(db, payload.day)
+        scored_play, stats = await upsert_signed_in_user_play(
+            db,
+            user_id=int(current_user.id),
+            edition=edition,
+            answers=payload.answers,
+            step_times=payload.step_times,
+        )
+        await db.commit()
+    except GuessEditionNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except GuessEditionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except GuessInvalidSubmissionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (OperationalError, ProgrammingError) as exc:
+        if "guess_user_plays" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail="Signed-in play history is waiting for its database migration.",
+            ) from exc
+        raise
+
+    return {
+        "day": edition.day_pt.isoformat(),
+        "edition_code": edition.edition_code,
+        **scored_play,
+        "stats": stats,
+    }
+
+
+@router.get("/me/stats", status_code=200)
+async def get_my_guess_stats(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return signed-in player's Pacific-day streak, best score, and topic accuracy."""
+    try:
+        plays = list(
+            (
+                await db.scalars(
+                    select(GuessUserPlay)
+                    .where(GuessUserPlay.user_id == int(current_user.id))
+                    .order_by(GuessUserPlay.day_pt.asc())
+                )
+            ).all()
+        )
+    except (OperationalError, ProgrammingError) as exc:
+        if "guess_user_plays" in str(exc):
+            return {
+                "available": False,
+                "error": "table_missing",
+                **summarize_user_play_stats([], today=today_pt()),
+            }
+        raise
+
+    return {
+        "available": True,
+        "error": None,
+        **summarize_user_play_stats(plays, today=today_pt()),
     }
 
 
@@ -762,6 +856,7 @@ async def submit_guess_group_entry(
     request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db_rw),
+    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Save one finished game on a group board; computes scores purely on the server."""
     try:
@@ -839,17 +934,31 @@ async def submit_guess_group_entry(
             detail="Today's shared boards are full right now. Please try again tomorrow.",
         )
 
-    db.add(
-        GuessGroupEntry(
-            day_pt=edition.day_pt,
-            group_code=clean_code,
-            nickname=nickname,
-            nickname_lower=nickname.lower(),
-            answers=scored["answers"],
-            step_times=scored["step_times"],
-        )
+    entry = GuessGroupEntry(
+        day_pt=edition.day_pt,
+        group_code=clean_code,
+        nickname=nickname,
+        nickname_lower=nickname.lower(),
+        answers=scored["answers"],
+        step_times=scored["step_times"],
     )
+    db.add(entry)
     await db.flush()
+    if current_user is not None:
+        try:
+            async with db.begin_nested():
+                await upsert_signed_in_user_play(
+                    db,
+                    user_id=int(current_user.id),
+                    edition=edition,
+                    answers=scored["answers"],
+                    step_times=scored["step_times"],
+                    board_entry_id=int(entry.id),
+                )
+        except (OperationalError, ProgrammingError) as exc:
+            if "guess_user_plays" not in str(exc):
+                raise
+            logger.warning("group/entries guess_user_plays pending migration: %s", exc)
     await db.commit()
     await _invalidate_public_board_cache(edition.day_pt.isoformat())
     return await build_group_board_payload(db, edition, clean_code)
