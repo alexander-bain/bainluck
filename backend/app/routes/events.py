@@ -4278,15 +4278,20 @@ def _traded_contenders_before_thin_names(
     ordered: list,
     expanded: list[tuple[str, str | None]],
 ) -> list:
-    """#10230: each traded contender market moves to just ahead of the first thin name match.
+    """#10230: each traded contender market moves to just ahead of the first
+    trailing thin name match (after every traded name match).
 
     "Thin" is volume below `MIN_CONTENDER_VOLUME`, the floor the contender itself
     must clear, so one bar is applied to both sides: a market people trade where
     the reader's words are a real option beats a market that only carries the
     words in its name and that nobody trades. Only those two classes swap. Traded
-    name matches keep every slot they had, and every other pair keeps the order
-    it came in with, #8726's decided-board partition included. With no contender,
-    or no thin name match ahead of one, the list comes back unchanged.
+    name matches keep every slot they had — even when `#8726`
+    (`_decided_boards_last`) has ordered a thin contested name match ahead of
+    a traded decided name match (`#14522` / `altman`, where placing contenders at
+    a leading thin row would vault every outcome-only contender above the traded
+    name match), and every other pair keeps the order it came in with. With no
+    contender, or no trailing thin name match after the last traded name match,
+    the list comes back unchanged.
     """
     contenders = [
         m for m in ordered
@@ -4294,10 +4299,21 @@ def _traded_contenders_before_thin_names(
     ]
     if not contenders:
         return ordered
+    last_traded_name_at = max(
+        (
+            i
+            for i, m in enumerate(ordered)
+            if _query_name_match(m, expanded)
+            and _market_volume(m) >= MIN_CONTENDER_VOLUME
+        ),
+        default=-1,
+    )
     thin_at = next(
         (
             i for i, m in enumerate(ordered)
-            if _query_name_match(m, expanded) and _market_volume(m) < MIN_CONTENDER_VOLUME
+            if i > last_traded_name_at
+            and _query_name_match(m, expanded)
+            and _market_volume(m) < MIN_CONTENDER_VOLUME
         ),
         None,
     )
@@ -4315,14 +4331,27 @@ def _window_cut_contender_armed(page, window_rows, window_size, expanded) -> boo
     """#10230 r2: should the headline lane also read traded contenders below tier 1?
 
     Only when the SQL window came back FULL (so its cut can have dropped one), a
-    thin name match is in view (so there is a row for a contender to beat), and
-    the window holds no traded contender already (r1's reranker has it then).
+    trailing thin name match (after the last traded name match) is in view (so
+    there is a row for a contender to beat without jumping a traded name
+    match), and the window holds no traded contender already (r1's reranker has
+    it then).
     """
+    last_traded_name_at = max(
+        (
+            i
+            for i, m in enumerate(page)
+            if _query_name_match(m, expanded)
+            and _market_volume(m) >= MIN_CONTENDER_VOLUME
+        ),
+        default=-1,
+    )
     return (
         len(window_rows) >= window_size
         and any(
-            _query_name_match(m, expanded) and _market_volume(m) < MIN_CONTENDER_VOLUME
-            for m in page
+            i > last_traded_name_at
+            and _query_name_match(m, expanded)
+            and _market_volume(m) < MIN_CONTENDER_VOLUME
+            for i, m in enumerate(page)
         )
         and not any(
             not _query_name_match(m, expanded) and is_traded_contender_market(m, expanded)
