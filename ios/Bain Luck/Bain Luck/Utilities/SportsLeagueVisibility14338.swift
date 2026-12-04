@@ -119,21 +119,88 @@ nonisolated enum SportsLeagueVisibility14338 {
         "nhl": "icehockey_nhl",
         "ncaaf": "americanfootball_ncaaf",
         "ncaa-football": "americanfootball_ncaaf",
+        "college-football": "americanfootball_ncaaf",
         "ncaab": "basketball_ncaab",
         "ncaa-basketball": "basketball_ncaab",
+        "college-basketball": "basketball_ncaab",
         "wncaab": "basketball_wncaab",
         "epl": "soccer_epl",
+        "premier-league": "soccer_epl",
         "mls": "soccer_usa_mls",
         "ucl": "soccer_uefa_champs_league",
+        "champions-league": "soccer_uefa_champs_league",
         "la-liga": "soccer_spain_la_liga",
         "laliga": "soccer_spain_la_liga",
         "serie-a": "soccer_italy_serie_a",
         "bundesliga": "soccer_germany_bundesliga",
         "ligue-1": "soccer_france_ligue_one",
+        "mma": "mma_mixed_martial_arts",
+        "ufc": "mma_mixed_martial_arts",
+        "boxing": "boxing_boxing",
+        "golf": "golf",
+        "pga": "golf",
+        "tennis": "tennis",
+        "atp": "tennis_atp",
+        "wta": "tennis_wta",
     ]
 
     static func normalizedKey(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Maps any stored or alias league identifier (`"basketball_nba"`, `"nba"`,
+    /// `"NBA"`, `"premier-league"`, `"tennis_atp_french_open"`, etc.) to the
+    /// canonical `SportsLeagueGroup401B.leagueKey` used on the Sports tab (#14514).
+    static func canonicalLeagueKey(for raw: String?) -> String? {
+        let key = normalizedKey(raw ?? "")
+        guard !key.isEmpty else { return nil }
+        let dashed = key
+            .replacingOccurrences(of: " ", with: "-")
+            .replacingOccurrences(of: "_", with: "-")
+        if let mapped = leagueSlugAliases[key] ?? leagueSlugAliases[dashed] {
+            return mapped
+        }
+        if key.hasPrefix("tennis_atp") {
+            return "tennis_atp"
+        }
+        if key.hasPrefix("tennis_wta") {
+            return "tennis_wta"
+        }
+        if key.hasPrefix("mma") {
+            return "mma_mixed_martial_arts"
+        }
+        if key.hasPrefix("boxing") {
+            return "boxing_boxing"
+        }
+        if key.hasPrefix("golf") {
+            return "golf"
+        }
+        if key.contains("_") || key == "golf" || key == "tennis" || key == "cricket" {
+            return key
+        }
+        return nil
+    }
+
+    /// Resolves a followed team or league's canonical Sports-tab league key (#14514).
+    /// Returns `nil` for bare generic tokens (e.g. `"basketball"` or `"football"`) so
+    /// an NBA team follow never opens NCAAB/NFL by mistake.
+    static func resolvedLeagueKey(for subject: FollowedSubject295A) -> String? {
+        if let canonical = canonicalLeagueKey(for: subject.sportKey) {
+            return canonical
+        }
+        if subject.kind == .league {
+            if let canonical = canonicalLeagueKey(for: subject.slug) {
+                return canonical
+            }
+            if let canonical = canonicalLeagueKey(for: subject.name) {
+                return canonical
+            }
+        } else if subject.kind == .team {
+            if let canonical = canonicalLeagueKey(for: subject.affinityCategory) {
+                return canonical
+            }
+        }
+        return nil
     }
 
     /// Maps a backend sport/league key (e.g. `"basketball_nba"`, `"soccer_epl"`)
@@ -330,15 +397,10 @@ nonisolated enum SportsLeagueVisibility14338 {
         guard !followedSports.isEmpty else { return false }
 
         for subject in followedSports {
-            if let sk = subject.sportKey.map(normalizedKey), !sk.isEmpty, sk == leagueKey {
+            if let resolvedKey = resolvedLeagueKey(for: subject), resolvedKey == leagueKey {
                 return true
             }
-            if subject.kind == .league {
-                let slug = normalizedKey(subject.slug)
-                if slug == leagueKey || leagueSlugAliases[slug] == leagueKey {
-                    return true
-                }
-            } else if subject.kind == .team {
+            if subject.kind == .team, resolvedLeagueKey(for: subject) == nil {
                 let targetTeamId = subject.teamId
                 let targetSlug = FollowedSubject295A.normalizeSlug(subject.slug)
                 let targetName = subject.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -495,6 +557,31 @@ nonisolated struct SportsTabSessionStability14338 {
             lockedShelfCards = lockedShelfCards.map { existing in
                 freshByID[existing.id] ?? existing
             }
+        }
+    }
+
+    /// Opens any league that now matches a newly resolved or backfilled follow (#14514)
+    /// without disturbing reader-toggled overrides (`userOverrides`) or closing open leagues.
+    mutating func applyNewlyResolvedFollows14514(
+        allGroupsAcrossBands groups: [SportsLeagueGroup401B],
+        followedSubjects: [FollowedSubject295A],
+        pinnedEventIDs: Set<Int>,
+        sportAffinities: [String: Double],
+        userOverrides: [String: Bool]
+    ) {
+        let combinedGroups = groups.isEmpty
+            ? (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups)
+            : groups
+        guard !combinedGroups.isEmpty else { return }
+        let openState = SportsLeagueVisibility14338.resolvedOpenState(
+            allGroupsAcrossBands: combinedGroups,
+            followedSubjects: followedSubjects,
+            pinnedEventIDs: pinnedEventIDs,
+            sportAffinities: sportAffinities,
+            userOverrides: userOverrides
+        )
+        for (key, shouldBeOpen) in openState where shouldBeOpen && userOverrides[key] == nil {
+            leagueOpenState[key] = true
         }
     }
 
