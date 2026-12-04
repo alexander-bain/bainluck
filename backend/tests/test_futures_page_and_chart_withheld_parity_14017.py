@@ -813,11 +813,7 @@ class TestUnscaledOneWinnerRenderedPercent14017:
         non_me.mutually_exclusive = False
         non_me_detail = await self._route_detail(monkeypatch, non_me)
         assert non_me_detail["outcome_prices_are_independent"] is True
-        assert all(
-            "rendered_percent" not in r
-            for r in non_me_detail["outcomes"]
-            if not r.get("kalshi_no_bid")
-        )
+        assert all("rendered_percent" not in r for r in non_me_detail["outcomes"])
 
         now = datetime.now(timezone.utc) - timedelta(minutes=2)
         incomplete = _market([
@@ -862,18 +858,21 @@ class TestUnscaledOneWinnerRenderedPercent14017:
             row = rows[name]
             assert row["kalshi_no_bid"] is True
             assert row["ask_ceiling"] == ask
-            assert 0 < row["probability"] < 0.01
-            assert row["rendered_percent"] == 0
+            assert row["probability_bound"] == "<1%"
+            assert row["probability"] is None
+            assert "rendered_percent" not in row
             assert row["probability_change_24h"] is None
             assert row["opening_probability"] is None
         for name in ("Tampa", "Empty", "Zero ask", "Old", "Never read"):
             assert rows[name]["probability"] is None
-            assert "rendered_percent" not in rows[name]
+            assert "probability_bound" not in rows[name]
         assert rows["Quoted"]["probability"] == 0.01
         assert rows["Dallas"]["probability"] == 0.995
+        assert "probability_bound" not in rows["Quoted"]
+        assert "probability_bound" not in rows["Dallas"]
         assert rows["Settled"]["is_winner"] is False
         assert rows["Settled"]["resolution_source"] == "api_settlement"
-        assert "rendered_percent" not in rows["Settled"]
+        assert "probability_bound" not in rows["Settled"]
 
         # The shared serializer also feeds chart and verified-title inputs.
         withheld = await futures_route._withheld_price_outcome_ids(_Session(market), market)
@@ -896,7 +895,7 @@ class TestUnscaledOneWinnerRenderedPercent14017:
         rows = {row["name"]: row for row in detail["outcomes"]}
         assert rows["Dallas"]["probability"] is None
         assert rows["Trenton"]["probability"] is None
-        assert "rendered_percent" not in rows["Trenton"]
+        assert "probability_bound" not in rows["Trenton"]
 
     async def test_fractional_996_total_caps_allocated_percents_at_99(
         self, monkeypatch

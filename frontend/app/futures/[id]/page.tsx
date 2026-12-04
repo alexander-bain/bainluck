@@ -91,6 +91,7 @@ import {
   chartHistoryForSelection,
   chartSeedsWithLead,
   currentUnavailableNote,
+  currentOutcomeBound,
   hasCurrentPrice,
   CHECK_AN_OUTCOME_CHART_NOTE,
   NO_CURRENT_PRICES_CHART_NOTE,
@@ -704,6 +705,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         // its name and "Result unknown" in the table, never a closed fold.
         (outcome) =>
           outcome.is_out === true ||
+          currentOutcomeBound(outcome, market?.status === "resolved") !== null ||
           outcomeRowVerdict(outcome, market?.status === "resolved") !== null ||
           isResultUnknown(outcome, market?.status === "resolved"),
       ),
@@ -769,8 +771,11 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     if (!atlasEnabled || (atlasBodyKind !== "field" && atlasBodyKind !== "qualifier")) {
       return [];
     }
-    return buildAtlasFieldCohort(pricedOutcomes, atlasSelectedOutcomeId, 3);
-  }, [atlasEnabled, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId]);
+    const chartOutcomes = pricedOutcomes.filter(
+      (outcome) => currentOutcomeBound(outcome, market?.status === "resolved") === null,
+    );
+    return buildAtlasFieldCohort(chartOutcomes, atlasSelectedOutcomeId, 3);
+  }, [atlasEnabled, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId, market?.status]);
 
   const atlasColorSlotsRef = useRef<Record<string, number>>({});
   const atlasOutcomeColors = useMemo(() => {

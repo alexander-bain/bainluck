@@ -343,6 +343,15 @@ export function hasCurrentPrice(outcome: { probability?: number | null }): boole
   return typeof outcome.probability === "number" && Number.isFinite(outcome.probability);
 }
 
+export function currentOutcomeBound(
+  outcome: { probability?: number | null; probability_bound?: "<1%" },
+  isResolved: boolean,
+): "<1%" | null {
+  return !isResolved && outcome.probability == null && outcome.probability_bound === "<1%"
+    ? outcome.probability_bound
+    : null;
+}
+
 /**
  * #10453 — the history the futures page hands its trend chart.
  *

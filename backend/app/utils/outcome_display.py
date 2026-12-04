@@ -76,7 +76,6 @@ _FIELD_SUM_MAX = 1.60
 # (see `display_divisor_mass`). EXACTLY, not "at or below": a de-vigged sportsbook
 # long shot at 0.0066 or a Polymarket leg at 0.004 (tick 0.001) is a real price.
 _VENUE_FLOOR_PRICE = 0.01
-_ONE_CENT_BOUND_DISPLAY = nextafter(_VENUE_FLOOR_PRICE, 0.0)
 
 
 def is_venue_floor_price(p) -> bool:
@@ -153,8 +152,8 @@ def display_field_is_complete(
     )
 
 
-def encode_independent_one_cent_kalshi_bounds(detail: dict) -> None:
-    """Display the fresh ask ceiling on independent detail rows (#14521)."""
+def mark_independent_one_cent_kalshi_bounds(detail: dict) -> None:
+    """Label the fresh ask ceiling without publishing a probability (#14521)."""
     if (
         detail.get("source") != "kalshi"
         or detail.get("status") not in {"open", "active"}
@@ -171,8 +170,7 @@ def encode_independent_one_cent_kalshi_bounds(detail: dict) -> None:
             and ask is not None
             and 0 < ask <= _VENUE_FLOOR_PRICE
         ):
-            row["probability"] = _ONE_CENT_BOUND_DISPLAY
-            row["rendered_percent"] = 0
+            row["probability_bound"] = "<1%"
 
 
 def encode_one_cent_kalshi_bounds(
@@ -211,7 +209,7 @@ def encode_one_cent_kalshi_bounds(
         ):
             # Native reads the probability boundary. The web uses the whole
             # allocation to distinguish a bound from a genuine 1% quote.
-            row["probability"] = _ONE_CENT_BOUND_DISPLAY
+            row["probability"] = nextafter(_VENUE_FLOOR_PRICE, 0.0)
             row["rendered_percent"] = 0
 
 

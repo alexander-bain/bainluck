@@ -5444,7 +5444,7 @@ async def get_futures_market(
 
     Returns all outcomes with current and opening odds.
     """
-    from app.utils.outcome_display import encode_independent_one_cent_kalshi_bounds
+    from app.utils.outcome_display import mark_independent_one_cent_kalshi_bounds
 
     if representation == REPRESENTATION_VERIFIED_TITLE:
         # #9387: identity and quotes in ONE statement — see the helper.
@@ -5567,7 +5567,7 @@ async def get_futures_market(
     if market.id == SUPER_BOWL_2027_BOARD_ID and detail.get("status") == "open":
         detail["preview_outcome_limit"] = SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
     # Apply the display bound after the blend and the reading comparisons.
-    encode_independent_one_cent_kalshi_bounds(detail)
+    mark_independent_one_cent_kalshi_bounds(detail)
     served_outcomes = detail.get("outcomes") or ()
     if (
         detail.get("status") in {"open", "active"}

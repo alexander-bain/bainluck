@@ -327,6 +327,7 @@ nonisolated struct FuturesQuestionIdentity: Codable, Sendable {
 /// Individual outcome within a futures market.
 nonisolated struct FuturesOutcome: Decodable, Identifiable, Sendable {
     @TolerantNumeric var renderedPercent: Int? = nil
+    @LenientDecode var probabilityBound: String? = nil
     let id: Int
     let name: String
     let probability: Double?
@@ -362,12 +363,19 @@ nonisolated struct FuturesOutcome: Decodable, Identifiable, Sendable {
     @TolerantNumeric var sortKey: Double? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, probability, americanOdds, rank, renderedPercent
+        case id, name, probability, americanOdds, rank, renderedPercent, probabilityBound
         case rankChange24h = "rankChange24H"
         case probabilityChange24h = "probabilityChange24H"
         case openingProbability, pregameProbability, openingAmericanOdds, isWinner, resolutionSource, lastUpdated
         case contributingSources, observedAt, aggregationRule, sourceMark
         case settlementDisplay, sortKey, isOut
+    }
+
+    func openProbabilityBound(marketStatus: String?) -> String? {
+        guard marketStatus == "open" || marketStatus == "active",
+              probability == nil, isOut != true, probabilityBound == "<1%"
+        else { return nil }
+        return probabilityBound
     }
 }
 
