@@ -890,11 +890,16 @@ export function isEndedWithoutReportedResult(
   state: Pick<ResolveEventPageHeadline199Input,
     "isFinished" | "isSuspended" | "venueVoided" | "venueSettledSentence" |
     "stoppageLabel" | "sourceStoppageLabel">,
-  venueResult: string | null | undefined,
+  event: Pick<EventDetailResponse, "status" | "commence_time" | "venue_settled_result"> | undefined,
+  nowMs = Date.now(),
 ): boolean {
+  // The display's wider suspended state also covers stalled feeds and pregame holds.
+  if (event?.status !== "suspended") return false;
+  const kickoff = Date.parse(event.commence_time ?? "");
+  if (!Number.isFinite(kickoff) || kickoff > nowMs) return false;
   if (state.isFinished || !state.isSuspended || state.venueVoided) return false;
   if (!state.venueSettledSentence && (state.stoppageLabel || state.sourceStoppageLabel)) return false;
-  const verdict = venueResult?.trim().toLowerCase();
+  const verdict = event.venue_settled_result?.trim().toLowerCase();
   return !verdict || UNREPORTED_VENUE_RESULTS.has(verdict);
 }
 
@@ -1781,7 +1786,7 @@ export function resolveEventPageHeadline199(
   }
 
   const isScoreless = isMMASport199(event.sport) || isBoxingSport199(event.sport);
-  const endedWithoutResult = isEndedWithoutReportedResult(input, event.venue_settled_result);
+  const endedWithoutResult = isEndedWithoutReportedResult(input, event, nowMs);
   const bothScoresPresent =
     (input.isFinished || endedWithoutResult) &&
     !isScoreless &&

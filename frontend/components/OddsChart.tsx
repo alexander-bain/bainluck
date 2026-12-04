@@ -4600,7 +4600,10 @@ export default function OddsChart({
                         })
                       : cy;
                   return (
-                    <g data-testid="odds-chart-end-callout" pointerEvents={endedWithoutResult ? "none" : undefined}>
+                    <g
+                      data-testid={endedWithoutResult ? "odds-chart-end-callout" : undefined}
+                      pointerEvents={endedWithoutResult ? "none" : undefined}
+                    >
                       {/* Outer glow */}
                       <circle cx={cx} cy={cy} r={8} fill={fillColor} fillOpacity={0.2} />
                       {/* Inner dot */}

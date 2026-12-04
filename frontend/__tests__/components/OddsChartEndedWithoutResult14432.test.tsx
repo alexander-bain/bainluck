@@ -50,6 +50,9 @@ const body: EventHistoryResponse = {
 };
 
 describe("#14432 the ended-game chart stops at a reported point", () => {
+  beforeEach(() => jest.useFakeTimers({ now: new Date("2026-11-22T12:00:00Z") }));
+  afterEach(() => jest.useRealTimers());
+
   it.each(["all", "live"] as const)("clips null readings, carry, the synthetic edge and late markers in the %s range", (range) => {
     const domain = computeSharedChartDomain(
       body, range, "suspended", kickoff, "icehockey_ahl", null, syntheticEdge, true,

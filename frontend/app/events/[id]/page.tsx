@@ -833,7 +833,7 @@ export default function EventPage({ params }: EventPageProps) {
     venueSettledSentence,
     stoppageLabel,
     sourceStoppageLabel: sourceStoppage,
-  }, event?.venue_settled_result);
+  }, event);
 
   // When the stream stops delivering, refetch ONCE. This does two jobs: it
   // settles the page on a number that came from the database rather than the
@@ -2668,7 +2668,7 @@ export default function EventPage({ params }: EventPageProps) {
   );
   const ekgVisible = ekgDraws({ optIn: ekgOptIn, quoteEligible, isLive, terminalLabel: connectionTerminalLabel });
   // What the hero actually draws: the row below also refuses a finished match.
-  const ekgShowing = ekgVisible && !isFinished && !endedWithoutResult;
+  const ekgShowing = ekgVisible && !isFinished;
   // The warnings are the header badge's own `stale` branch, asked where that
   // badge would have drawn — never a threshold of this status's own (#4469).
   const ageAdmissionIsStale =
