@@ -207,11 +207,11 @@ export default function GuessQualityPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex-1 min-w-0">
           <PageHeader
-            question="Are nightly /guess sets getting better day over day?"
+            question="Are nightly sets getting better day over day?"
             status={headerStatus}
             summary={headerSummary}
-            ideal="Zero bank fallbacks, rising tap/slider engagement, and strong card & roast ratings."
-            subtitle="Daily Game Quality · Layer 1 + Layer 3"
+            ideal="Zero bank fallbacks, rising tap and within-10 accuracy, and strong card & roast ratings."
+            subtitle="Daily Game Quality · PT Days"
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -223,8 +223,8 @@ export default function GuessQualityPage() {
                 onClick={() => setDays(w)}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
                   days === w
-                    ? "bg-accent-primary text-white"
-                    : "text-text-secondary hover:text-text-primary"
+                    ? "bg-text-primary text-surface-card"
+                    : "text-text-secondary-strong hover:text-text-primary"
                 }`}
               >
                 {w}d
@@ -258,49 +258,49 @@ export default function GuessQualityPage() {
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="rounded-xl border border-surface-border bg-surface-card p-3.5">
-          <div className="text-[11px] font-medium text-text-muted uppercase tracking-wide">
-            Sets in Window
+          <div className="text-[11px] font-medium text-text-secondary-strong uppercase tracking-wide">
+            Days shown
           </div>
           <div className="mt-1 text-xl font-semibold text-text-primary tabular-nums">
             {summary?.days_shown ?? "—"}
           </div>
-          <div className="mt-0.5 text-xs text-text-secondary">
+          <div className="mt-0.5 text-xs text-text-secondary-strong">
             {summary ? `${summary.writer_days} writer · ${summary.fallback_days} fallback` : "Loading…"}
           </div>
         </div>
 
         <div className="rounded-xl border border-surface-border bg-surface-card p-3.5">
-          <div className="text-[11px] font-medium text-text-muted uppercase tracking-wide">
-            Finished Games
+          <div className="text-[11px] font-medium text-text-secondary-strong uppercase tracking-wide">
+            Finished games
           </div>
           <div className="mt-1 text-xl font-semibold text-text-primary tabular-nums">
             {summary?.finished_games ?? "—"}
           </div>
-          <div className="mt-0.5 text-xs text-text-secondary">
-            Aggregate board finishes
+          <div className="mt-0.5 text-xs text-text-secondary-strong">
+            Completed boards
           </div>
         </div>
 
         <div className="rounded-xl border border-surface-border bg-surface-card p-3.5">
-          <div className="text-[11px] font-medium text-text-muted uppercase tracking-wide">
-            Tap / Slider Hit
+          <div className="text-[11px] font-medium text-text-secondary-strong uppercase tracking-wide">
+            Guesses within 10 points
           </div>
           <div className="mt-1 text-xl font-semibold text-text-primary tabular-nums">
             {pct(summary?.avg_correct_share)} / {pct(summary?.slider_within_10_share)}
           </div>
-          <div className="mt-0.5 text-xs text-text-secondary">
-            Correct vs within 10 pts
+          <div className="mt-0.5 text-xs text-text-secondary-strong">
+            Exact tap vs within 10 points
           </div>
         </div>
 
         <div className="rounded-xl border border-surface-border bg-surface-card p-3.5">
-          <div className="text-[11px] font-medium text-text-muted uppercase tracking-wide">
-            Card Thumbs Up
+          <div className="text-[11px] font-medium text-text-secondary-strong uppercase tracking-wide">
+            Cards rated thumbs up
           </div>
           <div className="mt-1 text-xl font-semibold text-text-primary tabular-nums">
             {ratingsUnavailable ? "Unavailable" : pct(summary?.card_up_share)}
           </div>
-          <div className="mt-0.5 text-xs text-text-secondary">
+          <div className="mt-0.5 text-xs text-text-secondary-strong">
             {ratingsUnavailable
               ? "Ratings unavailable"
               : summary
@@ -310,13 +310,13 @@ export default function GuessQualityPage() {
         </div>
 
         <div className="rounded-xl border border-surface-border bg-surface-card p-3.5">
-          <div className="text-[11px] font-medium text-text-muted uppercase tracking-wide">
-            Roast Good+
+          <div className="text-[11px] font-medium text-text-secondary-strong uppercase tracking-wide">
+            Roast lines rated good or better
           </div>
           <div className="mt-1 text-xl font-semibold text-text-primary tabular-nums">
             {ratingsUnavailable ? "Unavailable" : pct(summary?.roast_good_plus_share)}
           </div>
-          <div className="mt-0.5 text-xs text-text-secondary">
+          <div className="mt-0.5 text-xs text-text-secondary-strong">
             {ratingsUnavailable
               ? "Ratings unavailable"
               : summary
@@ -326,17 +326,21 @@ export default function GuessQualityPage() {
         </div>
 
         <div className="rounded-xl border border-surface-border bg-surface-card p-3.5">
-          <div className="text-[11px] font-medium text-text-muted uppercase tracking-wide">
-            Owner Gold Ratings
+          <div className="text-[11px] font-medium text-text-secondary-strong uppercase tracking-wide">
+            Cards you rated
           </div>
           <div className="mt-1 text-xl font-semibold text-text-primary tabular-nums">
             {ownerRatingsUnavailable ? "Unavailable" : (summary?.owner_ratings_total ?? "—")}
           </div>
-          <div className="mt-0.5 text-xs text-text-secondary">
-            {ownerRatingsUnavailable ? "Ratings unavailable" : "Layer 2 gold set input"}
+          <div className="mt-0.5 text-xs text-text-secondary-strong">
+            {ownerRatingsUnavailable ? "Ratings unavailable" : "Owner review ratings"}
           </div>
         </div>
       </div>
+
+      <p className="text-xs text-text-secondary-strong" data-testid="good-day-guide">
+        A good day: the writer builds all sets with zero fallbacks, most players tap accurately or land within 10 points, and card and roast ratings stay high.
+      </p>
 
       <div className="rounded-xl border border-surface-border bg-surface-card overflow-hidden">
         <div className="px-4 py-3 border-b border-surface-border flex flex-wrap items-center justify-between gap-2">
@@ -344,39 +348,39 @@ export default function GuessQualityPage() {
             <h2 className="text-sm font-semibold text-text-primary">
               One Row Per PT Day
             </h2>
-            <p className="text-xs text-text-muted">
-              Click a day to inspect aggregate per-card accuracy, slider error, and thumbs counts. Zero player names or individual scores stored or shown.
+            <p className="text-xs text-text-secondary-strong">
+              Click a day to inspect per-card accuracy, guesses within 10 points, and rating counts. Zero player names or individual scores stored or shown.
             </p>
           </div>
           {data?.start_day && data?.end_day ? (
-            <span className="text-xs text-text-muted tabular-nums">
-              {data.start_day} → {rows[0]?.day && rows[0].day > data.end_day ? `${rows[0].day} (incl. draft)` : data.end_day}
+            <span className="text-xs text-text-secondary-strong tabular-nums">
+              {data.start_day} → {rows[0]?.day && rows[0].day > data.end_day ? `${rows[0].day} (incl. draft)` : data.end_day} PT
             </span>
           ) : null}
         </div>
 
         {isLoading && rows.length === 0 ? (
-          <div className="p-8 text-center text-sm text-text-muted">
+          <div className="p-8 text-center text-sm text-text-secondary-strong">
             Loading daily game quality…
           </div>
         ) : rows.length === 0 ? (
-          <div className="p-8 text-center text-sm text-text-muted">
-            No /guess editions recorded in this {days}-day window yet.
+          <div className="p-8 text-center text-sm text-text-secondary-strong">
+            No daily editions recorded in this {days}-day PT window yet.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-surface-border bg-surface-elevated text-text-secondary">
-                  <th className="py-2 px-2 font-medium">Day</th>
+                <tr className="border-b border-surface-border bg-surface-elevated text-text-secondary-strong">
+                  <th className="py-2 px-2 font-medium">Day (PT)</th>
                   <th className="py-2 px-2 font-medium">Source &amp; Writer</th>
-                  <th className="py-2 px-2 font-medium">L1 Restate / 2nd Look</th>
-                  <th className="py-2 px-2 font-medium">L2 Judge</th>
-                  <th className="py-2 px-2 font-medium">L3 Finished</th>
+                  <th className="py-2 px-2 font-medium">Writer &amp; Second Look</th>
+                  <th className="py-2 px-2 font-medium">Your Check</th>
+                  <th className="py-2 px-2 font-medium">Finished</th>
                   <th className="py-2 px-2 font-medium">Tap / ≤10</th>
-                  <th className="py-2 px-2 font-medium">Card Votes</th>
-                  <th className="py-2 px-2 font-medium">Roast Faces</th>
-                  <th className="py-2 px-2 font-medium">Time / Ret</th>
+                  <th className="py-2 px-2 font-medium">Card Ratings</th>
+                  <th className="py-2 px-2 font-medium">Roast Ratings</th>
+                  <th className="py-2 px-2 font-medium">Time / Next Day</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
@@ -399,9 +403,9 @@ export default function GuessQualityPage() {
                             ) : (
                               <ChevronRight className="w-3.5 h-3.5 text-text-muted" />
                             )}
-                            <span>{row.day}</span>
+                            <span>{row.day} PT</span>
                           </div>
-                          <div className="pl-4 text-[11px] text-text-muted">
+                          <div className="pl-4 text-[11px] text-text-secondary-strong">
                             {row.status}
                           </div>
                         </td>
@@ -415,12 +419,12 @@ export default function GuessQualityPage() {
                             >
                               {sourceLabel(row.source_kind)}
                             </span>
-                            <span className="font-mono text-[10px] text-text-secondary">
+                            <span className="font-mono text-[10px] text-text-secondary-strong">
                               {row.writer_version}
                             </span>
                           </div>
-                          <div className="mt-0.5 text-[11px] text-text-muted tabular-nums">
-                            {row.layer1.cards_written}+{row.layer1.spares_written}sp · {usdText(row.layer1.estimated_cost_usd)}
+                          <div className="mt-0.5 text-[11px] text-text-secondary-strong tabular-nums">
+                            {row.layer1.cards_written} cards + {row.layer1.spares_written} spares · {usdText(row.layer1.estimated_cost_usd)}
                           </div>
                         </td>
 
@@ -428,8 +432,8 @@ export default function GuessQualityPage() {
                           <div className="text-text-primary font-medium">
                             {pct(row.layer1.plain_restatement_share)} ({row.layer1.our_cards_count} ours)
                           </div>
-                          <div className="text-[11px] text-text-muted">
-                            2nd: {row.layer1.second_look_calls}c · {row.layer1.second_look_refused} ref
+                          <div className="text-[11px] text-text-secondary-strong">
+                            2nd look: {row.layer1.second_look_calls} calls · {row.layer1.second_look_refused} refused
                             {row.layer1.second_look_errors > 0
                               ? ` · ${row.layer1.second_look_errors} err`
                               : ""}
@@ -437,32 +441,32 @@ export default function GuessQualityPage() {
                         </td>
 
                         <td className="py-2.5 px-2">
-                          <div className="text-text-secondary">
+                          <div className="text-text-secondary-strong">
                             {row.layer2.judge_score ?? "Pending"}
                           </div>
-                          <div className="text-[11px] text-text-muted tabular-nums">
-                            {ownerRatingsUnavailable ? "Ratings unavailable" : `${row.layer3.owner_ratings_count} owner`}
+                          <div className="text-[11px] text-text-secondary-strong tabular-nums">
+                            {ownerRatingsUnavailable ? "Ratings unavailable" : `${row.layer3.owner_ratings_count} rated by you`}
                           </div>
                         </td>
 
                         <td className="py-2.5 px-2 tabular-nums">
                           <div className="font-medium text-text-primary">
-                            {row.layer3.finished_games} ({row.layer3.total_boards}b)
+                            {row.layer3.finished_games} ({row.layer3.total_boards} boards)
                           </div>
                           <div
-                            className="text-[11px] text-text-muted"
+                            className="text-[11px] text-text-secondary-strong"
                             title={row.layer3.finish_rate_note}
                           >
-                            Fin: {pct(row.layer3.finish_rate)}
+                            Finished: {pct(row.layer3.finish_rate)}
                           </div>
                         </td>
 
                         <td className="py-2.5 px-2 tabular-nums">
                           <div className="text-text-primary font-medium">
-                            {pct(row.layer3.avg_correct_share)} tap
+                            {pct(row.layer3.avg_correct_share)} exact
                           </div>
-                          <div className="text-[11px] text-text-muted">
-                            {pct(row.layer3.slider_within_10_share)} ≤10
+                          <div className="text-[11px] text-text-secondary-strong">
+                            {pct(row.layer3.slider_within_10_share)} within 10
                           </div>
                         </td>
 
@@ -470,8 +474,8 @@ export default function GuessQualityPage() {
                           <div className="text-text-primary font-medium">
                             {ratingsUnavailable ? "Unavailable" : pct(row.layer3.card_up_share)}
                           </div>
-                          <div className="text-[11px] text-text-muted">
-                            {ratingsUnavailable ? "Ratings unavailable" : `${row.layer3.card_up}↑/${row.layer3.card_down}↓`}
+                          <div className="text-[11px] text-text-secondary-strong">
+                            {ratingsUnavailable ? "Ratings unavailable" : `${row.layer3.card_up} up / ${row.layer3.card_down} down`}
                           </div>
                         </td>
 
@@ -479,8 +483,8 @@ export default function GuessQualityPage() {
                           <div className="text-text-primary font-medium">
                             {ratingsUnavailable ? "Unavailable" : pct(row.layer3.roast_good_plus_share)}
                           </div>
-                          <div className="text-[11px] text-text-muted">
-                            {ratingsUnavailable ? "Ratings unavailable" : `${row.layer3.roast_good_plus}/${row.layer3.roast_total} good+`}
+                          <div className="text-[11px] text-text-secondary-strong">
+                            {ratingsUnavailable ? "Ratings unavailable" : `${row.layer3.roast_good_plus}/${row.layer3.roast_total} good or better`}
                           </div>
                         </td>
 
@@ -488,8 +492,8 @@ export default function GuessQualityPage() {
                           <div className="text-text-primary">
                             {secondsText(row.layer3.median_total_seconds)}
                           </div>
-                          <div className="text-[11px] text-text-muted">
-                            {pct(row.layer3.next_day_return_floor_share)} ret
+                          <div className="text-[11px] text-text-secondary-strong">
+                            {pct(row.layer3.next_day_return_floor_share)} next day
                           </div>
                         </td>
                       </tr>
@@ -498,36 +502,36 @@ export default function GuessQualityPage() {
                         <tr className="bg-surface-elevated/40">
                           <td colSpan={9} className="p-3">
                             {row.layer3.per_card.length === 0 ? (
-                              <div className="text-xs text-text-muted py-2">
-                                No per-card snapshot stored for this day yet.
+                              <div className="text-xs text-text-secondary-strong py-2">
+                                No per-card breakdown stored for this day yet.
                               </div>
                             ) : (
                               <div className="overflow-x-auto rounded-lg border border-surface-border bg-surface-card">
                                 <table className="w-full text-left text-[11px]">
                                   <thead>
-                                    <tr className="border-b border-surface-border bg-surface-elevated text-text-secondary">
+                                    <tr className="border-b border-surface-border bg-surface-elevated text-text-secondary-strong">
                                       <th className="py-2 px-2.5 font-medium">Step</th>
                                       <th className="py-2 px-2.5 font-medium">Kind / Topic</th>
                                       <th className="py-2 px-2.5 font-medium">Card</th>
                                       <th className="py-2 px-2.5 font-medium">Responses</th>
                                       <th className="py-2 px-2.5 font-medium">Hit / ≤10</th>
-                                      <th className="py-2 px-2.5 font-medium">Card Votes</th>
-                                      <th className="py-2 px-2.5 font-medium">Roast Faces</th>
+                                      <th className="py-2 px-2.5 font-medium">Card Ratings</th>
+                                      <th className="py-2 px-2.5 font-medium">Roast Ratings</th>
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-surface-border">
                                     {row.layer3.per_card.map((card) => (
                                       <tr key={card.card_id}>
-                                        <td className="py-1.5 px-2.5 uppercase text-text-muted">
+                                        <td className="py-1.5 px-2.5 uppercase text-text-secondary-strong">
                                           {card.step}
                                         </td>
-                                        <td className="py-1.5 px-2.5 whitespace-nowrap text-text-secondary">
+                                        <td className="py-1.5 px-2.5 whitespace-nowrap text-text-secondary-strong">
                                           {card.kind} · {card.topic}
                                         </td>
                                         <td className="py-1.5 px-2.5 text-text-primary max-w-md truncate">
                                           {card.prompt || card.card_id}
                                         </td>
-                                        <td className="py-1.5 px-2.5 tabular-nums text-text-secondary">
+                                        <td className="py-1.5 px-2.5 tabular-nums text-text-secondary-strong">
                                           {card.responses}
                                         </td>
                                         <td className="py-1.5 px-2.5 tabular-nums text-text-primary">
@@ -535,15 +539,15 @@ export default function GuessQualityPage() {
                                             ? pct(card.correct_share)
                                             : pct(card.within_10_share)}
                                         </td>
-                                        <td className="py-1.5 px-2.5 tabular-nums text-text-secondary">
-                                          {ratingsUnavailable ? "Unavailable" : `${card.card_up}↑ / ${card.card_down}↓`}
+                                        <td className="py-1.5 px-2.5 tabular-nums text-text-secondary-strong">
+                                          {ratingsUnavailable ? "Unavailable" : `${card.card_up} up / ${card.card_down} down`}
                                         </td>
-                                        <td className="py-1.5 px-2.5 tabular-nums text-text-secondary">
+                                        <td className="py-1.5 px-2.5 tabular-nums text-text-secondary-strong">
                                           {ratingsUnavailable
                                             ? "Unavailable"
                                             : card.roast_total > 0
-                                              ? `${card.roast_good_plus}/${card.roast_total} good+`
-                                              : "—"}
+                                              ? `${card.roast_good_plus}/${card.roast_total} good or better`
+                                              : <span className="text-text-muted">—</span>}
                                         </td>
                                       </tr>
                                     ))}

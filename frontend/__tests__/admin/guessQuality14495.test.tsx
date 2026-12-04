@@ -14,7 +14,11 @@ describe("/admin/guess-quality page contracts (#14495)", () => {
     expect(src).toContain("useEngagementTime(");
     expect(src).toContain("/api/guess/admin/quality");
     expect(src).toContain("One Row Per PT Day");
-    expect(src).toContain("Roast Good+");
+    expect(src).toContain("Roast lines rated good or better");
+    expect(src).toContain("Guesses within 10 points");
+    expect(src).toContain("Cards you rated");
+    expect(src).toContain("Days shown");
+    expect(src).toContain('data-testid="good-day-guide"');
     expect(src).toContain("roast_good_plus_share");
     expect(src).toContain("ratings_available");
     expect(src).toContain("Ratings unavailable");
