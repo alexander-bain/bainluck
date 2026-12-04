@@ -260,20 +260,53 @@ final class ProjectedFinalScoreOrder14113Tests: XCTestCase {
     }
 
     private func findHeading(_ phrase: String, in scanned: [ScannedLine]) -> ScannedLine? {
-        if let direct = scanned.first(where: { $0.text.localizedCaseInsensitiveContains(phrase) }) {
+        let words = phrase
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+        guard !words.isEmpty else { return nil }
+        let normalizedTarget = words.joined(separator: " ")
+        if let direct = scanned.first(where: {
+            $0.text.components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+                .localizedCaseInsensitiveContains(normalizedTarget)
+        }) {
             return direct
         }
         let sorted = scanned.sorted { $0.docMinY < $1.docMinY }
+        // Multi-word AX5 headings wrap across consecutive lines, and scrolled
+        // slices insert sticky nav titles ("BOS 64 - NYK 68") at arbitrary docMinY,
+        // so match the ordered words across nearby lines within 150 pt vertically.
         for idx in sorted.indices {
-            var combined = sorted[idx].text
-            var lastY = sorted[idx].docMinY
-            for next in (idx + 1)..<min(idx + 4, sorted.count) {
-                guard sorted[next].docMinY - lastY < 80 else { break }
-                combined += " " + sorted[next].text
-                lastY = sorted[next].docMinY
-                if combined.localizedCaseInsensitiveContains(phrase) {
-                    return sorted[idx]
+            var wordIdx = 0
+            let first = sorted[idx]
+            let firstTokens = first.text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+            if firstTokens.first?.localizedCaseInsensitiveCompare(words[0]) != .orderedSame &&
+               !first.text.localizedCaseInsensitiveContains(words[0]) {
+                continue
+            }
+            var cursor = idx
+            while wordIdx < words.count && cursor < sorted.count {
+                let candidate = sorted[cursor]
+                if candidate.docMinY - first.docMinY > 150 { break }
+                if candidate.text.localizedCaseInsensitiveContains(words[wordIdx]) {
+                    // Advance as many contiguous words as this line covers.
+                    var probe = words[wordIdx]
+                    wordIdx += 1
+                    while wordIdx < words.count {
+                        let extended = probe + " " + words[wordIdx]
+                        if candidate.text.localizedCaseInsensitiveContains(extended) {
+                            probe = extended
+                            wordIdx += 1
+                        } else {
+                            break
+                        }
+                    }
                 }
+                cursor += 1
+            }
+            if wordIdx == words.count {
+                return first
             }
         }
         return nil

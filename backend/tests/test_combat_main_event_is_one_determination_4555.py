@@ -49,6 +49,12 @@ from app.utils.event_combat import bout_order_key, main_bout_of
 from app.utils.event_ufc import UFC_CONFIG, list_ufc_card_concepts
 
 
+@pytest.fixture(autouse=True)
+def _no_live_redis_card_names(monkeypatch):
+    """Avoid 120 sequential Redis connection attempts inside the permutation loop."""
+    monkeypatch.setattr("app.utils.combat_card_names._client", lambda: None)
+
+
 def _bout(event_id, home, away, when, *, opening_home=None):
     """An Event row for one fight, with the two fields the order depends on.
 

@@ -81,7 +81,8 @@ export interface PageViewParams {
     | 'scorecard'
     | 'bug_reports'
     | 'admin_grade'
-    | 'picture_credits';
+    | 'picture_credits'
+    | 'admin_guess_quality';
   page_path: string;
   page_title: string;
   /** For event_detail pages */
@@ -283,7 +284,8 @@ export interface ScrollDepthParams {
     | 'scorecard'
     | 'bug_reports'
     | 'admin_grade'
-    | 'picture_credits';
+    | 'picture_credits'
+    | 'admin_guess_quality';
   depth_percent: 25 | 50 | 75 | 90 | 100;
   /** Page path for context */
   page_path: string;
@@ -323,7 +325,8 @@ export interface TimeOnPageParams {
     | 'scorecard'
     | 'bug_reports'
     | 'admin_grade'
-    | 'picture_credits';
+    | 'picture_credits'
+    | 'admin_guess_quality';
   seconds: number;
   page_path: string;
   event_id?: number;

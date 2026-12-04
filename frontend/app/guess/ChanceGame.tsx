@@ -1747,7 +1747,7 @@ export default function ChanceGame({
           </span>
           <span className={`min-w-0 truncate rounded-full px-2.5 py-1 text-xs font-black uppercase tracking-wide ${tint.chip}`}>{card.topic}</span>
           <span className="ml-auto shrink-0 text-sm font-bold tabular-nums text-text-secondary" data-testid="progress">
-            {pack.steps[step].name} {inStep} of {pack.perRound}
+            {pack.steps[step].name} · {game.index + 1} of {total}
           </span>
         </div>
       )}
@@ -1865,6 +1865,14 @@ export default function ChanceGame({
             <p className="text-sm leading-snug text-text-secondary" data-testid="context">
               {card.context}
             </p>
+            {line && (
+              <p className="rounded-2xl bg-text-primary px-4 py-3 text-base font-bold leading-snug text-white" data-testid="line" data-rule={line.rule}>
+                {line.text}
+              </p>
+            )}
+            <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
+              {nextWord}
+            </button>
             <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="card-rating-bar">
               <span className="text-xs font-bold text-text-primary">Was this a good card?</span>
               <div className="flex items-center gap-1.5">
@@ -1892,38 +1900,29 @@ export default function ChanceGame({
                 })}
               </div>
             </div>
-            {line ? (
-              <div className="space-y-3">
-                <p className="rounded-2xl bg-text-primary px-4 py-3 text-base font-bold leading-snug text-white" data-testid="line" data-rule={line.rule}>
-                  {line.text}
-                </p>
-                <div>
-                  <div className="mb-1.5 text-center text-sm font-bold text-text-primary">How was that line? Tap one to go on.</div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {FACES.map((face, i) => (
-                      <button
-                        key={face.label}
-                        type="button"
-                        onClick={() => {
-                          submitRating(card.id, "roast", face.vote);
-                          next(i + 1);
-                        }}
-                        data-testid={`rate-${i + 1}`}
-                        className="flex min-h-[60px] min-w-0 flex-col items-center justify-center rounded-2xl border-2 border-surface-border bg-surface-card px-0.5 py-1.5 active:scale-95"
-                      >
-                        <span className="text-2xl" aria-hidden="true">
-                          {face.emoji}
-                        </span>
-                        <span className="whitespace-nowrap text-xs font-bold leading-tight tracking-tight text-text-primary">{face.label}</span>
-                      </button>
-                    ))}
-                  </div>
+            {line && (
+              <div>
+                <div className="mb-1.5 text-center text-sm font-bold text-text-primary">How was that line?</div>
+                <div className="grid grid-cols-5 gap-1">
+                  {FACES.map((face, i) => (
+                    <button
+                      key={face.label}
+                      type="button"
+                      onClick={() => {
+                        submitRating(card.id, "roast", face.vote);
+                        next(i + 1);
+                      }}
+                      data-testid={`rate-${i + 1}`}
+                      className="flex min-h-[60px] min-w-0 flex-col items-center justify-center rounded-2xl border-2 border-surface-border bg-surface-card px-0.5 py-1.5 active:scale-95"
+                    >
+                      <span className="text-2xl" aria-hidden="true">
+                        {face.emoji}
+                      </span>
+                      <span className="whitespace-nowrap text-xs font-bold leading-tight tracking-tight text-text-primary">{face.label}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
-            ) : (
-              <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
-                {nextWord}
-              </button>
             )}
           </section>
         </div>
@@ -1963,6 +1962,10 @@ export default function ChanceGame({
               {headline}
             </h2>
           </div>
+          <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
+            {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
+          </button>
+          {!last && <p className="-mt-2 text-center text-sm text-text-secondary">{pack.steps[step + 1].how}</p>}
           <StepTable pack={pack} rows={stepRows} shown={step + 1} />
           <section className={PANEL} data-testid="good-cards">
             <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
@@ -1986,10 +1989,6 @@ export default function ChanceGame({
               })}
             </div>
           </section>
-          <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
-            {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
-          </button>
-          {!last && <p className="-mt-2 text-center text-sm text-text-secondary">{pack.steps[step + 1].how}</p>}
           {!last && (
             <details className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary" data-testid="step-share">
               <summary className="min-h-[28px] cursor-pointer font-bold">Send just {info.name} to someone</summary>

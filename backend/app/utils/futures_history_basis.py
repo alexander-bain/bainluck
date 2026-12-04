@@ -144,7 +144,7 @@ def carry_forward_quotes(
     completed: dict[datetime, dict[str, dict[int, float]]] = {}
     last: dict[str, dict[int, float]] = {}
     for idx, captured_at in enumerate(sorted(raw_by_time)):
-        if deadline is not None and (idx & 255) == 0:
+        if deadline is not None and (idx & 63) == 0:
             remaining_budget_ms(deadline)
         books = raw_by_time[captured_at]
         column_by_book: dict[str, dict[int, float]] = {}
@@ -327,7 +327,7 @@ def devigged_consensus_by_time(
     prev_point: dict[int, float] | None = None
 
     for idx, (captured_at, books) in enumerate(raw_by_time.items()):
-        if deadline is not None and (idx & 255) == 0:
+        if deadline is not None and (idx & 63) == 0:
             remaining_budget_ms(deadline)
         # Keys are outcome ids; `devig_consensus` is key-agnostic.
         book_columns = {

@@ -440,7 +440,7 @@ struct EvolutionChartView: View {
     /// moves time range into `"Full chart ↗"`; and links `"All N … ›"` in the footer.
     var firstScreenCompact192A: Bool = true
     var isPresentedFullscreen192A: Bool = false
-    var chartTitle192A: String = "Odds History"
+    var chartTitle192A: String = "Chance over time"
     var headlineContenderNames: [String]? = nil
     var footerCaption192A: String? = nil
     var allFieldButtonLabel: String? = nil
@@ -519,7 +519,7 @@ struct EvolutionChartView: View {
         withheldCurrentOutcomeIds: Set<Int> = [],
         firstScreenCompact192A: Bool = true,
         isPresentedFullscreen192A: Bool = false,
-        chartTitle192A: String = "Odds History",
+        chartTitle192A: String = "Chance over time",
         headlineContenderNames: [String]? = nil,
         footerCaption192A: String? = nil,
         allFieldButtonLabel: String? = nil,

@@ -365,7 +365,7 @@ final class MarketChartFastLoad14373Tests: XCTestCase {
             "Chart loading spinner must be centered around x=195pt, not left-aligned (got midX=\(spinnerFrame.midX))"
         )
         let loadingOCR = try ocrStrings(loadingImg)
-        XCTAssertTrue(loadingOCR.contains { $0.contains("Odds History") }, "Loading card must keep Odds History header: \(loadingOCR)")
+        XCTAssertTrue(loadingOCR.contains { $0.contains("Chance over time") }, "Loading card must keep Chance over time header: \(loadingOCR)")
         if let outDir = renderOutDir() {
             try loadingImg.pngData()?.write(to: outDir.appendingPathComponent("after-14373-loading-large-light-390.png"))
         }
@@ -427,7 +427,7 @@ final class MarketChartFastLoad14373Tests: XCTestCase {
             let h = mountHarness(loadedRoot, typeSize: size, scheme: scheme, width: 390, height: canvasHeight)
             let img = snapshot(host: h.host, bounds: canvasBounds, loops: 8)
             let ocr = try ocrStrings(img)
-            XCTAssertTrue(ocr.contains { $0.contains("Odds History") }, "Expected chart header in \(filename): \(ocr)")
+            XCTAssertTrue(ocr.contains { $0.contains("Chance over time") }, "Expected chart header in \(filename): \(ocr)")
             XCTAssertTrue(
                 ocr.contains { $0.contains("time range in full chart") || $0.contains("Past 7 da") },
                 "Expected chart footer in \(filename): \(ocr)"

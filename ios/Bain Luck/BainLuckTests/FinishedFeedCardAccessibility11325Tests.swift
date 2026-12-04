@@ -178,11 +178,19 @@ final class FinishedFeedCardAccessibility11325Tests: XCTestCase {
         let read = try sportsLines(live, width: 320, size: .accessibility5, name: name)
         let all = describe(read)
         let away = try XCTUnwrap(scoreLine("17", in: read), "\(name): no 17 — \(all)")
-        // The single row puts the (truncated) name to the score's LEFT on the
-        // same row; the finished layout puts the score under the name, with
-        // nothing beside it. How far the name is cut is not this test's claim.
-        XCTAssertTrue(read.map { clearOfCrest($0, columnEdge: 40) }.contains { $0.box.minX >= 40 && $0.box.maxX < away.box.minX && sameRow(away, $0) },
-                      "\(name): a live card took the finished layout — \(all)")
+        let home = try XCTUnwrap(scoreLine("23", in: read), "\(name): no 23 — \(all)")
+        // At 320 pt AX5, #466A stacks narrow live rows (`axLayout466A.usesStackedRow`)
+        // so team names stay readable without clipping, while remaining outside
+        // `FinishedCardAccessibility11325`: `Score` column header stays visible and
+        // `Final` never appears.
+        XCTAssertTrue(read.contains { $0.text == "Score" }, "\(name): live card lost Score header — \(all)")
+        XCTAssertFalse(read.contains { $0.text.contains("Final") }, "\(name): live card printed Final — \(all)")
+        let awayName = try XCTUnwrap(read.first { $0.text.contains("Commanders") }, "\(name): no Commanders — \(all)")
+        let homeName = try XCTUnwrap(read.first { $0.text.contains("49ers") && !$0.text.contains("29") },
+                                     "\(name): no 49ers — \(all)")
+        XCTAssertLessThan(awayName.box.minY, away.box.minY, "\(name): Commanders should sit above 17 — \(all)")
+        XCTAssertLessThan(away.box.maxY, homeName.box.minY, "\(name): 17 should sit above 49ers — \(all)")
+        XCTAssertLessThan(homeName.box.minY, home.box.minY, "\(name): 49ers should sit above 23 — \(all)")
     }
 
     func testLiveSportsOpeningOnlyKeepsScoreAndPregame12824() throws {

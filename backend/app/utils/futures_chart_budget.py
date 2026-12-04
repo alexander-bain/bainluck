@@ -20,13 +20,21 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-#: Total budget per cold build of ``/api/futures/{id}/history`` or
-#: ``/api/futures/{id}/probability-timeline`` (Order #1 of #14002 / 517: A).
-FUTURES_CHART_TIMEOUT_MS: int = 10_000
+#: Total budget per inline web build of ``/api/futures/{id}/history`` or
+#: ``/api/futures/{id}/probability-timeline`` (#14002 / #14540: kept strictly
+#: under Uvicorn's 5.0 s worker ping timeout so a slow build returns 504
+#: instead of stalling the healthcheck thread and triggering SIGKILL / H13).
+FUTURES_CHART_TIMEOUT_MS: int = 3_500
 
 CURRENT_CHART_DEADLINE: ContextVar[float | None] = ContextVar(
     "futures_chart_deadline",
     default=None,
+)
+
+#: Set only inside off-request-path background workers building ``resp:*`` rows.
+BYPASS_OFF_PATH_CHART_GATE: ContextVar[bool] = ContextVar(
+    "bypass_off_path_chart_gate",
+    default=False,
 )
 
 _PY_WAIT_GRACE_S: float = 0.25
