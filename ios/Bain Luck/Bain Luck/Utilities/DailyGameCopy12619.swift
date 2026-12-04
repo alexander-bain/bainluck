@@ -137,4 +137,48 @@ enum DailyGameCopy12619 {
     static func stepScorePoints(_ points: Int) -> String {
         "\(points) pts"
     }
+
+    // MARK: - Post-Result (`627: A` & `633`)
+    static let backTomorrowPrompt = "Back tomorrow?"
+
+    static func backTomorrowChoiceLabel(_ choice: DailyGameBackTomorrowChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Yes"
+        case .maybe:
+            return "Maybe"
+        case .no:
+            return "No"
+        }
+    }
+
+    static func returnForecastText(percent: Int) -> String {
+        "Chance you're back tomorrow: \(percent)%"
+    }
+
+    static func challengeHeading(score: Int) -> String {
+        "Which friend could beat \(score)? 🤔"
+    }
+
+    static let challengeBody = "Send today's 15-card run to a friend and see how their picks compare."
+    static let challengeShareCTA = "Send challenge"
+
+    static func challengeShareText(score: Int, maxScore: Int) -> String {
+        "I scored \(score) / \(maxScore) on today's Bain Luck. Think you can beat it?"
+    }
+
+    static let challengeDoneCTA = "Sent — Next"
+    static let followBridgeHeading = "Follow what you picked"
+    static let followBridgeBody = "Keep up to three topics from today's run on My Stuff as their odds move."
+    static let followActionLabel = "Follow"
+    static let followingActionLabel = "Following"
+    static let reminderHeading = "Play again tomorrow"
+    static let reminderBody = "Get one daily reminder when tomorrow's 15 cards open at 6 AM."
+    static let reminderAcceptCTA = "Remind me tomorrow"
+    static let accountHeading = "Save your score"
+    static let accountBody = "Sign in to keep today's plays and follows synced across devices."
+    static let accountSignInCTA = "Sign in"
+    static let continueCTA = "Continue"
+    static let notNowCTA = "Not now"
+    static let postResultDoneNote = "You're all set for today."
 }
