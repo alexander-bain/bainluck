@@ -4,6 +4,26 @@ import os
 
 private let logger = Logger(subsystem: "com.bainluck", category: "search")
 
+/// Synchronous last-known trending queries for cold Search opens (`#14341`).
+/// Only consulted when production services are active so injected test
+/// transports stay isolated and deterministic.
+enum SearchTrendingCache14341 {
+    private static let defaultsKey = "bainluck_search_trending_cache_v1"
+
+    static func load(defaults: UserDefaults = .standard) -> [TrendingQuery] {
+        guard let data = defaults.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode([TrendingQuery].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func save(_ queries: [TrendingQuery], defaults: UserDefaults = .standard) {
+        guard let encoded = try? JSONEncoder().encode(queries) else { return }
+        defaults.set(encoded, forKey: defaultsKey)
+    }
+}
+
 final class SearchViewModel: ObservableObject {
     @Published var query = ""
     @Published var suggestions: [TypeaheadSuggestion] = []
@@ -38,19 +58,25 @@ final class SearchViewModel: ObservableObject {
     // surface the user has left. Mirrors FuturesListViewModel.loadGeneration.
     private var searchGeneration = 0
 
-    // Injectable full-search transport so the stale-response race is
-    // deterministically testable (default preserves production behavior).
+    // Injectable full-search & trending transports so stale/layout races are
+    // deterministically testable (defaults preserve production behavior).
     typealias SearchFetching = (_ query: String, _ sport: String?) async throws -> SearchResponse
+    typealias TrendingFetching = () async throws -> TrendingSearchesResponse
     private let searchFetch: SearchFetching
+    private let trendingFetch: TrendingFetching
     private let checklistStore: FirstRunChecklistStore364A?
 
     init(
         searchFetch: @escaping SearchFetching = { query, sport in
             try await APIClient.shared.fetchSearch(query: query, sport: sport)
         },
+        trendingFetch: @escaping TrendingFetching = {
+            try await APIClient.shared.fetchTrendingSearches()
+        },
         checklistStore: FirstRunChecklistStore364A? = nil
     ) {
         self.searchFetch = searchFetch
+        self.trendingFetch = trendingFetch
         self.checklistStore = checklistStore
         recentSearches = RecentSearches.load()
     }
@@ -58,7 +84,7 @@ final class SearchViewModel: ObservableObject {
     @MainActor
     func loadTrending() async {
         do {
-            let response = try await APIClient.shared.fetchTrendingSearches()
+            let response = try await trendingFetch()
             trendingSearches = response.trending
         } catch {
             trendingSearches = []

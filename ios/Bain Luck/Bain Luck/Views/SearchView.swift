@@ -90,7 +90,14 @@ struct SearchView: View {
     private let publicSetsService: (any BrowsePublicSetsLoading)?
     private let maxSetPillsInEmptyState: Int?
     private let hasPreloadedTrending: Bool
-    @State private var loadedPublicSets: [BrowsePublicSet402A] = []
+    private let usesLiveEmptyStateDiscovery: Bool
+    private let usesLiveTrending: Bool
+    @State private var committedSets: [BrowsePublicSet402A]
+    @State private var setsAboveCategories: Bool
+    @State private var committedTrending: [TrendingQuery]
+    @State private var trendingAboveHint: Bool
+    @State private var hasResolvedTrendingLoad: Bool
+    @State private var leftSearchTab14341 = false
     /// #10878 / #4940 — the result row the Mac arrow keys have picked, by its
     /// canonical route. Never set anywhere else, so iPhone and iPad draw and
     /// behave exactly as before.
@@ -114,12 +121,18 @@ struct SearchView: View {
         publicSetsService: (any BrowsePublicSetsLoading)? = nil,
         maxSetPillsInEmptyState: Int? = SearchView.defaultMaxSetPillsInEmptyState,
         preloadedTrendingSearches: [TrendingQuery] = [],
-        preloadedRecentSearches: [String] = []
+        preloadedRecentSearches: [String] = [],
+        trendingFetch: SearchViewModel.TrendingFetching? = nil
     ) {
         self.macPlace = macPlace
         self.previewSets = previewSets
         self.maxSetPillsInEmptyState = maxSetPillsInEmptyState
         self.hasPreloadedTrending = !preloadedTrendingSearches.isEmpty
+        let liveDiscovery = discoveryService is ContainerDiscoveryService && previewSets.isEmpty && publicSetsService == nil
+        self.usesLiveEmptyStateDiscovery = liveDiscovery
+        let liveTrending = preloadedTrendingSearches.isEmpty && trendingFetch == nil && macPlace == nil
+        self.usesLiveTrending = liveTrending
+
         if let publicSetsService {
             self.publicSetsService = publicSetsService
         } else if discoveryService is ContainerDiscoveryService && previewSets.isEmpty {
@@ -127,7 +140,24 @@ struct SearchView: View {
         } else {
             self.publicSetsService = nil
         }
-        let vm = macPlace?.models(orMake: { SearchViewModel() }) ?? SearchViewModel()
+
+        let seededSets: [BrowsePublicSet402A] = {
+            if !previewSets.isEmpty { return previewSets }
+            if liveDiscovery { return BrowseSetsCache14341.load() }
+            return []
+        }()
+        let seededTrending: [TrendingQuery] = {
+            if !preloadedTrendingSearches.isEmpty { return preloadedTrendingSearches }
+            if liveTrending { return SearchTrendingCache14341.load() }
+            return []
+        }()
+
+        let vm = macPlace?.models(orMake: {
+            if let trendingFetch {
+                return SearchViewModel(trendingFetch: trendingFetch)
+            }
+            return SearchViewModel()
+        }) ?? (trendingFetch.map { SearchViewModel(trendingFetch: $0) } ?? SearchViewModel())
         if !preloadedTrendingSearches.isEmpty {
             vm.setTrendingSearchesForTesting(preloadedTrendingSearches)
         }
@@ -137,6 +167,11 @@ struct SearchView: View {
         _viewModel = StateObject(wrappedValue: vm)
         _discoveryVM = StateObject(wrappedValue: ContainerDiscoveryViewModel(service: discoveryService))
         _path = State(initialValue: macPlace?.path ?? NavigationPath())
+        _committedSets = State(initialValue: seededSets)
+        _setsAboveCategories = State(initialValue: !seededSets.isEmpty)
+        _committedTrending = State(initialValue: seededTrending)
+        _trendingAboveHint = State(initialValue: !seededTrending.isEmpty)
+        _hasResolvedTrendingLoad = State(initialValue: !seededTrending.isEmpty)
     }
 
     /// Width available to the iPad card grids, in points. 0 until the first
@@ -159,28 +194,6 @@ struct SearchView: View {
         .init(icon: "chart.bar.fill", label: "Championship", query: "Championship"),
         .init(icon: "trophy.fill", label: "MVP", query: "MVP"),
     ]
-
-    private var combinedSetPills: [BrowsePublicSet402A] {
-        var seen = Set<String>()
-        var result: [BrowsePublicSet402A] = []
-        for s in previewSets where seen.insert(s.slug).inserted {
-            result.append(s)
-        }
-        for s in loadedPublicSets where seen.insert(s.slug).inserted {
-            result.append(s)
-        }
-        for entry in discoveryVM.entries where seen.insert(entry.collection.slug).inserted {
-            result.append(
-                BrowsePublicSet402A(
-                    slug: entry.collection.slug,
-                    title: entry.collection.name,
-                    subtitle: entry.subtitle,
-                    imageURL: nil
-                )
-            )
-        }
-        return result
-    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -270,14 +283,14 @@ struct SearchView: View {
         .task {
             consumePendingSearchQuery()
             consumeSearchFocusRequest()
-            if !hasPreloadedTrending {
-                await viewModel.loadTrending()
-            }
-            await discoveryVM.load()
-            if let publicSetsService,
-               let sets = try? await publicSetsService.loadPublicSets(),
-               !sets.isEmpty {
-                loadedPublicSets = sets
+            await loadEmptyStateData(promoteAfterRefresh: false)
+        }
+        .onChange(of: navCoordinator.selectedTab) { oldTab, newTab in
+            if oldTab == .search && newTab != .search {
+                leftSearchTab14341 = true
+            } else if leftSearchTab14341 && newTab == .search {
+                leftSearchTab14341 = false
+                Task { await loadEmptyStateData(promoteAfterRefresh: true) }
             }
         }
         .onChange(of: navCoordinator.pendingSearchQuery) { _, _ in
@@ -609,32 +622,12 @@ struct SearchView: View {
                     }
                 }
 
-                // Sets matching Browse (402: A, never finished/archive hubs)
-                if !combinedSetPills.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        emptySectionHeader13672("Sets")
-
-                        let visibleSets: [BrowsePublicSet402A] = {
-                            if let limit = maxSetPillsInEmptyState, limit > 0, combinedSetPills.count > limit {
-                                return Array(combinedSetPills.prefix(limit))
-                            }
-                            return combinedSetPills
-                        }()
-                        let showsAllSetsPill = maxSetPillsInEmptyState.map { $0 > 0 && combinedSetPills.count > $0 } ?? false
-
-                        FlowLayout(spacing: 8) {
-                            ForEach(visibleSets) { setItem in
-                                quickSearchChip(icon: "square.stack.3d.up.fill", label: setItem.title) {
-                                    path.append(setItem.route)
-                                }
-                            }
-                            if showsAllSetsPill {
-                                quickSearchChip(icon: "square.grid.2x2.fill", label: "All sets") {
-                                    navCoordinator.selectedTab = .leagues
-                                }
-                            }
-                        }
-                    }
+                // Sets matching Browse (402: A, never finished/archive hubs).
+                // #14341 — hold above Categories only when known synchronously on Frame 1
+                // or promoted by an explicit pull-to-refresh / tab return; late cold
+                // arrivals append below Hint so nothing already on screen shifts downward.
+                if setsAboveCategories, !committedSets.isEmpty {
+                    emptySetsSection(committedSets)
                 }
 
                 // Categories (navigate to dedicated views, matching Browse 402: A order)
@@ -664,27 +657,9 @@ struct SearchView: View {
                     }
                 }
 
-                // Trending / Explore
-                VStack(alignment: .leading, spacing: 10) {
-                    emptySectionHeader13672(viewModel.trendingSearches.isEmpty ? "Explore" : "Trending")
-
-                    FlowLayout(spacing: 8) {
-                        if viewModel.trendingSearches.isEmpty {
-                            ForEach(fallbackTrendingSearches) { item in
-                                quickSearchChip(icon: item.icon, label: item.label) {
-                                    viewModel.query = item.query
-                                    Task { await viewModel.search() }
-                                }
-                            }
-                        } else {
-                            ForEach(viewModel.trendingSearches) { trend in
-                                quickSearchChip(icon: "flame.fill", label: Self.formatTrendingQueryLabel(trend.query)) {
-                                    viewModel.query = trend.query
-                                    Task { await viewModel.search() }
-                                }
-                            }
-                        }
-                    }
+                // Trending / Explore when known at Frame 1 or promoted on refresh/return (#14341).
+                if trendingAboveHint {
+                    emptyTrendingOrExploreSection
                 }
 
                 // Hint
@@ -702,11 +677,127 @@ struct SearchView: View {
                     Spacer()
                 }
                 .padding(.top, 8)
+
+                if !setsAboveCategories, !committedSets.isEmpty {
+                    emptySetsSection(committedSets)
+                }
+
+                if !trendingAboveHint, hasResolvedTrendingLoad {
+                    emptyTrendingOrExploreSection
+                }
             }
             .padding(.horizontal)
             .padding(.top, 12)
         }
+        .refreshable {
+            await loadEmptyStateData(promoteAfterRefresh: true)
+        }
         .background(colorScheme == .dark ? Color.groupedBackground : DS.surface)
+    }
+
+    @ViewBuilder
+    private func emptySetsSection(_ sets: [BrowsePublicSet402A]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            emptySectionHeader13672("Sets")
+
+            let visibleSets: [BrowsePublicSet402A] = {
+                if let limit = maxSetPillsInEmptyState, limit > 0, sets.count > limit {
+                    return Array(sets.prefix(limit))
+                }
+                return sets
+            }()
+            let showsAllSetsPill = maxSetPillsInEmptyState.map { $0 > 0 && sets.count > $0 } ?? false
+
+            FlowLayout(spacing: 8) {
+                ForEach(visibleSets) { setItem in
+                    quickSearchChip(icon: "square.stack.3d.up.fill", label: setItem.title) {
+                        path.append(setItem.route)
+                    }
+                }
+                if showsAllSetsPill {
+                    quickSearchChip(icon: "square.grid.2x2.fill", label: "All sets") {
+                        navCoordinator.selectedTab = .leagues
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyTrendingOrExploreSection: some View {
+        let items = committedTrending
+        VStack(alignment: .leading, spacing: 10) {
+            emptySectionHeader13672(items.isEmpty ? "Explore" : "Trending")
+
+            FlowLayout(spacing: 8) {
+                if items.isEmpty {
+                    ForEach(fallbackTrendingSearches) { item in
+                        quickSearchChip(icon: item.icon, label: item.label) {
+                            viewModel.query = item.query
+                            Task { await viewModel.search() }
+                        }
+                    }
+                } else {
+                    ForEach(items) { trend in
+                        quickSearchChip(icon: "flame.fill", label: Self.formatTrendingQueryLabel(trend.query)) {
+                            viewModel.query = trend.query
+                            Task { await viewModel.search() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func loadEmptyStateData(promoteAfterRefresh: Bool) async {
+        let publicService = publicSetsService
+        let shouldLoadTrending = !hasPreloadedTrending || promoteAfterRefresh
+        async let trendingTask: Void = {
+            if shouldLoadTrending {
+                await viewModel.loadTrending()
+            }
+        }()
+        async let discoveryTask: Void = discoveryVM.load()
+        async let publicSetsTask: [BrowsePublicSet402A] = {
+            guard let publicService else { return [] }
+            return (try? await publicService.loadPublicSets()) ?? []
+        }()
+
+        _ = await trendingTask
+        _ = await discoveryTask
+        let publicSets = await publicSetsTask
+        guard !Task.isCancelled else { return }
+
+        let mergedSets = BrowseCollectionsView.mergeSets(
+            previewSets: previewSets,
+            publicSets: publicSets,
+            discoveryEntries: discoveryVM.entries
+        )
+
+        if usesLiveEmptyStateDiscovery, !mergedSets.isEmpty {
+            BrowseSetsCache14341.save(mergedSets)
+        }
+        if usesLiveTrending, !viewModel.trendingSearches.isEmpty {
+            SearchTrendingCache14341.save(viewModel.trendingSearches)
+        }
+
+        if promoteAfterRefresh {
+            committedSets = mergedSets
+            setsAboveCategories = !mergedSets.isEmpty
+            committedTrending = viewModel.trendingSearches
+            trendingAboveHint = true
+            hasResolvedTrendingLoad = true
+            return
+        }
+
+        if committedSets.isEmpty, !mergedSets.isEmpty {
+            committedSets = mergedSets
+        }
+        if !hasResolvedTrendingLoad {
+            committedTrending = viewModel.trendingSearches
+            hasResolvedTrendingLoad = true
+        }
     }
 
     private func emptySectionHeader13672(_ title: String) -> some View {
