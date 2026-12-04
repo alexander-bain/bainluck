@@ -628,6 +628,9 @@ final class FeedViewModel: ObservableObject {
         for key in dayLoadTasks.keys {
             dayLoadGenerations[key, default: 0] &+= 1
             dayLoadTasks[key]?.cancel()
+            if case .loading = dayFeedStates[key] {
+                dayFeedStates[key] = nil
+            }
         }
         dayLoadTasks.removeAll()
         siblingsPending = false
@@ -647,11 +650,19 @@ final class FeedViewModel: ObservableObject {
         let dayKey = pill.dayISO
         if !force {
             switch dayFeedStates[dayKey] {
-            case .loaded, .loading:
+            case .loaded:
                 if let activeTask = dayLoadTasks[dayKey] {
                     await activeTask.value
                 }
                 return
+            case .loading:
+                if let activeTask = dayLoadTasks[dayKey] {
+                    await activeTask.value
+                    if case .loaded = dayFeedStates[dayKey] {
+                        return
+                    }
+                }
+                // Stranded or cancelled .loading without an active task falls through to re-fetch.
             case .failed, nil:
                 break
             }

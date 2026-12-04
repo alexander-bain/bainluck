@@ -16,6 +16,7 @@ final class SportsDayRow14515Tests: XCTestCase {
         private let backfillResponse: FeedResponse
         private let dayResponses: [String: SportsDayFeedResponse]
         private let dayErrors: [String: Error]
+        private let beforeDayReturn: (@Sendable (Int) async -> Void)?
         private var _dayCalls: [(day: String, timezone: String, offsetMinutes: Int)] = []
 
         var dayCalls: [(day: String, timezone: String, offsetMinutes: Int)] {
@@ -26,7 +27,8 @@ final class SportsDayRow14515Tests: XCTestCase {
             mainResponse: FeedResponse,
             backfillResponse: FeedResponse? = nil,
             dayResponses: [String: SportsDayFeedResponse] = [:],
-            dayErrors: [String: Error] = [:]
+            dayErrors: [String: Error] = [:],
+            beforeDayReturn: (@Sendable (Int) async -> Void)? = nil
         ) {
             self.mainResponse = mainResponse
             self.backfillResponse = backfillResponse ?? (try! JSONDecoder().decode(
@@ -35,6 +37,7 @@ final class SportsDayRow14515Tests: XCTestCase {
             ))
             self.dayResponses = dayResponses
             self.dayErrors = dayErrors
+            self.beforeDayReturn = beforeDayReturn
         }
 
         nonisolated func fetchSportsFeed() async throws -> FeedResponse {
@@ -58,8 +61,12 @@ final class SportsDayRow14515Tests: XCTestCase {
             utcOffsetMinutes: Int,
             sport: String?
         ) async throws -> SportsDayFeedResponse {
-            lock.withLock {
+            let attempt = lock.withLock { () -> Int in
                 _dayCalls.append((day: day, timezone: timezone, offsetMinutes: utcOffsetMinutes))
+                return _dayCalls.count
+            }
+            if let beforeDayReturn {
+                await beforeDayReturn(attempt)
             }
             if let err = dayErrors[day] {
                 throw err
@@ -537,6 +544,84 @@ final class SportsDayRow14515Tests: XCTestCase {
         XCTAssertTrue(text.contains("Couldn't load games"), "Expected plain error message: \(text)")
         XCTAssertTrue(text.contains("Retry"), "Expected Retry button: \(text)")
         XCTAssertFalse(text.contains("HTTP 404"), "Raw developer error leaked into reader UI: \(text)")
+    }
+
+    func testViewDidStopMidDayLoadClearsLoadingAndAllowsRetryOnReturn() async throws {
+        let cal = ptCalendar()
+        let thuNow = try isoDate("2026-12-04T02:00:00Z")
+        let yesterday = try XCTUnwrap(SportsDayRow14515.pills(now: thuNow, calendar: cal).first(where: { $0.kind == .past }))
+        let mainFeed = try gameNightFeedResponse()
+        let yestResp = SportsDayFeedResponse(
+            day: yesterday.dayISO,
+            dayKind: "past",
+            timezone: "America/Los_Angeles",
+            items: try sampleYesterdayFinals()
+        )
+
+        actor FirstAttemptGate {
+            private var startedWaiter: CheckedContinuation<Void, Never>?
+            private var releaseWaiter: CheckedContinuation<Void, Never>?
+            private var didStart = false
+
+            func waitUntilFirstAttemptStarts() async {
+                if didStart { return }
+                await withCheckedContinuation { cont in
+                    startedWaiter = cont
+                }
+            }
+
+            func pauseFirstAttempt() async {
+                didStart = true
+                startedWaiter?.resume()
+                startedWaiter = nil
+                await withCheckedContinuation { cont in
+                    releaseWaiter = cont
+                }
+            }
+
+            func releaseFirstAttempt() {
+                releaseWaiter?.resume()
+                releaseWaiter = nil
+            }
+        }
+
+        let gate = FirstAttemptGate()
+        let provider = FakeSportsDayProvider14515(
+            mainResponse: mainFeed,
+            dayResponses: [yesterday.dayISO: yestResp],
+            beforeDayReturn: { attempt in
+                if attempt == 1 {
+                    await gate.pauseFirstAttempt()
+                }
+            }
+        )
+        let vm = FeedViewModel(client: provider, clock: { thuNow }, autoRefreshEnabled: false)
+
+        let firstTask = Task { @MainActor in
+            await vm.loadSportsDayIfNeeded(yesterday, calendar: cal)
+        }
+        await gate.waitUntilFirstAttemptStarts()
+        if case .loading = vm.dayFeedStates[yesterday.dayISO] {
+            // Expected while request is in flight.
+        } else {
+            XCTFail("Expected .loading state while day request is in flight")
+        }
+
+        vm.viewDidStop()
+        XCTAssertNil(vm.dayFeedStates[yesterday.dayISO], "viewDidStop must clear interrupted .loading state so return re-fetches")
+
+        await gate.releaseFirstAttempt()
+        await firstTask.value
+
+        vm.viewDidStart()
+        await vm.loadSportsDayIfNeeded(yesterday, calendar: cal)
+
+        XCTAssertEqual(provider.dayCalls.count, 2, "Returning after viewDidStop must trigger a second fetch")
+        if case .loaded(let loaded) = vm.dayFeedStates[yesterday.dayISO] {
+            XCTAssertEqual(loaded.items.count, yestResp.items.count)
+        } else {
+            XCTFail("Expected second load after viewDidStop to end in .loaded")
+        }
     }
 
     func testRenders14515BuildPicturesWhenRequested() throws {
