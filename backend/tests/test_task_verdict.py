@@ -604,6 +604,9 @@ class TestEnforcementScope:
             # #14482 / 574: A: daily /guess nightly writer and morning freeze.
             "write_guess_daily_cards",
             "guess_daily_maintenance",
+            # #14564 / 606: A: nightly /guess return forecast and morning grade.
+            "compute_guess_return_forecast",
+            "grade_guess_return_forecast",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):
