@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, patch
 
@@ -65,12 +66,20 @@ def _sample_frozen_pack(code: str = "g14495") -> dict:
     }
 
 
+def _is_iso_datetime(value: str) -> bool:
+    if len(value) < 10 or not any(sep in value for sep in ("T", "t", " ", ":")):
+        return False
+    try:
+        datetime.fromisoformat(value)
+        return True
+    except ValueError:
+        return False
+
+
 def _contains_forbidden_keys_or_values(
     obj,
     forbidden_values: set[str],
     forbidden_ids: set[int] | None = None,
-    *,
-    _in_timestamp: bool = False,
 ) -> list[str]:
     forbidden_keys = {
         "nickname",
@@ -86,25 +95,16 @@ def _contains_forbidden_keys_or_values(
     hits: list[str] = []
     if isinstance(obj, dict):
         for k, v in obj.items():
-            key_str = str(k)
-            if key_str in forbidden_keys:
+            if str(k) in forbidden_keys:
                 hits.append(f"key:{k}")
             hits.extend(
-                _contains_forbidden_keys_or_values(
-                    v,
-                    forbidden_values,
-                    forbidden_ids,
-                    _in_timestamp=(key_str == "generated_at"),
-                )
+                _contains_forbidden_keys_or_values(v, forbidden_values, forbidden_ids)
             )
     elif isinstance(obj, list):
         for item in obj:
             hits.extend(
                 _contains_forbidden_keys_or_values(
-                    item,
-                    forbidden_values,
-                    forbidden_ids,
-                    _in_timestamp=_in_timestamp,
+                    item, forbidden_values, forbidden_ids
                 )
             )
     elif isinstance(obj, int) and not isinstance(obj, bool):
@@ -115,9 +115,9 @@ def _contains_forbidden_keys_or_values(
         for val in forbidden_values:
             if val.lower() in low:
                 hits.append(f"val:{val}")
-        if forbidden_ids and not _in_timestamp:
+        if forbidden_ids and not _is_iso_datetime(obj):
             for fid in forbidden_ids:
-                if str(fid) in obj:
+                if re.search(rf"(?<!\d){re.escape(str(fid))}(?!\d)", obj):
                     hits.append(f"id_str:{fid}")
     return hits
 
@@ -125,12 +125,22 @@ def _contains_forbidden_keys_or_values(
 def test_forbidden_leak_checker_ignores_generated_at_clock_but_catches_ids():
     assert (
         _contains_forbidden_keys_or_values(
-            {"generated_at": "2026-12-05T16:55:06.402364+00:00", "rows": []},
+            {
+                "generated_at": "2026-12-05T16:55:06.402364+00:00",
+                "captured_at": "2026-12-05T16:55:06.402364+00:00",
+                "note": "ticket 13645",
+                "rows": [],
+            },
             {"ownerprivate"},
             forbidden_ids={364, 901},
         )
         == []
     )
+    assert _contains_forbidden_keys_or_values(
+        {"note": "acct 364"},
+        set(),
+        forbidden_ids={364, 901},
+    ) == ["id_str:364"]
     assert _contains_forbidden_keys_or_values(
         {"rows": [{"x": 364}]},
         set(),
