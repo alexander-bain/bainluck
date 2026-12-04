@@ -460,7 +460,7 @@ private struct BrowseTopicCard: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : (isSingleWord ? 1 : 2))
-                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize || !isSingleWord ? 1.0 : 0.8)
+                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize || !isSingleWord ? 1.0 : 0.68)
                     .allowsTightening(isSingleWord && !dynamicTypeSize.isAccessibilitySize)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -554,6 +554,18 @@ extension LeaguesView {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
                     LeaguesView().featuredGrid
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 16)
+            }
+        )
+    }
+
+    static func categoriesSampleForTest() -> AnyView {
+        AnyView(
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 14) {
+                    LeaguesView().topicSection
                 }
                 .padding(.horizontal, 22)
                 .padding(.vertical, 16)

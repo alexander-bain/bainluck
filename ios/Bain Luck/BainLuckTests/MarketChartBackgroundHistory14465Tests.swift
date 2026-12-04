@@ -288,7 +288,7 @@ final class MarketChartBackgroundHistory14465Tests: XCTestCase {
         imgDuringGate = harness.pumpAndSnapshot(loops: 6)
 
         let ocrBefore = try ocrStrings(imgDuringGate)
-        XCTAssertTrue(ocrBefore.contains { $0.contains("Odds History") }, "Small 7d chart must draw before full-range finishes: \(ocrBefore)")
+        XCTAssertTrue(ocrBefore.contains { $0.contains("Chance over time") }, "Small 7d chart must draw before full-range finishes: \(ocrBefore)")
         XCTAssertTrue(ocrBefore.contains { $0.contains("Past 7 days") })
         XCTAssertEqual(recorder.snapshotCalls(), [
             .init(hours: 168, fullRange: false),

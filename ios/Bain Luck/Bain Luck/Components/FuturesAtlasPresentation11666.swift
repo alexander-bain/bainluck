@@ -641,8 +641,20 @@ enum FuturesAtlasPresentation11666 {
             return "Medal & Podium Outlook"
         case "poker", "wsop":
             return "Bracelet & Table Field"
-        case "entertainment", "awards", "oscars":
+        case "awards", "oscars":
             return "Ceremony & Release Outlook"
+        case "entertainment":
+            let ceremonyOrReleaseWords = [
+                "oscar", "academy award", "grammy", "emmy", "tony", "golden globe",
+                "bafta", "sag award", "box office", "opening weekend", "gross",
+                "album", "movie", "film", "soundtrack", "billboard", "chart",
+                "release", "premiere", "award", "ceremony", "best picture",
+                "best actor", "best actress", "best director", "best song",
+                "nobel", "pulitzer", "booker",
+            ]
+            return ceremonyOrReleaseWords.contains(where: { lowerTitle.contains($0) })
+                ? "Ceremony & Release Outlook"
+                : nil
         case "economics", "finance", "macro", "earnings":
             let isEarnings = lowerTitle.contains("earnings")
                 || lowerTitle.contains("revenue")
@@ -1017,7 +1029,7 @@ enum FuturesAtlasPresentation11666 {
             && (lower.contains("champion") || lower.contains("winner") || lower.contains("title")) {
             return "Title Odds History"
         }
-        return "Odds History"
+        return "Chance over time"
     }
 
     nonisolated static func chartFooterCaption192A(
