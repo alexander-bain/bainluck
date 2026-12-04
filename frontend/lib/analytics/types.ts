@@ -94,6 +94,10 @@ export interface PageViewParams {
   referrer?: string;
   /** Internal navigation source */
   navigation_source?: 'direct' | 'internal' | 'external';
+  /** Sanitized landing UTM tags attached to first page_view after grant (#14566) */
+  campaign_source?: string;
+  campaign_medium?: string;
+  campaign_name?: string;
 }
 
 export interface NavigationClickParams {

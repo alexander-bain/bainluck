@@ -87,7 +87,8 @@ export function resolveWebFunnelCampaign(override?: string | null): FunnelCampai
   if (typeof window === "undefined") return "none";
   try {
     const params = new URLSearchParams(window.location.search || "");
-    const rawParam = params.get("c");
+    const rawC = params.get("c");
+    const rawParam = rawC !== null ? rawC : params.get("utm_campaign");
     if (rawParam !== null) {
       const parsed = parseFunnelCampaign(rawParam);
       if (parsed !== "none") {
