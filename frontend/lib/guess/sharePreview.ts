@@ -17,7 +17,43 @@ export const PACK_METADATA_TIMEOUT_MS = 2000;
 const PERCENT_DIGIT_RE = /\d+\s*%/;
 const VENUE_NAME_RE = /\b(kalshi|polymarket|draftkings|fanduel|betmgm|caesars|bovada|sportsbook)\b/i;
 const SPORTS_TOPIC_RE = /^(?:sports?|nfl|nba|mlb|nhl|wnba|ncaa[bfw]?|golf|pga|lpga|tennis|mma|ufc|boxing|f1|soccer|football|basketball|baseball|hockey|cricket)$/i;
-const KEEP_THIRD_PREPOSITIONS = new Set([
+const ALL_PREPOSITIONS = new Set([
+  "for",
+  "to",
+  "in",
+  "on",
+  "at",
+  "by",
+  "with",
+  "from",
+  "as",
+  "over",
+  "under",
+  "before",
+  "after",
+  "of",
+  "above",
+  "below",
+  "into",
+  "onto",
+  "about",
+  "against",
+  "between",
+  "through",
+  "during",
+  "without",
+  "within",
+  "along",
+  "across",
+  "behind",
+  "beyond",
+  "near",
+  "off",
+  "out",
+  "up",
+  "down",
+]);
+const KEEP_TRAILING_PREPOSITIONS = new Set([
   "for",
   "to",
   "in",
@@ -33,10 +69,52 @@ const KEEP_THIRD_PREPOSITIONS = new Set([
   "after",
 ]);
 const ARTICLES = new Set(["a", "an", "the"]);
+const BANNED_NAME_WORDS = new Set([
+  "a",
+  "an",
+  "the",
+  "no",
+  "best",
+  "top",
+  "under",
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+  "eleven",
+  "twelve",
+  "thirteen",
+  "fourteen",
+  "fifteen",
+  "sixteen",
+  "seventeen",
+  "eighteen",
+  "nineteen",
+  "twenty",
+  "thirty",
+  "forty",
+  "fifty",
+  "sixty",
+  "seventy",
+  "eighty",
+  "ninety",
+  "hundred",
+  "thousand",
+  "million",
+  "billion",
+]);
+const NON_VERB_MODIFIERS = new Set(["top", "best", "next", "new", "no"]);
 
 export interface PreviewSubjectPick {
   subjects: [string, string, string];
-  halfSentences: [string, string, string];
+  halfSentences: [string, string, string] | null;
   remaining: number;
 }
 
@@ -62,26 +140,52 @@ export function isSportsTopic(topic: string): boolean {
   return SPORTS_TOPIC_RE.test(topic.trim());
 }
 
+function isHalfSentenceNameWord(word: string): boolean {
+  if (!word || word.includes(":") || /\d/.test(word)) return false;
+  if (/['\u2019]s$/i.test(word)) return false;
+  if (!/^[A-Z]/.test(word)) return false;
+  const bare = bareWord(word);
+  return Boolean(bare) && !BANNED_NAME_WORDS.has(bare);
+}
+
+function isHalfSentenceVerbWord(word: string): boolean {
+  if (!/^[a-z]+$/.test(word)) return false;
+  return !ALL_PREPOSITIONS.has(word) && !ARTICLES.has(word) && !NON_VERB_MODIFIERS.has(word);
+}
+
 /**
- * Cut a card's `short` name into a half-sentence teaser (641: C):
- * - requires at least 3 words;
- * - takes the first two words, or three when word 3 is a preposition;
- * - never ends on an article (`a`, `an`, `the`);
- * - returns `null` if no cut can leave a strictly shorter prefix than `short`,
- *   or append `…` (single unicode ellipsis, no space before it).
+ * Cut a card's `short` name into a half-sentence teaser (final #14649 weekend rule):
+ * 1. Name (1 or 2 words): each word starts with a capital letter (`A-Z`), has no
+ *    colon, no digits, is not possessive (`'s` / `’s`), and is not an article,
+ *    `"no"`, `"best"`, `"top"`, `"under"`, or a number word.
+ * 2. Verb (next word): all lowercase ASCII letters, not a preposition, article,
+ *    or non-verb modifier (`top`, `best`, `next`, `new`, `no`).
+ * 3. Optional trailing preposition (`for`, `to`, `in`, `on`, `at`, `by`, `with`,
+ *    `from`, `as`, `over`, `under`, `before`, `after`) right after the verb.
+ * 4. Must leave a strictly shorter prefix than `short`; returns `prefix + "…"`.
  */
 export function cutToHalfSentence(short: string): string | null {
   const words = String(short ?? "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   if (words.length < 3) return null;
 
-  let count = 2;
-  if (KEEP_THIRD_PREPOSITIONS.has(bareWord(words[2]))) {
-    count = 3;
+  let nameLen: 1 | 2 | null = null;
+  if (isHalfSentenceNameWord(words[0]) && isHalfSentenceVerbWord(words[1])) {
+    nameLen = 1;
+  } else if (
+    words.length >= 4 &&
+    isHalfSentenceNameWord(words[0]) &&
+    isHalfSentenceNameWord(words[1]) &&
+    isHalfSentenceVerbWord(words[2])
+  ) {
+    nameLen = 2;
   }
-  while (count > 0 && ARTICLES.has(bareWord(words[count - 1]))) {
-    count -= 1;
+  if (nameLen === null) return null;
+
+  let count = nameLen + 1;
+  if (count < words.length && KEEP_TRAILING_PREPOSITIONS.has(bareWord(words[count]))) {
+    count += 1;
   }
-  if (count < 1 || count >= words.length) return null;
+  if (count >= words.length) return null;
 
   const prefix = words.slice(0, count).join(" ").replace(/[,:;.!?-]+$/, "").trim();
   if (!prefix) return null;
@@ -91,8 +195,10 @@ export function cutToHalfSentence(short: string): string | null {
 /**
  * Walk `cards` in order and pick one subject per distinct topic (up to 3),
  * allowing at most one sports topic when the pack has any non-sports topic.
- * Prefers cards in each topic whose `short` produces a valid half-sentence cut;
- * falls back to the first safe `short` in that topic only if none can be cut.
+ * For `halfSentences`, collect only cards that produce a valid half-sentence cut
+ * (one per distinct topic, or first 3 in card order if the pack has only one topic,
+ * with at most one sports card). Returns `halfSentences: null` if fewer than 3
+ * valid half-sentences exist — never emits an uncut subject or bad cut.
  */
 export function pickPreviewSubjects(cards: readonly PackCard[]): PreviewSubjectPick | null {
   if (!Array.isArray(cards) || cards.length < 3) return null;
@@ -105,7 +211,8 @@ export function pickPreviewSubjects(cards: readonly PackCard[]): PreviewSubjectP
   // Group eligible cards by normalized topic key in first-appearance order.
   const topicOrder: string[] = [];
   const candidatesByTopic = new Map<string, { short: string; half: string | null }[]>();
-  let pickedSports = false;
+  const allEligibleCards: { topicKey: string; short: string; half: string | null }[] = [];
+  let pickedSportsSubject = false;
 
   for (const card of cards) {
     if (!card) continue;
@@ -115,37 +222,71 @@ export function pickPreviewSubjects(cards: readonly PackCard[]): PreviewSubjectP
     if (!topicKey || !short) continue;
     if (hasDisallowedShareText(short)) continue;
 
+    const entry = { topicKey, short, half: cutToHalfSentence(short) };
+    allEligibleCards.push(entry);
+
     if (!candidatesByTopic.has(topicKey)) {
       const cardIsSports = isSportsTopic(topicKey);
-      if (hasNonSports && cardIsSports && pickedSports) continue;
-      if (cardIsSports) pickedSports = true;
+      if (hasNonSports && cardIsSports && pickedSportsSubject) continue;
+      if (cardIsSports) pickedSportsSubject = true;
       topicOrder.push(topicKey);
       candidatesByTopic.set(topicKey, []);
     }
 
     candidatesByTopic.get(topicKey)!.push({
-      short,
-      half: cutToHalfSentence(short),
+      short: entry.short,
+      half: entry.half,
     });
   }
 
+  const distinctTopics = new Set(allEligibleCards.map((entry) => entry.topicKey));
   const subjects: string[] = [];
-  const halfSentences: string[] = [];
+  const pickedHalves: string[] = [];
 
-  for (const topicKey of topicOrder) {
-    if (subjects.length >= 3) break;
-    const list = candidatesByTopic.get(topicKey) ?? [];
-    if (!list.length) continue;
-    const bestCuttable = list.find((entry) => entry.half !== null);
-    const chosen = bestCuttable ?? list[0];
-    subjects.push(chosen.short);
-    halfSentences.push(chosen.half ?? chosen.short);
+  if (distinctTopics.size === 1) {
+    let pickedSportsSubjectInSingle = false;
+    let pickedSportsHalfInSingle = false;
+    for (const entry of allEligibleCards) {
+      const cardIsSports = isSportsTopic(entry.topicKey);
+      if (subjects.length < 3 && !(hasNonSports && cardIsSports && pickedSportsSubjectInSingle)) {
+        if (cardIsSports) pickedSportsSubjectInSingle = true;
+        subjects.push(entry.short);
+      }
+      if (
+        entry.half &&
+        pickedHalves.length < 3 &&
+        !(hasNonSports && cardIsSports && pickedSportsHalfInSingle)
+      ) {
+        if (cardIsSports) pickedSportsHalfInSingle = true;
+        pickedHalves.push(entry.half);
+      }
+    }
+  } else {
+    for (const topicKey of topicOrder) {
+      if (subjects.length >= 3) break;
+      const list = candidatesByTopic.get(topicKey) ?? [];
+      if (!list.length) continue;
+      const bestCuttable = list.find((entry) => entry.half !== null);
+      subjects.push((bestCuttable ?? list[0]).short);
+    }
+
+    for (const topicKey of topicOrder) {
+      const firstHalf = (candidatesByTopic.get(topicKey) ?? []).find((entry) => entry.half !== null);
+      if (firstHalf?.half) {
+        pickedHalves.push(firstHalf.half);
+        if (pickedHalves.length >= 3) break;
+      }
+    }
   }
 
   if (subjects.length < 3) return null;
+
   return {
     subjects: [subjects[0], subjects[1], subjects[2]],
-    halfSentences: [halfSentences[0], halfSentences[1], halfSentences[2]],
+    halfSentences:
+      pickedHalves.length === 3
+        ? [pickedHalves[0], pickedHalves[1], pickedHalves[2]]
+        : null,
     remaining: Math.max(0, cards.length - 3),
   };
 }
@@ -221,7 +362,6 @@ export function buildGuessShareMetadata(input: {
 
   if (input.pack && picked) {
     const [a, b, c] = picked.subjects;
-    const [ha, hb, hc] = picked.halfSentences;
     const nMore = picked.remaining;
     const subjectList = `${a}, ${b}, ${c} and ${nMore} more`;
     const challenge = parseChallengeParams(
@@ -236,7 +376,8 @@ export function buildGuessShareMetadata(input: {
     } else if (challenge.score !== null) {
       shareTitle = `Can you beat ${challenge.score} today?`;
       shareDescription = `Today: ${subjectList}. Guess the Chance on Bain Luck. No betting.`;
-    } else {
+    } else if (picked.halfSentences !== null) {
+      const [ha, hb, hc] = picked.halfSentences;
       shareTitle = `${ha} ${hb} ${hc} Guess the chance.`;
       shareDescription = PLAIN_GUESS_DESCRIPTION;
     }
