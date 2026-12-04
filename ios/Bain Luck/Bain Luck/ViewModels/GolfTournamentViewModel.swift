@@ -63,12 +63,21 @@ final class GolfTournamentViewModel: ObservableObject {
     }
     #endif
 
+    private enum AtlasLoadOutcome: Sendable {
+        case loaded(EventAtlasGolfTournament11666.TournamentAtlasData)
+        case timedOut
+    }
+
     @MainActor
     func load() async {
         guard !skipNetworkLoad else { return }
         // A refresh keeps the last good screen up while it runs. Dropping back
         // to a skeleton on every pull-to-refresh is how a live page flickers.
-        if case .loaded = state {} else { state = .loading }
+        let wasAlreadyLoaded: Bool = {
+            if case .loaded = state { return true }
+            return false
+        }()
+        if !wasAlreadyLoaded { state = .loading }
 
         let currentSlug = slug
         let tournamentFetcher = tournamentFetchOverride
@@ -86,19 +95,29 @@ final class GolfTournamentViewModel: ObservableObject {
             // #14341 — load atlas data within `atlasLoadBudget` (1.5s worst-case on
             // slow networks) before clearing `.loading`, so leaderboard, finish
             // expectations, and closing-round cards commit atomically in one frame.
-            let loadedAtlas: EventAtlasGolfTournament11666.TournamentAtlasData
-            if ReleaseSurfaces.isEventPageAtlasEnabled(), !presentation.field.isEmpty {
-                loadedAtlas = await Self.loadAtlasDataWithBudget(
+            let nextAtlasData: EventAtlasGolfTournament11666.TournamentAtlasData
+            if ReleaseSurfaces.isEventPageAtlasEnabled() {
+                let outcome = await Self.loadAtlasDataWithBudget(
                     for: response,
                     tournamentSlug: currentSlug,
                     budget: budget,
                     fetcher: atlasFetcher
                 )
+                switch outcome {
+                case .loaded(let loadedAtlas):
+                    nextAtlasData = loadedAtlas
+                case .timedOut:
+                    // Preserve prior atlas cards on pull-to-refresh; on cold timeout,
+                    // mark declared slots/timeline as failed so UI does not show blank state.
+                    nextAtlasData = wasAlreadyLoaded
+                        ? atlasData
+                        : Self.timedOutAtlasData(for: response, tournamentSlug: currentSlug)
+                }
             } else {
-                loadedAtlas = EventAtlasGolfTournament11666.TournamentAtlasData()
+                nextAtlasData = wasAlreadyLoaded ? atlasData : EventAtlasGolfTournament11666.TournamentAtlasData()
             }
             guard !Task.isCancelled else { return }
-            atlasData = loadedAtlas
+            atlasData = nextAtlasData
             state = .loaded(presentation)
             logger.info("Golf tournament \(self.slug, privacy: .public) loaded")
         } catch {
@@ -114,31 +133,63 @@ final class GolfTournamentViewModel: ObservableObject {
         }
     }
 
+    nonisolated static func timedOutAtlasData(
+        for response: GolfTournamentDetailResponse,
+        tournamentSlug: String? = nil
+    ) -> EventAtlasGolfTournament11666.TournamentAtlasData {
+        var out = EventAtlasGolfTournament11666.TournamentAtlasData()
+        out.hasMakeCutMarket = response.markets.contains { $0.type == "make_cut" && !$0.marketIds.isEmpty }
+        let slotMapping: [(marketType: String, slot: String)] = [
+            ("winner", "win"),
+            ("top_5", "top5"),
+            ("top_10", "top10"),
+            ("top_20", "top20"),
+            ("make_cut", "makeCut"),
+        ]
+        for (marketType, slot) in slotMapping {
+            if response.markets.contains(where: { $0.type == marketType && !$0.marketIds.isEmpty }) {
+                out.failedMarketSlots.insert(slot)
+            }
+        }
+        if response.evolutionMarketId != nil {
+            out.failedMarketSlots.insert("win")
+        }
+        let hasSlug = !(response.tournament.slug?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || !(tournamentSlug?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if out.failedMarketSlots.contains("win") || hasSlug {
+            out.winnerTimelineFailed = true
+        }
+        return out
+    }
+
     private nonisolated static func loadAtlasDataWithBudget(
         for response: GolfTournamentDetailResponse,
         tournamentSlug: String,
         budget: Duration,
         fetcher: AtlasDataFetch?
-    ) async -> EventAtlasGolfTournament11666.TournamentAtlasData {
-        await withTaskGroup(of: EventAtlasGolfTournament11666.TournamentAtlasData?.self) { group in
+    ) async -> AtlasLoadOutcome {
+        await withTaskGroup(of: AtlasLoadOutcome.self) { group in
             group.addTask {
+                let data: EventAtlasGolfTournament11666.TournamentAtlasData
                 if let fetcher {
-                    return await fetcher(response, tournamentSlug)
+                    data = await fetcher(response, tournamentSlug)
+                } else {
+                    data = await Self.loadAtlasData(
+                        for: response,
+                        tournamentSlug: tournamentSlug,
+                        includeDefaultLeaderboard: true,
+                        includeDefaultTournamentTimeline: true
+                    )
                 }
-                return await Self.loadAtlasData(
-                    for: response,
-                    tournamentSlug: tournamentSlug,
-                    includeDefaultLeaderboard: true,
-                    includeDefaultTournamentTimeline: true
-                )
+                return .loaded(data)
             }
             group.addTask {
                 try? await Task.sleep(for: budget)
-                return nil
+                return .timedOut
             }
-            let first = await group.next() ?? nil
+            let first = await group.next() ?? .timedOut
             group.cancelAll()
-            return first ?? EventAtlasGolfTournament11666.TournamentAtlasData()
+            return first
         }
     }
 

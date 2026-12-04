@@ -381,5 +381,50 @@ final class GolfTournamentHoldStill14341Tests: XCTestCase {
         XCTAssertFalse(textLate.localizedCaseInsensitiveContains("56%"), "Timed-out atlas must not insert post-draw: \(textLate)")
         let roundYLate = try XCTUnwrap(topY(containing: "Round leaders", in: obsLate))
         XCTAssertLessThanOrEqual(abs(roundYLate - roundY0), 2.0, "Rounds card shifted after atlas timeout")
+
+        // Cold timeout must surface failed slot / timeline states rather than blank TournamentAtlasData().
+        let response = try decodeJSON(GolfTournamentDetailResponse.self, json: Self.tournamentJSON)
+        let fallbackAtlas = try makeRichAtlasData()
+        let vm = GolfTournamentViewModel(
+            slug: "the-masters",
+            tournamentFetchForTest: { _ in response },
+            atlasDataFetchForTest: { _, _ in
+                try? await Task.sleep(for: .milliseconds(400))
+                return fallbackAtlas
+            },
+            atlasLoadBudget: .milliseconds(50)
+        )
+        await vm.load()
+        XCTAssertTrue(vm.atlasData.hasMakeCutMarket)
+        XCTAssertTrue(vm.atlasData.winnerTimelineFailed)
+        XCTAssertEqual(vm.atlasData.failedMarketSlots, ["win", "top5", "top10", "top20", "makeCut"])
+    }
+
+    func testPullToRefreshTimeoutPreservesPriorAtlasData() async throws {
+        let response = try decodeJSON(GolfTournamentDetailResponse.self, json: Self.tournamentJSON)
+        let richAtlas = try makeRichAtlasData()
+        var atlasDelayMs: UInt64 = 10
+
+        let vm = GolfTournamentViewModel(
+            slug: "the-masters",
+            tournamentFetchForTest: { _ in response },
+            atlasDataFetchForTest: { _, _ in
+                try? await Task.sleep(for: .milliseconds(atlasDelayMs))
+                return richAtlas
+            },
+            atlasLoadBudget: .milliseconds(80)
+        )
+
+        // Initial load succeeds inside budget.
+        await vm.load()
+        XCTAssertEqual(vm.atlasData.top5Market?.id, 9002)
+        XCTAssertNotNil(vm.atlasData.liveLeaderboard)
+
+        // Pull-to-refresh hits budget timeout — must preserve prior loaded atlasData.
+        atlasDelayMs = 300
+        await vm.load()
+        XCTAssertEqual(vm.atlasData.top5Market?.id, 9002, "Pull-to-refresh timeout must keep prior Top 5 market")
+        XCTAssertNotNil(vm.atlasData.liveLeaderboard, "Pull-to-refresh timeout must keep prior leaderboard")
+        XCTAssertFalse(vm.atlasData.winnerTimelineFailed, "Preserved atlasData must not be overwritten with timeout state")
     }
 }
