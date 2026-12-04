@@ -5082,20 +5082,25 @@ def _project_thin_history_reads(market, snapshots: list) -> tuple[list, _ThinBoo
     return projected, thin_windows
 
 
+def _in_thin_book_window(
+    outcome_id: int, at: datetime, thin_windows: _ThinBookWindows
+) -> bool:
+    windows = thin_windows.get(outcome_id, ())
+    position = bisect_right(windows, at, key=lambda window: window[0])
+    if not position:
+        return False
+    end = windows[position - 1][1]
+    return end is None or at < end
+
+
 def _without_unproved_thin_venue_quotes(rows: list, thin_windows: _ThinBookWindows) -> list:
     """The venue's price series does not attest a trade in a thin book."""
     if not thin_windows:
         return rows
-    supported = []
-    for row in rows:
-        windows = thin_windows.get(row.outcome_id, ())
-        position = bisect_right(windows, row.captured_at, key=lambda window: window[0])
-        if position:
-            end = windows[position - 1][1]
-            if end is None or row.captured_at < end:
-                continue
-        supported.append(row)
-    return supported
+    return [
+        row for row in rows
+        if not _in_thin_book_window(row.outcome_id, row.captured_at, thin_windows)
+    ]
 
 
 def _drop_unsupported_snapshot_points(
@@ -5488,6 +5493,19 @@ async def _withheld_price_outcome_ids(
     return ids
 
 
+async def _trade_supported_market_prices(
+    db: AsyncSession, market: FuturesMarket
+) -> tuple[set[int], dict[int, float | None]]:
+    """Screen the board and carry any replacement trades to its readers."""
+    trades = await load_thin_midpoint_trades(db, [market])
+    if not trades:
+        return await _withheld_price_outcome_ids(db, market), trades
+    withheld = await _withheld_price_outcome_ids(
+        db, market, thin_midpoint_trades=trades
+    )
+    return withheld, trades
+
+
 @router.get("/{market_id}")
 async def get_futures_market_cached(
     market_id: int,
@@ -5596,13 +5614,9 @@ async def get_futures_market(
     # #6993 lifted this union into `_withheld_price_outcome_ids` so the group
     # route serves the same refusal. The composition is unchanged; it just has a
     # name now, and a second caller.
-    thin_midpoint_trades = await load_thin_midpoint_trades(db, [market])
-    if thin_midpoint_trades:
-        unsupported_price_ids = await _withheld_price_outcome_ids(
-            db, market, thin_midpoint_trades=thin_midpoint_trades
-        )
-    else:
-        unsupported_price_ids = await _withheld_price_outcome_ids(db, market)
+    unsupported_price_ids, thin_midpoint_trades = await _trade_supported_market_prices(
+        db, market
+    )
 
     # #8011: the one reader surface that heroes a single number, so the one that
     # has to answer "is anybody still observing this board". The fleet stamp is
@@ -8706,15 +8720,19 @@ async def get_probability_timeline(
     # scale ruling rejected by name. On a squeezed board the line and the table
     # are therefore on different scales; the honest fix for that is the board
     # not being squeezed (#7274), not a second fiction here.
+    withheld, thin_midpoint_trades = await _chart_db_stage(
+        db, lambda: _trade_supported_market_prices(db, market)
+    )
     canonical_board = {
         row["id"]: row
         for row in _format_market_detail(
             market,
             None,
-            await _chart_db_stage(db, lambda: _withheld_price_outcome_ids(db, market)),
+            withheld,
             unsupported_opening_ids=await _chart_db_stage(
                 db, lambda: load_unsupported_opening_ids(db, market.outcomes, {market.id: market})
             ),
+            thin_midpoint_trades=thin_midpoint_trades,
         )["outcomes"]
     }
     charted_outcomes = [o for o in charted_outcomes if o.id in canonical_board]
@@ -8853,6 +8871,7 @@ async def get_probability_timeline(
     # published bucket value. Filtered on the same rule and before the same
     # sparse decision as `/history`.
     _field_ids = _exclusive_field_outcome_ids([market])
+    _timeline_rows, thin_windows = _project_thin_history_reads(market, _timeline_rows)
     snapshots = _drop_unsupported_snapshot_points(
         _timeline_rows, charted_outcomes, _field_ids
     )
@@ -8869,6 +8888,7 @@ async def get_probability_timeline(
     venue_rows = venue.in_window(
         ARCHIVE_LIFETIME_FLOOR if full_range else cutoff, snapshots, top_outcome_id_list
     )
+    venue_rows = _without_unproved_thin_venue_quotes(venue_rows, thin_windows)
     # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
     # observation, so it still claims the archive interval it sits in.
     venue_unknown: list = []
@@ -8916,20 +8936,23 @@ async def get_probability_timeline(
         + (f" or {_LEG_ABSENT_BASIS}" if _leg_absent else "")
         + (f" or {_HEADLINE_MOVED_BASIS}" if _moved else "")
     )
-    await _chart_async_stage(
-        lambda: _consider_generic_history_fill(
-            venue, market, charted_outcomes,
-            chart_is_thin=_thin, chart_is_coarse=_coarse or _leg_absent or _moved,
-            headline_moved=_moved,
+    # A venue price series cannot repair a missing trade. Do not trigger a
+    # provider refill or a larger history read because these points were refused.
+    if not thin_windows:
+        await _chart_async_stage(
+            lambda: _consider_generic_history_fill(
+                venue, market, charted_outcomes,
+                chart_is_thin=_thin, chart_is_coarse=_coarse or _leg_absent or _moved,
+                headline_moved=_moved,
+            )
         )
-    )
 
     # Auto-extend for sparse markets (same logic as /history endpoint). Skipped
     # for in-play markets (#1138): those are pinned to the event start above and
     # are snapshot-dense, so extending would only re-introduce the pre-event dead
     # zone the clamp exists to remove.
     # And under `range=full`: the window already starts at the first capture.
-    _TIMELINE_EXTEND_TIERS = [] if clamped_to_start or full_range else [
+    _TIMELINE_EXTEND_TIERS = [] if clamped_to_start or full_range or thin_windows else [
         (20, 720),   # <20 snapshots -> try 30 days
         (10, 2160),  # <10 snapshots -> try 90 days
     ]
@@ -8989,17 +9012,24 @@ async def get_probability_timeline(
                         360, int((extended_hours * 3600) // _timeline_bucket_seconds) + 2
                     ),
                 )
+            _ext_timeline_rows, extended_thin_windows = _project_thin_history_reads(
+                market, _ext_timeline_rows
+            )
             extended_snapshots = _drop_unsupported_snapshot_points(
                 _ext_timeline_rows, charted_outcomes, _field_ids
             )
             extended_venue_rows = venue.in_window(
                 extended_cutoff, extended_snapshots, top_outcome_id_list
             )
+            extended_venue_rows = _without_unproved_thin_venue_quotes(
+                extended_venue_rows, extended_thin_windows
+            )
             if (len(extended_snapshots) + len(extended_venue_rows)) > (
                 len(snapshots) + len(venue_rows)
             ):
                 snapshots = extended_snapshots
                 venue_rows = extended_venue_rows
+                thin_windows = extended_thin_windows
                 actual_hours = extended_hours
                 window_start = extended_cutoff
 
@@ -9069,6 +9099,7 @@ async def get_probability_timeline(
     capture_instants: dict[int, dict[int, dict[datetime, list[float]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(list))
     )
+    trade_cells: set[tuple[int, int]] = set()
 
     for snap in snapshots:
         if snap.probability is not None:
@@ -9080,6 +9111,10 @@ async def get_probability_timeline(
             capture_instants[snap.outcome_id][bucket_key][snap.captured_at].append(
                 float(snap.probability)
             )
+            if thin_windows and _in_thin_book_window(
+                snap.outcome_id, snap.captured_at, thin_windows
+            ):
+                trade_cells.add((snap.outcome_id, bucket_key))
 
     # Collect all bucket keys across all outcomes
     all_bucket_keys = set()
@@ -9196,7 +9231,11 @@ async def get_probability_timeline(
             med_prob = median(probs)
 
             if oid in top_outcome_ids:
-                own_instants = relocated.get((oid, bucket_key))
+                own_instants = (
+                    capture_instants[oid][bucket_key]
+                    if (oid, bucket_key) in trade_cells
+                    else relocated.get((oid, bucket_key))
+                )
                 if own_instants is None:
                     entry["outcomes"][outcome_names[oid]] = round(med_prob, 6)
                     continue
@@ -9308,7 +9347,10 @@ async def get_probability_timeline(
     _timeline_settled_at = getattr(market, "settled_at", None)
     await add_timeline_steps(
         db, entries_by_instant,
-        {oid: outcome_names[oid] for oid in top_outcome_ids if oid in outcome_names},
+        {
+            oid: outcome_names[oid] for oid in top_outcome_ids
+            if oid in outcome_names and oid not in thin_windows
+        },
         now=now,
         until=(
             _timeline_settled_at if _timeline_settled_at is not None
@@ -10323,8 +10365,8 @@ async def get_futures_history(
         fresh_kalshi_no_bid_outcome_ids,
     )
 
-    _withheld_ids = await _chart_db_stage(
-        db, lambda: _withheld_price_outcome_ids(db, market)
+    _withheld_ids, _ = await _chart_db_stage(
+        db, lambda: _trade_supported_market_prices(db, market)
     )
     _stale_outcome_ids: set[int] = set()
     if getattr(market, "status", None) == "open":
@@ -10683,16 +10725,17 @@ async def get_futures_history(
             f"{venue.thin_basis} or {_HEADLINE_MOVED_BASIS}"
             if venue.thin_basis else _HEADLINE_MOVED_BASIS
         )
-    await _chart_async_stage(
-        lambda: _consider_generic_history_fill(
-            venue, market, charted_outcomes,
-            chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0],
-            chart_is_coarse=captures_are_coarse(
-                _capture_lines(snapshots), window_hours=actual_hours
-            ) or _leg_absent or _moved,
-            headline_moved=_moved,
+    if not thin_windows:
+        await _chart_async_stage(
+            lambda: _consider_generic_history_fill(
+                venue, market, charted_outcomes,
+                chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0],
+                chart_is_coarse=captures_are_coarse(
+                    _capture_lines(snapshots), window_hours=actual_hours
+                ) or _leg_absent or _moved,
+                headline_moved=_moved,
+            )
         )
-    )
 
     # Auto-extend if sparse
     for threshold, extended_hours in _EXTEND_TIERS:
@@ -10700,6 +10743,7 @@ async def get_futures_history(
         # #7936 makes the count keep that word, so a refused series counts zero.
         if (
             not full_range
+            and not thin_windows
             and (len(snapshots) + venue_density) < threshold
             and extended_hours > actual_hours
         ):
@@ -10852,6 +10896,7 @@ async def get_futures_history(
             ):
                 snapshots = extended_snapshots
                 field_venue_rows = extended_field_venue_rows
+                thin_windows = extended_thin_windows
                 venue_density = extended_venue_density
                 field_rows = extended_field
                 actual_hours = extended_hours
@@ -11353,7 +11398,13 @@ async def get_futures_history(
             return None
         return _steps_now
 
-    await add_history_steps(db, outcome_history, now=_steps_now, until_for=_step_until)
+    await add_history_steps(
+        db,
+        {oid: entry for oid, entry in outcome_history.items() if oid not in thin_windows}
+        if thin_windows else outcome_history,
+        now=_steps_now,
+        until_for=_step_until,
+    )
     _enforce_chart_budget()
 
     response: dict = {

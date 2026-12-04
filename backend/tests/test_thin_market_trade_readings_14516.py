@@ -12,6 +12,14 @@ from app.utils.futures_unsupported_price import (
     is_ungraded_thin_midpoint,
     thin_midpoint_trade,
 )
+from tests.test_futures_page_and_chart_withheld_parity_14017 import (
+    _market,
+    _outcome,
+    _patch_history_io,
+    _Session,
+    _snap,
+)
+from tests.test_the_chart_table_reads_the_board_7284 import _at
 
 
 # Public readings for market 112868 in the order posted on #14516.
@@ -67,8 +75,6 @@ def test_tight_unknown_graded_and_other_source_values_are_outside_the_rule(
 
 @pytest.mark.asyncio
 async def test_current_reading_agrees_on_detail_and_card(monkeypatch):
-    from tests.test_futures_page_and_chart_withheld_parity_14017 import _market, _outcome
-
     observed = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
     market = _market([
         _outcome(1, "Traded", 0.36, yes_bid=0.08, yes_ask=0.64, last_updated=observed),
@@ -152,3 +158,72 @@ def test_venue_series_resumes_when_a_later_tight_book_is_observed():
         for offset in (-1, 1, 3)
     ]
     assert futures._without_unproved_thin_venue_quotes(venue, windows) == [venue[0], venue[2]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_trade", [0.89, None], ids=["traded", "untraded"])
+async def test_both_chart_routes_keep_real_moves_and_share_the_boards_current_price(
+    monkeypatch, last_trade
+):
+    _patch_history_io(monkeypatch)
+    now = datetime(2026, 12, 4, 1, 58, tzinfo=timezone.utc)
+    market = _market(
+        [
+            _outcome(
+                1, "December 31, 2027", 0.83, yes_bid=0.71, yes_ask=0.95,
+                last_updated=now,
+            ),
+            _outcome(
+                2, "December 31, 2026", 0.22, yes_bid=0.21, yes_ask=0.23,
+                last_updated=now,
+            ),
+        ],
+        source="polymarket", name="Taylor Swift pregnant by...?",
+    )
+    market.market_type = "field"
+    market.mutually_exclusive = False
+    for outcome in market.outcomes:
+        outcome.team = None
+    first = now - timedelta(minutes=40)
+    midpoint = now - timedelta(minutes=30)
+    last = now - timedelta(minutes=20)
+    snapshots = [
+        _snap(1, first, 0.36, bookmaker="polymarket", yes_bid=0.23, yes_ask=0.49,
+              last_price=0.24),
+        _snap(1, midpoint, 0.72, bookmaker="polymarket", yes_bid=0.60, yes_ask=0.84),
+        _snap(1, last, 0.83, bookmaker="polymarket", yes_bid=0.71, yes_ask=0.95,
+              last_price=last_trade),
+        _snap(2, last, 0.22, bookmaker="polymarket", yes_bid=0.21, yes_ask=0.23),
+    ]
+
+    async def read_trades(db, venue, outcome_ids):
+        assert venue == "polymarket"
+        assert outcome_ids == [1]
+        return [(1, last_trade)]
+
+    monkeypatch.setattr(futures_price_screen, "_newest_venue_trade_rows", read_trades)
+    db = _Session(market, snapshots)
+    with _at(now):
+        timeline = await futures.get_probability_timeline(market.id, hours=48, db=db)
+        history = await futures.get_futures_history(
+            market.id, hours=48, top_n=10, champion=None, outcome_id=None, db=db,
+        )
+
+    name = "December 31, 2027"
+    assert next(row for row in timeline["outcomes"] if row["name"] == name)[
+        "current_probability"
+    ] == last_trade
+    wanted = {first.isoformat(): 0.24}
+    if last_trade is not None:
+        wanted[last.isoformat()] = last_trade
+    assert {
+        row["timestamp"]: row["outcomes"][name]
+        for row in timeline["timeline"]
+        if name in row["outcomes"]
+    } == wanted
+    assert {
+        point["timestamp"]: point["probability"]
+        for row in history["outcomes"]
+        if row["name"] == name
+        for point in row["history"]
+    } == wanted
