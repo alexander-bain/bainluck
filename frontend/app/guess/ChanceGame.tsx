@@ -1542,14 +1542,29 @@ export default function ChanceGame({
   const hashPart = shareablePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
     ? `#${encodeGroup(pack, shareablePeople)}`
     : "";
-  const url =
-    typeof window === "undefined"
-      ? ""
-      : !isLegacyPack && groupCode && game.phase === "results"
-        ? `${window.location.origin}/guess?group=${encodeURIComponent(groupCode)}&day=${encodeURIComponent(pack.id)}`
-        : !isLegacyPack && groupCode
-          ? `${window.location.origin}/guess?group=${encodeURIComponent(groupCode)}&day=${encodeURIComponent(pack.id)}${hashPart}`
-          : `${window.location.origin}/guess${hashPart}`;
+  const finishedNamedPlayer =
+    game.phase === "results"
+      ? game.here.find((p) => {
+          const cleaned = cleanDraftName(p.name);
+          return cleaned.length > 0 && cleaned.toLowerCase() !== "you";
+        }) ?? null
+      : null;
+  const url = (() => {
+    if (typeof window === "undefined") return "";
+    const params = new URLSearchParams();
+    if (!isLegacyPack && groupCode) {
+      params.set("group", groupCode);
+      params.set("day", pack.id);
+    }
+    if (finishedNamedPlayer) {
+      params.set("n", cleanDraftName(finishedNamedPlayer.name));
+      params.set("s", String(totalPoints(pack, finishedNamedPlayer)));
+    }
+    const qs = params.toString();
+    const querySuffix = qs ? `?${qs}` : "";
+    const fragment = !isLegacyPack && groupCode && game.phase === "results" ? "" : hashPart;
+    return `${window.location.origin}/guess${querySuffix}${fragment}`;
+  })();
 
   const boardAdminModeration = useMemo<BoardAdminModerationProps | undefined>(
     () =>
