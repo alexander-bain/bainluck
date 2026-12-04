@@ -2681,39 +2681,11 @@ struct DiscoverView: View {
                     .noteReviewPromptTrouble12304()
                 }
 
-                // Honest staleness banner (#1465): we are showing the last-good
-                // cached feed but the background refresh failed, so this is not
-                // confirmed-current. Never present stale data as fresh — surface a
-                // quiet, non-blocking retry rather than blanking the feed.
-                if vm.refreshFailedShowingCache, !vm.items.isEmpty {
-                    HStack(spacing: 12) {
-                        Image(systemName: "wifi.exclamationmark")
-                            .font(.title3)
-                            .foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Showing recent markets")
-                                .font(.caption.weight(.semibold))
-                            Text("Couldn't refresh — pull down or retry")
-                                .font(.caption2)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                        }
-                        Spacer()
-                        Button("Retry") {
-                            Task { await vm.load(mayReorder: false) }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.blue)
-                        .frame(minHeight: 44)
-                    }
-                    .padding(12)
-                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Showing recent markets. Couldn't refresh.")
-                    .accessibilityHint("Double-tap Retry to reload the latest feed")
-                    .noteReviewPromptTrouble12304()
-                }
+                // #14341: when revalidation fails over a cached deck, the honest
+                // "Showing recent markets" retry banner lives in a bottom
+                // `.safeAreaInset(edge: .bottom)` below the feed rather than at
+                // the top of the scroll stack, so its appearance never shifts
+                // cards down under the reader's thumb.
 
                 // Swipe hint (shown once, only when reader is signed in and can swipe for feedback — #14193 Call 71)
                 if DiscoverGuestFeedbackGate.shouldShowSwipeHint(authState: feedbackAuthState, hasDismissedHint: !showSwipeHint) {
@@ -3071,6 +3043,53 @@ struct DiscoverView: View {
                     .padding(.horizontal)
                     .padding(.vertical, 6)
                 }
+            }
+        }
+        // #14341: placed in the bottom safe-area inset rather than at row 0 of
+        // the feed stack so a failed background refresh never pushes cards down.
+        // Not animated, matching `.safeAreaInset(edge: .top)` above.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if vm.refreshFailedShowingCache, !vm.items.isEmpty {
+                HStack(spacing: 12) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.title3)
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Showing recent markets")
+                            .font(.caption.weight(.semibold))
+                        Text("Couldn't refresh — pull down or retry")
+                            .font(.caption2)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Retry") {
+                        Task { await vm.load(mayReorder: false) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("discover-stale-retry-button")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    Color.cardBackground
+                        .overlay(Color.orange.opacity(0.08))
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                .frame(maxWidth: contentMaxWidth)
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Showing recent markets. Couldn't refresh.")
+                .accessibilityHint("Double-tap Retry to reload the latest feed")
+                .accessibilityIdentifier("discover-stale-retry-banner")
+                .noteReviewPromptTrouble12304()
             }
         }
         .overlay(alignment: .bottom) { debugCountsBadge }
