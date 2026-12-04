@@ -4592,11 +4592,36 @@ async def maintain_futures_chart_cache_async(
         ).scalar_one()
         or 0
     )
+    standing_failed_samples: list[dict[str, Any]] = []
     if standing_failed_scopes > 0:
+        failed_sample_rows = (
+            await db.execute(
+                select(
+                    FuturesChartCache.market_id,
+                    FuturesChartCache.scope_key,
+                    FuturesChartCache.last_fill_error,
+                )
+                .where(FuturesChartCache.fill_status == "failed")
+                .order_by(
+                    FuturesChartCache.market_id.asc(),
+                    FuturesChartCache.scope_key.asc(),
+                )
+                .limit(5)
+            )
+        ).all()
+        standing_failed_samples = [
+            {
+                "market_id": int(r[0]),
+                "scope_key": str(r[1]),
+                "last_error": str(r[2] or "")[:80],
+            }
+            for r in failed_sample_rows
+        ]
         logger.error(
-            "futures_chart_cache: %d scope(s) in standing failed state (fail_streak >= %d)",
+            "futures_chart_cache: %d scope(s) in standing failed state (fail_streak >= %d) sample=%s",
             standing_failed_scopes,
             MAX_FAIL_STREAK,
+            standing_failed_samples,
         )
 
     if fills_started > 0 and fills_finished == 0 and scopes_failed_after_3_tries > 0:
@@ -4623,6 +4648,7 @@ async def maintain_futures_chart_cache_async(
         "fills_timed_out": fills_timed_out,
         "scopes_failed_after_3_tries": scopes_failed_after_3_tries,
         "standing_failed_scopes": standing_failed_scopes,
+        "standing_failed_samples": standing_failed_samples,
         "evicted_cache_rows": evicted_cache_rows,
         "db_statement_seconds": round(db_statement_seconds, 3),
         "table_rows": table_rows,

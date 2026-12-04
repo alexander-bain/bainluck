@@ -8445,6 +8445,7 @@ async def _serve_shorter_fallback_response(
     enqueued: bool,
     fallback_steps: tuple[int, ...],
     fallback_build_for_hours,
+    preparing: bool = True,
 ) -> Response:
     """Build and return a Call 121 HTTP 200 shorter chart + preparing metadata."""
     if not fallback_steps:
@@ -8470,22 +8471,24 @@ async def _serve_shorter_fallback_response(
         raise HTTPException(status_code=504, detail="Chart history timed out")
 
     served_hours = int(fallback_payload.get("actual_hours") or last_hours)
-    fallback_payload["preparing"] = True
-    fallback_payload["preparing_full_range"] = bool(full_range)
+    is_preparing = bool(preparing)
+    fallback_payload["preparing"] = is_preparing
+    fallback_payload["preparing_full_range"] = bool(full_range) if is_preparing else False
     if resp_scope is not None:
         fallback_payload["preparing_scope"] = resp_scope
     fallback_payload["requested_hours"] = int(hours)
     fallback_payload["served_hours"] = served_hours
-    fallback_payload["retry_after_seconds"] = 20
-    if route_kind == "hist":
-        existing_vh = fallback_payload.get("venue_history")
-        if isinstance(existing_vh, dict):
-            fallback_payload["venue_history"] = {**existing_vh, "fill": "requested"}
-        else:
-            fallback_payload["venue_history"] = {
-                "fill": "requested",
-                "status": "preparing",
-            }
+    if is_preparing:
+        fallback_payload["retry_after_seconds"] = 20
+        if route_kind == "hist":
+            existing_vh = fallback_payload.get("venue_history")
+            if isinstance(existing_vh, dict):
+                fallback_payload["venue_history"] = {**existing_vh, "fill": "requested"}
+            else:
+                fallback_payload["venue_history"] = {
+                    "fill": "requested",
+                    "status": "preparing",
+                }
 
     safe_route = "hist" if route_kind == "hist" else "tl"
     safe_range = "full" if full_range else "window"
@@ -8493,22 +8496,25 @@ async def _serve_shorter_fallback_response(
         getattr(market, "id", 0) or fallback_payload.get("market_id") or 0
     )
     logger.info(
-        "futures_chart_shorter_fallback route=%s market_id=%d range=%s served_hours=%d enqueued=%s",
+        "futures_chart_shorter_fallback route=%s market_id=%d range=%s served_hours=%d enqueued=%s preparing=%s",
         safe_route,
         safe_market_id,
         safe_range,
         int(served_hours),
         bool(enqueued),
+        is_preparing,
     )
+    headers = {
+        "X-Feed-Cache": "shorter-fallback",
+        "Cache-Control": "no-store",
+    }
+    if is_preparing:
+        headers["Retry-After"] = "20"
     return Response(
         content=_futures_page_cache._encode_body(fallback_payload),
         media_type="application/json",
         status_code=200,
-        headers={
-            "X-Feed-Cache": "shorter-fallback",
-            "Retry-After": "20",
-            "Cache-Control": "no-store",
-        },
+        headers=headers,
     )
 
 
@@ -8559,12 +8565,42 @@ async def _handle_chart_budget_fallback(
     full_range = wants_full_range(history_range)
     resp_scope: str | None = None
     enqueued = False
+    terminal_failed = False
     if cacheable_resp:
+        fallback_market = None
+        if (
+            not full_range
+            and hours > _SHORTER_FALLBACK_HOURS
+            and hours not in (720, 4320)
+            and hours < 8760
+            and hasattr(db, "execute")
+        ):
+            # Preserve full-range canonical scope parity for non-standard bare derived windows.
+            dl_token = _CURRENT_CHART_DEADLINE.set(new_chart_deadline(1_500))
+            try:
+                m_res = await db.execute(
+                    select(FuturesMarket.created_at).where(FuturesMarket.id == market_id)
+                )
+                m_created = m_res.scalar_one_or_none()
+                if asyncio.iscoroutine(m_created):
+                    m_created.close()
+                    m_created = None
+                if m_created is not None:
+                    fallback_market = SimpleNamespace(created_at=m_created)
+            except ChartBudgetExceeded:
+                if hasattr(db, "rollback"):
+                    await safe_rollback(db)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                _CURRENT_CHART_DEADLINE.reset(dl_token)
+
         resp_scope = resolve_response_scope_key(
             route_kind,
             hours=hours,
             full_range=bool(full_range),
             top_n=top_n,
+            market=fallback_market,
         )
         resp_res = None
         if hasattr(db, "execute"):
@@ -8592,9 +8628,10 @@ async def _handle_chart_budget_fallback(
                     page_cache_key=page_cache_key,
                     market=None,
                 )
+        terminal_failed = bool(resp_res is not None and resp_res.terminal_failed)
         enqueued = (
             False
-            if (resp_res is not None and resp_res.terminal_failed)
+            if terminal_failed
             else enqueue_futures_chart_cache_fill(market_id, resp_scope)
         )
 
@@ -8606,6 +8643,7 @@ async def _handle_chart_budget_fallback(
         full_range=bool(full_range),
         resp_scope=resp_scope,
         enqueued=enqueued,
+        preparing=not terminal_failed,
         fallback_steps=_shorter_fallback_steps(hours=hours, full_range=bool(full_range)),
         fallback_build_for_hours=fallback_build_for_hours,
     )
@@ -8650,7 +8688,7 @@ async def _serve_or_prepare_off_path_chart_response(
             return None
         finally:
             _CURRENT_CHART_DEADLINE.reset(dl_token)
-        if short_res.hit and short_res.body_bytes:
+        if short_res.hit and short_res.body_bytes and not short_res.stale:
             return _response_from_cached_chart_read(
                 resp_res=short_res,
                 route_kind=route_kind,
@@ -8701,7 +8739,7 @@ async def _serve_or_prepare_off_path_chart_response(
     finally:
         _CURRENT_CHART_DEADLINE.reset(dl_token)
 
-    if resp_res.hit and resp_res.body_bytes:
+    if resp_res.hit and resp_res.body_bytes and (is_large or not resp_res.stale):
         return _response_from_cached_chart_read(
             resp_res=resp_res,
             route_kind=route_kind,
@@ -8729,6 +8767,7 @@ async def _serve_or_prepare_off_path_chart_response(
         full_range=bool(full_range),
         resp_scope=resp_scope,
         enqueued=enqueued,
+        preparing=not resp_res.terminal_failed,
         fallback_steps=(_SHORTER_FALLBACK_HOURS, _SHORTER_FALLBACK_SECOND_STEP_HOURS, _SHORTER_FALLBACK_FINAL_STEP_HOURS),
         fallback_build_for_hours=fallback_build_for_hours,
     )
