@@ -62,6 +62,7 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var secondsRemaining: Int = DailyGameScoring12619.cardTimeLimitSeconds
     @Published private(set) var isPlayedToday: Bool = false
     @Published var draftGuess: Int?
+    @Published private(set) var betCheckChoice: DailyGameBetCheckChoice12619?
     @Published private(set) var backTomorrowChoice: DailyGameBackTomorrowChoice12619?
     @Published private(set) var postResultAsk: DailyGamePostResultAsk12619 = .challenge
     @Published private(set) var isPracticeReplay: Bool = false
@@ -224,6 +225,7 @@ final class DailyGameViewModel12619: ObservableObject {
                 return
             }
             isPlayedToday = tracker.isPlayedToday(dayPT: dayPT)
+            betCheckChoice = nil
             backTomorrowChoice = nil
             postResultAsk = .challenge
             answers = []
@@ -248,6 +250,7 @@ final class DailyGameViewModel12619: ObservableObject {
         answers prefilled: [Int?] = [],
         phase overridePhase: Phase? = nil,
         secondsRemaining overrideSeconds: Int? = nil,
+        betCheckChoice overrideBetCheckChoice: DailyGameBetCheckChoice12619? = nil,
         backTomorrowChoice overrideBackTomorrowChoice: DailyGameBackTomorrowChoice12619? = nil,
         postResultAsk overridePostResultAsk: DailyGamePostResultAsk12619 = .challenge,
         isPracticeReplay overrideIsPracticeReplay: Bool = false
@@ -257,6 +260,7 @@ final class DailyGameViewModel12619: ObservableObject {
         answers = prefilled
         currentIndex = min(max(0, startAtIndex), max(0, loaded.pack.cards.count - 1))
         isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
+        betCheckChoice = overrideBetCheckChoice
         backTomorrowChoice = overrideBackTomorrowChoice
         postResultAsk = overridePostResultAsk
         isPracticeReplay = overrideIsPracticeReplay
@@ -341,6 +345,18 @@ final class DailyGameViewModel12619: ObservableObject {
         }
     }
 
+    var requiresBetCheckOnCurrentReveal: Bool {
+        if case .revealedCard(let reveal) = phase {
+            return reveal.cardIndex == 0
+        }
+        return false
+    }
+
+    func selectBetCheck(_ choice: DailyGameBetCheckChoice12619) {
+        guard requiresBetCheckOnCurrentReveal else { return }
+        betCheckChoice = choice
+    }
+
     func selectBackTomorrow(_ choice: DailyGameBackTomorrowChoice12619) {
         guard phase == .finished else { return }
         backTomorrowChoice = choice
@@ -379,6 +395,7 @@ final class DailyGameViewModel12619: ObservableObject {
         stopClock()
         isPracticeReplay = true
         isPlayedToday = tracker.isPlayedToday(dayPT: pack.id)
+        betCheckChoice = nil
         backTomorrowChoice = nil
         postResultAsk = .challenge
         answers = []

@@ -76,6 +76,14 @@ nonisolated struct DailyGameFollowTarget12619: Decodable, Sendable, Hashable, Id
     }
 }
 
+/// `632` — One-tap anti-gambling check shown once right after Card 1 reveal (`Yes` / `No`).
+nonisolated enum DailyGameBetCheckChoice12619: String, Codable, CaseIterable, Sendable, Identifiable {
+    case yes
+    case no
+
+    var id: String { rawValue }
+}
+
 /// `627: A` — Three-option post-result self-report (`Yes` · `Maybe` · `No`).
 nonisolated enum DailyGameBackTomorrowChoice12619: String, Codable, CaseIterable, Sendable, Identifiable {
     case yes
