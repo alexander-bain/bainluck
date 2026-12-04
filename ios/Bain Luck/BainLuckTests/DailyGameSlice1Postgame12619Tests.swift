@@ -188,7 +188,86 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 source.range(of: #"\bcoins\b"#, options: [.regularExpression, .caseInsensitive]),
                 "Plural 'coins' currency word must not exist in \(url.lastPathComponent)"
             )
+            XCTAssertFalse(
+                source.contains("Sent — Next"),
+                "Challenge completion funnel must fire only from ShareLink, never an extra Sent button: \(url.lastPathComponent)"
+            )
         }
+    }
+
+    func testFunnelStepsDoNotRefireOnPracticeReplay() throws {
+        let edition = try decodeEdition(includeFollowTargets: true)
+        let suiteName = "DailyGameSlice1.FunnelReplay.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+
+        let lock = NSLock()
+        final class CounterBox: @unchecked Sendable {
+            var events: [String] = []
+        }
+        let box = CounterBox()
+        let spyFunnel = DailyGameFunnelRecorder12619(
+            recordFirstCardAnswered: { lock.withLock { box.events.append("first_card_answered") } },
+            recordEasyFinished: { lock.withLock { box.events.append("easy_finished") } },
+            recordAllFifteenFinished: { lock.withLock { box.events.append("all_fifteen_finished") } },
+            recordInviteSent: { lock.withLock { box.events.append("invite_sent") } },
+            recordReminderChoice: { accepted in lock.withLock { box.events.append(accepted ? "reminder_yes" : "reminder_no") } },
+            recordAccountChoice: { accepted in lock.withLock { box.events.append(accepted ? "account_yes" : "account_no") } }
+        )
+
+        let vm = DailyGameViewModel12619(tracker: tracker, funnel: spyFunnel, runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 0, phase: .playingCard)
+
+        for idx in 0..<edition.pack.cards.count {
+            if DailyGameScoring12619.isTap(edition.pack.cards[idx]) {
+                vm.selectTapOption(0)
+            } else {
+                vm.updateSliderGuess(50)
+            }
+            vm.lockInCurrentAnswer()
+            vm.advanceAfterReveal()
+            if case .stepComplete = vm.phase {
+                vm.advanceToNextStep()
+            }
+        }
+        XCTAssertEqual(vm.phase, .finished)
+        XCTAssertEqual(
+            box.events,
+            ["first_card_answered", "easy_finished", "all_fifteen_finished"]
+        )
+
+        // Restart in practice mode and complete all 15 cards again: playthrough funnel counters must NOT re-fire.
+        vm.restartLocallyForPractice()
+        XCTAssertTrue(vm.isPracticeReplay)
+        for idx in 0..<edition.pack.cards.count {
+            if DailyGameScoring12619.isTap(edition.pack.cards[idx]) {
+                vm.selectTapOption(0)
+            } else {
+                vm.updateSliderGuess(50)
+            }
+            vm.lockInCurrentAnswer()
+            vm.advanceAfterReveal()
+            if case .stepComplete = vm.phase {
+                vm.advanceToNextStep()
+            }
+        }
+        XCTAssertEqual(vm.phase, .finished)
+        XCTAssertEqual(
+            box.events,
+            ["first_card_answered", "easy_finished", "all_fifteen_finished"]
+        )
+
+        // Post-result explicit outcomes emit exact boolean choices.
+        vm.recordChallengeInviteSent()
+        vm.recordReminderOutcome(accepted: false)
+        vm.recordReminderOutcome(accepted: true)
+        vm.recordAccountOutcome(accepted: false)
+        vm.recordAccountOutcome(accepted: true)
+        XCTAssertEqual(
+            Array(box.events.dropFirst(3)),
+            ["invite_sent", "reminder_no", "reminder_yes", "account_no", "account_yes"]
+        )
     }
 
     // MARK: - Snapshot & OCR Verification (`390pt Light` + AX5 visual pass)

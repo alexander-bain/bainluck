@@ -7,17 +7,18 @@ import SwiftUI
 struct DailyGameView12619: View {
     @ObservedObject var vm: DailyGameViewModel12619
     let isSignedIn: Bool
-    let onRequestSignIn: (() -> Void)?
+    let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async -> Bool)?
 
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isReminderBusy = false
+    @State private var isSignInBusy = false
 
     init(
         vm: DailyGameViewModel12619,
         isSignedIn: Bool = false,
-        onRequestSignIn: (() -> Void)? = nil,
+        onRequestSignIn: (() async -> Bool)? = nil,
         onRequestReminder: (() async -> Bool)? = nil
     ) {
         self.vm = vm
@@ -912,12 +913,6 @@ struct DailyGameView12619: View {
                     VStack(alignment: .leading, spacing: 8) {
                         challengeShareControl(shareText: shareText, fillWidth: true)
 
-                        Button(DailyGameCopy12619.challengeDoneCTA) {
-                            AnonymousFunnelCounts608A.shared.recordInviteSent()
-                            vm.advancePostResultAsk(isSignedIn: isSignedIn)
-                        }
-                        .buttonStyle(.bordered)
-
                         Button(DailyGameCopy12619.notNowCTA) {
                             vm.advancePostResultAsk(isSignedIn: isSignedIn)
                         }
@@ -960,7 +955,8 @@ struct DailyGameView12619: View {
         .buttonStyle(.borderedProminent)
         .tint(DS.blueReadable)
         .recordsShareOpened {
-            AnonymousFunnelCounts608A.shared.recordInviteSent()
+            vm.recordChallengeInviteSent()
+            vm.advancePostResultAsk(isSignedIn: isSignedIn)
         }
     }
 
@@ -1097,7 +1093,7 @@ struct DailyGameView12619: View {
                         .disabled(isReminderBusy)
 
                         Button(DailyGameCopy12619.notNowCTA) {
-                            AnonymousFunnelCounts608A.shared.recordReminderChoice(accepted: false)
+                            vm.recordReminderOutcome(accepted: false)
                             vm.advancePostResultAsk(isSignedIn: isSignedIn)
                         }
                         .buttonStyle(.borderless)
@@ -1113,7 +1109,7 @@ struct DailyGameView12619: View {
                         .disabled(isReminderBusy)
 
                         Button(DailyGameCopy12619.notNowCTA) {
-                            AnonymousFunnelCounts608A.shared.recordReminderChoice(accepted: false)
+                            vm.recordReminderOutcome(accepted: false)
                             vm.advancePostResultAsk(isSignedIn: isSignedIn)
                         }
                         .font(.subheadline.weight(.medium))
@@ -1141,12 +1137,14 @@ struct DailyGameView12619: View {
         isReminderBusy = true
         Task {
             defer { isReminderBusy = false }
+            let accepted: Bool
             if let onRequestReminder {
-                let accepted = await onRequestReminder()
-                AnonymousFunnelCounts608A.shared.recordReminderChoice(accepted: accepted)
+                accepted = await onRequestReminder()
             } else {
-                _ = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+                let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+                accepted = GameAlertsPreference13083.isNotificationAuthorized(status)
             }
+            vm.recordReminderOutcome(accepted: accepted)
             vm.advancePostResultAsk(isSignedIn: isSignedIn)
         }
     }
@@ -1164,18 +1162,14 @@ struct DailyGameView12619: View {
 
             HStack(spacing: 12) {
                 Button(DailyGameCopy12619.accountSignInCTA) {
-                    if let onRequestSignIn {
-                        onRequestSignIn()
-                    } else {
-                        AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: true)
-                    }
-                    vm.advancePostResultAsk(isSignedIn: isSignedIn)
+                    triggerAccountSignIn()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(DS.blueReadable)
+                .disabled(isSignInBusy)
 
                 Button(DailyGameCopy12619.notNowCTA) {
-                    AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: false)
+                    vm.recordAccountOutcome(accepted: false)
                     vm.advancePostResultAsk(isSignedIn: isSignedIn)
                 }
                 .font(.subheadline.weight(.medium))
@@ -1194,6 +1188,19 @@ struct DailyGameView12619: View {
                 .stroke(DS.border, lineWidth: 1)
         )
         .accessibilityIdentifier("dailyGame12619.ask.account")
+    }
+
+    private func triggerAccountSignIn() {
+        guard !isSignInBusy, let onRequestSignIn else { return }
+        isSignInBusy = true
+        Task {
+            defer { isSignInBusy = false }
+            let signedIn = await onRequestSignIn()
+            if signedIn {
+                vm.recordAccountOutcome(accepted: true)
+                vm.advancePostResultAsk(isSignedIn: true)
+            }
+        }
     }
 
     private var doneAskBanner: some View {

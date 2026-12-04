@@ -166,7 +166,6 @@ enum DailyGameCopy12619 {
         "I scored \(score) / \(maxScore) on today's Bain Luck. Think you can beat it?"
     }
 
-    static let challengeDoneCTA = "Sent — Next"
     static let followBridgeHeading = "Follow what you picked"
     static let followBridgeBody = "Keep up to three topics from today's run on My Stuff as their odds move."
     static let followActionLabel = "Follow"
