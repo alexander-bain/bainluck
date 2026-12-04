@@ -226,6 +226,70 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                 }
             }
             .modifier(GameAlertsRootSheetModifier295A(controller: alertsPrompt))
+            .modifier(
+                AccountPitchMomentRootModifier14536(
+                    controller: AccountPitchMomentController14536.shared,
+                    authManager: authManager,
+                    alertsPrompt: alertsPrompt
+                )
+            )
+    }
+}
+
+private struct AccountPitchMomentRootModifier14536: ViewModifier {
+    @ObservedObject var controller: AccountPitchMomentController14536
+    @ObservedObject var authManager: AuthManager
+    @ObservedObject var alertsPrompt: GameAlertsPromptController295A
+
+    private var presentedMomentBinding: Binding<AccountPitchMoment14536?> {
+        Binding(
+            get: { authManager.isAuthenticated ? nil : controller.activeMoment },
+            set: { next in
+                if next == nil {
+                    controller.dismissActiveMoment(recordDecline: true)
+                }
+            }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                controller.setOtherSheetPresented(alertsPrompt.isSheetPresented)
+                if authManager.isAuthenticated {
+                    controller.handleSignInSuccess()
+                }
+            }
+            .onChange(of: alertsPrompt.isSheetPresented) { _, presented in
+                controller.setOtherSheetPresented(presented)
+            }
+            .onChange(of: authManager.isAuthenticated) { _, authed in
+                if authed {
+                    controller.handleSignInSuccess()
+                }
+            }
+            .sheet(item: presentedMomentBinding) { moment in
+                ScrollView {
+                    MakeBainLuckYoursCard14536(
+                        leadWithTeamsAndMarkets: moment.leadWithTeamsAndMarkets,
+                        confirmationBanner: moment.confirmationBannerText,
+                        isSigningIn: authManager.isSigningIn,
+                        errorMessage: authManager.error,
+                        onClearError: { authManager.error = nil },
+                        onAppleSignIn: { authManager.signInWithApple() },
+                        onGoogleSignIn: { authManager.signInWithGoogle() },
+                        onDismissLocalOnly: { controller.dismissActiveMoment(recordDecline: true) }
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 20)
+                    .padding(.bottom, 24)
+                }
+                .background(DS.surface.ignoresSafeArea())
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                #endif
+            }
     }
 }
 
