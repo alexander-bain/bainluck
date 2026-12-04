@@ -141,27 +141,82 @@ final class RowInitialsFallback387ATests: XCTestCase {
         ]
 
         for m in matrix {
-            let height: CGFloat = m.size.isAccessibilitySize ? 900 : 820
-            let view = NavigationStack {
-                VStack(alignment: .leading, spacing: 14) {
-                    MachineryDiscoverCardView(card: mixedDiscoverCard)
-                    MachinerySectionBlockView(visualBlock: mixedSectionBlock, members: [])
-                    Spacer(minLength: 0)
+            if m.size.isAccessibilitySize {
+                let discoverView = NavigationStack {
+                    VStack(alignment: .leading, spacing: 14) {
+                        MachineryDiscoverCardView(card: mixedDiscoverCard)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(14)
                 }
-                .padding(14)
-            }
-            .environment(\.machineryPreloadedImages12288, preloaded)
+                .environment(\.machineryPreloadedImages12288, preloaded)
 
-            let img = await renderView(view, width: m.width, height: height, scheme: m.scheme, typeSize: m.size)
-            let ocr = try ocrLines(img).joined(separator: " ")
+                let sectionView = NavigationStack {
+                    VStack(alignment: .leading, spacing: 14) {
+                        MachinerySectionBlockView(visualBlock: mixedSectionBlock, members: [])
+                        Spacer(minLength: 0)
+                    }
+                    .padding(14)
+                }
+                .environment(\.machineryPreloadedImages12288, preloaded)
 
-            XCTAssertTrue(ocr.contains("OC"), "\(m.tag) missing Olivia Colman initials 'OC': \(ocr)")
-            XCTAssertTrue(ocr.contains("HJ"), "\(m.tag) missing Hugh Jackman initials 'HJ': \(ocr)")
-            XCTAssertTrue(ocr.contains("LD"), "\(m.tag) missing Lana Del Rey initials 'LD': \(ocr)")
-            XCTAssertFalse(ocr.contains("…"), "\(m.tag) truncated text with ellipsis: \(ocr)")
+                let discoverImg = await renderView(discoverView, width: m.width, height: 1200, scheme: m.scheme, typeSize: m.size)
+                let sectionImg = await renderView(sectionView, width: m.width, height: 550, scheme: m.scheme, typeSize: m.size)
+                let discoverOCR = try ocrLines(discoverImg).joined(separator: " ")
+                let sectionOCR = try ocrLines(sectionImg).joined(separator: " ")
 
-            if let outDir, !outDir.isEmpty, let png = img.pngData() {
-                try png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent("\(m.tag).png"))
+                XCTAssertTrue(discoverOCR.contains("OC"), "\(m.tag) missing Olivia Colman initials 'OC': \(discoverOCR)")
+                XCTAssertTrue(sectionOCR.contains("HJ"), "\(m.tag) missing Hugh Jackman initials 'HJ': \(sectionOCR)")
+                XCTAssertTrue(sectionOCR.contains("LD"), "\(m.tag) missing Lana Del Rey initials 'LD': \(sectionOCR)")
+                XCTAssertFalse(discoverOCR.contains("…"), "\(m.tag) discover truncated text with ellipsis: \(discoverOCR)")
+                XCTAssertFalse(sectionOCR.contains("…"), "\(m.tag) section truncated text with ellipsis: \(sectionOCR)")
+
+                if let outDir, !outDir.isEmpty {
+                    let dir = URL(fileURLWithPath: outDir)
+                    if let png = discoverImg.pngData() {
+                        try png.write(to: dir.appendingPathComponent("\(m.tag)-discover.png"))
+                    }
+                    if let png = sectionImg.pngData() {
+                        try png.write(to: dir.appendingPathComponent("\(m.tag)-section.png"))
+                    }
+                    let combinedHeight = discoverImg.size.height + sectionImg.size.height
+                    let fmt = UIGraphicsImageRendererFormat()
+                    fmt.scale = discoverImg.scale
+                    fmt.opaque = true
+                    let combined = UIGraphicsImageRenderer(
+                        size: CGSize(width: m.width, height: combinedHeight),
+                        format: fmt
+                    ).image { _ in
+                        discoverImg.draw(in: CGRect(x: 0, y: 0, width: m.width, height: discoverImg.size.height))
+                        sectionImg.draw(in: CGRect(x: 0, y: discoverImg.size.height, width: m.width, height: sectionImg.size.height))
+                    }
+                    if let png = combined.pngData() {
+                        try png.write(to: dir.appendingPathComponent("\(m.tag).png"))
+                    }
+                }
+            } else {
+                let height: CGFloat = 820
+                let view = NavigationStack {
+                    VStack(alignment: .leading, spacing: 14) {
+                        MachineryDiscoverCardView(card: mixedDiscoverCard)
+                        MachinerySectionBlockView(visualBlock: mixedSectionBlock, members: [])
+                        Spacer(minLength: 0)
+                    }
+                    .padding(14)
+                }
+                .environment(\.machineryPreloadedImages12288, preloaded)
+
+                let img = await renderView(view, width: m.width, height: height, scheme: m.scheme, typeSize: m.size)
+                let ocr = try ocrLines(img).joined(separator: " ")
+
+                XCTAssertTrue(ocr.contains("OC"), "\(m.tag) missing Olivia Colman initials 'OC': \(ocr)")
+                XCTAssertTrue(ocr.contains("HJ"), "\(m.tag) missing Hugh Jackman initials 'HJ': \(ocr)")
+                XCTAssertTrue(ocr.contains("LD"), "\(m.tag) missing Lana Del Rey initials 'LD': \(ocr)")
+                XCTAssertFalse(ocr.contains("…"), "\(m.tag) truncated text with ellipsis: \(ocr)")
+
+                if let outDir, !outDir.isEmpty, let png = img.pngData() {
+                    try png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent("\(m.tag).png"))
+                }
             }
         }
 
@@ -403,7 +458,7 @@ final class RowInitialsFallback387ATests: XCTestCase {
         }
 
         let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = typeSize.isAccessibilitySize ? 2.0 : 3.0
+        fmt.scale = 3.0
         fmt.opaque = true
         return UIGraphicsImageRenderer(size: frame.size, format: fmt).image { _ in
             _ = container.view.drawHierarchy(in: container.view.bounds, afterScreenUpdates: true)
@@ -419,6 +474,7 @@ final class RowInitialsFallback387ATests: XCTestCase {
         let width = CGFloat(cg.width)
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
+        req.recognitionLanguages = ["en-US"]
         req.usesLanguageCorrection = false
         req.minimumTextHeight = 0.0
         try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])

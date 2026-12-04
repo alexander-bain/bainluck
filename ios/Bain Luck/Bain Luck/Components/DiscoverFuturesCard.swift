@@ -127,6 +127,10 @@ struct NativeFuturesDiscoverCard: View {
     /// numeral and the `.headline` name beneath it move together instead of
     /// drifting apart.
     @ScaledMetric(relativeTo: .largeTitle) private var heroNumeralSize: CGFloat = 52
+
+    private var resolvedHeroNumeralSize: CGFloat {
+        isNarrowTwoColumn ? min(heroNumeralSize, 32) : heroNumeralSize
+    }
     @ScaledMetric(relativeTo: .headline) private var cardTitleSizeAX: CGFloat = 17
     @ScaledMetric(relativeTo: .caption2) private var chipFontSizeAX: CGFloat = 11
     @ScaledMetric(relativeTo: .subheadline) private var shareIconSizeAX: CGFloat = 15
@@ -351,21 +355,25 @@ struct NativeFuturesDiscoverCard: View {
                         // the first glyph to lose width under compression.
                         // #14518 (592: A): follow active hero percents with "chance"
                         // on the same baseline.
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: isNarrowTwoColumn ? 4 : 6) {
                             HStack(alignment: .firstTextBaseline, spacing: 0) {
                                 Text(heroNumber)
-                                    .font(.system(size: heroNumeralSize, weight: .black).monospacedDigit())
+                                    .font(.system(size: resolvedHeroNumeralSize, weight: .black).monospacedDigit())
+                                    .fixedSize(horizontal: true, vertical: false)
                                 Text("%")
-                                    .font(.system(size: heroNumeralSize, weight: .black))
+                                    .font(.system(size: resolvedHeroNumeralSize, weight: .black))
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             if !isResolved {
                                 Text(MarketChanceLabel14518.unitWord)
-                                    .font(.title3.weight(.bold))
+                                    .font(isNarrowTwoColumn ? .caption.weight(.bold) : .title3.weight(.bold))
+                                    .fixedSize(horizontal: isNarrowTwoColumn, vertical: false)
                                     .foregroundStyle(.white.opacity(0.92))
                             }
                         }
-                        .minimumScaleFactor(0.72)
+                        .minimumScaleFactor(isNarrowTwoColumn ? 0.55 : 0.72)
                         .lineLimit(1)
+                        .layoutPriority(1)
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
                         .accessibilityElement(children: .combine)
