@@ -96,6 +96,7 @@ from app.utils.futures_price_screen import (
     _unsupported_price_candidates,
     _unsupported_price_verdicts,
 )
+from app.utils.futures_categorization import correct_rate_decision_category
 from app.utils.futures_verified_title import (
     CONTRIBUTOR_SOURCES as VERIFIED_TITLE_SOURCES,
     SOURCE as REPRESENTATION_SOURCE,
@@ -2202,7 +2203,9 @@ async def browse_futures(
         items.append({
             "id": market.id,
             "name": market.name,
-            "llm_sport_category": market.llm_sport_category,
+            "llm_sport_category": correct_rate_decision_category(
+                market.name, market.llm_sport_category
+            ),
             "source": market.source,
             "resolution_date": market.resolution_date.isoformat() if market.resolution_date else None,
             "top_outcomes": top3,
@@ -2664,7 +2667,9 @@ async def faceted_futures_search(
         formatted.append({
             "id": market.id,
             "name": market.name,
-            "llm_sport_category": market.llm_sport_category,
+            "llm_sport_category": correct_rate_decision_category(
+                market.name, market.llm_sport_category
+            ),
             "source": market.source,
             "resolution_date": market.resolution_date.isoformat() if market.resolution_date else None,
             # STRIPPED — SCHEDULED, not yet executed. Queue 333, C272/B4 census (#1620).
@@ -9268,7 +9273,9 @@ async def get_probability_timeline(
     payload = {
         "market_id": market_id,
         "market_name": market.name,
-        "sport_category": market.llm_sport_category,
+        "sport_category": correct_rate_decision_category(
+            market.name, market.llm_sport_category
+        ),
         "source": market.source,
         "hours": requested_hours,
         "actual_hours": actual_hours,
@@ -9578,7 +9585,9 @@ async def get_cross_source_timeline(
         "market_name": markets[0].name,
         "canonical_key": canonical_key,
         "sources": sources,
-        "sport_category": markets[0].llm_sport_category,
+        "sport_category": correct_rate_decision_category(
+            markets[0].name, markets[0].llm_sport_category
+        ),
         "source": "merged",
         "hours": hours,
         "top": top,
@@ -11380,8 +11389,10 @@ def _format_market_summary(market: FuturesMarket, source_count_map: dict = None)
             if market.sport
             else None
         ),
-        "category": market.category,
-        "llm_sport_category": market.llm_sport_category,
+        "category": correct_rate_decision_category(market.name, market.category),
+        "llm_sport_category": correct_rate_decision_category(
+            market.name, market.llm_sport_category
+        ),
         "status": market.status,
         "source": market.source,
         "resolution_date": market.resolution_date.isoformat() if market.resolution_date else None,
@@ -13009,8 +13020,10 @@ def _format_market_detail(
             if market.sport
             else None
         ),
-        "category": market.category,
-        "llm_sport_category": market.llm_sport_category,
+        "category": correct_rate_decision_category(market.name, market.category),
+        "llm_sport_category": correct_rate_decision_category(
+            market.name, market.llm_sport_category
+        ),
         "status": market.status,
         "source": market.source,
         "external_id": market.external_id,
@@ -13232,7 +13245,9 @@ async def get_group(
             # Shape field (#194) — same contract as the detail payload above.
             "market_type": m.market_type,
             "market_tier": m.market_tier,
-            "llm_sport_category": m.llm_sport_category,
+            "llm_sport_category": correct_rate_decision_category(
+                m.name, m.llm_sport_category
+            ),
             "status": m.status,
             "market_metadata": m.market_metadata,
             "commence_time": m.commence_time.isoformat() if m.commence_time else None,
