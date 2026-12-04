@@ -4140,48 +4140,54 @@ def _search_board_is_decided(market) -> bool:
     return _search_board_decided_band(market) > 0
 
 
-def _graduated_decided_order(markets: list) -> list:
-    """#14522: soft graduated yield for decided boards within a homogeneous group."""
+def _decided_boards_last(markets: list) -> list:
+    """#8726 / #14522: narrowed graduated decided yield.
+
+    - Contested markets (`band == 0`) keep their exact incoming relative order
+      regardless of `event_id` (game-night lines never fall behind season markets).
+    - Borderline/strong/foregone decided markets (`band` 1/2/3) yield at most
+      1 / 3 / all trailing open markets. A decided market with no game
+      (`event_id is None`) counts only open markets with no game when giving way,
+      so a decided person market (`LeBron James Next Team`) never falls behind
+      that player's trailing single-game props.
+    """
     if len(markets) < 2:
         return markets
     bands = [_search_board_decided_band(m) for m in markets]
     if all(b == 0 for b in bands) or all(b > 0 for b in bands):
         return markets
-    n = len(markets)
-    open_after = [0] * n
-    seen_open = 0
-    for i in range(n - 1, -1, -1):
-        open_after[i] = seen_open
-        if bands[i] == 0:
-            seen_open += 1
+
+    open_slot: dict[int, int] = {}
+    slot_counter = 0
+    for idx, b in enumerate(bands):
+        if b == 0:
+            open_slot[idx] = slot_counter
+            slot_counter += 1
+
     open_before = 0
     keyed = []
+    n = len(markets)
     for idx, (m, band) in enumerate(zip(markets, bands)):
         if band == 0:
-            keyed.append((open_before, 0, idx, m))
+            keyed.append((open_slot[idx], 0, idx, m))
             open_before += 1
+            continue
+        is_non_game = getattr(m, "event_id", None) is None
+        if is_non_game:
+            eligible = [
+                j
+                for j in range(idx + 1, n)
+                if bands[j] == 0 and getattr(markets[j], "event_id", None) is None
+            ]
         else:
-            cap = _DECIDED_BAND_YIELD_CAP[band]
-            yield_cnt = open_after[idx] if cap is None else min(cap, open_after[idx])
-            slot = open_before + yield_cnt - 1
-            keyed.append((slot, band, idx, m))
+            eligible = [j for j in range(idx + 1, n) if bands[j] == 0]
+        cap = _DECIDED_BAND_YIELD_CAP[band]
+        yield_cnt = len(eligible) if cap is None else min(cap, len(eligible))
+        slot = (open_before - 1) if yield_cnt == 0 else open_slot[eligible[yield_cnt - 1]]
+        keyed.append((slot, 1, idx, m))
+
     keyed.sort(key=lambda t: (t[0], t[1], t[2]))
     return [m for _, _, _, m in keyed]
-
-
-def _decided_boards_last(markets: list) -> list:
-    """#8726 / #14522: graduated decided partition keeping non-game boards ahead of game props.
-
-    Single-game props (`event_id is not None`) partition behind non-game boards
-    first so a decided headline market for a person/entity (`LeBron James Next Team`)
-    never falls behind that player's single-game props (`Assists O/U`, `Steals O/U`),
-    and graduated bands prevent a one-tick cross at 95% from dropping a market seven places.
-    """
-    if len(markets) < 2:
-        return markets
-    non_game = [m for m in markets if getattr(m, "event_id", None) is None]
-    game_props = [m for m in markets if getattr(m, "event_id", None) is not None]
-    return _graduated_decided_order(non_game) + _graduated_decided_order(game_props)
 
 
 def _name_words(text: str | None) -> list[str]:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import random
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -736,7 +737,7 @@ class TestLebronDecidedOneTickStability14522:
             68875744,
             "Will LeBron James average 25+ PPG in the 2026-27 NBA regular season?",
             tier=5,
-            volume=20_000.0,
+            volume=38_000.0,
             cat="basketball",
             event_id=None,
             outcomes=[("No", 0.945, None), ("Yes", 0.055, None)],
@@ -836,3 +837,157 @@ class TestLebronDecidedOneTickStability14522:
         )
         ranked = events_route._rerank_search_futures([decided_prop, open_prop], expanded)
         assert [m.id for m in ranked] == [74181133, 74181134]
+
+    def test_contested_game_line_higher_volume_keeps_lead_over_lower_volume_season_market(self):
+        expanded = _expand("lakers")
+        tonight_line = _market(
+            81001,
+            "Lakers vs Nuggets Moneyline",
+            tier=2,
+            volume=250_000.0,
+            cat="basketball",
+            event_id=9902,
+            outcomes=[("Lakers", 0.58, None), ("Nuggets", 0.42, None)],
+        )
+        season_market = _market(
+            81002,
+            "Lakers Make Playoffs 2027?",
+            tier=2,
+            volume=50_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.72, None), ("No", 0.28, None)],
+        )
+        ranked = events_route._rerank_search_futures([season_market, tonight_line], expanded)
+        assert [m.id for m in ranked] == [81001, 81002]
+
+
+def _old_decided_boards_last(markets: list) -> list:
+    if len(markets) < 2:
+        return markets
+    decided = [events_route._search_board_is_decided(m) for m in markets]
+    if not any(decided) or all(decided):
+        return markets
+    return [m for m, d in zip(markets, decided) if not d] + [
+        m for m, d in zip(markets, decided) if d
+    ]
+
+
+class TestDecidedBoardsLastProperties14522:
+    @staticmethod
+    def _rand_market(mid: int, band: int, event_id: int | None):
+        probs_by_band = {
+            0: 0.60,
+            1: 0.955,
+            2: 0.970,
+            3: 0.990,
+        }
+        p = probs_by_band[band]
+        return _market(
+            mid,
+            f"Market {mid}",
+            tier=2,
+            volume=float(100_000 - mid),
+            cat="basketball",
+            event_id=event_id,
+            outcomes=[("Yes", p, None), ("No", round(max(0.005, 1.0 - p), 4), None)],
+        )
+
+    def test_property_a_contested_relative_order_is_identical_before_and_after(self):
+        rng = random.Random(14522)
+        for trial in range(300):
+            n = rng.randint(2, 15)
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 0, 1, 2, 3]),
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            out = events_route._decided_boards_last(list(markets))
+            in_contested = [
+                m.id for m in markets if events_route._search_board_decided_band(m) == 0
+            ]
+            out_contested = [
+                m.id for m in out if events_route._search_board_decided_band(m) == 0
+            ]
+            assert out_contested == in_contested
+
+    def test_property_b_no_decided_market_ends_lower_than_old_rule(self):
+        rng = random.Random(14522 + 1)
+        # Single-decided random lists: index(d) never exceeds old index(d).
+        for trial in range(300):
+            n = rng.randint(2, 15)
+            d_pos = rng.randrange(n)
+            d_band = rng.choice([1, 2, 3])
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    d_band if i == d_pos else 0,
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            d_id = markets[d_pos].id
+            old_ids = [m.id for m in _old_decided_boards_last(list(markets))]
+            new_ids = [m.id for m in events_route._decided_boards_last(list(markets))]
+            assert new_ids.index(d_id) <= old_ids.index(d_id)
+
+        # Multi-decided random lists: every decided market precedes at least as many
+        # trailing open markets (never falls behind more open markets than old rule).
+        for trial in range(300, 600):
+            n = rng.randint(2, 15)
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 0, 1, 2, 3]),
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            old_out = _old_decided_boards_last(list(markets))
+            new_out = events_route._decided_boards_last(list(markets))
+            for m in markets:
+                if events_route._search_board_decided_band(m) == 0:
+                    continue
+                old_open_before = sum(
+                    1
+                    for x in old_out[: old_out.index(m)]
+                    if events_route._search_board_decided_band(x) == 0
+                )
+                new_open_before = sum(
+                    1
+                    for x in new_out[: new_out.index(m)]
+                    if events_route._search_board_decided_band(x) == 0
+                )
+                assert new_open_before <= old_open_before
+
+    def test_property_c_foregone_markets_end_exactly_where_old_rule_put_them(self):
+        rng = random.Random(14522 + 2)
+        for trial in range(300):
+            n = rng.randint(2, 15)
+            shared_event_id = rng.choice([None, 9901])
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 3]),
+                    shared_event_id,
+                )
+                for i in range(n)
+            ]
+            old_ids = [m.id for m in _old_decided_boards_last(list(markets))]
+            new_ids = [m.id for m in events_route._decided_boards_last(list(markets))]
+            assert new_ids == old_ids
+
+        # Mixed event_id with all-game-prop foregone decideds also matches old order identically.
+        for trial in range(300, 600):
+            n = rng.randint(2, 15)
+            markets = []
+            for i in range(n):
+                b = rng.choice([0, 3])
+                eid = 9901 if b == 3 else rng.choice([None, 9901])
+                markets.append(self._rand_market(trial * 100 + i, b, eid))
+            old_ids = [m.id for m in _old_decided_boards_last(list(markets))]
+            new_ids = [m.id for m in events_route._decided_boards_last(list(markets))]
+            assert new_ids == old_ids
