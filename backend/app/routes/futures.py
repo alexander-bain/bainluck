@@ -41,6 +41,7 @@ from app.utils.futures_single_outcome_history import (
     fetch_single_outcome_window_snapshots as _fetch_single_outcome_window_snapshots,
     session_is_postgres as _session_is_postgres,
 )
+from app.utils.futures_dated_trades import SWING_WINDOW, marked_trade_outcome_ids, volatile_outcomes
 from app.utils.folded_futures_snapshots import (
     expand_folded_snapshot_rows as _expand_folded_snapshot_rows,
     fetch_straddling_folded_rows as _fetch_straddling_folded_rows,
@@ -67,7 +68,6 @@ from app.utils.feed_market_quality import (
     FEED_EXCLUSIVE_SUM_MIN,
     FEED_LOCKED_CERTAIN_HIGH,
     FEED_LOCKED_CERTAIN_LOW,
-    FEED_PHANTOM_MIN_SPREAD,
     book_has_a_buyer,
     is_empty_book_midpoint,
 )
@@ -154,7 +154,6 @@ from app.utils.full_range_live import (
 from app.utils.futures_unsupported_price import (
     MIDPOINT_TRADE_SOURCES,
     WITHHELD_PRICE_FIELDS,
-    is_ungraded_thin_midpoint,
     market_is_proved_exclusive_field,
     row_carries_a_verdict,
     snapshot_price_is_unsupported,
@@ -5025,45 +5024,25 @@ def _support_filter(outcomes, exclusive_field_outcome_ids: set | None = None):
 _ThinBookWindows = dict[int, list[tuple[datetime, datetime | None]]]
 
 
-def _project_thin_history_reads(market, snapshots: list) -> tuple[list, _ThinBookWindows]:
-    """Find intervals when an open outcome's book could not support its price."""
+def _project_thin_history_reads(
+    market, snapshots: list, *, now: datetime | None = None
+) -> tuple[list, _ThinBookWindows]:
+    """A volatile outcome's chart uses dated trades across its visible window."""
     source = getattr(market, "source", None)
-    if source not in MIDPOINT_TRADE_SOURCES or getattr(market, "status", None) not in {"open", "active"}:
+    if source not in MIDPOINT_TRADE_SOURCES:
         return snapshots, {}
-    outcomes = {outcome.id: outcome for outcome in market.outcomes}
-    thin_since: dict[int, datetime] = {}
-    thin_windows: _ThinBookWindows = defaultdict(list)
-    for row in snapshots:
-        outcome = outcomes.get(row.outcome_id)
-        if outcome is None or row.bookmaker != source:
-            continue
-        bid = _as_float(getattr(row, "yes_bid", None))
-        ask = _as_float(getattr(row, "yes_ask", None))
-        if bid is None and ask is None:
-            continue
-        if not is_ungraded_thin_midpoint(
-            row.bookmaker, getattr(outcome, "resolution_source", None),
-            getattr(outcome, "is_winner", None), _as_float(row.probability), bid, ask,
-        ):
-            if (
-                row.outcome_id in thin_since
-                and bid is not None and ask is not None
-                and 0 <= bid <= ask <= 1
-                and round(ask - bid, 10) < FEED_PHANTOM_MIN_SPREAD
-            ):
-                thin_windows[row.outcome_id].append(
-                    (thin_since.pop(row.outcome_id), row.captured_at)
-                )
-            continue
-        thin_since.setdefault(row.outcome_id, row.captured_at)
-    for oid, since in thin_since.items():
-        thin_windows[oid].append((since, None))
-    if not thin_windows:
+    selected = marked_trade_outcome_ids(market)
+    if getattr(market, "status", None) in {"open", "active"}:
+        now = now or datetime.now(timezone.utc)
+        selected |= volatile_outcomes(snapshots, venue=source, since=now - SWING_WINDOW, through=now)
+    if not selected:
         return snapshots, {}
+    thin_windows: _ThinBookWindows = {
+        oid: [(datetime.min.replace(tzinfo=timezone.utc), None)] for oid in selected
+    }
     return [
         row for row in snapshots
-        if row.outcome_id not in thin_windows
-        or not _in_thin_book_window(row.outcome_id, row.captured_at, thin_windows)
+        if row.outcome_id not in selected
     ], thin_windows
 
 
@@ -5079,7 +5058,7 @@ def _in_thin_book_window(
 
 
 def _without_unproved_thin_venue_quotes(rows: list, thin_windows: _ThinBookWindows) -> list:
-    """Use venue executions during thin-book intervals and quotes elsewhere."""
+    """Keep trades on trade-backed series and the usual readings elsewhere."""
     return [
         row for row in rows
         if _in_thin_book_window(row.outcome_id, row.captured_at, thin_windows)
@@ -8920,16 +8899,16 @@ async def get_probability_timeline(
         + (f" or {_LEG_ABSENT_BASIS}" if _leg_absent else "")
         + (f" or {_HEADLINE_MOVED_BASIS}" if _moved else "")
     )
-    # A venue price series cannot repair a missing trade. Do not trigger a
-    # provider refill or a larger history read because these points were refused.
-    if not thin_windows:
-        await _chart_async_stage(
-            lambda: _consider_generic_history_fill(
-                venue, market, charted_outcomes,
-                chart_is_thin=_thin, chart_is_coarse=_coarse or _leg_absent or _moved,
-                headline_moved=_moved,
-            )
+    # Trade-backed series need the existing background fill even when the
+    # site's other outcomes already have enough quotes to draw.
+    await _chart_async_stage(
+        lambda: _consider_generic_history_fill(
+            venue, market, charted_outcomes,
+            chart_is_thin=_thin or bool(thin_windows),
+            chart_is_coarse=_coarse or _leg_absent or _moved,
+            headline_moved=_moved or bool(thin_windows),
         )
+    )
 
     # Auto-extend for sparse markets (same logic as /history endpoint). Skipped
     # for in-play markets (#1138): those are pinned to the event start above and
@@ -10709,17 +10688,16 @@ async def get_futures_history(
             f"{venue.thin_basis} or {_HEADLINE_MOVED_BASIS}"
             if venue.thin_basis else _HEADLINE_MOVED_BASIS
         )
-    if not thin_windows:
-        await _chart_async_stage(
-            lambda: _consider_generic_history_fill(
-                venue, market, charted_outcomes,
-                chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0],
-                chart_is_coarse=captures_are_coarse(
-                    _capture_lines(snapshots), window_hours=actual_hours
-                ) or _leg_absent or _moved,
-                headline_moved=_moved,
-            )
+    await _chart_async_stage(
+        lambda: _consider_generic_history_fill(
+            venue, market, charted_outcomes,
+            chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0] or bool(thin_windows),
+            chart_is_coarse=captures_are_coarse(
+                _capture_lines(snapshots), window_hours=actual_hours
+            ) or _leg_absent or _moved,
+            headline_moved=_moved or bool(thin_windows),
         )
+    )
 
     # Auto-extend if sparse
     for threshold, extended_hours in _EXTEND_TIERS:

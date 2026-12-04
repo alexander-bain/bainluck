@@ -230,6 +230,7 @@ class PolymarketAPIService:
 
     GAMMA_BASE_URL = "https://gamma-api.polymarket.com"
     CLOB_BASE_URL = "https://clob.polymarket.com"
+    DATA_BASE_URL = "https://data-api.polymarket.com"
 
     # Note: We fetch ALL active events (no tag filtering). Categorization
     # happens in the polling task via tag-to-category mapping.
@@ -690,6 +691,19 @@ class PolymarketAPIService:
         except Exception as e:
             logger.warning("Failed to get midpoint for token %s: %s", token_id, e)
             return None
+
+    async def get_market_trades(self, condition_id: str) -> list[dict]:
+        """One bounded page of dated fills for an exact condition."""
+        response = await self.gamma_client.get(
+            f"{self.DATA_BASE_URL}/trades",
+            params={"market": condition_id, "limit": 100, "takerOnly": "true"},
+            timeout=8.0,
+        )
+        response.raise_for_status()
+        trades = response.json()
+        if not isinstance(trades, list):
+            raise ValueError("Polymarket trade response was not a list")
+        return trades
 
     async def get_prices_history(
         self,

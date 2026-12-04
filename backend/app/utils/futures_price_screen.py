@@ -14,10 +14,10 @@ from sqlalchemy.orm import aliased
 
 from app.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
 from app.utils.feed_market_quality import is_empty_book_midpoint
+from app.utils.futures_dated_trades import marked_trade_outcome_ids
 from app.utils.futures_unsupported_price import (
     MIDPOINT_TRADE_SOURCES,
     field_names_two_favourites,
-    is_ungraded_thin_midpoint,
     leg_has_no_live_support,
     market_is_proved_exclusive_field,
     midpoint_refuted_by_last_trade,
@@ -489,7 +489,7 @@ async def _newest_venue_trade_rows(
 async def load_thin_midpoint_trades(
     db: AsyncSession, markets: Sequence[FuturesMarket], *, now: datetime | None = None,
 ) -> dict[int, VenuePoint | None]:
-    """Read the latest dated execution for each open thin midpoint.
+    """Read the latest dated execution for each open, trade-backed outcome.
 
     A candidate with no verified execution has a null value so every surface
     can withhold it. A book capture's last-price field has no execution time.
@@ -504,20 +504,18 @@ async def load_thin_midpoint_trades(
             continue
         outcomes = []
         try:
+            marked = marked_trade_outcome_ids(market)
             for outcome in market.outcomes:
+                if (
+                    outcome.id not in marked
+                    or getattr(outcome, "is_winner", None) is True
+                    or row_carries_a_verdict(getattr(outcome, "resolution_source", None))
+                ):
+                    continue
                 bid = _as_float(getattr(outcome, "current_yes_bid", None))
-                ask = _as_float(getattr(outcome, "current_yes_ask", None))
                 if venue == KALSHI_BOOKMAKER and bid == 0:
                     continue  # Ruling 418-A already withholds the no-bid row.
-                if is_ungraded_thin_midpoint(
-                    venue,
-                    getattr(outcome, "resolution_source", None),
-                    getattr(outcome, "is_winner", None),
-                    _as_float(getattr(outcome, "current_probability", None)),
-                    bid,
-                    ask,
-                ):
-                    outcomes.append(outcome)
+                outcomes.append(outcome)
         except Exception:
             logger.warning(
                 "thin-midpoint screen could not read market %s",

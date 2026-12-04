@@ -9,7 +9,7 @@ import pytest
 from app.routes import futures
 from app.tasks import generic_market_history_fill
 from app.utils import futures_market_snapshot, futures_price_screen
-from app.utils.futures_unsupported_price import is_ungraded_thin_midpoint
+from app.utils.futures_dated_trades import TRADE_OUTCOMES, volatile_outcomes
 from app.utils.generic_market_history import (
     TRADE_EXECUTION_TIER,
     VenuePoint,
@@ -35,9 +35,12 @@ READINGS = tuple(map(Decimal, (
 )))
 
 
-def _stub_polymarket_bank(monkeypatch, market, points, *, built_at):
+def _stub_polymarket_bank(monkeypatch, market, points, *, built_at, trade_ids=(1,)):
     outcome = market.outcomes[0]
     outcome.external_id = "0x1234_yes"
+    market.market_metadata = {TRADE_OUTCOMES: {
+        str(o.id): o.external_id for o in market.outcomes if o.id in trade_ids
+    }}
     payload = build_payload(market, {outcome.id: {
         "contract": polymarket_contract(outcome, token_id="123", resolved_via="fixture"),
         "points": points,
@@ -50,30 +53,20 @@ def _stub_polymarket_bank(monkeypatch, market, points, *, built_at):
     monkeypatch.setattr(generic_market_history_fill, "read_durable_histories", read_banks)
 
 
-@pytest.mark.parametrize("bookmaker", ["polymarket", "kalshi"])
-def test_reported_comb_matches_the_thin_midpoint_shape(bookmaker):
-    # The issue gives the displayed values. These books are control inputs.
-    for reading in READINGS:
-        # Keep each book inside [0, 1] while leaving it above the wide-book bar.
-        half_spread = min(Decimal(".12"), reading, 1 - reading)
-        # Venue prices round to ticks. At 90% a 79.99 to 100 book
-        # still rounds to the recorded midpoint and is wider than 20 points.
-        bid = float(max(Decimal(0), reading - half_spread - Decimal(".0001")))
-        ask = float(reading + half_spread)
-        assert is_ungraded_thin_midpoint(bookmaker, None, None, float(reading), bid, ask)
-
-
-@pytest.mark.parametrize("bookmaker,grade,winner,bid,ask", [
-    ("polymarket", None, None, 0.33, 0.39),
-    ("polymarket", None, None, None, None),
-    ("polymarket", "api_settlement", False, 0.08, 0.64),
-    ("polymarket", None, True, 0.08, 0.64),
-    ("sportsbook", None, None, 0.08, 0.64),
-])
-def test_tight_unknown_graded_and_other_source_values_are_outside_the_rule(
-    bookmaker, grade, winner, bid, ask
-):
-    assert not is_ungraded_thin_midpoint(bookmaker, grade, winner, 0.36, bid, ask)
+def test_the_reported_comb_qualifies_only_through_the_venues_own_history():
+    now = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
+    rows = [
+        _snap(
+            1, now - timedelta(minutes=len(READINGS) - index), float(value),
+            bookmaker="polymarket", yes_bid=None, yes_ask=None,
+        )
+        for index, value in enumerate(READINGS)
+    ]
+    for row in rows:
+        assert row.yes_bid is None
+    since = now - timedelta(hours=48)
+    assert volatile_outcomes(rows, venue="polymarket", since=since, through=now) == {1}
+    assert volatile_outcomes(rows, venue="kalshi", since=since, through=now) == set()
 
 
 @pytest.mark.asyncio
@@ -90,7 +83,7 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch):
     trade = VenuePoint(executed, 0.23, tier=TRADE_EXECUTION_TIER)
     quote = VenuePoint(observed, 0.78, tier="polymarket_clob")
     future = VenuePoint(observed + timedelta(seconds=1), 0.81, tier=TRADE_EXECUTION_TIER)
-    _stub_polymarket_bank(monkeypatch, market, [trade, quote, future], built_at=observed)
+    _stub_polymarket_bank(monkeypatch, market, [trade, quote, future], built_at=observed, trade_ids=(1, 2))
     trades = await futures_price_screen.load_thin_midpoint_trades(None, [market], now=observed)
     assert trades == {1: trade, 2: None}
     withheld = await futures_price_screen.withheld_price_outcome_ids_for_markets(
@@ -133,12 +126,14 @@ def test_chart_discards_snapshot_prices_without_an_execution_time():
             last_price=0.24 if reading == Decimal(".36") else 0.89 if reading == Decimal(".83") else None,
         ))
     sibling = SimpleNamespace(outcome_id=2, bookmaker="polymarket", probability=0.22)
-    result, thin_windows = futures._project_thin_history_reads(market, [*snapshots, sibling])
-    assert thin_windows == {1: [(observed, None)]}
+    result, thin_windows = futures._project_thin_history_reads(
+        market, [*snapshots, sibling], now=observed + timedelta(hours=1)
+    )
+    assert set(thin_windows) == {1}
     assert result == [sibling]
 
 
-def test_venue_series_resumes_when_a_later_tight_book_is_observed():
+def test_a_single_wide_book_does_not_select_an_outcome_for_dated_trades():
     observed = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
     market = SimpleNamespace(
         source="polymarket", status="open", outcomes=[SimpleNamespace(id=1)],
@@ -151,12 +146,14 @@ def test_venue_series_resumes_when_a_later_tight_book_is_observed():
         outcome_id=1, bookmaker="polymarket", probability=0.72,
         yes_bid=0.71, yes_ask=0.73, captured_at=observed + timedelta(minutes=2),
     )
-    _, windows = futures._project_thin_history_reads(market, [wide, tight])
+    quotes, windows = futures._project_thin_history_reads(market, [wide, tight], now=tight.captured_at)
     venue = [
         SimpleNamespace(outcome_id=1, captured_at=observed + timedelta(minutes=offset))
         for offset in (-1, 1, 3)
     ]
-    assert futures._without_unproved_thin_venue_quotes(venue, windows) == [venue[0], venue[2]]
+    assert quotes == [wide, tight]
+    assert windows == {}
+    assert futures._without_unproved_thin_venue_quotes(venue, windows) == venue
 
 
 @pytest.mark.asyncio
@@ -168,7 +165,7 @@ async def test_both_chart_routes_keep_real_moves_and_share_the_boards_current_pr
     market = _market(
         [
             _outcome(
-                1, "December 31, 2027", 0.83, yes_bid=0.71, yes_ask=0.95,
+                1, "December 31, 2027", 0.76, yes_bid=0.72, yes_ask=0.80,
                 last_updated=now,
             ),
             _outcome(
