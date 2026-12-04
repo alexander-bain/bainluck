@@ -284,7 +284,7 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
         }
 
         let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = 1.5
+        fmt.scale = finalBounds.height * 3.0 <= 8000 ? 3.0 : (finalBounds.height * 2.0 <= 8000 ? 2.0 : 1.5)
         fmt.opaque = true
         return UIGraphicsImageRenderer(size: finalBounds.size, format: fmt).image { _ in
             _ = window.drawHierarchy(in: finalBounds, afterScreenUpdates: true)
@@ -848,8 +848,8 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
         try maybeSave(discoverLarge834, name: "\(prefix)_division_discover_834_large")
         let discoverLargeOCR = try ocrLinesInPoints(in: discoverLarge834)
         let largeDiscoverTitleH = try XCTUnwrap(
-            lineHeightPt(discoverLargeOCR, containing: "Race"),
-            "Missing 'Race' in discoverLargeOCR: \(discoverLargeOCR.map(\.text).joined(separator: " | "))"
+            lineHeightPt(discoverLargeOCR, containing: "Title"),
+            "Missing 'Title' in discoverLargeOCR: \(discoverLargeOCR.map(\.text).joined(separator: " | "))"
         )
         let largeDiscoverRowH = try XCTUnwrap(
             lineHeightPt(discoverLargeOCR, containing: "Broncos"),
@@ -895,8 +895,8 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
         let commonBad = ["\u{2026}", "...", "any-", "ex-", "de-", "Champion-", "Fran-", "Char-", "Jack-", "Indi-", "Bron-", "Sea-", "Ten-"]
 
         for v in variants {
-            // 1. Checklist
-            let checklistImg = renderFixedViewport(
+            // 1. Checklist (capture top + scrolled bottom so all 5 rows fit at AX5 on narrow widths)
+            let (checklistImg, checklistBottomImg) = renderFixedViewportCollectingScrollBottom(
                 NavigationStack {
                     FirstRunChecklistView364A(content: checklistContent, state: .constant(partialChecklist))
                 }.environmentObject(authManager),
@@ -906,7 +906,13 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
                 dynamicTypeSize: .accessibility5
             )
             try maybeSave(checklistImg, name: "\(prefix)_checklist_\(Int(v.width))_\(v.schemeName)")
-            let checklistOCR = try ocrLinesInPoints(in: checklistImg)
+            if let checklistBottomImg {
+                try maybeSave(checklistBottomImg, name: "\(prefix)_checklist_\(Int(v.width))_\(v.schemeName)_bottom")
+            }
+            var checklistOCR = try ocrLinesInPoints(in: checklistImg)
+            if let checklistBottomImg {
+                checklistOCR.append(contentsOf: try ocrLinesInPoints(in: checklistBottomImg))
+            }
             let cDump = checklistOCR.map(\.text).joined(separator: " | ")
             let titleHeights = ["anything", "Follow", "expects", "Keep", "heads"].compactMap {
                 lineHeightPt(checklistOCR, containing: $0)
@@ -956,7 +962,7 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
             try maybeSave(discoverImg, name: "\(prefix)_division_discover_\(Int(v.width))_\(v.schemeName)")
             let discoverOCR = try ocrLinesInPoints(in: discoverImg)
             let dDump = discoverOCR.map(\.text).joined(separator: " | ")
-            let dTitleH = try XCTUnwrap(lineHeightPt(discoverOCR, containing: "Race"), "Missing 'Race' in \(dDump)")
+            let dTitleH = try XCTUnwrap(lineHeightPt(discoverOCR, containing: "Title"), "Missing 'Title' in \(dDump)")
             let dRowH = try XCTUnwrap(lineHeightPt(discoverOCR, containing: "Broncos"), "Missing 'Broncos' in \(dDump)")
             print(String(format: "AX5_13662_METRICS %@ discover_%d_%@ title=%.1f row=%.1f largeTitle=%.1f largeRow=%.1f", prefix, Int(v.width), v.schemeName, dTitleH, dRowH, largeDiscoverTitleH, largeDiscoverRowH))
 

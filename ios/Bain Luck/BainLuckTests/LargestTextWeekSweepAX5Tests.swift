@@ -178,15 +178,93 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
         }
     }
 
+    private func firstScrollView(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView { return scroll }
+        for sub in view.subviews {
+            if let found = firstScrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
+    private func renderFixedViewportCollectingScrollBottom<V: View>(
+        _ view: V,
+        width: CGFloat,
+        height: CGFloat,
+        colorScheme: ColorScheme
+    ) -> (top: UIImage, bottom: UIImage?) {
+        let uiStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        let wrapped = view
+            .environment(\.colorScheme, colorScheme)
+            .environment(\.dynamicTypeSize, .accessibility5)
+            .environment(\.horizontalSizeClass, width >= 700 ? .regular : .compact)
+            .frame(width: width, height: height)
+            .clipped()
+
+        let host = hostForMeasurement(wrapped, at: .accessibility5)
+        host.safeAreaRegions = []
+        host.overrideUserInterfaceStyle = uiStyle
+        host.additionalSafeAreaInsets = .zero
+        host.view.insetsLayoutMarginsFromSafeArea = false
+        host.traitOverrides.horizontalSizeClass = width >= 700 ? .regular : .compact
+        host.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        host.view.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = uiStyle
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.frame = bounds
+        host.view.backgroundColor = colorScheme == .dark ? .black : .systemGroupedBackground
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = height > 2300 ? 1.25 : (height > 1950 ? 1.5 : 2.0)
+        fmt.opaque = true
+        let topImg = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+            _ = window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+        }
+
+        var bottomImg: UIImage?
+        if let scroll = firstScrollView(in: window),
+           scroll.contentSize.height > scroll.bounds.height + 1 {
+            let maxOffsetY = max(0, scroll.contentSize.height - scroll.bounds.height)
+            scroll.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
+            for _ in 0..<6 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+            bottomImg = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+                _ = window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }
+        }
+        return (topImg, bottomImg)
+    }
+
     private func assertCleanOCR(
-        in image: UIImage,
+        in images: [UIImage],
         label: String,
         requiredTokens: [String],
         forbiddenSubstrings: [String] = ["\u{2026}", "...", "Preferen\u{2026}", "Preferen...", "Go to Disco\u{2026}", "Go to Disco...", "anony-", "analyt-", "Notifica-", "school s"],
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws {
-        let obs = try ocrObservations(in: image)
+        var obs: [(text: String, box: CGRect)] = []
+        for image in images {
+            obs.append(contentsOf: try ocrObservations(in: image))
+        }
         let flat = obs.map(\.text).joined(separator: " ")
         XCTAssertFalse(obs.isEmpty, "\(label): OCR found no text (blank render)", file: file, line: line)
         for bad in forbiddenSubstrings {
@@ -205,6 +283,24 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                 line: line
             )
         }
+    }
+
+    private func assertCleanOCR(
+        in image: UIImage,
+        label: String,
+        requiredTokens: [String],
+        forbiddenSubstrings: [String] = ["\u{2026}", "...", "Preferen\u{2026}", "Preferen...", "Go to Disco\u{2026}", "Go to Disco...", "anony-", "analyt-", "Notifica-", "school s"],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        try assertCleanOCR(
+            in: [image],
+            label: label,
+            requiredTokens: requiredTokens,
+            forbiddenSubstrings: forbiddenSubstrings,
+            file: file,
+            line: line
+        )
     }
 
     private func ocrObservations(in image: UIImage) throws -> [(text: String, box: CGRect)] {
@@ -620,7 +716,7 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                 )
                 try maybeSave(consentImg, name: "3_usage_stats_\(Int(width))_\(schemeName)")
 
-                let partialImg = renderFixedViewport(
+                let (partialImg, partialBottomImg) = renderFixedViewportCollectingScrollBottom(
                     NavigationStack {
                         FirstRunChecklistView364A(
                             content: checklistContent,
@@ -633,14 +729,14 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                     colorScheme: scheme
                 )
                 try assertCleanOCR(
-                    in: partialImg,
+                    in: [partialImg, partialBottomImg].compactMap { $0 },
                     label: "3_checklist_partial_\(Int(width))_\(schemeName)",
                     requiredTokens: ["Bain Luck", "2 of 5 done", "Skip", "Sign in to sync", "across devices", "2 followed"],
                     forbiddenSubstrings: checklistForbidden
                 )
                 try maybeSave(partialImg, name: "3_checklist_partial_\(Int(width))_\(schemeName)")
 
-                let doneImg = renderFixedViewport(
+                let (doneImg, doneBottomImg) = renderFixedViewportCollectingScrollBottom(
                     NavigationStack {
                         FirstRunChecklistView364A(
                             content: checklistContent,
@@ -653,7 +749,7 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                     colorScheme: scheme
                 )
                 try assertCleanOCR(
-                    in: doneImg,
+                    in: [doneImg, doneBottomImg].compactMap { $0 },
                     label: "3_checklist_done_\(Int(width))_\(schemeName)",
                     requiredTokens: ["Bain Luck", "5 of 5 done", "Go to Discover"],
                     forbiddenSubstrings: checklistForbidden
