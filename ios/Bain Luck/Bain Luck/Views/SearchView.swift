@@ -753,21 +753,41 @@ struct SearchView: View {
     private func loadEmptyStateData(promoteAfterRefresh: Bool) async {
         let publicService = publicSetsService
         let shouldLoadTrending = !hasPreloadedTrending || promoteAfterRefresh
-        async let trendingTask: Void = {
+        async let trendingTask: Bool = {
             if shouldLoadTrending {
-                await viewModel.loadTrending()
+                return await viewModel.loadTrending()
             }
+            return false
         }()
         async let discoveryTask: Void = discoveryVM.load()
-        async let publicSetsTask: [BrowsePublicSet402A] = {
-            guard let publicService else { return [] }
-            return (try? await publicService.loadPublicSets()) ?? []
+        async let publicSetsTask: Result<[BrowsePublicSet402A], Error>? = {
+            guard let publicService else { return nil }
+            do {
+                return .success(try await publicService.loadPublicSets())
+            } catch {
+                return .failure(error)
+            }
         }()
 
-        _ = await trendingTask
+        let trendingSucceeded = await trendingTask
         _ = await discoveryTask
-        let publicSets = await publicSetsTask
+        let publicSetsResult = await publicSetsTask
         guard !Task.isCancelled else { return }
+
+        let publicSetsSucceeded: Bool
+        let publicSets: [BrowsePublicSet402A]
+        switch publicSetsResult {
+        case .success(let sets):
+            publicSetsSucceeded = true
+            publicSets = sets
+        case .failure:
+            publicSetsSucceeded = false
+            publicSets = []
+        case nil:
+            publicSetsSucceeded = true
+            publicSets = []
+        }
+        let setsFetchFailed = !publicSetsSucceeded || !discoveryVM.failedLeagues.isEmpty
 
         let mergedSets = BrowseCollectionsView.mergeSets(
             previewSets: previewSets,
@@ -778,16 +798,23 @@ struct SearchView: View {
         if usesLiveEmptyStateDiscovery, !mergedSets.isEmpty {
             BrowseSetsCache14341.save(mergedSets)
         }
-        if usesLiveTrending, !viewModel.trendingSearches.isEmpty {
+        if usesLiveTrending, trendingSucceeded, !viewModel.trendingSearches.isEmpty {
             SearchTrendingCache14341.save(viewModel.trendingSearches)
         }
 
         if promoteAfterRefresh {
-            committedSets = mergedSets
-            setsAboveCategories = !mergedSets.isEmpty
-            committedTrending = viewModel.trendingSearches
-            trendingAboveHint = true
-            hasResolvedTrendingLoad = true
+            if !setsFetchFailed {
+                committedSets = mergedSets
+                setsAboveCategories = !mergedSets.isEmpty
+            } else if committedSets.isEmpty, !mergedSets.isEmpty {
+                committedSets = mergedSets
+                setsAboveCategories = true
+            }
+            if shouldLoadTrending, trendingSucceeded {
+                committedTrending = viewModel.trendingSearches
+                trendingAboveHint = true
+                hasResolvedTrendingLoad = true
+            }
             return
         }
 

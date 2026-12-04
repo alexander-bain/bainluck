@@ -82,12 +82,14 @@ final class SearchViewModel: ObservableObject {
     }
 
     @MainActor
-    func loadTrending() async {
+    @discardableResult
+    func loadTrending() async -> Bool {
         do {
             let response = try await trendingFetch()
             trendingSearches = response.trending
+            return true
         } catch {
-            trendingSearches = []
+            return false
         }
     }
 

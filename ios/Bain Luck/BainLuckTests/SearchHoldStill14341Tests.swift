@@ -25,9 +25,14 @@ final class SearchHoldStill14341Tests: XCTestCase {
         }
     }
 
+    private enum MockSearchError14341: Error {
+        case failed
+    }
+
     private final class DelayedPublicSetsService14341: BrowsePublicSetsLoading {
         let delayMs: UInt64
         let sets: [BrowsePublicSet402A]
+        var shouldThrow = false
 
         init(delayMs: UInt64, sets: [BrowsePublicSet402A]) {
             self.delayMs = delayMs
@@ -37,6 +42,9 @@ final class SearchHoldStill14341Tests: XCTestCase {
         func loadPublicSets() async throws -> [BrowsePublicSet402A] {
             if delayMs > 0 {
                 try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
+            }
+            if shouldThrow {
+                throw MockSearchError14341.failed
             }
             return sets
         }
@@ -92,12 +100,13 @@ final class SearchHoldStill14341Tests: XCTestCase {
     private func mountSearch(
         _ view: SearchView,
         dynamicTypeSize: DynamicTypeSize,
-        height: CGFloat
+        height: CGFloat,
+        navCoordinator: NavigationCoordinator? = nil
     ) -> (UIWindow, TraitContainer14341) {
         let width: CGFloat = 390
         let uiSize: UIContentSizeCategory = dynamicTypeSize == .xxxLarge ? .extraExtraExtraLarge : .large
         let wrapped = NavigationStack { view }
-            .environmentObject(NavigationCoordinator())
+            .environmentObject(navCoordinator ?? NavigationCoordinator())
             .environmentObject(PinManager(defaults: .standard, allowLegacyGuestPins: false))
             .environmentObject(AuthManager(restoreOnInit: false))
             .frame(width: width, height: height, alignment: .topLeading)
@@ -300,5 +309,84 @@ final class SearchHoldStill14341Tests: XCTestCase {
         SearchTrendingCache14341.save(sample, defaults: defaults)
         XCTAssertEqual(SearchTrendingCache14341.load(defaults: defaults), sample)
     }
+
+    func testFailedTabReturnRefreshPreservesCommittedSetsAndTrending() async throws {
+        let savedRecents = RecentSearches.load()
+        RecentSearches.clear()
+        defer {
+            RecentSearches.clear()
+            for q in savedRecents.reversed() {
+                RecentSearches.save(q)
+            }
+        }
+
+        let emptyDiscovery = try makeEmptyDiscovery()
+        let publicSets = DelayedPublicSetsService14341(delayMs: 20, sets: eightSets)
+        let shouldFailTrending = ManagedAtomicBool14341()
+        let trending = [
+            TrendingQuery(query: "NBA Finals", count: 42),
+            TrendingQuery(query: "Fed Rate Cut", count: 18),
+        ]
+
+        let navCoordinator = NavigationCoordinator()
+        navCoordinator.selectedTab = .search
+
+        let searchView = SearchView(
+            discoveryService: DelayedDiscoveryService14341(delayMs: 20, response: emptyDiscovery),
+            previewSets: [],
+            publicSetsService: publicSets,
+            trendingFetch: {
+                if await shouldFailTrending.value {
+                    throw MockSearchError14341.failed
+                }
+                return TrendingSearchesResponse(trending: trending)
+            }
+        )
+        let (window, container) = mountSearch(
+            searchView,
+            dynamicTypeSize: .large,
+            height: 1120,
+            navCoordinator: navCoordinator
+        )
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        try? await Task.sleep(for: .milliseconds(250))
+        let obsBefore = try ocrObservations(snapshot(container, height: 1120), heightPt: 1120)
+        let flatBefore = obsBefore.map(\.text).joined(separator: " ")
+        XCTAssertTrue(flatBefore.contains("World Chess & Grandmaster"), "Initial sets missing: \(flatBefore)")
+        XCTAssertTrue(flatBefore.contains("NBA Finals"), "Initial trending missing: \(flatBefore)")
+        XCTAssertFalse(flatBefore.localizedCaseInsensitiveContains("EXPLORE"))
+        let catYBefore = try XCTUnwrap(topY(containing: "CATEGORIES", in: obsBefore))
+        let trendYBefore = try XCTUnwrap(topY(containing: "TRENDING", in: obsBefore))
+
+        publicSets.shouldThrow = true
+        await shouldFailTrending.set(true)
+
+        navCoordinator.selectedTab = .feed
+        try? await Task.sleep(for: .milliseconds(50))
+        navCoordinator.selectedTab = .search
+        try? await Task.sleep(for: .milliseconds(250))
+
+        let obsAfter = try ocrObservations(snapshot(container, height: 1120), heightPt: 1120)
+        let flatAfter = obsAfter.map(\.text).joined(separator: " ")
+        XCTAssertTrue(flatAfter.contains("SETS"), "Failed refresh wiped SETS: \(flatAfter)")
+        XCTAssertTrue(flatAfter.contains("World Chess & Grandmaster"), "Failed refresh wiped Sets pills: \(flatAfter)")
+        XCTAssertTrue(flatAfter.contains("TRENDING"), "Failed refresh wiped TRENDING: \(flatAfter)")
+        XCTAssertTrue(flatAfter.contains("NBA Finals"), "Failed refresh wiped Trending pills: \(flatAfter)")
+        XCTAssertFalse(flatAfter.localizedCaseInsensitiveContains("EXPLORE"), "Failed refresh fell back to EXPLORE: \(flatAfter)")
+
+        let catYAfter = try XCTUnwrap(topY(containing: "CATEGORIES", in: obsAfter))
+        let trendYAfter = try XCTUnwrap(topY(containing: "TRENDING", in: obsAfter))
+        XCTAssertLessThanOrEqual(abs(catYAfter - catYBefore), 1.0, "CATEGORIES shifted after failed refresh")
+        XCTAssertLessThanOrEqual(abs(trendYAfter - trendYBefore), 1.0, "TRENDING shifted after failed refresh")
+    }
+}
+
+private actor ManagedAtomicBool14341 {
+    private(set) var value = false
+    func set(_ newValue: Bool) { value = newValue }
 }
 #endif
