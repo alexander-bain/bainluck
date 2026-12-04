@@ -244,7 +244,7 @@ def _extract_subject(market: Mapping[str, Any], domain: str) -> str:
             return m.group("city").strip()
     elif domain == "box_office_opening_weekend":
         m = re.search(
-            r"^(?P<film>.+?)\s+(?:opening\s+weekend|domestic\s+opening|box\s+office)\b",
+            r"^(?P<film>.+?)\s+(?:(?:\d{1,2}(?:st|nd|rd|th)|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+weekend(?:\s+box\s+office)?|opening\s+weekend|domestic\s+opening|box\s+office)\b",
             name,
             re.IGNORECASE,
         )
@@ -466,11 +466,25 @@ def _ordinal_suffix(n: int) -> str:
     return {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
 
 
-def _parse_box_office_weekend_info(market_name: str) -> tuple[int, str, str]:
+def _clean_box_office_film_title(subject: str) -> str:
+    """Return film title without surrounding quotes or trailing weekend qualifiers (#14555)."""
+    text = " ".join(str(subject or "").split()).strip()
+    text = text.strip("'\"“”‘’ ")
+    text = re.sub(
+        r"\s+(?:(?:\d{1,2}(?:st|nd|rd|th)|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+weekend|opening\s+weekend|domestic\s+opening|box\s+office)\b.*$",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip("'\"“”‘’ -–—:?")
+    return text
+
+
+def _parse_box_office_weekend_info(market_name: str) -> tuple[Optional[int], str, str]:
     """Return ``(weekend_number, weekend_label, truth_kicker)`` per Ruling 603.
 
     ``"Opening weekend"`` is emitted ONLY when the market explicitly names opening
-    / 1st weekend; subsequent or ambiguous weekends always receive ``"Weekend box office"``.
+    / 1st weekend; subsequent or ambiguous weekends always receive ``"Weekend box office"``,
+    and ambiguous markets keep ``weekend_number = None`` instead of guessing.
     """
     m = _WEEKEND_NUM_ORDINAL_RE.search(str(market_name or ""))
     if m:
@@ -484,7 +498,7 @@ def _parse_box_office_weekend_info(market_name: str) -> tuple[int, str, str]:
         return num, f"{num}{_ordinal_suffix(num)} weekend", "Weekend box office"
     if _OPENING_WEEKEND_RE.search(str(market_name or "")):
         return 1, "Opening weekend", "Opening weekend"
-    return 2, "Weekend box office", "Weekend box office"
+    return None, "Weekend box office", "Weekend box office"
 
 
 def _short_film_pill_title(film_title: str) -> str:
@@ -523,7 +537,7 @@ def _box_office_region_subtitle(market_name: str) -> str:
 
 
 def _format_box_office_weekend_dates(resolution_date: Optional[str]) -> Optional[str]:
-    """Return compact Fri–Sun weekend date label (e.g. 'Dec 4–6') from resolution_date."""
+    """Return compact Fri–Sun weekend date label (e.g. 'Dec 4–6') for Fri–Mon dates; None otherwise."""
     dt = _parse_dt(resolution_date)
     if dt is None:
         return None
@@ -538,9 +552,7 @@ def _format_box_office_weekend_dates(resolution_date: Optional[str]) -> Optional
     elif wd == 4:  # Friday -> Fri..Sun
         fri, sun = d, d + timedelta(days=2)
     else:
-        days_to_fri = (4 - wd) % 7
-        fri = d + timedelta(days=days_to_fri)
-        sun = fri + timedelta(days=2)
+        return None
     if fri.month == sun.month:
         return f"{fri.strftime('%b')} {fri.day}–{sun.day}"
     return f"{fri.strftime('%b')} {fri.day}–{sun.strftime('%b')} {sun.day}"
@@ -578,10 +590,11 @@ def _build_box_office_card_payload(member: _CoherentFieldMember) -> dict[str, An
         key=lambda b: (_box_office_range_sort_key(b.label), b.outcome_id),
     )
     weekend_number, weekend_label, truth_kicker = _parse_box_office_weekend_info(member.name)
+    film_title = _clean_box_office_film_title(member.subject)
     return {
         "market_id": member.market_id,
-        "film_title": member.subject,
-        "short_pill_title": _short_film_pill_title(member.subject),
+        "film_title": film_title,
+        "short_pill_title": _short_film_pill_title(film_title),
         "weekend_number": weekend_number,
         "weekend_label": weekend_label,
         "kicker": truth_kicker,
