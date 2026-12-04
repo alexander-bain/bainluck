@@ -21052,8 +21052,8 @@ async def get_sports_day_feed(
         window = resolve_sports_day_window(
             day, tz=tz, utc_offset_minutes=effective_offset, now=now
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
 
     cache_key = sports_day_cache_key(window, sport_filter=clean_sport)
     ttl_s = sports_day_ttl_seconds(window.day_kind)

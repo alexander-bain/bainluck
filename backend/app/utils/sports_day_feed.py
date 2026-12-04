@@ -85,8 +85,8 @@ def resolve_sports_day_window(
     clean_day = str(day_str or "").strip()
     try:
         target_date = date.fromisoformat(clean_day)
-    except ValueError as exc:
-        raise ValueError(f"Invalid day format {day_str!r}; expected YYYY-MM-DD") from exc
+    except ValueError as err:
+        raise ValueError(f"Invalid day format {day_str!r}; expected YYYY-MM-DD") from err
 
     now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     tzinfo, tz_label, cache_bucket = _resolve_timezone(
