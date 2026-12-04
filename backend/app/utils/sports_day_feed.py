@@ -29,8 +29,22 @@ from app.utils.feed_event_candidates import deduplicated_event_ids
 SPORTS_DAY_PAST_LIMIT_DAYS = 2
 SPORTS_DAY_FUTURE_LIMIT_DAYS = 8
 SPORTS_DAY_SAFETY_CAP = 500
-SPORTS_DAY_PAST_TTL_SECONDS = 120
-SPORTS_DAY_ACTIVE_TTL_SECONDS = 60
+SPORTS_DAY_PAST_TTL_SECONDS = 600
+SPORTS_DAY_TODAY_TTL_SECONDS = 60
+SPORTS_DAY_FUTURE_TTL_SECONDS = 300
+SPORTS_DAY_ACTIVE_TTL_SECONDS = SPORTS_DAY_TODAY_TTL_SECONDS
+
+SPORTS_DAY_PREWARM_TIMEZONES = ("America/Los_Angeles", "America/New_York")
+SPORTS_DAY_PREWARM_DAY_OFFSETS = (1, 2, 3)
+SPORTS_DAY_FUTURE_PREWARM_MIN_TTL_SECONDS = 150
+SPORTS_DAY_PREWARM_SCOPE_KEY = "_sports_day_prewarm_internal"
+
+_SLIM_DROP_EVENT_DATA_KEYS = (
+    "win_probability_sources",
+    "event_tags",
+    "confidence_signals",
+    "opening_odds",
+)
 
 
 def escape_like_literal(raw: str) -> str:
@@ -157,12 +171,12 @@ def sports_day_cache_key(
 
 
 def sports_day_ttl_seconds(day_kind: str) -> int:
-    """Return cache TTL for past vs active/future Sports days."""
-    return (
-        SPORTS_DAY_PAST_TTL_SECONDS
-        if day_kind == "past"
-        else SPORTS_DAY_ACTIVE_TTL_SECONDS
-    )
+    """Return cache TTL for past vs active today vs future Sports days."""
+    if day_kind == "past":
+        return SPORTS_DAY_PAST_TTL_SECONDS
+    if day_kind == "future":
+        return SPORTS_DAY_FUTURE_TTL_SECONDS
+    return SPORTS_DAY_TODAY_TTL_SECONDS
 
 
 def sports_day_where_clauses(
@@ -276,13 +290,25 @@ def sort_and_dedupe_sports_day_items(
     return sorted(unique, key=_sort_key)
 
 
+def slim_sports_day_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Strip non-row diagnostic/opening blobs from a Sports-day event card."""
+    data = item.get("data")
+    if isinstance(data, dict):
+        for key in _SLIM_DROP_EVENT_DATA_KEYS:
+            data.pop(key, None)
+        if data.get("status") not in ("completed", "closed"):
+            data.pop("prematch_odds", None)
+    return item
+
+
 def publish_sports_day_items(
     items: list[dict[str, Any]],
     publish_fn: Callable[[dict[str, Any]], Any],
 ) -> list[dict[str, Any]]:
-    """Run the shared card publish boundary then dedupe and rank biggest-first."""
+    """Run the shared card publish boundary, slim non-row blobs, then dedupe and rank."""
     for card in items:
         publish_fn(card)
+        slim_sports_day_item(card)
     return sort_and_dedupe_sports_day_items(items)
 
 

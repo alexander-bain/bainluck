@@ -14105,7 +14105,11 @@ async def _score_events(
         scored_items = []
         user_team_ids = set(ctx.team_relations.keys()) if my_teams_only else set()
 
-        champ_probs = {} if price_refresh_events is not None else await _get_championship_probabilities(db)
+        champ_probs = (
+            {}
+            if (price_refresh_events is not None or day_events is not None)
+            else await _get_championship_probabilities(db)
+        )
         _mark_event_stage("champ_probs")
 
         from app.utils.feed_scoring import (
@@ -20992,6 +20996,7 @@ async def get_tag_counts(
 
 @router.get("/sports-day")
 async def get_sports_day_feed(
+    request: Request,
     response: Response,
     day: str = Query(..., description="Local calendar date (YYYY-MM-DD)"),
     tz: Optional[str] = Query(
@@ -21090,13 +21095,16 @@ async def get_sports_day_feed(
 
     cache_key = sports_day_cache_key(window, sport_ids=matching_sport_ids)
     ttl_s = sports_day_ttl_seconds(window.day_kind)
+    force_rebuild = bool(
+        request.scope.get(_sdf.SPORTS_DAY_PREWARM_SCOPE_KEY) is True
+    )
 
     try:
         shared_redis = await _rc.get_shared_async_redis()
     except Exception:
         shared_redis = None
 
-    if shared_redis is not None:
+    if shared_redis is not None and not force_rebuild:
         raw_res = await _rc.bounded_redis_call(lambda: shared_redis.get(cache_key))
         if raw_res.is_ok and raw_res.value is not None:
             cached = decode_cached_sports_day_payload(raw_res.value)
@@ -21191,11 +21199,16 @@ async def get_sports_day_feed(
         if shared_redis is not None:
             try:
                 encoded = dumps_feed_cache(payload)
-                _rc.schedule_background(
-                    _rc.bounded_redis_call(
+                if force_rebuild:
+                    await _rc.bounded_redis_call(
                         lambda: shared_redis.setex(cache_key, ttl_s, encoded)
                     )
-                )
+                else:
+                    _rc.schedule_background(
+                        _rc.bounded_redis_call(
+                            lambda: shared_redis.setex(cache_key, ttl_s, encoded)
+                        )
+                    )
             except Exception:
                 pass
 

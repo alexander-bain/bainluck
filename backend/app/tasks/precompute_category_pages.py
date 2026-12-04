@@ -2480,6 +2480,15 @@ async def _prewarm_discover_feed_responses():
             "slugs": combined_slugs,
         }
 
+    # Warm upcoming Sports tab days (+1..+3 PT/ET) while cache TTL is missing
+    # or nearing expiry so readers tapping Tomorrow / weekend never hit cold DB
+    # scans (#14515). Bounded and fault-tolerant: never blocks or breaks Discover.
+    try:
+        sports_day_result = await _prewarm_sports_day_upcoming(deadline_s=20.0, rc=rc)
+    except Exception:
+        logger.exception("Sports-day upcoming pre-warm failed")
+        sports_day_result = {"outcome": "error", "warmed": 0}
+
     report = {
         "ran_at": datetime.now(timezone.utc).isoformat(),
         "shapes": shapes,
@@ -2488,6 +2497,7 @@ async def _prewarm_discover_feed_responses():
     }
     if machinery_result.get("outcome") != "disabled":
         report["machinery"] = machinery_result
+    report["sports_day"] = sports_day_result
     try:
         rc.setex(
             FEED_PREWARM_STATUS_KEY,
@@ -2498,6 +2508,128 @@ async def _prewarm_discover_feed_responses():
         logger.debug("feed pre-warm status write failed", exc_info=True)
 
     return sum(1 for s in shapes.values() if s.get("outcome") == "ok")
+
+
+async def _prewarm_sports_day_upcoming(
+    deadline_s: float = 20.0,
+    *,
+    rc: object | None = None,
+) -> dict:
+    """Keep tomorrow..+3 Sports-day caches warm for major US timezones (#14515).
+
+    Uses ``get_sports_day_feed`` directly (single writer -> identical cache key
+    and payload shape), skips keys whose remaining Redis TTL still exceeds
+    ``SPORTS_DAY_FUTURE_PREWARM_MIN_TTL_SECONDS``, and bounds total wall time
+    to ``deadline_s``. Never raises.
+    """
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    import time as _time
+    from zoneinfo import ZoneInfo
+
+    from fastapi import Response
+
+    from app.routes.feed import get_sports_day_feed
+    from app.tasks.base import get_task_session
+    from app.utils.sports_day_feed import (
+        SPORTS_DAY_FUTURE_PREWARM_MIN_TTL_SECONDS,
+        SPORTS_DAY_PREWARM_DAY_OFFSETS,
+        SPORTS_DAY_PREWARM_SCOPE_KEY,
+        SPORTS_DAY_PREWARM_TIMEZONES,
+        resolve_sports_day_window,
+        sports_day_cache_key,
+    )
+
+    sync_rc = rc
+    if sync_rc is None:
+        try:
+            from app.tasks.redis_state import get_redis_client
+
+            sync_rc = get_redis_client()
+        except Exception:  # noqa: BLE001 — test environments without Redis
+            sync_rc = None
+
+    started = _time.monotonic()
+    now_utc = datetime.now(timezone.utc)
+    seen_keys: set[str] = set()
+    warmed = 0
+    skipped = 0
+    failed = 0
+
+    for tz_name in SPORTS_DAY_PREWARM_TIMEZONES:
+        local_today = now_utc.astimezone(ZoneInfo(tz_name)).date()
+        for offset in SPORTS_DAY_PREWARM_DAY_OFFSETS:
+            target_day = (local_today + timedelta(days=offset)).isoformat()
+            window = resolve_sports_day_window(target_day, tz=tz_name, now=now_utc)
+            cache_key = sports_day_cache_key(window)
+            if cache_key in seen_keys:
+                continue
+            seen_keys.add(cache_key)
+
+            if sync_rc is not None:
+                try:
+                    raw_ttl = sync_rc.ttl(cache_key)
+                except Exception:  # noqa: BLE001
+                    raw_ttl = -1
+                if (
+                    isinstance(raw_ttl, (int, float))
+                    and not isinstance(raw_ttl, bool)
+                    and raw_ttl >= SPORTS_DAY_FUTURE_PREWARM_MIN_TTL_SECONDS
+                ):
+                    skipped += 1
+                    continue
+
+            remaining = deadline_s - (_time.monotonic() - started)
+            if remaining < 1.0:
+                return {
+                    "outcome": "budget_exhausted",
+                    "warmed": warmed,
+                    "skipped": skipped,
+                    "failed": failed,
+                    "duration_s": round(_time.monotonic() - started, 2),
+                }
+
+            req = _build_prewarm_request(SPORTS_DAY_PREWARM_SCOPE_KEY)
+            resp = Response()
+            try:
+                async with get_task_session() as db:
+                    await asyncio.wait_for(
+                        get_sports_day_feed(
+                            request=req,
+                            response=resp,
+                            day=window.day_iso,
+                            tz=tz_name,
+                            db=db,
+                        ),
+                        timeout=remaining,
+                    )
+                warmed += 1
+            except asyncio.TimeoutError:
+                failed += 1
+                logger.warning(
+                    "Sports-day upcoming pre-warm TIMEOUT for %s (%s) after %.1fs",
+                    window.day_iso,
+                    tz_name,
+                    remaining,
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001 — bounded helper never raises
+                failed += 1
+                logger.warning(
+                    "Sports-day upcoming pre-warm failed for %s (%s): %s",
+                    window.day_iso,
+                    tz_name,
+                    exc,
+                )
+                break
+
+    return {
+        "outcome": "ok" if failed == 0 else "partial",
+        "warmed": warmed,
+        "skipped": skipped,
+        "failed": failed,
+        "duration_s": round(_time.monotonic() - started, 2),
+    }
 
 
 async def _prewarm_machinery_roundups(
