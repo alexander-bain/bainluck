@@ -58,6 +58,25 @@ if (typeof (globalThis as { localStorage?: unknown }).localStorage === "undefine
   });
 }
 
+if (typeof (globalThis as { sessionStorage?: unknown }).sessionStorage === "undefined") {
+  const sStore = new Map<string, string>();
+  Object.defineProperty(globalThis, "sessionStorage", {
+    value: {
+      getItem: (k: string) => sStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        sStore.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        sStore.delete(k);
+      },
+      clear: () => {
+        sStore.clear();
+      },
+    },
+    configurable: true,
+  });
+}
+
 let mockParams: Record<string, string> = {};
 
 jest.mock("next/navigation", () => ({

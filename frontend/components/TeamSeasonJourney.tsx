@@ -77,10 +77,13 @@ export function TeamSeasonJourney({
           (res.outcomes.length === 1 ? res.outcomes[0] : null);
         setOutcome(mine ?? null);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!controller.signal.aborted) {
           setOutcome(null);
-          setLoadError(true);
+          // #14002 standing ruling 5: chart timeouts (HTTP 504) render nothing
+          // rather than claiming a broken load state or sparse history.
+          const status = (err as { status?: number } | null)?.status;
+          setLoadError(status !== 504);
         }
       })
       .finally(() => {
