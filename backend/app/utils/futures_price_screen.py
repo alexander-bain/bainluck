@@ -498,19 +498,34 @@ async def load_thin_midpoint_trades(
     candidates: dict[str, dict[int, tuple[float | None, float | None]]] = {}
     for market in markets:
         venue = getattr(market, "source", None)
-        if venue not in MIDPOINT_TRADE_SOURCES or getattr(market, "status", None) not in {"open", "active"}:
+        status = getattr(market, "status", None)
+        if venue not in MIDPOINT_TRADE_SOURCES or status not in {"open", "active"}:
             continue
-        for outcome in market.outcomes:
-            bid = _as_float(getattr(outcome, "current_yes_bid", None))
-            ask = _as_float(getattr(outcome, "current_yes_ask", None))
-            if venue == KALSHI_BOOKMAKER and bid == 0:
-                continue  # Ruling 418-A already withholds the no-bid row.
-            if is_ungraded_thin_midpoint(
-                venue, getattr(outcome, "resolution_source", None),
-                getattr(outcome, "is_winner", None),
-                _as_float(getattr(outcome, "current_probability", None)), bid, ask,
-            ):
-                candidates.setdefault(venue, {})[outcome.id] = (bid, ask)
+        books: dict[int, tuple[float | None, float | None]] = {}
+        try:
+            for outcome in market.outcomes:
+                bid = _as_float(getattr(outcome, "current_yes_bid", None))
+                ask = _as_float(getattr(outcome, "current_yes_ask", None))
+                if venue == KALSHI_BOOKMAKER and bid == 0:
+                    continue  # Ruling 418-A already withholds the no-bid row.
+                if is_ungraded_thin_midpoint(
+                    venue,
+                    getattr(outcome, "resolution_source", None),
+                    getattr(outcome, "is_winner", None),
+                    _as_float(getattr(outcome, "current_probability", None)),
+                    bid,
+                    ask,
+                ):
+                    books[outcome.id] = (bid, ask)
+        except Exception:
+            logger.warning(
+                "thin-midpoint screen could not read market %s",
+                getattr(market, "id", None),
+                exc_info=True,
+            )
+            continue
+        if books:
+            candidates.setdefault(venue, {}).update(books)
 
     selected: dict[int, float | None] = {}
     for venue, books in candidates.items():
