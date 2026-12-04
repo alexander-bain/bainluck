@@ -51,6 +51,7 @@ final class Vocabulary644ATests: XCTestCase {
             "Bain Luck/Services/PinManager.swift",
             "Bain Luck/Views/PinManagementView.swift",
             "Bain Luck/Models/PinManagementModels.swift",
+            "Bain Luck/Tips/SiriProbabilityTip12315.swift",
         ]
         let forbiddenPinLiterals = [
             "Saving pin",
@@ -64,6 +65,7 @@ final class Vocabulary644ATests: XCTestCase {
             "Saved \\(type",
             "A saved \\(type",
             "\"Saving…\"",
+            "save it here",
         ]
         for rel in pinFiles {
             let source = try readIOSFile(rel)
@@ -123,5 +125,15 @@ final class Vocabulary644ATests: XCTestCase {
         XCTAssertEqual(otherAccount.detail, "Edit the widget to choose from your pinned items.")
         let removed = SavedWidgetMessage10875(.removed(title: nil))
         XCTAssertEqual(removed.title, "No longer pinned")
+    }
+
+    func testSearchInBainLuckRoutesPinnedAndLegacyMyStuffPhrases() {
+        for phrase in ["my stuff", "my saved games", "saved", "my pins", "my pinned games", "pinned"] {
+            XCTAssertEqual(
+                SearchInBainLuckTerm10873.destination(for: phrase),
+                IntentLinks10873.myStuff,
+                "Expected '\(phrase)' to route to My Stuff"
+            )
+        }
     }
 }
