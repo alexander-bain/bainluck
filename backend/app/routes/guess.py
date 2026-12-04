@@ -34,6 +34,7 @@ from app.models.models import (
     GuessCardUserRating,
     GuessDailyEdition,
     GuessGroupEntry,
+    GuessReturnCount,
     User,
 )
 from app.routes.admin_utils import (
@@ -1130,4 +1131,220 @@ async def get_guess_admin_eval_summary(
         "signed_in_ratings_available": signed_in_ratings_available,
         "signed_in_ratings_error": signed_in_ratings_error,
         **summary,
+    }
+
+
+_RETURN_PING_MIN_DATE = date(2025, 1, 1)
+_RETURN_PING_FORBIDDEN_HEADERS = frozenset(
+    {
+        "authorization",
+        "cookie",
+        "x-user-id",
+        "x-device-id",
+        "x-install-id",
+        "x-client-id",
+        "x-session-id",
+        "x-firebase-uid",
+        "x-idfa",
+        "x-idfv",
+        "x-account-id",
+        "x-player-id",
+    }
+)
+
+
+class GuessReturnPingRequest(BaseModel):
+    """Strict identifier-free Day-N return ping payload matching iOS DailyGameReturnPing12619 (#14505, 569: A)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    first_played_date: date
+    day_n: int = Field(..., ge=0, le=3650, strict=True)
+    event: Literal["daily_game_played"]
+
+
+def _build_return_count_pg_upsert(
+    *,
+    first_played_date: date,
+    day_n: int,
+    event: str,
+    now_utc: datetime,
+):
+    return (
+        pg_insert(GuessReturnCount)
+        .values(
+            first_played_date=first_played_date,
+            day_n=day_n,
+            event=event,
+            count=1,
+            updated_at=now_utc,
+        )
+        .on_conflict_do_update(
+            index_elements=["first_played_date", "day_n", "event"],
+            set_={
+                "count": GuessReturnCount.count + 1,
+                "updated_at": now_utc,
+            },
+        )
+    )
+
+
+async def _increment_return_count(
+    db: AsyncSession,
+    *,
+    first_played_date: date,
+    day_n: int,
+    event: str,
+    now_utc: datetime,
+) -> None:
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = None
+    dialect_name = bind.dialect.name if bind is not None else ""
+
+    if dialect_name == "postgresql":
+        await db.execute(
+            _build_return_count_pg_upsert(
+                first_played_date=first_played_date,
+                day_n=day_n,
+                event=event,
+                now_utc=now_utc,
+            )
+        )
+        return
+
+    existing_row = await db.scalar(
+        select(GuessReturnCount).where(
+            GuessReturnCount.first_played_date == first_played_date,
+            GuessReturnCount.day_n == day_n,
+            GuessReturnCount.event == event,
+        )
+    )
+    if existing_row is None:
+        db.add(
+            GuessReturnCount(
+                first_played_date=first_played_date,
+                day_n=day_n,
+                event=event,
+                count=1,
+                updated_at=now_utc,
+            )
+        )
+    else:
+        existing_row.count = int(existing_row.count or 0) + 1
+        existing_row.updated_at = now_utc
+
+
+@router.post("/return-ping", status_code=200)
+async def record_guess_return_ping(
+    payload: GuessReturnPingRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Increment the anonymous `(first_played_date, day_n, event)` return counter (#14505 Piece 3, 569: A)."""
+    if request.query_params:
+        raise HTTPException(
+            status_code=422,
+            detail="Query parameters are not allowed on return-ping.",
+        )
+    for header_name, header_val in request.headers.items():
+        if header_name.lower() in _RETURN_PING_FORBIDDEN_HEADERS and str(header_val).strip():
+            raise HTTPException(
+                status_code=422,
+                detail="Person- or device-identifying headers are not accepted on return-ping.",
+            )
+
+    max_date = today_pt() + timedelta(days=1)
+    if payload.first_played_date < _RETURN_PING_MIN_DATE or payload.first_played_date > max_date:
+        raise HTTPException(
+            status_code=422,
+            detail="first_played_date is outside the valid window.",
+        )
+
+    await _increment_return_count(
+        db,
+        first_played_date=payload.first_played_date,
+        day_n=payload.day_n,
+        event=payload.event,
+        now_utc=datetime.now(timezone.utc),
+    )
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get(
+    "/admin/return-counts",
+    dependencies=[Depends(admin_account_identity)],
+)
+async def get_guess_admin_return_counts(
+    request: Request,
+    days: int = Query(default=30, ge=1, le=365),
+    end_day: Optional[date] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read-only aggregate Day-N return counts for admins (#14505 Piece 3, 569: A)."""
+    if "secret" in request.query_params:
+        raise HTTPException(
+            status_code=403,
+            detail="Query-string secret is not accepted; use Authorization: Bearer header.",
+        )
+    _check_admin_secret(None, request=request)
+
+    target_end = end_day or today_pt()
+    start_day = target_end - timedelta(days=days - 1)
+    available = True
+    error: Optional[str] = None
+    rows_out: list[dict] = []
+    total_count = 0
+
+    try:
+        db_rows = (
+            await db.scalars(
+                select(GuessReturnCount)
+                .where(
+                    GuessReturnCount.first_played_date >= start_day,
+                    GuessReturnCount.first_played_date <= target_end,
+                )
+                .order_by(
+                    GuessReturnCount.first_played_date.desc(),
+                    GuessReturnCount.day_n.asc(),
+                    GuessReturnCount.event.asc(),
+                )
+            )
+        ).all()
+        for row in db_rows:
+            cnt = int(row.count or 0)
+            total_count += cnt
+            rows_out.append(
+                {
+                    "first_played_date": row.first_played_date.isoformat(),
+                    "day_n": int(row.day_n),
+                    "event": row.event,
+                    "count": cnt,
+                    "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+                }
+            )
+    except (OperationalError, ProgrammingError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        available = False
+        if _is_missing_table_error(exc):
+            error = "table_missing"
+            logger.warning("admin return-counts guess_return_counts unavailable (table_missing): %s", exc)
+        else:
+            error = "query_failed"
+            logger.exception("admin return-counts guess_return_counts query failed: %s", exc)
+
+    return {
+        "authorized": True,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "start_day": start_day.isoformat(),
+        "end_day": target_end.isoformat(),
+        "days": days,
+        "available": available,
+        "error": error,
+        "total_count": total_count,
+        "rows": rows_out,
     }
