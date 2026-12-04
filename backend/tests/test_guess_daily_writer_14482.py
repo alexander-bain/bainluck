@@ -853,8 +853,8 @@ async def test_truncated_json_salvage_step_calls_retry_feedback_and_no_idle_db_s
         today=date(2026, 12, 5),
     )
     assert day_entry is not None
-    # Calls 1..3 write easy/medium/hard primaries (5 each); call 4 asks for remaining spares.
-    assert metrics["llm_calls"] == 4
+    # Calls 1..3 write easy/medium/hard primaries (5 each); remaining calls ask for spares.
+    assert metrics["llm_calls"] == MAX_WRITER_CALLS_PER_NIGHT
     assert metrics["cards_written"] == 15
     assert sum(metrics["cards_per_topic"].values()) == 15
     assert sum(metrics["candidate_pool_per_topic"].values()) == len(details)
@@ -1216,16 +1216,16 @@ def test_writer_prompt_names_all_required_schema_fields():
             assert req_key in sys_txt, f"missing {req_key} in {step_key} prompt"
 
 
-def test_writer_token_ceiling_matches_ruling_600a():
+def test_writer_token_ceiling_matches_ruling_610a_and_call_132():
     from app.utils.guess_daily_writer import (
         MAX_WRITER_CALLS_PER_NIGHT,
         MAX_WRITER_COST_USD_PER_NIGHT,
         MAX_WRITER_TOKENS_PER_NIGHT,
     )
 
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 36_000
-    assert MAX_WRITER_COST_USD_PER_NIGHT == 0.25
-    assert MAX_WRITER_CALLS_PER_NIGHT == 4
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 48_000
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 1.00
+    assert MAX_WRITER_CALLS_PER_NIGHT == 5
 
 
 @pytest.mark.asyncio
