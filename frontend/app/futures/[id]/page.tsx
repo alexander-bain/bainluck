@@ -58,6 +58,7 @@ import {
   ATLAS_STATE_COPY,
   formatAtlasAttribution,
   formatAtlasMarketHeading,
+  formatAtlasScheduledResolutionPT,
   formatAtlasTimestampPT,
   resolveAtlasOptIn,
 } from "@/components/atlas/atlasStateCopy";
@@ -1194,11 +1195,15 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   const atlasRenderedOpening = atlasSubjectOutcome
     ? renderedById.get(atlasSubjectOutcome.id)?.opening ?? null
     : null;
+  const atlasScheduledResolutionLabel = formatAtlasScheduledResolutionPT(
+    market.resolution_date,
+  );
   const atlasScheduledResolution =
-    !isResolved && !isWithdrawn && formatResolvesLabel(market.resolution_date)
-      ? formatAtlasTimestampPT(market.resolution_date)
-        ? `Scheduled resolution ${formatAtlasTimestampPT(market.resolution_date)}`
-        : undefined
+    !isResolved &&
+    !isWithdrawn &&
+    formatResolvesLabel(market.resolution_date) &&
+    atlasScheduledResolutionLabel
+      ? `Scheduled resolution ${atlasScheduledResolutionLabel}`
       : undefined;
   const atlasLastObservedAt =
     atlasSubjectOutcome?.observed_at || market.prices_updated_at || null;
