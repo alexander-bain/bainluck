@@ -305,6 +305,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
             XCTAssertTrue(joined.contains("Which friend could beat"), "Missing 633 challenge heading: \(ocr)")
             XCTAssertTrue(joined.contains("Send challenge"), "Missing challenge CTA: \(ocr)")
             XCTAssertFalse(joined.contains("Chance you're back tomorrow"), "Forecast must remain hidden until server returns it: \(ocr)")
+            XCTAssertFalse(joined.contains("Set 4M"), "Internal edition code must stay off player screen: \(ocr)")
             XCTAssertFalse(joined.localizedCaseInsensitiveContains("coins"), "No coins currency copy allowed: \(ocr)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-slice1-result-challenge-default-390.png")) }
             h.tearDown()
@@ -356,6 +357,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
             let ocr = try ocrStrings(img)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Play again tomorrow"), "Missing reminder heading: \(ocr)")
+            XCTAssertTrue(joined.contains("6:00 AM PT"), "Reminder time must include 6:00 AM PT: \(ocr)")
             XCTAssertTrue(joined.contains("Remind me tomorrow"), "Missing reminder CTA: \(ocr)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-slice1-reminder-default-390.png")) }
             h.tearDown()

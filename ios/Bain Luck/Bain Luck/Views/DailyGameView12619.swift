@@ -127,9 +127,12 @@ struct DailyGameView12619: View {
                 Text(DailyGameCopy12619.inlineHeaderTitle)
                     .font(.title3.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
-                Text(DailyGameCopy12619.editionSubtitle(asOf: pack.asOf, code: pack.code))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DS.textSecondaryReadable)
+                let subtitle = DailyGameCopy12619.editionSubtitle(asOf: pack.asOf)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
             }
             Spacer()
             if vm.isPlayedToday {

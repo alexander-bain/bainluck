@@ -16,9 +16,8 @@ enum DailyGameCopy12619 {
     static let playedTodayBadge = "Played today"
     static let keptOnPhoneNote = "Kept on this phone for now"
 
-    static func editionSubtitle(asOf: String, code: String) -> String {
-        if asOf.isEmpty { return "Set \(code)" }
-        return "\(asOf) · Set \(code)"
+    static func editionSubtitle(asOf: String) -> String {
+        asOf.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func stepProgressLabel(stepIndex: Int, totalSteps: Int) -> String {
@@ -173,7 +172,7 @@ enum DailyGameCopy12619 {
     static let followActionLabel = "Follow"
     static let followingActionLabel = "Following"
     static let reminderHeading = "Play again tomorrow"
-    static let reminderBody = "Get one daily reminder when tomorrow's 15 cards open at 6 AM."
+    static let reminderBody = "Get one daily reminder when tomorrow's 15 cards open at 6:00 AM PT."
     static let reminderAcceptCTA = "Remind me tomorrow"
     static let accountHeading = "Save your score"
     static let accountBody = "Sign in to keep today's plays and follows synced across devices."
