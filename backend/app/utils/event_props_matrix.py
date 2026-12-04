@@ -45,7 +45,7 @@ import math
 import re
 import unicodedata
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, NamedTuple, Optional
 
 from app.utils.latest_observation import blended_observed_at
 from app.utils.odds_filtering import LIVE_BOOKMAKER_RECENCY
@@ -131,6 +131,7 @@ _HALF_LINE_RE = re.compile(r"^(\d+)\.5$")
 _SOURCE_RANK = {"kalshi": 0, "polymarket": 1}
 
 _GRADE_KEYS = ("actual", "hit", "is_winner", "resolution_source")
+_LIVE_PROP_MOVEMENT_FLOOR = 0.05
 
 
 def blend_mean(values: Iterable[float]) -> float:
@@ -189,8 +190,38 @@ def _parse_stamp(value: Any) -> Optional[datetime]:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
-def recent_live_prop_readings(first: dict, second: dict) -> tuple[dict, ...]:
-    """Apply the live-odds lag window to two confirmed player-line readings."""
+class LivePropMovement(NamedTuple):
+    changed_since_tip: bool
+    delta: float
+
+
+def _prop_outcome_id(row: dict) -> int | None:
+    ids = row.get("contributor_outcome_ids") or []
+    return ids[0] if len(ids) == 1 else None
+
+
+def recent_live_prop_readings(
+    first: dict,
+    second: dict,
+    *,
+    movements: Mapping[int, LivePropMovement] | None = None,
+) -> tuple[dict, ...]:
+    """Use in-game price movement when proved, then the live-odds lag window."""
+    if movements:
+        first_move = movements.get(_prop_outcome_id(first))
+        second_move = movements.get(_prop_outcome_id(second))
+        if first_move is not None and second_move is not None:
+            if (
+                not first_move.changed_since_tip
+                and second_move.delta >= _LIVE_PROP_MOVEMENT_FLOOR
+            ):
+                return (second,)
+            if (
+                not second_move.changed_since_tip
+                and first_move.delta >= _LIVE_PROP_MOVEMENT_FLOOR
+            ):
+                return (first,)
+
     first_at = _parse_stamp(first.get("observed_at"))
     second_at = _parse_stamp(second.get("observed_at"))
     if (
@@ -361,6 +392,54 @@ def pin_evidence(
     return {"probability": value, "observed_at": observed}
 
 
+def live_prop_movements(
+    rows: Iterable[dict],
+    *,
+    pregame_mark_by_market_id: Mapping[int, dict],
+    price_changed_at_by_outcome: Mapping[int, datetime | None],
+    commence_time: datetime | None,
+    is_pregame: Callable[[Any, Any], bool],
+) -> dict[int, LivePropMovement]:
+    """Derive movement from kickoff pins and quote clocks already on the page."""
+    tip = _parse_stamp(commence_time)
+    if tip is None:
+        return {}
+
+    movements: dict[int, LivePropMovement] = {}
+    for row in rows:
+        outcome_id = _prop_outcome_id(row)
+        if outcome_id is None:
+            continue
+        observed = _parse_stamp(row.get("observed_at"))
+        changed = _parse_stamp(price_changed_at_by_outcome.get(outcome_id))
+        if observed is None or changed is None or changed > observed:
+            continue
+        pin = pin_evidence(
+            pregame_mark_by_market_id.get(row.get("_market_id")),
+            outcome_id,
+            tip,
+            is_pregame,
+        )
+        pinned_at = _parse_stamp(pin.get("observed_at"))
+        baseline = pin.get("probability")
+        current = _finite_probability(row.get("over_probability"))
+        if (
+            pinned_at is None
+            or pinned_at > observed
+            or baseline is None
+            or current is None
+        ):
+            continue
+        if row.get("_inverted"):
+            baseline = 1.0 - baseline
+        delta = round(abs(current - round(baseline, 4)), 4)
+        changed_since_tip = changed >= tip
+        # A pre-tip change clock and a different price give conflicting evidence.
+        if changed_since_tip or delta == 0.0:
+            movements[outcome_id] = LivePropMovement(changed_since_tip, delta)
+    return movements
+
+
 def _comparison(question: dict, pins: list[dict]) -> dict:
     """v1 §4.4 with the addendum: comparable only when EVERY contributor has a
     pregame pin whose own clock is known and earlier than that contributor's
@@ -405,6 +484,7 @@ def build_during_player_props(
     home_team: Optional[str],
     away_team: Optional[str],
     sport_key: Optional[str] = None,
+    live_movements: Mapping[int, LivePropMovement] | None = None,
 ) -> Optional[dict]:
     """The ``during_player_props`` object, or ``None`` when no row types.
 
@@ -445,7 +525,6 @@ def build_during_player_props(
             # Rows are stored over-oriented and an inverted (Under/No) leg
             # carries the complement, so its own price is 1 − over.
             own = round(1.0 - float(over), 4) if row.get("_inverted") else over
-        outcome_ids = list(row.get("contributor_outcome_ids") or [])
         legs_by_question.setdefault(typed["question_key"], []).append({
             "row": row,
             "typed": typed,
@@ -453,7 +532,7 @@ def build_during_player_props(
             "own": _finite_probability(own),
             "source": row.get("source"),
             "market_id": row.get("_market_id"),
-            "outcome_id": outcome_ids[0] if len(outcome_ids) == 1 else None,
+            "outcome_id": _prop_outcome_id(row),
         })
         typed_by_question.setdefault(typed["question_key"], typed)
 
@@ -496,10 +575,14 @@ def build_during_player_props(
                 and len(contributors) == 2
                 and {leg["source"] for leg in contributors} == {"kalshi", "polymarket"}
             ):
-                recent = recent_live_prop_readings(*contributors)
+                first, second = (leg["row"] for leg in legs)
+                recent = recent_live_prop_readings(
+                    first, second, movements=live_movements
+                )
                 if len(recent) == 1:
-                    legs = [legs[0] if recent[0] is contributors[0] else legs[1]]
-                    contributors = list(recent)
+                    index = 0 if recent[0] is first else 1
+                    legs = [legs[index]]
+                    contributors = [contributors[index]]
             current = {
                 "state": "quoted",
                 "probability": blend_mean(l["own"] for l in legs),

@@ -141,7 +141,11 @@ from app.utils.event_rails import (
 from app.utils.lifecycle import EVENT_NOT_STARTED, served_event_status
 from app.utils.score_observation import score_observation_fields
 from app.utils.score_source_availability import score_source_unavailable_fields
-from app.utils.event_props_matrix import blend_mean, build_during_player_props
+from app.utils.event_props_matrix import (
+    blend_mean,
+    build_during_player_props,
+    live_prop_movements,
+)
 from app.utils.prop_expectation_actual import build_after_player_props
 from app.utils.event_question_matrix import (
     build_game_question_matrix,
@@ -31116,6 +31120,18 @@ async def _build_game_markets(
             if isinstance(_meta, dict) and _meta.get("pregame_mark") is not None:
                 _pregame_mark_by_market_id[_m.id] = _meta["pregame_mark"]
 
+    _live_prop_movements = None
+    if sport_key == "basketball_nba" and _during_prop_candidates:
+        _live_prop_movements = live_prop_movements(
+            _during_prop_candidates,
+            pregame_mark_by_market_id=_pregame_mark_by_market_id,
+            price_changed_at_by_outcome={
+                o.id: getattr(o, "price_changed_at", None) for o in outcomes
+            },
+            commence_time=event.commence_time,
+            is_pregame=_pregame_mark_is_pregame,
+        )
+
     # #14088: canonical standard NBA pairs use the already-typed count before
     # the price band or raw-threshold dedup. The comparison matrices keep their
     # original contributor rows from the copy above.
@@ -31126,6 +31142,7 @@ async def _build_game_markets(
         markets=market_map,
         sport_key=sport_key,
         is_live=_during_prop_candidates is not None,
+        live_movements=_live_prop_movements,
     )
 
     # 9. Filter out boring player props where neither side is interesting
@@ -31884,6 +31901,7 @@ async def _build_game_markets(
                 home_team=event.home_team_name,
                 away_team=event.away_team_name,
                 sport_key=sport_key,
+                live_movements=_live_prop_movements,
             )
             if _during_prop_candidates is not None
             else None
