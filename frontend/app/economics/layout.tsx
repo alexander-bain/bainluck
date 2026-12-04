@@ -17,6 +17,13 @@ export const metadata: Metadata = {
     // `openGraph` — see `lib/shareCard.ts`.
     images: defaultShareCard(),
   },
+  twitter: {
+    card: "summary_large_image",
+    title: "Economic Forecasts — Bain Luck",
+    description:
+      "Economic prediction markets — Fed rates, inflation, GDP, recession odds, and market indices.",
+    images: defaultShareCard().map((c) => c.url),
+  },
 };
 
 export default function EconomicsLayout({

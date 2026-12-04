@@ -17,6 +17,13 @@ export const metadata: Metadata = {
     // `openGraph` — see `lib/shareCard.ts`.
     images: defaultShareCard(),
   },
+  twitter: {
+    card: "summary_large_image",
+    title: "Sports Odds — Bain Luck",
+    description:
+      "Live game probabilities from 20+ sportsbooks, Kalshi, Polymarket, ESPN, and stat models.",
+    images: defaultShareCard().map((c) => c.url),
+  },
 };
 
 export default function SportsLayout({

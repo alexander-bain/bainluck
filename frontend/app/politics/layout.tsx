@@ -17,6 +17,13 @@ export const metadata: Metadata = {
     // `openGraph` — see `lib/shareCard.ts`.
     images: defaultShareCard(),
   },
+  twitter: {
+    card: "summary_large_image",
+    title: "Political Markets — Bain Luck",
+    description:
+      "Political prediction markets — presidential races, congressional control, policy, and Supreme Court probabilities.",
+    images: defaultShareCard().map((c) => c.url),
+  },
 };
 
 export default function PoliticsLayout({

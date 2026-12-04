@@ -17,6 +17,13 @@ export const metadata: Metadata = {
     // `openGraph` — see `lib/shareCard.ts`.
     images: defaultShareCard(),
   },
+  twitter: {
+    card: "summary_large_image",
+    title: "Weather Predictions — Bain Luck",
+    description:
+      "Weather prediction markets — temperature, rain, hurricanes, and climate probabilities.",
+    images: defaultShareCard().map((c) => c.url),
+  },
 };
 
 export default function WeatherLayout({
