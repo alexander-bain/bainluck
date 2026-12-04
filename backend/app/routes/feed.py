@@ -10701,16 +10701,15 @@ def _normalize_feed_probabilities(
 def _cap_mutually_exclusive_whole_percents(
     rows: list[dict], question: str | None = None
 ) -> bool:
-    """Ensure mutually-exclusive printed rows never sum past 100 (#14561).
+    """Fix pure half-up rounding overflow (>100) without rescaling unscaled fields (#14561).
 
-    When a one-winner field falls through unscaled (for instance an incomplete
-    or multi-runner field) and independent per-row rounding pushes the
-    displayed percentages over 100 (e.g. 93 + 7 + 1 = 101), re-allocate the
-    displayed percentages to 100 via largest remainder while respecting the #14043
-    >160% overround ceiling and cumulative ladder exemptions.
+    Applies ONLY when the shown rows' raw probability total is <= 100% (plus
+    float epsilon), where independent half-up rounding turned <=100% into 101+
+    (e.g. 0.925 + 0.065 + 0.009 -> 93 + 7 + 1 = 101). Fields whose shown raw
+    mass exceeds 100% (e.g. 60/35/20 = 115%) are left untouched so the Discover
+    card never disagrees with the market's detail page.
     """
     from app.utils.outcome_display import (
-        _FIELD_SUM_MAX,
         _allocate_whole_percents,
         cumulative_outcome_ladder,
     )
@@ -10735,9 +10734,9 @@ def _cap_mutually_exclusive_whole_percents(
     if sum(int(o["rendered_percent"]) for o in priced) <= 100:
         return False
     raw_sum = sum(float(o["probability"]) for o in priced)
-    if not 0 < raw_sum <= _FIELD_SUM_MAX:
+    if not 0 < raw_sum <= 1.0 + 1e-6:
         return False
-    exact = [float(o["probability"]) / raw_sum * 100.0 for o in priced]
+    exact = [float(o["probability"]) * 100.0 for o in priced]
     whole = _allocate_whole_percents(priced, exact, [False] * len(priced), 100)
     for row, percent in zip(priced, whole):
         row["rendered_percent"] = percent

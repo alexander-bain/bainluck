@@ -155,21 +155,22 @@ def test_futures_detail_and_feed_serializer_never_expose_politics_for_rate_decis
 
 
 def test_feed_card_mutually_exclusive_outcomes_never_sum_past_100():
-    """#114199 (complete/incomplete 57-way +1% rounding) & #113356 (unpriced sibling leg)."""
-    # Case A: incomplete field (#113356 shape) where top-3 individual rounding gives 92+9+0=101
-    incomplete_outcomes = [
-        SimpleNamespace(id=1, name="Leader", current_probability=0.92, is_winner=None, resolution_source=None),
-        SimpleNamespace(id=2, name="Runner-up", current_probability=0.085, is_winner=None, resolution_source=None),
-        SimpleNamespace(id=3, name="Third", current_probability=0.0015, is_winner=None, resolution_source=None),
-        SimpleNamespace(id=4, name="Unpriced sibling", current_probability=None, is_winner=None, resolution_source=None),
+    """Rounding-only <=100% cap fixes 101% overflow while >100% unscaled fields stay untouched."""
+    # Case A: incomplete field whose top-3 raw sum is <= 100% (0.919 + 0.075 + 0.005 = 0.999)
+    # where independent half-up rounding produces 92 + 8 + 1 = 101 -> capped to 100.
+    rounding_only_outcomes = [
+        SimpleNamespace(id=1, external_id="ro-1", name="Leader", current_probability=0.919, is_winner=None, resolution_source=None),
+        SimpleNamespace(id=2, external_id="ro-2", name="Runner-up", current_probability=0.075, is_winner=None, resolution_source=None),
+        SimpleNamespace(id=3, external_id="ro-3", name="Third", current_probability=0.005, is_winner=None, resolution_source=None),
+        SimpleNamespace(id=4, external_id="ro-4", name="Unpriced sibling", current_probability=None, is_winner=None, resolution_source=None),
     ]
     top_a = [
         {"id": o.id, "name": o.name, "probability": o.current_probability, "rank": idx + 1}
-        for idx, o in enumerate(incomplete_outcomes[:3])
+        for idx, o in enumerate(rounding_only_outcomes[:3])
     ]
     top_a = _normalize_feed_probabilities(
         top_a,
-        incomplete_outcomes,
+        rounding_only_outcomes,
         "Which movie has biggest opening weekend?",
         mutually_exclusive=True,
         field_complete=False,
@@ -180,15 +181,14 @@ def test_feed_card_mutually_exclusive_outcomes_never_sum_past_100():
         question="Which movie has biggest opening weekend?",
     )
     percents_a = [row["rendered_percent"] for row in top_a]
-    assert sum(percents_a) <= 100
-    assert percents_a == [91, 9, 0] or sum(percents_a) == 100
+    assert sum(percents_a) == 100
     assert reason_a is None
 
-    # Case B: top-3 individual rounding gives 93 + 7 + 1 = 101 (#114199 shape)
+    # Case B: top-3 raw sum <= 100% (0.925 + 0.065 + 0.009 = 0.999) where half-up gives 93+7+1=101
     half_rounding_outcomes = [
-        SimpleNamespace(id=11, external_id="hr-11", name="Leader", current_probability=0.9315, is_winner=None, resolution_source=None),
+        SimpleNamespace(id=11, external_id="hr-11", name="Leader", current_probability=0.925, is_winner=None, resolution_source=None),
         SimpleNamespace(id=12, external_id="hr-12", name="Second", current_probability=0.065, is_winner=None, resolution_source=None),
-        SimpleNamespace(id=13, external_id="hr-13", name="Third", current_probability=0.007, is_winner=None, resolution_source=None),
+        SimpleNamespace(id=13, external_id="hr-13", name="Third", current_probability=0.009, is_winner=None, resolution_source=None),
     ]
     top_b = [
         {"id": o.id, "name": o.name, "probability": o.current_probability, "rank": idx + 1}
@@ -206,10 +206,10 @@ def test_feed_card_mutually_exclusive_outcomes_never_sum_past_100():
         mutually_exclusive=True,
         question="Country leader end of term?",
     )
-    percents_b = [row["rendered_percent"] for row in top_b]
-    assert sum(percents_b) == 100
+    assert [row["rendered_percent"] for row in top_b] == [93, 6, 1]
+    assert sum(row["rendered_percent"] for row in top_b) == 100
 
-    # Also verify distribution allocations follow the same <= 100 cap
+    # Also verify distribution allocations follow the same <= 100 rounding cap
     dist_card = {
         "distribution_outcomes": [
             {"label": o.name, "probability": o.current_probability}
@@ -223,7 +223,33 @@ def test_feed_card_mutually_exclusive_outcomes_never_sum_past_100():
         mutually_exclusive=True,
         field_complete=False,
     )
-    assert sum(row["rendered_percent"] for row in dist_card["distribution_outcomes"]) == 100
+    assert [row["rendered_percent"] for row in dist_card["distribution_outcomes"]] == [93, 6, 1]
+
+    # Case C (Fable guard): an unscaled incomplete field whose top-3 raw probabilities
+    # exceed 100% (0.60 + 0.35 + 0.20 = 1.15) MUST be left untouched so card == page.
+    unscaled_over_100 = [
+        SimpleNamespace(id=21, external_id="uo-1", name="Alice", current_probability=0.60, is_winner=None, resolution_source=None),
+        SimpleNamespace(id=22, external_id="uo-2", name="Bob", current_probability=0.35, is_winner=None, resolution_source=None),
+        SimpleNamespace(id=23, external_id="uo-3", name="Carol", current_probability=0.20, is_winner=None, resolution_source=None),
+        SimpleNamespace(id=24, external_id="uo-4", name="Unpriced fourth", current_probability=None, is_winner=None, resolution_source=None),
+    ]
+    top_c = [
+        {"id": o.id, "name": o.name, "probability": o.current_probability, "rank": idx + 1}
+        for idx, o in enumerate(unscaled_over_100[:3])
+    ]
+    top_c = _normalize_feed_probabilities(
+        top_c,
+        unscaled_over_100,
+        "Next award winner?",
+        mutually_exclusive=True,
+        field_complete=False,
+    )
+    _apply_card_percents(
+        top_c,
+        mutually_exclusive=True,
+        question="Next award winner?",
+    )
+    assert [row["rendered_percent"] for row in top_c] == [60, 35, 20]
 
 
 def test_non_exclusive_market_is_never_normalized_down_and_feed_serializer_emits_flag():
