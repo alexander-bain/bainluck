@@ -5399,9 +5399,14 @@ async def get_feed(
             machinery=_machinery_cache_mode,
             fun_admission=_fun_admission_enabled,
         )
+        _shared_redis = None
+        try:
+            _shared_redis = await _rc.get_shared_async_redis()
+        except Exception:
+            _shared_redis = None
         _user_prefs_rev = (
-            await get_user_feed_prefs_revision(feed_user.id)
-            if feed_user is not None
+            await get_user_feed_prefs_revision(feed_user.id, redis=_shared_redis)
+            if feed_user is not None and _shared_redis is not None
             else None
         )
         # LAT-P001: shared key builder — the pre-warm beat writes through the
@@ -5420,7 +5425,8 @@ async def get_feed(
             # if that defaulting changes later.
             request.scope[FEED_PREWARM_KEY_SCOPE_KEY] = _cache_key
         try:
-            _shared_redis = await _rc.get_shared_async_redis()
+            if _shared_redis is None:
+                _shared_redis = await _rc.get_shared_async_redis()
             # LAT-P001: the pre-warm beat must actually BUILD. Going through the
             # normal read would short-circuit on the 300s :stale mirror and return
             # without rebuilding — the warmer would re-publish the same ageing

@@ -10,7 +10,11 @@ from app.routes.feed import (
     apply_discover_display_chain,
 )
 from app.routes.user import _compress_sport_affinities, _expand_sport_affinities
-from app.utils.feed_cache import feed_response_cache_key
+from app.utils.feed_cache import (
+    bump_user_feed_prefs_revision,
+    feed_response_cache_key,
+    get_user_feed_prefs_revision,
+)
 from app.utils.personalization import (
     HIDE_AFFINITY_VALUE,
     LESS_AFFINITY_VALUE,
@@ -395,3 +399,47 @@ class TestDiscoverHideBehavior:
         )
         assert user_rev0 != user_rev1
         assert user_rev1 != user_rev2
+
+    @pytest.mark.asyncio
+    async def test_prefs_rev_helpers_reuse_shared_client_never_aclose_and_fail_open(
+        self, monkeypatch
+    ):
+        from unittest.mock import AsyncMock
+        import app.utils.request_cache as rc
+
+        class _FakeSharedRedis:
+            def __init__(self):
+                self.aclose = AsyncMock()
+                self.get = AsyncMock(return_value=b"7")
+                self.incr = AsyncMock(return_value=8)
+                self.expire = AsyncMock(return_value=True)
+
+        fake = _FakeSharedRedis()
+        monkeypatch.setattr(rc, "get_shared_async_redis", AsyncMock(return_value=fake))
+
+        # Reads and bumps via shared client without ever calling aclose()
+        assert await get_user_feed_prefs_revision(42) == "7"
+        assert await bump_user_feed_prefs_revision(42) == "8"
+        fake.aclose.assert_not_called()
+
+        # Fail open when shared client call errors -> None, keeping base no-rev key
+        failing = _FakeSharedRedis()
+        failing.get = AsyncMock(side_effect=RuntimeError("redis timeout"))
+        failing.incr = AsyncMock(side_effect=RuntimeError("redis timeout"))
+        assert await get_user_feed_prefs_revision(42, redis=failing) is None
+        assert await bump_user_feed_prefs_revision(42, redis=failing) is None
+        failing.aclose.assert_not_called()
+
+        base = feed_response_cache_key(user_id=42, limit=20, offset=0)
+        rev_on_failure = await get_user_feed_prefs_revision(42, redis=failing)
+        assert (
+            feed_response_cache_key(user_id=42, limit=20, offset=0, prefs_rev=rev_on_failure)
+            == base
+        )
+
+        # Fail open when get_shared_async_redis itself raises
+        monkeypatch.setattr(
+            rc, "get_shared_async_redis", AsyncMock(side_effect=ConnectionError("down"))
+        )
+        assert await get_user_feed_prefs_revision(42) is None
+        assert await bump_user_feed_prefs_revision(42) is None

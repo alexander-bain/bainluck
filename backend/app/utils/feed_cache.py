@@ -1501,44 +1501,55 @@ USER_FEED_PREFS_REV_PREFIX = f"{FEED_RESPONSE_CACHE_PREFIX}:user_prefs_rev"
 USER_FEED_PREFS_REV_TTL_SECONDS = 3600
 
 
-async def bump_user_feed_prefs_revision(user_id: Any) -> Optional[str]:
-    """Increment per-user feed preference revision so Hide/interest saves take effect immediately."""
+async def bump_user_feed_prefs_revision(
+    user_id: Any, *, redis: Any = None
+) -> Optional[str]:
+    """Increment per-user feed preference revision using the shared client, failing open."""
     if user_id is None:
         return None
     try:
-        from app.tasks.redis_state import get_async_redis_client
+        from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
 
-        redis = get_async_redis_client()
+        client = redis if redis is not None else await get_shared_async_redis()
+        if client is None:
+            return None
         key = f"{USER_FEED_PREFS_REV_PREFIX}:{user_id}"
-        try:
-            rev = await redis.incr(key)
-            await redis.expire(key, USER_FEED_PREFS_REV_TTL_SECONDS)
-            return str(rev)
-        finally:
-            await redis.aclose()
+        res = await bounded_redis_call(lambda: client.incr(key))
+        if not res.is_ok or res.value is None:
+            return None
+        await bounded_redis_call(
+            lambda: client.expire(key, USER_FEED_PREFS_REV_TTL_SECONDS),
+            treat_none_as_miss=False,
+        )
+        return str(res.value)
     except Exception as exc:
-        logger.debug("Unable to bump user feed prefs revision for user=%s: %s", user_id, exc)
+        logger.debug(
+            "Unable to bump user feed prefs revision for user=%s: %s", user_id, exc
+        )
         return None
 
 
-async def get_user_feed_prefs_revision(user_id: Any) -> Optional[str]:
-    """Read per-user feed preference revision (None when unset or Redis unavailable)."""
+async def get_user_feed_prefs_revision(
+    user_id: Any, *, redis: Any = None
+) -> Optional[str]:
+    """Read per-user feed preference revision via the shared bounded client, failing open."""
     if user_id is None:
         return None
     try:
-        from app.tasks.redis_state import get_async_redis_client
+        from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
 
-        redis = get_async_redis_client()
+        client = redis if redis is not None else await get_shared_async_redis()
+        if client is None:
+            return None
         key = f"{USER_FEED_PREFS_REV_PREFIX}:{user_id}"
-        try:
-            val = await redis.get(key)
-            if val is None:
-                return None
-            return val.decode() if isinstance(val, bytes) else str(val)
-        finally:
-            await redis.aclose()
+        res = await bounded_redis_call(lambda: client.get(key))
+        if not res.is_ok or res.value is None:
+            return None
+        return res.value.decode() if isinstance(res.value, bytes) else str(res.value)
     except Exception as exc:
-        logger.debug("Unable to read user feed prefs revision for user=%s: %s", user_id, exc)
+        logger.debug(
+            "Unable to read user feed prefs revision for user=%s: %s", user_id, exc
+        )
         return None
 
 
