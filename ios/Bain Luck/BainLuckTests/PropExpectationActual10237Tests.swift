@@ -399,7 +399,7 @@ final class PropExpectationActual10237Tests: XCTestCase {
             return PropExpectationActualDisplay.expectation(try question(after, rice2).expectation).basisText
         }
         XCTAssertNil(try basis("single_source", ["acme_exchange"]))
-        XCTAssertEqual(try basis("blend_mean", ["kalshi", "acme_exchange"]), "Average of 2 prices")
+        XCTAssertEqual(try basis("blend_mean", ["kalshi", "acme_exchange"]), "Average of 2 probabilities")
         XCTAssertEqual(try basis("blend_mean", ["kalshi", "polymarket", "kalshi"]), "Average of Kalshi and Polymarket")
         XCTAssertNil(try basis("median_of_three", ["kalshi", "polymarket"]), "an unknown basis invents nothing")
         for text in [try basis("single_source", ["acme_exchange"]), try basis("blend_mean", ["kalshi", "acme_exchange"])] {

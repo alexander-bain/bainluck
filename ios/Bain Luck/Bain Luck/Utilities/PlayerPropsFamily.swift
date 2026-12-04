@@ -12,7 +12,7 @@ enum PlayerPropsFamily {
     /// The family every UNPRICED ladder is filed under, last in the pill row.
     /// #5137 — a flat ladder is not a price, so it must not take a stat's
     /// place beside the priced ones; D102 keeps it reachable and out of the way.
-    static let unpricedFamily = "Unpriced props"
+    static let unpricedFamily = "Props without probabilities"
 
     /// The stat words a ladder is browsed under.
     ///
@@ -67,9 +67,9 @@ enum PlayerPropsFamily {
     /// LV–NE markets (`native-usability-20261010/kalshi-*.json`). Applies to
     /// THAT series only; another protected stat needs its own verified rule.
     static let participationRuleLines = [
-        "If the player plays in the first half but not after halftime (overtime included), the market settles at its price just before kickoff — unless the player has already reached the target.",
+        "If the player plays in the first half but not after halftime (overtime included), the market settles at its probability just before kickoff — unless the player has already reached the target.",
         "If the player plays after halftime, it settles on the actual touchdowns scored.",
-        "No injury or injury designation is needed for this to apply. A player who never plays falls under Kalshi's separate non-participation rule.",
+        "No injury or injury designation is needed for this to apply. A player who never plays falls under the venue's separate non-participation rule.",
         "Passing touchdowns don't count as the passer scoring.",
         "Team defense and special-teams picks settle on actual touchdowns; this player rule doesn't apply to them.",
     ]

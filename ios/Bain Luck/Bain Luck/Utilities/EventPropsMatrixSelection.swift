@@ -241,6 +241,17 @@ enum EventPropsMatrixLayout {
         return String(format: "%.1f%%", probability * 100)
     }
 
+    /// Bounded spoken comparison matching visible `formatProbability` + optional change (#14701 List 50).
+    @MainActor
+    static func comparisonAccessibilityLabel(base: Double, now: Double, change: String?) -> String {
+        let baseStr = formatProbability(base)
+        let nowStr = formatProbability(now)
+        if let change, !change.isEmpty {
+            return "Pregame \(baseStr), now \(nowStr), \(change)"
+        }
+        return "Pregame \(baseStr), now \(nowStr)"
+    }
+
     /// Which sources the chance comes from, by name. A source key the app
     /// cannot name is not printed (#4135).
     static func basisText(_ row: DuringPropRow) -> String? {
@@ -251,7 +262,7 @@ enum EventPropsMatrixLayout {
         }
         switch row.current.basis {
         case "blend_mean":
-            return names.count > 1 ? "Average of \(names.joined(separator: " and "))" : "Average of \(row.contributors.count) prices"
+            return names.count > 1 ? "Average of \(names.joined(separator: " and "))" : "Average of \(row.contributors.count) probabilities"
         case "single_source":
             return names.first
         default:
