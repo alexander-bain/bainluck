@@ -52,6 +52,8 @@ untrue exemption, while a false negative is silent forever. Both were present
 and both are pinned by their own control below.
 """
 
+import ast
+from functools import lru_cache
 import os
 import re
 import sys
@@ -476,6 +478,7 @@ def sql_set_assignment_targets(body: str) -> list[str]:
     return targets
 
 
+@lru_cache(maxsize=None)
 def _price_writing_modules():
     """Modules under `app/` that WRITE ``futures_outcomes.current_probability``.
 
@@ -512,7 +515,6 @@ def _price_writing_modules():
       shreds that clause and loses a genuine writer. Comments go before the
       split, not after.
     """
-    import ast
     import pathlib
 
     column = "current_probability"
@@ -545,8 +547,11 @@ def _price_writing_modules():
     writers = set()
     # `rglob`, so a writer added inside a sub-package is seen the day it lands.
     for path in sorted(root.rglob("*.py")):
+        src = path.read_text()
+        if column not in src:
+            continue
         try:
-            tree = ast.parse(path.read_text())
+            tree = ast.parse(src)
         except SyntaxError:  # pragma: no cover - not our file to fix
             continue
         key = path.relative_to(root).as_posix()
@@ -577,7 +582,7 @@ def _price_writing_modules():
                     for m in _SET_CLAUSE_RE.finditer(node.value)
                 ):
                     writers.add(key)
-    return writers
+    return frozenset(writers)
 
 
 def test_the_detector_finds_the_writers_this_ship_was_bounced_for():
