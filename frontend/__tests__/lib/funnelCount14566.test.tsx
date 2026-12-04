@@ -174,6 +174,54 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
     expect(fallbackBody.campaign).toBe("none");
   });
 
+  it("reads utm_campaign as fallback to c and rejects share card / unknown values (#14566)", async () => {
+    const fetchMock = global.fetch as jest.Mock;
+
+    // ?utm_campaign=family counts under family
+    window.history.replaceState({}, "", "/guess?utm_campaign=family");
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    const utmBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(utmBody.campaign).toBe("family");
+
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    _resetFunnelQueueForTest();
+    fetchMock.mockClear();
+
+    // ?c=friends&utm_campaign=family gives c priority ("friends")
+    window.history.replaceState({}, "", "/guess?c=friends&utm_campaign=family");
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    const cPriorityBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(cPriorityBody.campaign).toBe("friends");
+
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    _resetFunnelQueueForTest();
+    fetchMock.mockClear();
+
+    // ?utm_campaign=card (share links) and made-up words stay "none" and store nothing
+    window.history.replaceState({}, "", "/events/42?utm_source=twitter&utm_campaign=card");
+    expect(recordFunnelStep("E", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    const cardBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(cardBody.campaign).toBe("none");
+    expect(window.sessionStorage.getItem("bl_617a_campaign")).toBeNull();
+
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    _resetFunnelQueueForTest();
+    fetchMock.mockClear();
+
+    window.history.replaceState({}, "", "/guess?utm_campaign=madeupword");
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    const madeUpBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(madeUpBody.campaign).toBe("none");
+    expect(window.sessionStorage.getItem("bl_617a_campaign")).toBeNull();
+  });
+
   it("renders morning funnel summary table per door in AdminFunnelSummarySection", async () => {
     useSWRMock.mockReturnValue({
       data: {
