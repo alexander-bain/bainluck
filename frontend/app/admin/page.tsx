@@ -13,7 +13,7 @@ import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
 import { readLastPolls } from "@/lib/adminLastPolls";
 import AdminAuthNotice from "@/components/admin/AdminAuthNotice";
 import AdminCockpit from "@/components/admin/AdminCockpit";
-import AdminEvalsStrip, { AdminLatencySampleSection } from "@/components/admin/AdminEvalsStrip";
+import AdminEvalsStrip, { AdminFunnelSummarySection, AdminLatencySampleSection } from "@/components/admin/AdminEvalsStrip";
 import SentinelsCard from "@/components/admin/SentinelsCard";
 import PageHeader from "@/components/admin/PageHeader";
 import MetricSection from "@/components/admin/MetricSection";
@@ -1399,6 +1399,7 @@ export default function AdminDashboard() {
             dashboardError={Boolean(error)}
             secret={secret}
           />
+          <AdminFunnelSummarySection secret={secret} />
 
           {error && (
             <div className="text-sm text-red-400 bg-red-400/10 p-3 rounded-lg">{error.message}</div>

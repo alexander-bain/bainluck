@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAnalyticsContext } from "@/components/Analytics";
 import BainLuckMark from "@/components/BainLuckMark";
+import { GUESS_STORAGE_CHANGED_EVENT, hasPlayedTodayGame } from "@/lib/guess/storage";
 
 const browsePages: { label: string; href: string; emoji?: string; brandMark?: boolean }[] = [
   { label: "MMA", href: "/hub/mma", emoji: "🥊" },
@@ -23,6 +24,7 @@ export default function BottomNav() {
   const pathname = usePathname();
   const { track } = useAnalyticsContext();
   const [browseOpen, setBrowseOpen] = useState(false);
+  const [showPlayDot, setShowPlayDot] = useState(false);
   const browseRef = useRef<HTMLDivElement>(null);
   const browseButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -31,6 +33,19 @@ export default function BottomNav() {
   // #10476 — a page change (a followed link, Back) always leaves Browse shut.
   useEffect(() => {
     setBrowseOpen(false);
+  }, [pathname]);
+
+  // Decision 625: A — dot on Play until today's daily game is finished on this device.
+  useEffect(() => {
+    const syncPlayDot = () => setShowPlayDot(!hasPlayedTodayGame());
+    syncPlayDot();
+    if (typeof window === "undefined") return;
+    window.addEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayDot);
+    window.addEventListener("storage", syncPlayDot);
+    return () => {
+      window.removeEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayDot);
+      window.removeEventListener("storage", syncPlayDot);
+    };
   }, [pathname]);
 
   useEffect(() => {
@@ -68,6 +83,12 @@ export default function BottomNav() {
       href: "/sports",
       icon: FeedIcon,
       isActive: pathname === "/sports",
+    },
+    {
+      label: "Play",
+      href: "/guess",
+      icon: PlayIcon,
+      isActive: pathname === "/guess" || Boolean(pathname?.startsWith("/guess/")),
     },
     {
       label: "Browse",
@@ -161,7 +182,16 @@ export default function BottomNav() {
                     : "text-text-muted hover:text-text-secondary"
                 }`}
               >
-                <tab.icon active={tab.isActive} />
+                <span className="relative inline-flex">
+                  <tab.icon active={tab.isActive} />
+                  {tab.href === "/guess" && showPlayDot && (
+                    <span
+                      data-testid="play-unplayed-dot"
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-accent-danger"
+                    />
+                  )}
+                </span>
                 <span className="text-[10px] font-medium tracking-wide">
                   {tab.label}
                 </span>
@@ -278,6 +308,28 @@ function UserIcon({ active }: { active: boolean }) {
     >
       <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" />
       <circle cx="12" cy="7" r="4" />
+    </svg>
+  );
+}
+
+function PlayIcon({ active }: { active: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={active ? 2.5 : 1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="12" cy="12" r="9.5" />
+      <polygon
+        points="10 8.5 16 12 10 15.5 10 8.5"
+        fill={active ? "currentColor" : "none"}
+      />
     </svg>
   );
 }

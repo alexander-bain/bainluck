@@ -3282,7 +3282,12 @@ struct DiscoverView: View {
                 completed: $challengeComplete,
                 onClose: { showChallenge = false },
                 onGuessCompleted: { incrementDaily() },
-                onComplete: { recordChallengeAction("challenge_complete") }
+                onComplete: {
+                    recordChallengeAction("challenge_complete")
+                    AccountPitchMomentController14536.shared.recordFirstFinishedGame(
+                        isAuthenticated: authManager.isAuthenticated
+                    )
+                }
             )
         }
         .navigationDestination(for: Route.self) { RouteDestination(route: $0) }
@@ -4001,6 +4006,7 @@ struct DiscoverView: View {
         }
         if feedbackAuthState == .signedOut {
             inviteSignInForFeedback()
+            AccountPitchMomentController14536.shared.recordGuestSwipe(isAuthenticated: false)
         } else if showSwipeHint {
             ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")

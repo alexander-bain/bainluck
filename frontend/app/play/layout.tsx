@@ -17,6 +17,12 @@ export const metadata: Metadata = {
     // `openGraph` — see `lib/shareCard.ts`.
     images: defaultShareCard(),
   },
+  twitter: {
+    card: "summary_large_image",
+    title: "Bain Luck Play",
+    description: "A fun, kid-safe rating game — swipe real predictions and guess the odds.",
+    images: defaultShareCard().map((c) => c.url),
+  },
 };
 
 export default function PlayLayout({ children }: { children: React.ReactNode }) {

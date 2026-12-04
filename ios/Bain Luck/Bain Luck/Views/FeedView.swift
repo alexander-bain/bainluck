@@ -446,24 +446,33 @@ struct FeedView: View {
         #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if vm.refreshFailed, state != .nothingToShow(refreshFailed: true) {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.clockwise.circle")
-                        .foregroundStyle(DS.textSecondaryReadable)
-                    Text("Showing recent games — couldn't refresh")
-                        .font(.footnote)
-                        .foregroundStyle(DS.textSecondaryReadable)
+                HStack(spacing: 12) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.title3)
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Showing recent games")
+                            .font(.caption.weight(.semibold))
+                        Text("Couldn't refresh — pull down or retry")
+                            .font(.caption2)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
                     Spacer(minLength: 8)
                     Button("Retry") {
                         performExplicitReload14338()
                     }
-                    .font(.footnote.weight(.semibold))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
                     .buttonStyle(.borderless)
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("sports-stale-retry-button")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(Color.cardBackground)
+                .padding(.vertical, 8)
+                .background(
+                    Color.cardBackground
+                        .overlay(Color.orange.opacity(0.08))
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
@@ -472,6 +481,9 @@ struct FeedView: View {
                 .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
                 .padding(.horizontal)
                 .padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Showing recent games. Couldn't refresh.")
+                .accessibilityHint("Double-tap Retry to reload the latest games")
                 .accessibilityIdentifier("sports-stale-retry-banner")
                 .noteReviewPromptTrouble12304()
             }

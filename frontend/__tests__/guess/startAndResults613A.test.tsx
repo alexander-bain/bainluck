@@ -28,8 +28,8 @@ import {
   isGuessLandingPath,
   startConsentBannerScheduler,
 } from "@/lib/analytics/consentBanner";
-import { emptyEntry, fullGuess } from "@/lib/guess/engine";
-import { GUESS_PACK } from "@/lib/guess/pack";
+import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
+import { GUESS_PACK, LEGACY_PACKS_BY_CODE } from "@/lib/guess/pack";
 import { loadGame, loadLastPlayerName, saveGame, saveLastPlayerName } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
@@ -228,7 +228,7 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     });
     await flushUi();
     // Auto-carry-on happens for saved finished daily game — check results screen directly or click carry-on if shown.
-    const carryBtn = host.querySelector('[data-testid="carry-on-button"]') as HTMLButtonElement | null;
+    const carryBtn = host.querySelector('[data-testid="carry-on"]') as HTMLButtonElement | null;
     if (carryBtn) {
       await act(async () => {
         carryBtn.click();
@@ -240,15 +240,22 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     // No board POST fired for unnamed "You".
     expect(boardPosts.filter((p) => p.url.includes("/board") || p.url.includes("/group"))).toHaveLength(0);
 
-    // Winner leads the screen (Share, with unnamed-board-save inside it, follows winner and sits above surveys).
+    // Winner leads the screen, and Decision 633 challenge card comes immediately before StepTable / PublicBoard / surveys.
     const winnerEl = host.querySelector('[data-testid="winner"]') as HTMLElement;
     const shareEl = host.querySelector('[data-testid="share"]') as HTMLElement;
+    const stepTableEl = host.querySelector('[data-testid="step-table"]') as HTMLElement;
+    const publicBoardEl = host.querySelector('[data-testid="public-board"]') as HTMLElement;
     const unnamedSaveEl = host.querySelector('[data-testid="unnamed-board-save"]') as HTMLElement;
     const funVoteEl = host.querySelector('[data-testid="fun-vote"]') as HTMLElement;
     const checkInEl = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
     expect(winnerEl.textContent ?? "").not.toContain("You wins");
+    expect(shareEl.textContent).toMatch(/Which friend could beat \d+\? 🤔/);
+    expect(shareEl.textContent).not.toContain("You set the bar. Send it.");
+    expect(shareEl.textContent).not.toContain("Send it on.");
     expect(shareEl.contains(unnamedSaveEl)).toBe(true);
     expect(Boolean(winnerEl.compareDocumentPosition(shareEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(shareEl.compareDocumentPosition(stepTableEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(shareEl.compareDocumentPosition(publicBoardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(shareEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(shareEl.compareDocumentPosition(checkInEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
@@ -288,7 +295,14 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     expect(boardPosts.some((p) => p.url.includes("/api/guess/"))).toBe(true);
     expect(host.querySelector('[data-testid="unnamed-board-save"]')).toBeNull();
     expect(shareEl.textContent).toContain("against this group board");
-    expect((host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement).value).toContain("?group=");
+    const savedShareValue = (host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement).value;
+    const savedUrlMatch = savedShareValue.match(/https?:\/\/\S+/);
+    expect(savedUrlMatch).not.toBeNull();
+    const savedSentUrl = new URL(savedUrlMatch![0]);
+    expect(savedSentUrl.searchParams.get("group")).toBeTruthy();
+    expect(savedSentUrl.searchParams.get("day")).toBe(DAILY_PACK.id);
+    expect(savedSentUrl.searchParams.get("n")).toBe("Sam");
+    expect(savedSentUrl.searchParams.get("s")).toBe(String(totalPoints(DAILY_PACK, finished)));
   });
 
   it("unnamed finisher link opened in a second browser never prints You as sender on start, cards, or standings", async () => {
@@ -466,5 +480,46 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
     expect(bannerVisible).toBe(true);
     stopBanner();
+  });
+
+  it("Decision 639: A — puts n and s before #g= on finished named legacy share links", async () => {
+    const legacy = Object.values(LEGACY_PACKS_BY_CODE)[0];
+    const base = emptyEntry(legacy, "Sam", "here");
+    const finished = {
+      ...base,
+      guesses: legacy.cards.map((c) => fullGuess(c)),
+      times: legacy.steps.map(() => 3),
+    };
+    const expectedScore = totalPoints(legacy, finished);
+    saveGame({
+      packId: legacy.id,
+      phase: "results",
+      index: legacy.cards.length - 1,
+      turn: 0,
+      here: [finished],
+      link: [],
+    });
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={legacy} isLegacyPack />);
+    });
+    await flushUi();
+
+    const carryBtn = host.querySelector('[data-testid="carry-on"]') as HTMLButtonElement | null;
+    if (carryBtn) {
+      await act(async () => {
+        carryBtn.click();
+      });
+      await flushUi();
+    }
+
+    const shareValue = (host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement).value;
+    const urlMatch = shareValue.match(/https?:\/\/\S+/);
+    expect(urlMatch).not.toBeNull();
+    const sentUrl = new URL(urlMatch![0]);
+    expect(sentUrl.pathname).toBe("/guess");
+    expect(sentUrl.searchParams.get("n")).toBe("Sam");
+    expect(sentUrl.searchParams.get("s")).toBe(String(expectedScore));
+    expect(sentUrl.hash).toMatch(/^#g=/);
   });
 });

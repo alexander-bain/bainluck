@@ -4050,16 +4050,55 @@ async def _build_daily_flagged_lists(
     return flagged_lists
 
 
+def _anonymize_daily_decoded_for_readonly(
+    daily_decoded: dict[str, list[Any]],
+) -> tuple[dict[str, list[Any]], dict[str, str]]:
+    """Replace per-helper grader identifiers with deterministic ``Helper 1``..``Helper N`` aliases (Ruling 620)."""
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for rows in daily_decoded.values():
+        for entry in rows:
+            grader = str(entry.get("grader") or "").strip() or "unknown"
+            if grader not in seen_set:
+                seen_set.add(grader)
+                seen.append(grader)
+
+    def _sort_key(grader: str) -> tuple[int, int, str]:
+        if grader.startswith("user:") and grader.removeprefix("user:").isdigit():
+            return (0, int(grader.removeprefix("user:")), grader)
+        return (1, 0, grader)
+
+    alias_map: dict[str, str] = {
+        grader: f"Helper {idx}"
+        for idx, grader in enumerate(sorted(seen, key=_sort_key), start=1)
+    }
+    anonymized_decoded: dict[str, list[Any]] = {}
+    for batch_id, rows in daily_decoded.items():
+        anonymized_rows: list[Any] = []
+        for entry in rows:
+            grader = str(entry.get("grader") or "").strip() or "unknown"
+            copy_entry = dict(entry)
+            copy_entry["grader"] = alias_map[grader]
+            anonymized_rows.append(copy_entry)
+        anonymized_decoded[batch_id] = anonymized_rows
+    user_labels = {alias: alias for alias in alias_map.values()}
+    return anonymized_decoded, user_labels
+
+
 @router.get("/label/flagged")
 async def get_unified_label_flagged_list(
     request: Request,
     day: str | None = Query(None, max_length=16),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Owner-only daily Drop & Fix worklist and copyable GitHub issue markdown (#14562 Item 3)."""
-    from app.routes.admin_utils import require_owner_account
+    """Owner/read-only daily Drop & Fix worklist and copyable GitHub issue markdown (#14562, Ruling 620)."""
+    from app.routes.admin_utils import account_access_level, require_owner_account
 
-    require_owner_account(request)
+    is_owner = account_access_level(request) == "owner"
+    if is_owner:
+        require_owner_account(request)
+    else:
+        _check_admin_secret(None, request=request, allow_readonly=True)
     clean_day = str(day or "").strip() or None
     today_day = today_daily_date_str()
     allowed_batch_ids = (
@@ -4076,7 +4115,10 @@ async def get_unified_label_flagged_list(
         )
     ).scalars().all()
     daily_decoded, daily_specs = await _build_daily_owner_result_specs(db, rows)
-    user_labels = await _load_user_display_labels(db, daily_decoded)
+    if is_owner:
+        user_labels = await _load_user_display_labels(db, daily_decoded)
+    else:
+        daily_decoded, user_labels = _anonymize_daily_decoded_for_readonly(daily_decoded)
     flagged_lists = await _build_daily_flagged_lists(
         db,
         daily_decoded,

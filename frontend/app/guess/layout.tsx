@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 
-import { defaultShareCard } from "@/lib/shareCard";
-
 const DESCRIPTION = "Fifteen cards in three steps. Guess what the world thinks will happen, then send it to your group.";
+const SHARE_TITLE = "Guess the Chance · Bain Luck";
+const SHARE_IMAGE = "/guess/opengraph-image";
 
 export const metadata: Metadata = {
   title: "Guess the Chance",
@@ -12,12 +12,23 @@ export const metadata: Metadata = {
   // while it is being tried with a few groups.
   robots: { index: false, follow: false },
   openGraph: {
-    title: "Guess the Chance · Bain Luck",
+    title: SHARE_TITLE,
     description: DESCRIPTION,
     url: "/guess",
-    // Explicit, not inherited: the root card does not reliably reach a route
-    // that declares its own `openGraph` (see `lib/shareCard.ts`).
-    images: defaultShareCard(),
+    images: [
+      {
+        url: SHARE_IMAGE,
+        width: 1200,
+        height: 630,
+        alt: "Guess the Chance — 15 cards on Bain Luck. No betting.",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: SHARE_TITLE,
+    description: DESCRIPTION,
+    images: [SHARE_IMAGE],
   },
 };
 

@@ -7,6 +7,7 @@ import { SpeedInsights } from "@vercel/speed-insights/next";
 import { Analytics } from "@vercel/analytics/next";
 import { AuthProvider } from "@/components/AuthProvider";
 import PinSyncEffect from "@/components/PinSyncEffect";
+import FirstPinAccountPitchHost from "@/components/FirstPinAccountPitchHost";
 import UserMenu from "@/components/UserMenu";
 import SWRProvider from "@/components/SWRProvider";
 import BottomNav from "@/components/BottomNav";
@@ -18,6 +19,7 @@ import EventOpenIntent from "@/components/event/EventOpenIntent";
 import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "@/lib/brandCopy";
 import { BUILD_META_NAME, frontendCommitSha } from "@/lib/buildInfo";
 import { getSiteUrl } from "@/lib/siteUrl";
+import { SITE_DEFAULT_DESCRIPTION, SITE_DEFAULT_TITLE } from "@/lib/siteShareMeta";
 import { Suspense } from "react";
 // LAT-P200: these three were `dynamic(..., { ssr: false })` right here, and
 // because this file is a Server Component that split never happened — see the
@@ -61,10 +63,9 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: {
     template: "%s | Bain Luck",
-    default: "Bain Luck — Prediction Market Discovery",
+    default: SITE_DEFAULT_TITLE,
   },
-  description:
-    "See what the world thinks will happen. Explore prediction markets as intuitive probabilities across sports, politics, economics, entertainment, and weather.",
+  description: SITE_DEFAULT_DESCRIPTION,
   keywords: [
     "prediction markets",
     "odds",
@@ -72,8 +73,6 @@ export const metadata: Metadata = {
     "sports odds",
     "politics predictions",
     "economics forecasts",
-    "Kalshi",
-    "Polymarket",
     "calibration",
   ],
   // LAT-P278: `www`, not the apex. The apex 301s here, so an apex canonical was
@@ -98,9 +97,8 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website",
     siteName: "Bain Luck",
-    title: "Bain Luck — Prediction Market Discovery",
-    description:
-      "See what the world thinks will happen. Explore prediction markets as intuitive probabilities.",
+    title: SITE_DEFAULT_TITLE,
+    description: SITE_DEFAULT_DESCRIPTION,
     url: "/",
   },
   twitter: {
@@ -108,9 +106,8 @@ export const metadata: Metadata = {
     // to a square. Every route that ships an `opengraph-image` was already
     // 1200x630, so the small card was throwing away an image we already had.
     card: "summary_large_image",
-    title: "Bain Luck — Prediction Market Discovery",
-    description:
-      "See what the world thinks will happen. Explore prediction markets as intuitive probabilities.",
+    title: SITE_DEFAULT_TITLE,
+    description: SITE_DEFAULT_DESCRIPTION,
   },
 };
 
@@ -120,9 +117,8 @@ const JSON_LD = {
   "@type": "WebApplication",
   name: "Bain Luck",
   url: getSiteUrl(),
-  description:
-    "Prediction market discovery platform that translates betting and prediction markets into intuitive probabilities.",
-  applicationCategory: "FinanceApplication",
+  description: SITE_DEFAULT_DESCRIPTION,
+  applicationCategory: "ReferenceApplication",
   operatingSystem: "Web, iOS, macOS",
   offers: {
     "@type": "Offer",
@@ -274,6 +270,7 @@ export default function RootLayout({
                 this pairing exists to make impossible. */}
             <EmbedGate>
               <ConsentBanner />
+              <FirstPinAccountPitchHost />
             </EmbedGate>
           </AuthProvider>
         </AnalyticsProvider>

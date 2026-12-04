@@ -1032,6 +1032,47 @@ struct FirstRunFollowStepView364A: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 16)
                         .accessibilityIdentifier("checklist364A.follow.loadingState")
+                    } else if !vm.isSearching && picturedSuggestions.isEmpty && trimmedQuery.count >= 2 && vm.searchFailed {
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("Couldn\u{2019}t search right now.")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DS.textPrimary)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Button("Try again") {
+                                        Task { await vm.performTypeahead(query: vm.searchQuery) }
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                                    .frame(minHeight: 44, alignment: .leading)
+                                    .buttonStyle(.plain)
+                                }
+                            } else {
+                                HStack(spacing: 12) {
+                                    Text("Couldn\u{2019}t search right now.")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DS.textPrimary)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 8)
+                                    Button("Try again") {
+                                        Task { await vm.performTypeahead(query: vm.searchQuery) }
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                                    .frame(minHeight: 44)
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+                        .accessibilityIdentifier("checklist364A.follow.failedState")
+                        .noteReviewPromptTrouble12304()
                     } else if !vm.isSearching && picturedSuggestions.isEmpty && trimmedQuery.count >= 2 && vm.searchCompletedOnce {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Nothing found for \u{201C}\(trimmedQuery)\u{201D}")
@@ -1214,6 +1255,7 @@ struct FirstRunExploreSetsStepView364A: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var solidButtonForeground: Color {
         colorScheme == .dark ? Color(hex: "#0F172A") : .white
@@ -1243,18 +1285,40 @@ struct FirstRunExploreSetsStepView364A: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
                     } else if sets.isEmpty && loadFailed {
-                        HStack {
-                            Text("Couldn\u{2019}t load sets right now.")
-                                .font(.subheadline)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                            Spacer()
-                            Button("Try again", action: onRetry)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(DS.blueReadable)
-                                .buttonStyle(.plain)
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("Couldn\u{2019}t load sets right now.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Button("Try again", action: onRetry)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DS.blueReadable)
+                                        .frame(minHeight: 44, alignment: .leading)
+                                        .buttonStyle(.plain)
+                                }
+                            } else {
+                                HStack {
+                                    Text("Couldn\u{2019}t load sets right now.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 8)
+                                    Button("Try again", action: onRetry)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DS.blueReadable)
+                                        .frame(minHeight: 44)
+                                        .buttonStyle(.plain)
+                                }
+                            }
                         }
                         .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
+                        .accessibilityIdentifier("checklist364A.sets.failedState")
+                        .noteReviewPromptTrouble12304()
                     } else {
                         ForEach(sets) { choice in
                             let selected = selectedSlugs.contains(choice.slug)

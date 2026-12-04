@@ -729,7 +729,8 @@ class TestExternalAppleSurfacesUseUnifiedProbabilityRule:
         assert 'static let noProbabilityYetText = "No probability yet"' in fmt_src
         assert "static func missingProbabilityText(hasStarted: Bool" in fmt_src
         assert "probability < 0.01" in fmt_src
-        assert 'return "<1%"' in fmt_src
+        assert "return belowOnePercent" in fmt_src
+        assert 'let belowOnePercent = "<1%"' in _strip_comments(FORMATTING.read_text())
         assert "probability > 0.99" in fmt_src
         assert 'return ">99%"' in fmt_src
 

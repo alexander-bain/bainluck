@@ -2401,7 +2401,11 @@ export default function DiscoverPage() {
 
         {!isLoading && !authLoading && !feedError && !feedUnavailable && !editionAwaitingOwnReply && visibleItems.length === 0 && (
           <div className="py-16 flex justify-center">
-            <EndOfFeedCard count={0} onRefresh={handleRefreshFeed} />
+            <EndOfFeedCard
+              count={0}
+              onRefresh={handleRefreshFeed}
+              hiddenSportsNotice={data?.hidden_sports_notice}
+            />
           </div>
         )}
 
@@ -2500,6 +2504,7 @@ export default function DiscoverPage() {
             <EndOfFeedCard
               count={processedItems.filter((gi) => !(gi.type === "single" && isCollectionItem(gi.item))).length}
               onRefresh={handleRefreshFeed}
+              hiddenSportsNotice={data?.hidden_sports_notice}
             />
           </div>
         )}

@@ -185,19 +185,15 @@ describe("#13779 OnboardingPage replace flag (Fable ask #1)", () => {
       invokeClick(findButtonByText(host, "Continue"));
     });
 
-    // Lower NFL from "Love it" (1.0) to "Big moments" (0.3)
-    const nflRow = walk(host).find(
-      (node) =>
-        node.tagName === "DIV" &&
-        node.childNodes.some(
-          (child) => child.tagName === "SPAN" && child.textContent.trim() === "NFL",
-        ),
+    // Toggle NFL off from More (1.0) to Normal (0.3)
+    const nflButton = walk(host).find(
+      (node) => node.tagName === "BUTTON" && node.textContent.includes("NFL"),
     );
-    if (!nflRow) {
-      throw new Error("Expected NFL row on Step 4");
+    if (!nflButton) {
+      throw new Error("Expected NFL button on Step 4");
     }
     await act(async () => {
-      invokeClick(findButtonByText(nflRow, "Big moments"));
+      invokeClick(nflButton);
     });
 
     // Step 4 -> Step 5 -> Done

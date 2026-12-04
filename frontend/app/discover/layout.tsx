@@ -17,6 +17,13 @@ export const metadata: Metadata = {
     // `openGraph` — see `lib/shareCard.ts`.
     images: defaultShareCard(),
   },
+  twitter: {
+    card: "summary_large_image",
+    title: "Discover — Bain Luck",
+    description:
+      "Explore trending prediction markets across politics, economics, sports, entertainment, and more.",
+    images: defaultShareCard().map((c) => c.url),
+  },
 };
 
 export default function DiscoverLayout({

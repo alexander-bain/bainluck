@@ -4190,3 +4190,27 @@ class FuturesChartCache(Base):
     __table_args__ = (
         Index("ix_futures_chart_cache_last_read", "last_read_at"),
     )
+
+
+class FunnelStepCounter(Base):
+    """Aggregate anonymous funnel step counts per door/day/version/campaign (#14566, 608: A, 617: A).
+
+    Stores ONLY daily aggregate integer counts keyed by (day_pt, door, step, app_version, campaign).
+    Never stores user_id, device_id, session_id, IP address, or per-request rows.
+    """
+
+    __tablename__ = "funnel_step_counters"
+
+    day_pt: Mapped[date] = mapped_column(Date, primary_key=True)
+    door: Mapped[str] = mapped_column(String(8), primary_key=True)
+    step: Mapped[str] = mapped_column(String(48), primary_key=True)
+    app_version: Mapped[str] = mapped_column(String(32), primary_key=True)
+    campaign: Mapped[str] = mapped_column(
+        String(16), primary_key=True, default="none", server_default="none"
+    )
+    count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=func.now(), onupdate=func.now()
+    )

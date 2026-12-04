@@ -1,6 +1,6 @@
 """Curated fun-market tagging, guards, and Discover admission (#13097).
 
-Rulings 272: A & 273: B (Alex, Nov 19, 2026):
+Rulings 272: A & 273: B (Alex, Nov 19, 2026), updated by Ruling 623 & 623: B (Alex, Dec 4, 2026):
 
 * One file keyed by market (``backend/data/discover/fun_markets.json``) holds
   the fun tag, set sub-tags (``long-shot``, ``long-awaited``, ``year-end``,
@@ -15,9 +15,11 @@ Rulings 272: A & 273: B (Alex, Nov 19, 2026):
   1. **Real trading** — lifetime ``FuturesMarket.volume`` at or above the
      configured bar (default ``10,000`` contracts on Kalshi / ``$10,000`` on
      Polymarket). Missing or zero volume fails closed.
-  2. **Taste guard** — no fun tag on a market about a named person's
-     pregnancy, health, affairs, divorce, arrest, trial, or death. Engagements
-     are explicitly allowed (Ruling 273: B).
+  2. **Taste guard** — no fun tag on a market about a named person's health
+     (including miscarriage) or death (Ruling 273: B). Under Ruling 623: B
+     (Dec 4, 2026), named-person pregnancy, engagement, wedding, baby, divorce,
+     affairs, arrest, and trial markets are permitted for fun tags, sets, page
+     sections, and the game's card writer.
   3. **Still ahead** — the market is open, not venue-settled or book-refused,
      not past ``resolution_date``, not title-implied stale, not past an
      entry's ``event_date``, and not matching a concluded real-world event
@@ -162,59 +164,18 @@ class FunGuardResult:
         )
 
 
-# Taste guard patterns (Ruling 272: A & 273: B):
-# No fun tag on a market about a named person's pregnancy, health, affairs,
-# divorce, arrest, trial, or death. Engagements are deliberately NOT matched.
+# Taste guard patterns (Ruling 272: A, Ruling 273: B, updated by Ruling 623 & 623: B):
+# No fun tag on a market about a named person's health (including miscarriage) or death.
+# Named-person pregnancy, baby, engagement, wedding, divorce, affairs, arrest, and trial
+# are explicitly permitted under Ruling 623: B.
 _TASTE_GUARD_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "pregnancy",
-        re.compile(
-            r"\b(?:pregnant|pregnancy|expecting\s+a\s+baby|have\s+a\s+baby|"
-            r"give\s+birth|baby\s+bump|miscarriage)\b",
-            re.IGNORECASE,
-        ),
-    ),
     (
         "health",
         re.compile(
             r"\b(?:cancer|tumo(?:u)?r|hospitali[sz]ed|diagnos(?:ed|is)|"
             r"dementia|alzheimer'?s|stroke|heart\s+attack|surgery|rehab|"
             r"overdose|mental\s+breakdown|health\s+crisis|terminal\s+illness|"
-            r"life\s+support|in\s+a\s+coma)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "affairs",
-        re.compile(
-            r"\b(?:(?:extramarital|another)\s+affair|have\s+an\s+affair|having\s+an\s+affair|"
-            r"affair\s+with\b|cheat(?:ed|ing)?\s+on|infidelity|unfaithful|mistress|sex\s+tape)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "divorce",
-        re.compile(
-            r"\b(?:divorce|divorced|divorcing|file\s+for\s+divorce|"
-            r"split\s+up|break\s+up|breakup|annulment)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "arrest",
-        re.compile(
-            r"\b(?:arrest|arrested|indict(?:ed|ment)|charged\s+with|mugshot|"
-            r"in\s+custody|handcuffed|jailed|sent\s+to\s+prison|imprisoned|"
-            r"extradit(?:ed|ion))\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "trial",
-        re.compile(
-            r"\b(?:murder\s+trial|criminal\s+trial|stand\s+trial|on\s+trial|"
-            r"convicted|conviction|sentenced\s+to|guilty\s+verdict|"
-            r"guilty\s+plea|plead\s+guilty|acquitted|granted\s+parole)\b",
+            r"life\s+support|in\s+a\s+coma|miscarriage)\b",
             re.IGNORECASE,
         ),
     ),
@@ -600,9 +561,10 @@ def check_fun_taste_guard(
     title: Optional[str],
     description: Optional[str] = None,
 ) -> tuple[bool, Optional[str]]:
-    """Check 2: reject named-person pregnancy/health/affairs/divorce/arrest/trial/death.
+    """Check 2: reject named-person health (incl. miscarriage) and death (Ruling 273: B).
 
-    Engagements are explicitly permitted (Ruling 273: B).
+    Engagements (273: B) and pregnancy/baby/wedding/divorce/affairs/arrest/trial
+    (Ruling 623: B) are explicitly permitted.
     """
     text = " ".join(part for part in (title or "", description or "") if part).strip()
     if not text:

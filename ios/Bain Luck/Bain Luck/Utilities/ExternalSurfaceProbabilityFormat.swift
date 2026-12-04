@@ -34,7 +34,7 @@ nonisolated enum ExternalSurfaceProbabilityFormat {
         guard let probability, probability.isFinite, probability >= 0, probability <= 1 else {
             return nil
         }
-        if isSubOne(probability) { return "<1%" }
+        if isSubOne(probability) { return belowOnePercent }
         if isAboveNinetyNine(probability) { return ">99%" }
         if let renderedPercent {
             return openWholePercent(renderedPercent)
@@ -52,10 +52,10 @@ nonisolated enum ExternalSurfaceProbabilityFormat {
         subOne: Bool = false,
         aboveNinetyNine: Bool = false
     ) -> String? {
-        if subOne || isSubOne(probability) { return "<1%" }
+        if subOne || isSubOne(probability) { return belowOnePercent }
         if aboveNinetyNine || isAboveNinetyNine(probability) { return ">99%" }
         guard let percent, (0...100).contains(percent) else { return nil }
-        if percent <= 0 { return "<1%" }
+        if percent <= 0 { return belowOnePercent }
         if percent >= 100 { return ">99%" }
         return "\(percent)%"
     }

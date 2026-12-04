@@ -17,6 +17,7 @@ struct MyStuffView: View {
     @State private var predictionStats: PredictionStats?
     @State private var path: NavigationPath
     @State private var showOnboarding = false
+    @AppStorage(FirstRunStorageKeys212A.earnedSignInDismissedKey) private var earnedSignInDismissed = false
     @State private var showPinManagement = false
     @State private var checklistStepToOpen364A: FirstRunChecklistRowID364A? = nil
     /// Width available to the iPad card grid (#3709), kept so `DiscoverMasonry`
@@ -321,6 +322,9 @@ struct MyStuffView: View {
                             isAuthenticated: authManager.isAuthenticated
                         ),
                         isWaitingForSessionOrFeed14107: isWaitingForInitialSessionOrFeed295A,
+                        isSigningIn212A: authManager.isSigningIn,
+                        signInErrorMessage212A: authManager.error,
+                        onClearSignInError212A: { authManager.error = nil },
                         onAppleSignIn212A: { authManager.signInWithApple() },
                         onGoogleSignIn212A: { authManager.signInWithGoogle() },
                         showsChecklistBanner364A: true,
@@ -633,118 +637,43 @@ struct MyStuffView: View {
         )
     }
 
-    // MARK: - State 1: Sign In
+    // MARK: - State 1: Sign In (Place 2: Empty Signed-Out My Stuff)
 
     private var signInView: some View {
         ScrollView {
-            VStack(spacing: 32) {
+            VStack(spacing: 16) {
                 VStack(spacing: 8) {
                     managePinsHeaderRow13661
                     SiriProbabilityTip12315()
                 }
                 pinnedStack
-                    .padding(.top, 8)
-                VStack(spacing: 12) {
-                    BainLuckMarkView(size: 48)
-                    // #6501: the headline is the loudest half of the pitch, and
-                    // it led with the surface `ReleaseSurfaces` switched off.
-                    // The two perks below that survive the flag are teams and
-                    // the feed, so that is what the headline promises.
-                    Text(ReleaseSurfaces.predictionsExperienceEnabled
-                         ? "Your Predictions,\nYour Teams"
-                         : "Your Teams,\nYour Feed")
-                        .font(.largeTitle.weight(.black))
-                        .multilineTextAlignment(.center)
-                    Text("Sign in to unlock everything")
-                        .font(.subheadline)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                }
-                .padding(.top, 40)
+                    .padding(.top, 4)
 
-                VStack(spacing: 12) {
-                    signInPerk(icon: "heart.fill", color: .red, title: "Follow your teams", desc: "See all your teams' probabilities, futures, and playoff paths in one place")
-                    signInPerk(icon: "safari.fill", color: .blue, title: "Personalized Discover", desc: "Your feed learns what you care about and surfaces more of it")
-                    // #6501: the sign-in wall is the third entry point to the
-                    // experience #6445 hid — it SELLS it. A reader who signed in
-                    // on the strength of these two rows found neither, because
-                    // the same build gates the summary they promise.
-                    if ReleaseSurfaces.predictionsExperienceEnabled {
-                        signInPerk(icon: "flame.fill", color: .orange, title: "Prediction streaks", desc: "Track your Higher/Lower accuracy and streaks across devices")
-                        signInPerk(icon: "chart.line.uptrend.xyaxis", color: .purple, title: "Prediction history", desc: "See your accuracy, category breakdowns, and badges")
+                VStack(spacing: 16) {
+                    MyStuffEmptyFollowCard14536()
+
+                    if !earnedSignInDismissed {
+                        MakeBainLuckYoursCard14536(
+                            leadWithTeamsAndMarkets: false,
+                            isSigningIn: authManager.isSigningIn,
+                            errorMessage: authManager.error,
+                            onClearError: { authManager.error = nil },
+                            onAppleSignIn: { authManager.signInWithApple() },
+                            onGoogleSignIn: { authManager.signInWithGoogle() },
+                            onDismissLocalOnly: {
+                                earnedSignInDismissed = true
+                                AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: false)
+                            }
+                        )
                     }
                 }
-                .padding(.horizontal, 24)
-
-                VStack(spacing: 12) {
-                    Button {
-                        authManager.signInWithApple()
-                    } label: {
-                        HStack {
-                            Image(systemName: "apple.logo")
-                            Text("Sign in with Apple")
-                                .fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .foregroundStyle(.white)
-                        .background(.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .disabled(authManager.isSigningIn)
-
-                    Button {
-                        authManager.signInWithGoogle()
-                    } label: {
-                        HStack {
-                            Image(systemName: "g.circle.fill")
-                            Text("Sign in with Google")
-                                .fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .foregroundStyle(.white)
-                        .background(Color(red: 0.102, green: 0.392, blue: 0.839))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .disabled(authManager.isSigningIn)
-
-                    if let error = authManager.error {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .multilineTextAlignment(.center)
-                            .onTapGesture { authManager.error = nil }
-                    }
-                }
-                .padding(.horizontal, 40)
-
-                Text("You can browse everything without signing in.")
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .padding(.bottom, 40)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 32)
             }
             .frame(maxWidth: Self.signInMaxWidth)
             .frame(maxWidth: .infinity)
         }
-    }
-
-    private func signInPerk(icon: String, color: Color, title: String, desc: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(color)
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(desc)
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondaryReadable)
-            }
-            Spacer()
-        }
-        .padding(14)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
     }
 
     // MARK: - State 2: Onboarding Prompt

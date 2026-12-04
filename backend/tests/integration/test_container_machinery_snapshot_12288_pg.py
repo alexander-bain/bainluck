@@ -935,6 +935,43 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
         category="politics",
         outcomes=[("Yes", 0.06, 0.06)],
     )
+    # 8b. Celebrity Splits & Who Is Expecting (#14684, Decision 623: B)
+    await _add_market(
+        external_id="KXSPLIT-COUPLEA",
+        name="Will Jordan Reed and Avery Brooks divorce?",
+        category="entertainment",
+        outcomes=[("Yes", 0.31, 0.31)],
+    )
+    await _add_market(
+        external_id="KXSPLIT-COUPLEB",
+        name="Will Devon Cole and Riley Park split up?",
+        category="entertainment",
+        outcomes=[("Yes", 0.24, 0.24)],
+    )
+    await _add_market(
+        external_id="KXSPLIT-COUPLEC",
+        name="Will Morgan Hayes and Quinn Bennett get divorced?",
+        category="politics",
+        outcomes=[("Yes", 0.19, 0.19)],
+    )
+    await _add_market(
+        external_id="KXEXP-COUPLEA",
+        name="Will Hailey Sterling be pregnant next season?",
+        category="entertainment",
+        outcomes=[("Yes", 0.37, 0.37)],
+    )
+    await _add_market(
+        external_id="KXEXP-COUPLEB",
+        name="Will Cameron Blake and Skye Hart announce expecting a baby?",
+        category="culture",
+        outcomes=[("Yes", 0.26, 0.26)],
+    )
+    await _add_market(
+        external_id="KXEXP-COUPLEC",
+        name="Will Peyton Quinn give birth before autumn?",
+        category="politics",
+        outcomes=[("Yes", 0.18, 0.18)],
+    )
 
     # 9. #13097 Batch 2 fun preview groupings (Taylor Swift, Long Shots, Long-Awaited, Space & Mars)
     for mid, ext, name, cat, outs in (

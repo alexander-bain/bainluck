@@ -4,11 +4,12 @@ import type { FuturesMarketDetailResponse, FuturesOutcome } from "@/lib/types";
 import {
   buildShareUrl,
   endShareSentence,
-  formatShareProbability,
+  formatOpenShareProbability,
   truncateShareText,
 } from "@/lib/share";
 import {
   gradedWinner,
+  isBinaryYesNoMarket,
   leaderLabel,
   futuresBoardPrice,
   futuresTitleText,
@@ -103,7 +104,7 @@ function boardSentence(
   const chasers = [...outcomes]
     .sort((a, b) => (b.probability ?? -1) - (a.probability ?? -1))
     .filter((o) => o !== leader)
-    .map((o) => ({ name: o.name, label: formatShareProbability(o.probability) }))
+    .map((o) => ({ name: o.name, label: formatOpenShareProbability(o.probability) }))
     .filter((o): o is { name: string; label: string } => Boolean(o.label))
     .slice(0, BOARD_NAMES - 1);
 
@@ -155,6 +156,16 @@ export async function generateMetadata({
   // "<winner> won", mirroring the L2-53 hero. Same winner selection as the page.
   const isResolved = market.status === "resolved";
   const outcomes = market.outcomes ?? market.top_outcomes ?? [];
+  const binaryYesNo = !isResolved && isBinaryYesNoMarket(outcomes);
+  const yesOutcome = binaryYesNo
+    ? outcomes.find((o) => (o.name ?? "").trim().toLowerCase() === "yes") ?? null
+    : null;
+  const binaryYesProbability = yesOutcome
+    ? formatOpenShareProbability(yesOutcome.probability)
+    : null;
+  const openBoardProbability = isResolved
+    ? probability
+    : formatOpenShareProbability(leader?.probability);
   // #6079 — the GRADE, not the hero. This line used to call `pickHeroOutcome`,
   // whose ungraded fallback is the price leader, so the title crowned whichever
   // row happened to be expensive when trading stopped: production 05:36Z,
@@ -172,7 +183,8 @@ export async function generateMetadata({
     isResolved,
     winnerName,
     leaderName: leader?.name,
-    probabilityLabel: probability,
+    probabilityLabel: binaryYesProbability ?? openBoardProbability,
+    isBinaryYesNo: Boolean(binaryYesNo && binaryYesProbability),
   });
   // ── THE HOOK NO LONGER PRE-EMPTS THE PRICE ─────────────────────────────────
   // Check 8 is "a pasted game/market link unfurls with plain probability copy".
@@ -222,9 +234,11 @@ export async function generateMetadata({
       ? `${winnerName} won (${market.name}). See the full probability board on Bain Luck.`
       : isResolved
         ? `${endShareSentence(market.name)} This market has resolved. See the full probability board on Bain Luck.`
-        : leader && probability
-          ? `${boardSentence(outcomes, leader, probability)} See the full probability board on Bain Luck.`
-          : `${endShareSentence(market.name)} See this market translated into intuitive probabilities on Bain Luck.`
+        : binaryYesNo && binaryYesProbability
+          ? `${binaryYesProbability} chance. See the chance over time on Bain Luck.`
+          : leader && openBoardProbability
+            ? `${boardSentence(outcomes, leader, openBoardProbability)} See the chance of each on Bain Luck.`
+            : `${endShareSentence(market.name)} See this market translated into intuitive probabilities on Bain Luck.`
   );
   const url = buildShareUrl(`/futures/${market.id}`);
   const image = buildShareUrl(`/futures/${market.id}/opengraph-image`);

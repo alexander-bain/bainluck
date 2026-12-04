@@ -95,7 +95,7 @@ async def get_guess_admin_quality(
             status_code=403,
             detail="Query-string secret is not accepted; use Authorization: Bearer header.",
         )
-    _check_admin_secret(None, request=request)
+    _check_admin_secret(None, request=request, allow_readonly=True)
 
     target_end = end_day or today_pt()
     start_day = target_end - timedelta(days=days - 1)
