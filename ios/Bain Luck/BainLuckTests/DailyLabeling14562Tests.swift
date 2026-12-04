@@ -9,6 +9,10 @@ final class DailyLabeling14562Tests: XCTestCase {
     // MARK: - Eligibility & Access Gating
 
     func testUnlistedReaderIsDeniedAndBadgeRemainsZero() async {
+        let suiteName = "DailyLabeling14562Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
         let auth = AuthManager(restoreOnInit: false)
         auth.setAuthenticatedUserForTest14562(
             AuthUser(
@@ -29,7 +33,8 @@ final class DailyLabeling14562Tests: XCTestCase {
 
         await auth.refreshAccessLevel(
             fetchAccess: { throw APIError.httpError(statusCode: 403, body: "Not authorized") },
-            badgeStore: store
+            badgeStore: store,
+            defaults: defaults
         )
 
         XCTAssertFalse(auth.isListedLabeler)
@@ -40,7 +45,12 @@ final class DailyLabeling14562Tests: XCTestCase {
     }
 
     func testListedLabelerNonAdminSeesDailyBadgeAndDemotionClearsIt() async {
+        let suiteName = "DailyLabeling14562Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
         let auth = AuthManager(restoreOnInit: false)
+        auth.clearCachedAccessLevel(for: 902, defaults: .standard)
         auth.setAuthenticatedUserForTest14562(
             AuthUser(
                 id: 902,
@@ -68,7 +78,8 @@ final class DailyLabeling14562Tests: XCTestCase {
                     userId: 902
                 )
             },
-            badgeStore: store
+            badgeStore: store,
+            defaults: defaults
         )
 
         XCTAssertTrue(auth.isListedLabeler)
@@ -79,7 +90,8 @@ final class DailyLabeling14562Tests: XCTestCase {
         // Demoting the helper clears access and zeroes the badge immediately.
         await auth.refreshAccessLevel(
             fetchAccess: { throw APIError.httpError(statusCode: 403, body: "Removed") },
-            badgeStore: store
+            badgeStore: store,
+            defaults: defaults
         )
 
         XCTAssertFalse(auth.isListedLabeler)
@@ -88,6 +100,10 @@ final class DailyLabeling14562Tests: XCTestCase {
     }
 
     func testSignedOutAccountIsNeverListedLabeler() async {
+        let suiteName = "DailyLabeling14562Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
         let auth = AuthManager(restoreOnInit: false)
         let store = DailyLabelingStore14562 {
             XCTFail("Signed-out caller must not fetch labeling batches")
@@ -105,7 +121,8 @@ final class DailyLabeling14562Tests: XCTestCase {
                     userId: nil
                 )
             },
-            badgeStore: store
+            badgeStore: store,
+            defaults: defaults
         )
 
         XCTAssertFalse(auth.isListedLabeler)
@@ -193,6 +210,136 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertEqual(vm.dailyStreak, 5)
 
         store.reset()
+    }
+
+    func testUnlistedReaderAsksOnceAndSkipsForegroundReChecksFor24Hours() async {
+        let suiteName = "DailyLabeling14562Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let auth = AuthManager(restoreOnInit: false)
+        let reader = AuthUser(
+            id: 904,
+            email: "reader904@example.com",
+            displayName: "Casual Reader",
+            photoUrl: nil,
+            onboardingCompleted: true,
+            createdAt: nil
+        )
+        auth.setAuthenticatedUserForTest14562(reader, accessLevel: nil)
+
+        var fetchCount = 0
+        let store = DailyLabelingStore14562 {
+            XCTFail("Unlisted reader must never fetch labeling batches")
+            return Self.sampleBatchList(remaining: 0)
+        }
+        let fetcher: () async throws -> AccessLevelMeResponse14562 = {
+            fetchCount += 1
+            throw APIError.httpError(statusCode: 403, body: "Labeler access required")
+        }
+
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        await auth.refreshAccessLevel(
+            trigger: .launch,
+            fetchAccess: fetcher,
+            badgeStore: store,
+            defaults: defaults,
+            now: start
+        )
+        XCTAssertEqual(fetchCount, 1)
+        XCTAssertEqual(auth.accessLevel, "reader")
+        XCTAssertFalse(auth.isListedLabeler)
+
+        // Five background/foreground cycles during the same launch make zero new calls.
+        for i in 1...5 {
+            await auth.refreshAccessLevel(
+                trigger: .foreground,
+                fetchAccess: fetcher,
+                badgeStore: store,
+                defaults: defaults,
+                now: start.addingTimeInterval(Double(i * 60))
+            )
+        }
+        XCTAssertEqual(fetchCount, 1)
+
+        // A fresh launch within 24h for the same cached reader still makes zero calls.
+        let relaunch = AuthManager(restoreOnInit: false)
+        relaunch.setAuthenticatedUserForTest14562(reader, accessLevel: nil)
+        await relaunch.refreshAccessLevel(
+            trigger: .launch,
+            fetchAccess: fetcher,
+            badgeStore: store,
+            defaults: defaults,
+            now: start.addingTimeInterval(23 * 60 * 60)
+        )
+        XCTAssertEqual(fetchCount, 1)
+        XCTAssertEqual(relaunch.accessLevel, "reader")
+
+        // After 24h + 1s, a fresh launch asks once again.
+        await relaunch.refreshAccessLevel(
+            trigger: .launch,
+            fetchAccess: fetcher,
+            badgeStore: store,
+            defaults: defaults,
+            now: start.addingTimeInterval(24 * 60 * 60 + 1)
+        )
+        XCTAssertEqual(fetchCount, 2)
+
+        // A listed labeler CAN re-check on foreground.
+        let labeler = AuthUser(
+            id: 905,
+            email: "labeler905@example.com",
+            displayName: "Listed Labeler",
+            photoUrl: nil,
+            onboardingCompleted: true,
+            createdAt: nil
+        )
+        auth.setAuthenticatedUserForTest14562(labeler, accessLevel: nil)
+        var labelerFetchCount = 0
+        let labelerFetcher: () async throws -> AccessLevelMeResponse14562 = {
+            labelerFetchCount += 1
+            return AccessLevelMeResponse14562(
+                authorized: true,
+                method: "db",
+                email: labeler.email,
+                displayName: labeler.displayName,
+                accessLevel: "labeler",
+                userId: labeler.id
+            )
+        }
+        let labelerStore = DailyLabelingStore14562 {
+            Self.sampleBatchList(remaining: 1)
+        }
+        await auth.refreshAccessLevel(
+            trigger: .launch,
+            fetchAccess: labelerFetcher,
+            badgeStore: labelerStore,
+            defaults: defaults,
+            now: start
+        )
+        await auth.refreshAccessLevel(
+            trigger: .foreground,
+            fetchAccess: labelerFetcher,
+            badgeStore: labelerStore,
+            defaults: defaults,
+            now: start.addingTimeInterval(60)
+        )
+        XCTAssertEqual(labelerFetchCount, 2)
+        XCTAssertTrue(auth.isListedLabeler)
+        XCTAssertEqual(labelerStore.remainingDailyCount, 1)
+
+        auth.clearCachedAccessLevel(for: reader.id, defaults: defaults)
+        auth.clearCachedAccessLevel(for: labeler.id, defaults: defaults)
+        store.reset()
+        labelerStore.reset()
+    }
+
+    func testCardPercentFormatterAndStreakWording() {
+        XCTAssertEqual(UnifiedLabelCard14562.formattedPercent(percent: 0), "<1%")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedPercent(percent: 100), ">99%")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedPercent(percent: 50), "50%")
+        XCTAssertEqual(TodayLabelingRow14562.streakText(1), "1 day in a row")
+        XCTAssertEqual(TodayLabelingRow14562.streakText(5), "5 days in a row")
     }
 
     // MARK: - 390pt Light / Dark / Default / AX5 Render Proof

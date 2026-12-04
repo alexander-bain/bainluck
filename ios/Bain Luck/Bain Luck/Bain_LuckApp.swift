@@ -359,7 +359,7 @@ struct Bain_LuckApp: App {
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
                 if authManager.isAuthenticated {
-                    Task { await authManager.refreshAccessLevel() }
+                    Task { await authManager.refreshAccessLevel(trigger: .foreground) }
                 }
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
                 Task { _ = await NotificationManager.shared.notificationAuthorizationStatus() }
@@ -379,7 +379,7 @@ struct Bain_LuckApp: App {
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
                 if authManager.isAuthenticated {
-                    Task { await authManager.refreshAccessLevel() }
+                    Task { await authManager.refreshAccessLevel(trigger: .foreground) }
                 }
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
             }

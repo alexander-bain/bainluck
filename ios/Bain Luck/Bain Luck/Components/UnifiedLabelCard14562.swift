@@ -41,6 +41,12 @@ struct UnifiedLabelCard14562: View {
         )
     }
 
+    /// Formats card probabilities through the app's shared formatter so open markets
+    /// print `<1%` / `>99%` rather than `0%` or `100%` (#14562).
+    static func formattedPercent(percent: Int) -> String {
+        formatProbability(Double(percent) / 100.0)
+    }
+
     // MARK: - Variants
 
     private var keepFixDropBody: some View {
@@ -208,12 +214,12 @@ struct UnifiedLabelCard14562: View {
                 if let pct = first.percent {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("\(first.label) \(pct)%")
+                            Text("\(first.label) \(Self.formattedPercent(percent: pct))")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 8)
                             if let second, let secondPct = second.percent {
-                                Text("\(second.label) \(secondPct)%")
+                                Text("\(second.label) \(Self.formattedPercent(percent: secondPct))")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(DS.textSecondaryReadable)
                             }
@@ -241,7 +247,7 @@ struct UnifiedLabelCard14562: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
                             if let pct = row.percent {
-                                Text("\(pct)%")
+                                Text(Self.formattedPercent(percent: pct))
                                     .font(.subheadline.weight(.semibold))
                                     .monospacedDigit()
                                     .foregroundStyle(.primary)

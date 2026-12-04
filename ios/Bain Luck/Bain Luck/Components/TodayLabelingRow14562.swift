@@ -11,16 +11,20 @@ struct TodayLabelingRow14562: View {
         case card
     }
 
+    static func streakText(_ days: Int) -> String {
+        "\(days) \(days == 1 ? "day" : "days") in a row"
+    }
+
     private var subtitleText: String {
         if remainingCount > 0 {
             let cardWord = remainingCount == 1 ? "card" : "cards"
             if dailyStreak > 0 {
-                return "\(remainingCount) \(cardWord) left · \(dailyStreak)d streak"
+                return "\(remainingCount) \(cardWord) left · \(Self.streakText(dailyStreak))"
             }
             return "\(remainingCount) \(cardWord) ready in today's set"
         }
         if dailyStreak > 0 {
-            return "All caught up today · \(dailyStreak)d streak"
+            return "All caught up today · \(Self.streakText(dailyStreak))"
         }
         return "Review today's Discover cards"
     }

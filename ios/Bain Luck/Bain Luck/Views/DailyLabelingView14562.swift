@@ -533,7 +533,7 @@ struct DailyLabelingView14562: View {
             Label("All caught up on \(detail.shortLabel)", systemImage: "checkmark.circle.fill")
                 .font(.headline)
                 .foregroundStyle(.green)
-            Text("You finished all \(detail.totalItems) cards in this set. Your remaining count is now 0.")
+            Text("You finished all \(detail.totalItems) cards in this set.")
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)

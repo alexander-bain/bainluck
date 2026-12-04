@@ -67,6 +67,17 @@ final class AuthManager: ObservableObject {
     /// Server-verified access tier (`labeler`, `admin`, `owner`, `reader`, or `nil`) (#14562).
     @Published private(set) var accessLevel: String?
 
+    enum AccessLevelRefreshTrigger {
+        case signIn
+        case launch
+        case foreground
+    }
+
+    static let readerAccessCacheTTL: TimeInterval = 24 * 60 * 60
+    private static let accessLevelDefaultsPrefix = "bainluck_access_level_v1_"
+    private static let accessLevelCheckedAtDefaultsPrefix = "bainluck_access_level_at_v1_"
+
+    private var checkedAccessThisLaunchUserId: Int?
     private var appleSignInCoordinator: AppleSignInCoordinator?
 
     static let googleFreshInstallPurgedDefaultsKey = "bainluck_gid_fresh_install_purged"
@@ -207,7 +218,7 @@ final class AuthManager: ObservableObject {
             AnalyticsService.setUserId(String(profile.id))
             AnalyticsService.setUserProperty("logged_in", forName: "login_status")
             logger.info("Session restored for user \(profile.id)")
-            await refreshAccessLevel()
+            await refreshAccessLevel(trigger: .launch)
         } catch let apiError as APIError {
             switch apiError {
             case .httpError(let statusCode, _) where statusCode == 401 || statusCode == 403:
@@ -328,10 +339,12 @@ final class AuthManager: ObservableObject {
 
     /// Clears local session state, provider state, and analytics identity.
     func signOut() {
+        let signedOutUserId = user?.id
         let signOutToken = KeychainHelper.load(key: keychainTokenKey)
             .flatMap { String(data: $0, encoding: .utf8) }
         NotificationManager.shared.detachAllTokensForSignOut(authToken: signOutToken)
         clearStoredAuth()
+        clearCachedAccessLevel(for: signedOutUserId)
         GIDSignIn.sharedInstance.signOut()
         user = nil
         accessLevel = nil
@@ -377,33 +390,75 @@ final class AuthManager: ObservableObject {
         } catch {
             logger.error("Profile refresh failed: \(error)")
         }
-        await refreshAccessLevel()
+        await refreshAccessLevel(trigger: .launch)
     }
 
     /// Queries `/api/admin/access-levels/me` to confirm whether this account is a listed labeler (#14562).
-    /// Unlisted reader accounts receive HTTP 403 and are set cleanly to `"reader"`.
+    /// Unlisted reader accounts receive HTTP 403, are cached locally as `"reader"` for 24h,
+    /// and are not re-queried on subsequent foreground transitions during the launch.
     func refreshAccessLevel(
+        trigger: AccessLevelRefreshTrigger = .launch,
         fetchAccess: (() async throws -> AccessLevelMeResponse14562)? = nil,
-        badgeStore: DailyLabelingStore14562? = nil
+        badgeStore: DailyLabelingStore14562? = nil,
+        defaults: UserDefaults = .standard,
+        now: Date = Date()
     ) async {
         let store = badgeStore ?? DailyLabelingStore14562.shared
-        guard isAuthenticated else {
+        guard isAuthenticated, let userId = user?.id else {
             accessLevel = nil
+            checkedAccessThisLaunchUserId = nil
             store.reset()
             return
         }
+
+        let levelKey = "\(Self.accessLevelDefaultsPrefix)\(userId)"
+        let checkedAtKey = "\(Self.accessLevelCheckedAtDefaultsPrefix)\(userId)"
+        let cachedLevel = defaults.string(forKey: levelKey)
+        let cachedAt = defaults.object(forKey: checkedAtKey) as? Double
+
+        if accessLevel == nil, let cachedLevel {
+            accessLevel = cachedLevel
+        }
+
+        if trigger != .signIn {
+            if cachedLevel == "reader", let cachedAt,
+               now.timeIntervalSince1970 - cachedAt < Self.readerAccessCacheTTL {
+                accessLevel = "reader"
+                checkedAccessThisLaunchUserId = userId
+                store.reset()
+                return
+            }
+            if trigger == .foreground, !isListedLabeler, checkedAccessThisLaunchUserId == userId {
+                store.reset()
+                return
+            }
+        }
+
+        checkedAccessThisLaunchUserId = userId
         let fetcher = fetchAccess ?? { try await APIClient.shared.fetchMyAccessLevel14562() }
         do {
             let response = try await fetcher()
-            accessLevel = response.authorized ? response.accessLevel : "reader"
+            let resolved = response.authorized ? response.accessLevel : "reader"
+            accessLevel = resolved
+            defaults.set(resolved, forKey: levelKey)
+            defaults.set(now.timeIntervalSince1970, forKey: checkedAtKey)
         } catch let apiError as APIError {
             if case .httpError(let statusCode, _) = apiError, statusCode == 401 || statusCode == 403 {
                 accessLevel = "reader"
+                defaults.set("reader", forKey: levelKey)
+                defaults.set(now.timeIntervalSince1970, forKey: checkedAtKey)
             }
         } catch {
             // Preserve prior access tier across transient offline states.
         }
         await store.refreshIfListedLabeler(isListedLabeler)
+    }
+
+    func clearCachedAccessLevel(for userId: Int?, defaults: UserDefaults = .standard) {
+        checkedAccessThisLaunchUserId = nil
+        guard let userId else { return }
+        defaults.removeObject(forKey: "\(Self.accessLevelDefaultsPrefix)\(userId)")
+        defaults.removeObject(forKey: "\(Self.accessLevelCheckedAtDefaultsPrefix)\(userId)")
     }
 
     #if DEBUG
@@ -466,7 +521,7 @@ final class AuthManager: ObservableObject {
             AnalyticsService.setUserId(String(response.user.id))
             AnalyticsService.setUserProperty("logged_in", forName: "login_status")
             logger.info("Silent Google restore successful: user \(response.user.id)")
-            await refreshAccessLevel()
+            await refreshAccessLevel(trigger: .launch)
             return true
         } catch {
             logger.info("Silent Google restore failed: \(error)")
@@ -591,7 +646,7 @@ final class AuthManager: ObservableObject {
             AnalyticsService.setUserId(String(response.user.id))
             AnalyticsService.setUserProperty("logged_in", forName: "login_status")
             logger.info("Apple sign-in successful: user \(response.user.id)")
-            await refreshAccessLevel()
+            await refreshAccessLevel(trigger: .signIn)
         } catch {
             let metrics = Self.extractAuthFailureMetrics(from: error)
             AnalyticsService.trackAuthSignInFailed(
@@ -779,7 +834,7 @@ final class AuthManager: ObservableObject {
         self.lastAuthErrorDiagnostic = nil
         onSuccessAnalytics(response.user.id)
         logger.info("Google sign-in successful: user \(response.user.id)")
-        await refreshAccessLevel()
+        await refreshAccessLevel(trigger: .signIn)
     }
 
     private static func exchangeWithTransientRetry(
