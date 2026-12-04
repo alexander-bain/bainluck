@@ -69,7 +69,7 @@ async def test_label_flagged_allows_readonly_and_anonymizes_helpers(
     monkeypatch.setenv("ADMIN_READONLY_TOKEN", ro_token)
     monkeypatch.setenv("ADMIN_TOKEN", "a" * 40)
 
-    batch_id = daily_triage_batch_id("2026-12-04")
+    batch_id = daily_triage_batch_id("2024-06-15")
     daily_decoded = {
         batch_id: [
             {
@@ -77,14 +77,14 @@ async def test_label_flagged_allows_readonly_and_anonymizes_helpers(
                 "grade": "drop",
                 "grader": "user:99",
                 "note": "Broken percentage",
-                "graded_at": "2026-12-04T15:00:00Z",
+                "graded_at": "2024-06-15T15:00:00Z",
             },
             {
                 "item_key": "futures:101",
                 "grade": "fix",
                 "grader": "user:12",
                 "note": "Wrong team name",
-                "graded_at": "2026-12-04T15:05:00Z",
+                "graded_at": "2024-06-15T15:05:00Z",
             },
         ]
     }
@@ -111,8 +111,8 @@ async def test_label_flagged_allows_readonly_and_anonymizes_helpers(
         AsyncMock(
             return_value=(
                 {
-                    "day": "2026-12-04",
-                    "captured_at": "2026-12-04T14:00:00Z",
+                    "day": "2024-06-15",
+                    "captured_at": "2024-06-15T14:00:00Z",
                     "candidates": [
                         {
                             "item_key": "futures:101",
@@ -127,12 +127,12 @@ async def test_label_flagged_allows_readonly_and_anonymizes_helpers(
 
     with pytest.raises(HTTPException) as exc_info:
         await admin_ranking_eval.get_unified_label_flagged_list(
-            _make_request(), day="2026-12-04", db=db
+            _make_request(), day="2024-06-15", db=db
         )
     assert exc_info.value.status_code == 403
 
     res = await admin_ranking_eval.get_unified_label_flagged_list(
-        _make_request(bearer=ro_token), day="2026-12-04", db=db
+        _make_request(bearer=ro_token), day="2024-06-15", db=db
     )
     assert res["selected"]["flagged_count"] == 1
     notes = res["selected"]["items"][0]["notes"]
