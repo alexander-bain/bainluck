@@ -603,7 +603,7 @@ export default function FactoryFloor(initial: {
 
   function workerFigure({ identity: id, pose }: FloorCrew) {
     const away = sceneActor === id;
-    const figure = (
+    return (
       <button
         key={id}
         type="button"
@@ -619,14 +619,14 @@ export default function FactoryFloor(initial: {
         <Worker identity={id} state={pose} onFloor />
       </button>
     );
-    if (id === "Fable" || !waitReading || replay.session) return figure;
+  }
+
+  function waitLampFor(id: CrewIdentity) {
+    if (id === "Fable" || !waitReading || replay.session) return null;
     const lamp = waitReading.lamps[id];
     return lamp ? (
-      <div key={id} className={styles.waitingFigure}>
-        {figure}
-        <BuilderWaitLamp builder={id} lamp={lamp} now={now} readAt={waitReading.at} />
-      </div>
-    ) : figure;
+      <BuilderWaitLamp key={id} builder={id} lamp={lamp} now={now} readAt={waitReading.at} />
+    ) : null;
   }
 
   function crewCard(id: CrewIdentity, titleId?: string) {
@@ -927,11 +927,10 @@ export default function FactoryFloor(initial: {
                       <div className={styles.crewRest} data-rest-bench>
                         <span>Rest bench</span>
                         <div>{restHere.map(workerFigure)}</div>
+                        {restHere.map(person => waitLampFor(person.identity))}
                       </div>
                     )}
-                    {factoryWait && waitReading && !factoryBay && lineIndex === 0 && (
-                      <BuilderWaitLamp builder="Factory" lamp={factoryWait} now={now} readAt={waitReading.at} />
-                    )}
+                    {!factoryBay && lineIndex === 0 && waitLampFor("Factory")}
                   </div>
                   <div className={styles.machines}>
                     {stations.map((station) => {
@@ -1076,9 +1075,9 @@ export default function FactoryFloor(initial: {
                             {inspection?.approvals?.bot && <span>Bot approved #{inspection.number}</span>}
                             {inspection?.approvals?.fable && <span>{names.Fable} cleared #{inspection.number}</span>}
                           </div>
-                          {factoryWait && waitReading && factoryBay?.line === line && factoryBay.station === station && (
-                            <BuilderWaitLamp builder="Factory" lamp={factoryWait} now={now} readAt={waitReading.at} />
-                          )}
+                          {crewHere.filter(person => person.position?.station === station)
+                            .map(person => waitLampFor(person.identity))}
+                          {factoryBay?.line === line && factoryBay.station === station && waitLampFor("Factory")}
                         </div>
                       );
                     })}

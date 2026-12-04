@@ -181,8 +181,8 @@ it("shows two waiting lamps beside their builders even with reduced motion", asy
     await act(async () => root.render(
       <FactoryFloor data={snapshot} lastGoodAt={now} renderedAt={now} waitReading={waitReading} />,
     ));
-    const owner = container.querySelector('[data-crew-station="Test"] [data-waiting-on="owner"]');
-    const coordinator = container.querySelector('[data-crew-station="Merge line"] [data-waiting-on="coordinator"]');
+    const owner = container.querySelector('[data-bay="Test"] [data-waiting-on="owner"]');
+    const coordinator = container.querySelector('[data-bay="Merge line"] [data-waiting-on="coordinator"]');
     expect(owner?.textContent).toContain("Waiting on the owner");
     expect(owner?.textContent).toContain("Builder B · 2 minutes");
     expect(coordinator?.textContent).toContain("The merge window is closed.");

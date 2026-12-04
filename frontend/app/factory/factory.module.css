@@ -2659,20 +2659,9 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   text-align: center;
   background: var(--paper);
 }
-.waitingFigure {
-  display: flex;
-  flex: 1 1 100%;
-  min-width: 0;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 2px;
-}
-.builderWaitLamp {
+.factory .builderWaitLamp {
   --wait-tint: var(--secondary);
   display: grid;
-  flex: 1 1 7.5rem;
   min-width: 0;
   text-align: start;
   gap: 2px;
@@ -2681,10 +2670,11 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   border-radius: 5px;
   background: var(--paper);
   color: var(--ink);
-  font-size: clamp(11px, .78em, 15px);
+  font-size: clamp(12px, 1vw, 14px);
   line-height: 1.2;
   overflow-wrap: anywhere;
 }
+.factory .builderWaitLamp :is(strong, span, time, small) { font-size: inherit; }
 .builderWaitLamp[data-waiting-on="owner"] { --wait-tint: var(--amber); }
 .builderWaitLabel {
   display: flex;

@@ -10,7 +10,7 @@ const READ_TIMEOUT_MS = 4_500;
 
 type Timeline = {
   totalCount: number;
-  edges: { node?: {
+  edges: ({ node?: {
     __typename?: string;
     databaseId?: number;
     body?: string;
@@ -18,7 +18,7 @@ type Timeline = {
     authorAssociation?: string;
     isHidden?: boolean;
     isMinimized?: boolean;
-  } | null }[];
+  } | null } | null)[];
   pageInfo: { hasPreviousPage: boolean; hasNextPage: boolean };
 };
 type IssueReading = {
@@ -31,15 +31,15 @@ type IssueReading = {
 }
 
 function comments(timeline: Timeline) {
-  return timeline.edges.flatMap(({ node }) =>
-    node?.__typename === "IssueComment" && !node.isHidden && !node.isMinimized &&
-    typeof node.databaseId === "number" && Number.isSafeInteger(node.databaseId)
-      ? [{
-          id: node.databaseId, body: node.body, created_at: node.createdAt,
-          author_association: node.authorAssociation,
-        }]
-      : [],
-  );
+  return timeline.edges.flatMap(edge => {
+    const node = edge?.node;
+    if (node?.__typename !== "IssueComment" || node.isHidden || node.isMinimized ||
+        typeof node.databaseId !== "number" || !Number.isSafeInteger(node.databaseId)) return [];
+    return [{
+      id: node.databaseId, body: node.body, created_at: node.createdAt,
+      author_association: node.authorAssociation,
+    }];
+  });
 }
 
 export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.now) {
@@ -57,7 +57,7 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
       const view = payload?.payload?.issueViewerRoute?.data?.repository?.issue;
       const front: Timeline | undefined = view?.timelineItems;
       const back: Timeline | undefined = view?.backTimelineItems;
-      if (view?.number !== issue || !Array.isArray(front?.edges) ||
+      if (view?.number !== issue || !front || !Array.isArray(front.edges) ||
           !Number.isSafeInteger(front.totalCount) || !front.pageInfo ||
           (back && (!Array.isArray(back.edges) || !back.pageInfo))) {
         throw new Error("NOW did not return its issue timeline");
