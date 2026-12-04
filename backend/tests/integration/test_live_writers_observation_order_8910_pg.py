@@ -602,6 +602,10 @@ class TestSocketStampWaitsOnThePollsLock:
                     if waiting:
                         seen["socket_waited"] = True
                         break
+                    # Postgres freezes pg_stat_activity's `state` and `query`
+                    # snapshot at the first read in a transaction (#14355), so
+                    # close each poll's transaction before sleeping.
+                    await probe.rollback()
                     await asyncio.sleep(0.02)
                 if not seen.get("socket_waited"):
                     activity = (
