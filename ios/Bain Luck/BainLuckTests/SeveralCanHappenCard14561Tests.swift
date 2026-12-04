@@ -56,6 +56,7 @@ final class SeveralCanHappenCard14561Tests: XCTestCase {
         XCTAssertFalse(SeveralCanHappenCard14561.isSeveralCanHappen(omitted))
 
         XCTAssertEqual(SeveralCanHappenCard14561.calloutCopy, "More than one can happen")
+        XCTAssertEqual(SeveralCanHappenCard14561.footerTagCopy, "Several can happen")
         XCTAssertEqual(SeveralCanHappenCard14561.remainingRowText(count: 5), "5 more outcomes")
         XCTAssertEqual(SeveralCanHappenCard14561.remainingRowText(count: 1), "1 more outcome")
 
@@ -102,7 +103,7 @@ final class SeveralCanHappenCard14561Tests: XCTestCase {
 
         for (tag, typeSize, height) in [
             ("default", DynamicTypeSize.large, CGFloat(430)),
-            ("largest", DynamicTypeSize.accessibility5, CGFloat(1040)),
+            ("largest", DynamicTypeSize.accessibility5, CGFloat(1100)),
         ] {
             let img = try renderCard390Light(
                 DistributionCardView(data: data, navigationPath: .constant(NavigationPath())),
@@ -130,6 +131,7 @@ final class SeveralCanHappenCard14561Tests: XCTestCase {
             XCTAssertTrue(flat.contains("Gospel"), "Missing Gospel at \(tag): \(lines)")
             XCTAssertTrue(flat.contains("21%"), "Missing 21% at \(tag): \(lines)")
             XCTAssertTrue(flat.contains("5 more outcomes"), "Missing '5 more outcomes' at \(tag): \(lines)")
+            XCTAssertTrue(flat.contains("Several can happen"), "Missing 'Several can happen' foot tag at \(tag): \(lines)")
 
             // Forbidden strings from one-winner leaderboard cards:
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Field"), "Must not show 'Field' at \(tag): \(lines)")

@@ -6,8 +6,8 @@ import SwiftUI
 /// `calloutCopy` sits in one constant while waiting for the owner's word pick;
 /// no build is cut before he chooses.
 nonisolated enum SeveralCanHappenCard14561 {
-    /// Candidate A while waiting for the owner's word pick.
     static let calloutCopy = "More than one can happen"
+    static let footerTagCopy = "Several can happen"
 
     static func isSeveralCanHappen(_ data: FeedFuturesData) -> Bool {
         data.mutuallyExclusive == false
@@ -272,7 +272,7 @@ struct DistributionCardView: View {
             }
 
             // Footer
-            let showsDistributionTag = !isSeveralCanHappen
+            let footerTagText = isSeveralCanHappen ? SeveralCanHappenCard14561.footerTagCopy : "Distribution"
             let priceAgeMark = data.discoverPriceAgeMark(
                 onReveal: { revealedPriceAge = revealedPriceAge == $0 ? nil : $0 }
             )
@@ -287,51 +287,46 @@ struct DistributionCardView: View {
                 || priceAgeMark != nil
                 || sourceLabel != nil
 
-            if showsDistributionTag || hasTrailingFooter {
-                Divider()
-                    .padding(.top, 10)
+            Divider()
+                .padding(.top, 10)
 
-                if isAX {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if showsDistributionTag {
-                            Text("Distribution")
-                                .font(.system(size: min(metaSize12312, 24), weight: .semibold))
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(DS.trackBg, in: RoundedRectangle(cornerRadius: 8))
-                        }
-                        if hasTrailingFooter {
-                            HStack(spacing: 6) {
-                                SignalBarsView(tier: data.confidenceTier)
-                                if let priceAgeMark {
-                                    priceAgeMark
-                                }
-                                if let sourceLabel {
-                                    Text(sourceLabel)
-                                        .font(.system(size: min(badgeSize12312, 22), weight: .heavy))
-                                        .foregroundStyle(.blue)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                                }
+            if isAX {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(footerTagText)
+                        .font(.system(size: min(metaSize12312, 24), weight: .semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(DS.trackBg, in: RoundedRectangle(cornerRadius: 8))
+                    if hasTrailingFooter {
+                        HStack(spacing: 6) {
+                            SignalBarsView(tier: data.confidenceTier)
+                            if let priceAgeMark {
+                                priceAgeMark
+                            }
+                            if let sourceLabel {
+                                Text(sourceLabel)
+                                    .font(.system(size: min(badgeSize12312, 22), weight: .heavy))
+                                    .foregroundStyle(.blue)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                             }
                         }
                     }
-                    .padding(.top, 12)
-                } else {
-                    HStack(spacing: 6) {
-                        if showsDistributionTag {
-                            Text("Distribution")
-                                .font(.system(size: metaSize12312, weight: .semibold))
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(DS.trackBg, in: Capsule())
-                        }
-                        Spacer()
+                }
+                .padding(.top, 12)
+            } else {
+                HStack(spacing: 6) {
+                    Text(footerTagText)
+                        .font(.system(size: metaSize12312, weight: .semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(DS.trackBg, in: Capsule())
+                    Spacer()
                         // #490: confidence signal (1-3 bars) — renders nothing when absent.
                         SignalBarsView(tier: data.confidenceTier)
                         // #6343 — the same mark the hero futures card draws, on the same
@@ -357,7 +352,6 @@ struct DistributionCardView: View {
                     }
                     .padding(.top, 12)
                 }
-            }
 
             // #6343 — the tap reveal, inline under the footer for the reason
             // `LiquidityMarkView` gives: a popover on a phone covers the number
