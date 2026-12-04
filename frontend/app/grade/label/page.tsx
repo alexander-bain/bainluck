@@ -596,13 +596,13 @@ function UnifiedLabelSession() {
           </span>
           <span>
             {checkScore && checkScore.checks_total > 0
-              ? `Check score: ${checkScore.checks_correct}/${checkScore.checks_total}${
-                  checkScore.accuracy_pct != null ? ` (${checkScore.accuracy_pct}%)` : ""
-                }`
+              ? `Hidden test cards: ${checkScore.checks_correct} of ${checkScore.checks_total} right`
               : isAccountLabeler
                 ? `${sessionSaved} saved`
                 : `${sessionSaved} saved${effectiveExpert ? " · gold" : " · helper"}`}
-            {dailyStreak > 0 ? ` · ${dailyStreak}d streak` : ""}
+            {dailyStreak > 0
+              ? ` · ${dailyStreak} ${dailyStreak === 1 ? "day" : "days"} in a row`
+              : ""}
           </span>
         </div>
 
@@ -700,18 +700,17 @@ function UnifiedLabelSession() {
             {(checkScore && checkScore.checks_total > 0) || dailyStreak > 0 ? (
               <div className="rounded-lg border border-surface-border bg-surface-deep p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-                  Check score & streak
+                  Hidden test cards &amp; streak
                 </p>
                 <div className="mt-1 flex flex-wrap gap-3 text-sm font-medium text-text-primary">
                   {checkScore && checkScore.checks_total > 0 && (
                     <span>
-                      Check score: {checkScore.checks_correct} of {checkScore.checks_total}
-                      {checkScore.accuracy_pct != null ? ` (${checkScore.accuracy_pct}%)` : ""}
+                      Hidden test cards: {checkScore.checks_correct} of {checkScore.checks_total} right
                     </span>
                   )}
                   {dailyStreak > 0 && (
                     <span>
-                      Streak: {dailyStreak} {dailyStreak === 1 ? "day" : "days"} in a row
+                      {dailyStreak} {dailyStreak === 1 ? "day" : "days"} in a row
                     </span>
                   )}
                 </div>

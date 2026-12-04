@@ -156,8 +156,11 @@ async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypat
                     assert leaky not in raw_json
 
             for row in prev_items:
-                prompt_hint = " ".join(row["card"].get("what_to_check") or []).lower()
-                is_planted = "finishes its sentence" in prompt_hint or "agrees with the row" in prompt_hint
+                assert row["card"]["what_to_check"] == [
+                    daily_label_set.REAL_CARD_WHAT_TO_CHECK_FUTURES
+                ]
+                hl = str(row["card"].get("headline") or "")
+                is_planted = not hl.endswith("right now") or "62 percent" not in hl
                 r_ans = await client.post(
                     "/api/admin/ranking/label/answers",
                     headers={"Authorization": "Bearer tok-helper"},
@@ -192,8 +195,11 @@ async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypat
             clean_seen = 0
             real_seen = 0
             for row in curr_items:
-                prompt_hint = " ".join(row["card"].get("what_to_check") or []).lower()
-                is_planted = "finishes its sentence" in prompt_hint or "agrees with the row" in prompt_hint
+                assert row["card"]["what_to_check"] == [
+                    daily_label_set.REAL_CARD_WHAT_TO_CHECK_FUTURES
+                ]
+                hl = str(row["card"].get("headline") or "")
+                is_planted = not hl.endswith("right now") or "62 percent" not in hl
                 ans = "fix" if is_planted else "keep"
                 r_ans = await client.post(
                     "/api/admin/ranking/label/answers",
@@ -212,8 +218,10 @@ async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypat
                     assert fb["caught"] is True
                     assert isinstance(fb["line"], str) and len(fb["line"]) > 10
                     if fb["check_kind"] == "planted":
+                        assert fb["line"].startswith("You caught a planted mistake. Good eye.")
                         caught_seen += 1
                     else:
+                        assert fb["line"] == "This card was fine, and you kept it."
                         clean_seen += 1
                 else:
                     real_seen += 1
@@ -248,6 +256,254 @@ async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypat
             curr_res = batches_by_id[f"label-triage-daily-{day_curr}"]
             check_cards = [c for c in curr_res["cards"] if c["is_check"]]
             assert len(check_cards) == 4
+    finally:
+        app.dependency_overrides.clear()
+        sync_db.close()
+
+
+def test_every_fixed_and_generated_check_uses_real_card_what_to_check_sentence():
+    for chk in (
+        *daily_label_set.DAILY_TRIAGE_PLANTED_CHECKS,
+        *daily_label_set.DAILY_TRIAGE_CLEAN_CHECKS,
+    ):
+        assert chk["card"]["what_to_check"] == [daily_label_set.REAL_CARD_WHAT_TO_CHECK_FUTURES]
+
+    cands = [_make_rich_cand(i, cat="sports") for i in range(1, 22)]
+    kept = [
+        card
+        for c in cands[-2:]
+        if (card := daily_label_set.feed_candidate_to_triage_card(c)) is not None
+    ]
+    spec = daily_label_set.build_daily_triage_spec(
+        {"candidates": cands, "served_order": [c["item_key"] for c in cands]},
+        day_str="2025-03-10",
+        today_str="2025-03-10",
+        grader="user:77",
+        allowed_categories=["sports"],
+        owner_kept_cards=kept,
+    )
+    for chk in (*spec["planted_items"], *spec["known_clean_items"]):
+        assert chk["card"]["what_to_check"] == [daily_label_set.REAL_CARD_WHAT_TO_CHECK_FUTURES]
+
+
+def test_number_disagrees_preserves_headline_form_or_skips():
+    real_with_pct = daily_label_set.feed_candidate_to_triage_card(_make_rich_cand(5, cat="sports"))
+    assert real_with_pct is not None
+    mutated = daily_label_set.plant_number_disagrees_mistake(real_with_pct, day_str="2025-03-10")
+    assert mutated is not None
+    assert (
+        mutated["card"]["headline"]
+        == "Contender 5 holds at 14 percent in sports markets right now"
+    )
+    assert "leads at" not in mutated["card"]["headline"]
+    assert mutated["card"]["what_to_check"] == real_with_pct["card"]["what_to_check"]
+
+    no_pct_cand = _make_rich_cand(6, cat="sports")
+    no_pct_cand["card"]["headline"] = "Contender 6 moves ahead in sports championship market"
+    real_without_pct = daily_label_set.feed_candidate_to_triage_card(no_pct_cand)
+    assert real_without_pct is not None
+    assert (
+        daily_label_set.plant_number_disagrees_mistake(real_without_pct, day_str="2025-03-10")
+        is None
+    )
+
+
+def test_gap_day_without_set_does_not_break_streak_and_offered_miss_does():
+    # Monday done, Tuesday had NO set offered, Wednesday done -> streak 2.
+    assert (
+        daily_label_set.compute_daily_completion_streak(
+            ["2025-03-10", "2025-03-12"],
+            today_str="2025-03-12",
+            offered_days=["2025-03-10", "2025-03-12"],
+        )
+        == 2
+    )
+    # Monday done, Tuesday offered and missed, Wednesday done -> streak 1.
+    assert (
+        daily_label_set.compute_daily_completion_streak(
+            ["2025-03-10", "2025-03-12"],
+            today_str="2025-03-12",
+            offered_days=["2025-03-10", "2025-03-11", "2025-03-12"],
+        )
+        == 1
+    )
+
+
+def test_unified_check_feedback_wording_defaults():
+    from app.utils.label_batch_mixing import evaluate_single_check_answer
+
+    planted_item = {
+        "check_kind": "planted",
+        "expected_answer": "fix",
+        "accepted_catch_answers": ("fix", "drop"),
+        "check_explanation": "Planted mistake: headline says 14%, while the row below shows 62%.",
+    }
+    clean_item = {
+        "check_kind": "known_clean",
+        "expected_answer": "keep",
+        "false_alarm_answers": ("fix", "drop"),
+        "check_explanation": "Known clean: previously kept by the owner.",
+    }
+
+    caught = evaluate_single_check_answer(planted_item, "fix")
+    assert caught["line"].startswith("You caught a planted mistake. Good eye.")
+    assert "Planted mistake" not in caught["line"]
+
+    missed = evaluate_single_check_answer(planted_item, "keep")
+    assert missed["line"].startswith("This one had a planted mistake.")
+
+    clean_kept = evaluate_single_check_answer(clean_item, "keep")
+    assert clean_kept["line"] == "This card was fine, and you kept it."
+
+    clean_flagged = evaluate_single_check_answer(clean_item, "drop")
+    assert clean_flagged["line"] == "This card was fine."
+
+
+@pytest.mark.asyncio
+async def test_first_answer_locks_check_score_and_gap_day_streak_http(monkeypatch):
+    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    mon_day = "2025-03-10"
+    wed_day = "2025-03-12"  # Tuesday 2025-03-11 has no slate offered.
+    _freeze_clock(monkeypatch, datetime(2025, 3, 10, 18, 0, tzinfo=timezone.utc))
+
+    mon_cands = [_make_rich_cand(i, cat="sports") for i in range(1, 20)]
+    wed_cands = [_make_rich_cand(i, cat="sports") for i in range(30, 50)]
+    sync_db.add_all([
+        _seed_slate(mon_day, mon_cands),
+        _seed_slate(wed_day, wed_cands),
+        RankingGrade(
+            slate_id=f"label-triage-daily-{mon_day}",
+            surface="label_triage",
+            grader=f"user:{owner.id}",
+            expert=True,
+            position=1,
+            item_key=mon_cands[-1]["item_key"],
+            grade="shareable",
+        ),
+        RankingGrade(
+            slate_id=f"label-triage-daily-{mon_day}",
+            surface="label_triage",
+            grader=f"user:{owner.id}",
+            expert=True,
+            position=2,
+            item_key=mon_cands[-2]["item_key"],
+            grade="shareable",
+        ),
+    ])
+    sync_db.execute(
+        text("UPDATE users SET label_allowed_categories = :cats WHERE id = :uid"),
+        {"cats": json.dumps(["sports"]), "uid": helper_a.id},
+    )
+    sync_db.commit()
+
+    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-helper": helper_a})
+    monkeypatch.setattr("app.routes.admin.get_db_rw", get_db)
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_mon = await client.get(
+                f"/api/admin/ranking/label/batch/label-triage-daily-{mon_day}",
+                headers={"Authorization": "Bearer tok-helper"},
+            )
+            assert r_mon.status_code == 200
+            for row in r_mon.json()["items"]:
+                hl = str(row["card"].get("headline") or "")
+                is_planted = not hl.endswith("right now") or "62 percent" not in hl
+                await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer tok-helper"},
+                    json={
+                        "batch_id": f"label-triage-daily-{mon_day}",
+                        "position": row["position"],
+                        "item_key": row["item_key"],
+                        "answer": "fix" if is_planted else "keep",
+                    },
+                )
+
+            _freeze_clock(monkeypatch, datetime(2025, 3, 12, 18, 0, tzinfo=timezone.utc))
+            r_wed = await client.get(
+                f"/api/admin/ranking/label/batch/label-triage-daily-{wed_day}",
+                headers={"Authorization": "Bearer tok-helper"},
+            )
+            assert r_wed.status_code == 200
+            wed_items = r_wed.json()["items"]
+            assert r_wed.json()["daily_streak"] == 1
+
+            planted_row = next(
+                row
+                for row in wed_items
+                if not str(row["card"].get("headline") or "").endswith("right now")
+                or "62 percent" not in str(row["card"].get("headline") or "")
+            )
+            # First answer WRONG ("keep" on a planted card) -> score 0/1 and locked.
+            r_wrong = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer tok-helper"},
+                json={
+                    "batch_id": f"label-triage-daily-{wed_day}",
+                    "position": planted_row["position"],
+                    "item_key": planted_row["item_key"],
+                    "answer": "keep",
+                },
+            )
+            assert r_wrong.status_code == 200
+            assert r_wrong.json()["check_feedback"]["caught"] is False
+            assert r_wrong.json()["check_feedback"]["line"].startswith(
+                "This one had a planted mistake."
+            )
+            assert r_wrong.json()["check_score"] == {
+                "checks_correct": 0,
+                "checks_total": 1,
+                "accuracy_pct": 0,
+            }
+
+            # Re-POST "fix" after seeing feedback -> score MUST stay 0/1.
+            r_retry = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer tok-helper"},
+                json={
+                    "batch_id": f"label-triage-daily-{wed_day}",
+                    "position": planted_row["position"],
+                    "item_key": planted_row["item_key"],
+                    "answer": "fix",
+                },
+            )
+            assert r_retry.status_code == 200
+            assert r_retry.json()["check_feedback"]["caught"] is False
+            assert r_retry.json()["check_score"] == {
+                "checks_correct": 0,
+                "checks_total": 1,
+                "accuracy_pct": 0,
+            }
+
+            # Finish remaining cards on Wednesday -> streak becomes 2 across Tuesday's empty gap.
+            for row in wed_items:
+                if row["item_key"] == planted_row["item_key"]:
+                    continue
+                hl = str(row["card"].get("headline") or "")
+                is_planted = not hl.endswith("right now") or "62 percent" not in hl
+                await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer tok-helper"},
+                    json={
+                        "batch_id": f"label-triage-daily-{wed_day}",
+                        "position": row["position"],
+                        "item_key": row["item_key"],
+                        "answer": "fix" if is_planted else "keep",
+                    },
+                )
+
+            r_summary = await client.get(
+                f"/api/admin/ranking/label/summary?batch_id=label-triage-daily-{wed_day}",
+                headers={"Authorization": "Bearer tok-helper"},
+            )
+            assert r_summary.status_code == 200
+            assert r_summary.json()["daily_streak"] == 2
+            assert r_summary.json()["check_score"]["checks_correct"] == 3
+            assert r_summary.json()["check_score"]["checks_total"] == 4
+            assert r_summary.json()["check_score"]["accuracy_pct"] == 75
     finally:
         app.dependency_overrides.clear()
         sync_db.close()

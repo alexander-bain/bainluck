@@ -203,8 +203,13 @@ def evaluate_single_check_answer(
 
     ans = str(answer or "").strip().lower()
     expected = str(item.get("expected_answer") or "").strip().lower()
-    explanation = str(item.get("check_explanation") or "").strip()
-    label_word = expected.capitalize() if expected else "Fix"
+    raw_expl = str(item.get("check_explanation") or "").strip()
+    for prefix in ("Planted mistake:", "Known clean:"):
+        if raw_expl.lower().startswith(prefix.lower()):
+            raw_expl = raw_expl[len(prefix) :].strip()
+            break
+    if raw_expl:
+        raw_expl = raw_expl[0].upper() + raw_expl[1:]
 
     if kind == "planted":
         caught_set = {
@@ -213,9 +218,9 @@ def evaluate_single_check_answer(
         }
         caught = ans in caught_set
         line = (
-            f"Check caught — good eye. {explanation}".strip()
+            f"You caught a planted mistake. Good eye. {raw_expl}".strip()
             if caught
-            else f"Check missed — expected {label_word}. {explanation}".strip()
+            else f"This one had a planted mistake. {raw_expl}".strip()
         )
     else:
         alarm_set = {
@@ -224,9 +229,9 @@ def evaluate_single_check_answer(
         }
         caught = ans not in alarm_set
         line = (
-            f"Clean check right — {explanation}".strip()
+            "This card was fine, and you kept it."
             if caught
-            else f"Clean check missed — expected {label_word}. {explanation}".strip()
+            else "This card was fine."
         )
 
     return {

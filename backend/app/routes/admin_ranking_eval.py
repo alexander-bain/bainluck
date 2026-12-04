@@ -40,7 +40,7 @@ from pathlib import Path
 import re
 import time
 import urllib.parse
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -546,34 +546,62 @@ async def post_grade(
     return {"status": "ok"}
 
 
+def _decode_grade_row(r) -> dict[str, Any]:
+    raw_grade = str(r.grade or "")
+    grade_out = (
+        _DB_TO_GROUPING_GRADE.get(raw_grade, raw_grade)
+        if r.surface == SURFACE_GROUPING
+        else _DB_TO_PAIR_PICK.get(raw_grade, raw_grade)
+        if r.surface == "pair"
+        else _DB_TO_GAME_NUGGET_GRADE.get(raw_grade, raw_grade)
+        if r.surface == SURFACE_GAME_NUGGETS
+        else decode_label_grade(r.surface, raw_grade)
+        if r.surface in LABEL_SURFACES
+        else raw_grade
+    )
+    return {
+        "slate_id": r.slate_id,
+        "surface": r.surface,
+        "grader": r.grader,
+        "expert": r.expert,
+        "position": r.position,
+        "item_key": r.item_key,
+        "grade": grade_out,
+        "note": r.note or "",
+        "graded_at": r.graded_at.isoformat() if r.graded_at else None,
+    }
+
+
 def latest_grades(rows) -> list[dict]:
     """One grade per (slate, grader, card): the most recent wins."""
     latest: dict[tuple, dict] = {}
     for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
-        raw_grade = str(r.grade or "")
-        grade_out = (
-            _DB_TO_GROUPING_GRADE.get(raw_grade, raw_grade)
-            if r.surface == SURFACE_GROUPING
-            else _DB_TO_PAIR_PICK.get(raw_grade, raw_grade)
-            if r.surface == "pair"
-            else _DB_TO_GAME_NUGGET_GRADE.get(raw_grade, raw_grade)
-            if r.surface == SURFACE_GAME_NUGGETS
-            else decode_label_grade(r.surface, raw_grade)
-            if r.surface in LABEL_SURFACES
-            else raw_grade
-        )
-        latest[(r.slate_id, r.grader, r.item_key)] = {
-            "slate_id": r.slate_id,
-            "surface": r.surface,
-            "grader": r.grader,
-            "expert": r.expert,
-            "position": r.position,
-            "item_key": r.item_key,
-            "grade": grade_out,
-            "note": r.note or "",
-            "graded_at": r.graded_at.isoformat() if r.graded_at else None,
-        }
+        latest[(r.slate_id, r.grader, r.item_key)] = _decode_grade_row(r)
     return list(latest.values())
+
+
+def first_grades(rows) -> list[dict]:
+    """One grade per (slate, grader, card): the first submitted answer wins (#14562)."""
+    first: dict[tuple, dict] = {}
+    for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
+        key = (r.slate_id, r.grader, r.item_key)
+        if key not in first:
+            first[key] = _decode_grade_row(r)
+    return list(first.values())
+
+
+def grades_for_label_scoring(rows, check_keys: Iterable[str] = ()) -> list[dict]:
+    """Use first answer for hidden check cards and latest answer for real cards (#14562)."""
+    chk_set = {str(k) for k in check_keys}
+    selected: dict[tuple, dict] = {}
+    for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
+        key = (r.slate_id, r.grader, r.item_key)
+        item_key = str(r.item_key or "")
+        is_chk = item_key in chk_set or item_key.startswith(("triage:", "chk-"))
+        if is_chk and key in selected:
+            continue
+        selected[key] = _decode_grade_row(r)
+    return list(selected.values())
 
 
 def family_tally(grades: list[dict], now: datetime) -> list[dict]:
@@ -3305,7 +3333,27 @@ async def _compute_helper_daily_streak(
         if expected_keys and expected_keys.issubset(answered_by_day[day_str]):
             completed_days.append(day_str)
 
-    return compute_daily_completion_streak(completed_days, today_str=today_day)
+    offered_days: set[str] | None = None
+    try:
+        slate_ts_rows = (
+            await db.execute(
+                select(RankingSlateSnapshot.captured_at)
+                .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
+                .order_by(RankingSlateSnapshot.captured_at.desc())
+                .limit(180)
+            )
+        ).scalars().all()
+        offered_days = {
+            slate_day_str({"captured_at": ts}, today_day)
+            for ts in slate_ts_rows
+            if ts is not None
+        }
+    except (OperationalError, DBAPIError):
+        offered_days = None
+
+    return compute_daily_completion_streak(
+        completed_days, today_str=today_day, offered_days=offered_days
+    )
 
 
 async def _resolve_label_batch_spec(
@@ -3480,9 +3528,9 @@ async def get_unified_label_batch(
                 )
             )
         ).scalars().all()
-        decoded = latest_grades(rows)
+        first_decoded = first_grades(rows)
         completed_keys = {str(r.item_key) for r in rows}
-        answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in decoded}
+        answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
 
     payload = build_batch_payload(
         batch_id,
@@ -3581,7 +3629,6 @@ async def post_unified_label_answer(
     )
     await db.commit()
 
-    check_feedback = evaluate_single_check_answer(item, answer)
     grader_rows = (
         await db.execute(
             select(RankingGrade).where(
@@ -3591,9 +3638,11 @@ async def post_unified_label_answer(
             )
         )
     ).scalars().all()
-    decoded_rows = latest_grades(grader_rows)
-    answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in decoded_rows}
-    answered_keys = set(answered_map)
+    first_rows = first_grades(grader_rows)
+    first_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_rows}
+    first_answer = first_map.get(body.item_key, answer)
+    check_feedback = evaluate_single_check_answer(item, first_answer)
+    answered_keys = set(first_map)
     answered_check_specs = {
         chk["item_key"]: chk
         for chk in mixed
@@ -3601,7 +3650,7 @@ async def post_unified_label_answer(
         and chk["item_key"] in answered_keys
     }
     running_score = compute_check_score(
-        score_labeler_checks(answered_map, answered_check_specs)
+        score_labeler_checks(first_map, answered_check_specs)
     )
     daily_streak = await _compute_helper_daily_streak(
         db,
@@ -3657,7 +3706,15 @@ async def get_unified_label_summary(
             )
         )
     ).scalars().all()
-    decoded = latest_grades(rows)
+    check_keys = {
+        str(chk.get("item_key") or "")
+        for chk in (
+            *(spec.get("planted_items") or ()),
+            *(spec.get("known_clean_items") or ()),
+        )
+        if chk.get("item_key")
+    }
+    decoded = grades_for_label_scoring(rows, check_keys)
     out = summarize_batch_rows(
         batch_id,
         decoded,
@@ -3736,7 +3793,7 @@ async def _build_daily_owner_result_specs(
             owner_kept_cards=owner_kept_cards,
         )
         # Ensure any extra category-limited real cards or per-helper checks answered on this day appear cleanly.
-        decoded = latest_grades(batch_rows)
+        decoded = grades_for_label_scoring(batch_rows, all_checks_by_key.keys())
         daily_decoded[bid] = decoded
         answered_keys = {str(entry.get("item_key") or "") for entry in decoded}
         known_real = {item["item_key"] for item in spec["real_items"]}
@@ -3820,7 +3877,18 @@ async def get_unified_label_results(
         if bid in grouped:
             grouped[bid].append(row)
 
-    rows_by_batch = {bid: latest_grades(batch_rows) for bid, batch_rows in grouped.items()}
+    rows_by_batch: dict[str, list[Any]] = {}
+    for bid, batch_rows in grouped.items():
+        bspec = get_batch_spec(bid) or {}
+        b_checks = {
+            str(chk.get("item_key") or "")
+            for chk in (
+                *(bspec.get("planted_items") or ()),
+                *(bspec.get("known_clean_items") or ()),
+            )
+            if chk.get("item_key")
+        }
+        rows_by_batch[bid] = grades_for_label_scoring(batch_rows, b_checks)
     daily_decoded, daily_specs = await _build_daily_owner_result_specs(db, rows)
     rows_by_batch.update(daily_decoded)
 
