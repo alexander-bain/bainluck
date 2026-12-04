@@ -7,6 +7,7 @@ import { SpeedInsights } from "@vercel/speed-insights/next";
 import { Analytics } from "@vercel/analytics/next";
 import { AuthProvider } from "@/components/AuthProvider";
 import PinSyncEffect from "@/components/PinSyncEffect";
+import FirstPinAccountPitchHost from "@/components/FirstPinAccountPitchHost";
 import UserMenu from "@/components/UserMenu";
 import SWRProvider from "@/components/SWRProvider";
 import BottomNav from "@/components/BottomNav";
@@ -274,6 +275,7 @@ export default function RootLayout({
                 this pairing exists to make impossible. */}
             <EmbedGate>
               <ConsentBanner />
+              <FirstPinAccountPitchHost />
             </EmbedGate>
           </AuthProvider>
         </AnalyticsProvider>

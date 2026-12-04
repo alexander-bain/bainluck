@@ -25,7 +25,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import AccountPitchCard from "@/components/AccountPitchCard";
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import BainLuckMark from "@/components/BainLuckMark";
+import { dismissMoment, isMomentDismissed } from "@/lib/accountPitchMoments";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { BACKEND_AUTH_KEY } from "@/lib/firebase";
@@ -846,6 +849,10 @@ export default function ChanceGame({
   const coin = useMemo(() => coinEntry(pack), [pack]);
   const dailyCheckIn = useMemo(() => dailyCheckInForPack(pack.id), [pack.id]);
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
+  const auth = useOptionalAuthContext();
+  const [pitchDismissed, setPitchDismissed] = useState<boolean>(() =>
+    isMomentDismissed("first_guess_finish"),
+  );
 
   useEffect(() => {
     setCheckInState(loadDailyCheckInState(pack.id, dailyCheckIn));
@@ -2475,6 +2482,19 @@ export default function ChanceGame({
             yMax={100}
             yLabel={(v) => `${Math.round(v)}%`}
             roundAt={pack.perRound}
+          />
+        )}
+
+        {auth && !auth.isLoading && !auth.isAuthenticated && !pitchDismissed && (
+          <AccountPitchCard
+            moment="first_guess_finish"
+            testId="guess-account-pitch"
+            onSignInGoogle={auth.signInWithGoogle}
+            onSignInApple={auth.signInWithApple}
+            onDismiss={() => {
+              dismissMoment("first_guess_finish");
+              setPitchDismissed(true);
+            }}
           />
         )}
 
