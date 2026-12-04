@@ -1,0 +1,426 @@
+"""Tests for #14515 Step 1 — Sports tab per-day endpoint (`GET /api/feed/sports-day`)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.main import app
+from app.models import Event, Sport
+from app.models.models import Base
+from app.services import get_db
+from app.services.anchor_channel import duplicate_tag
+from app.utils import request_cache as _rc
+from app.utils.sports_day_feed import (
+    build_sports_day_candidate_query,
+    resolve_sports_day_window,
+    sort_and_dedupe_sports_day_items,
+    sports_day_cache_key,
+)
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type, compiler, **_kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
+@compiles(ARRAY, "sqlite")
+def _compile_array_sqlite(_type, compiler, **_kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
+class _AsyncSessionAdapter:
+    """Minimal AsyncSession wrapper over an in-memory SQLite Session."""
+
+    def __init__(self, sync_session: Session):
+        self._s = sync_session
+
+    async def execute(self, statement, params=None):
+        if params is not None:
+            return self._s.execute(statement, params)
+        return self._s.execute(statement)
+
+    def expunge(self, instance):
+        self._s.expunge(instance)
+
+    async def close(self):
+        self._s.close()
+
+
+def _make_sport(id_: int, key: str, name: str, group: str) -> Sport:
+    return Sport(id=id_, key=key, name=name, group=group, active=True)
+
+
+def _make_event(
+    *,
+    id_: int,
+    sport_id: int,
+    home: str,
+    away: str,
+    commence_time: datetime,
+    status: str,
+    home_prob: float | None = None,
+    home_score: int | None = None,
+    away_score: int | None = None,
+    tags: list[str] | None = None,
+) -> Event:
+    sources = (
+        {
+            "betting": {
+                "value": home_prob,
+                "updated_at": "2025-01-15T19:50:00+00:00",
+            }
+        }
+        if home_prob is not None
+        else None
+    )
+    return Event(
+        id=id_,
+        sport_id=sport_id,
+        home_team_name=home,
+        away_team_name=away,
+        commence_time=commence_time,
+        status=status,
+        home_score=home_score,
+        away_score=away_score,
+        opening_home_probability=home_prob,
+        opening_away_probability=round(1.0 - home_prob, 4) if home_prob is not None else None,
+        closing_home_probability=home_prob,
+        closing_away_probability=round(1.0 - home_prob, 4) if home_prob is not None else None,
+        win_probability_sources=sources,
+        event_tags=tags or [],
+        llm_importance="normal",
+    )
+
+
+def test_resolve_sports_day_window_partitions_days_handles_dst_and_rejects_bad_inputs() -> None:
+    now = datetime(2025, 1, 15, 20, 0, tzinfo=timezone.utc)  # Jan 15 12:00 PM PST
+
+    yest = resolve_sports_day_window("2025-01-14", tz="America/Los_Angeles", now=now)
+    today = resolve_sports_day_window("2025-01-15", tz="America/Los_Angeles", now=now)
+    sun = resolve_sports_day_window("2025-01-19", tz="America/Los_Angeles", now=now)
+
+    assert yest.day_kind == "past"
+    assert today.day_kind == "today"
+    assert sun.day_kind == "future"
+    assert yest.day_start_utc == datetime(2025, 1, 14, 8, 0, tzinfo=timezone.utc)
+    assert yest.day_end_utc == today.day_start_utc
+    assert today.day_end_utc == datetime(2025, 1, 16, 8, 0, tzinfo=timezone.utc)
+
+    # US fall-back DST day (2025-11-02) spans 25 hours in America/Los_Angeles.
+    dst_now = datetime(2025, 11, 2, 18, 0, tzinfo=timezone.utc)
+    dst_today = resolve_sports_day_window("2025-11-02", tz="America/Los_Angeles", now=dst_now)
+    assert dst_today.day_end_utc - dst_today.day_start_utc == timedelta(hours=25)
+
+    # Numeric offset bucketing rounds to 15-minute buckets for cache reuse.
+    off_w = resolve_sports_day_window("2025-01-14", utc_offset_minutes=-480, now=now)
+    assert off_w.day_start_utc == yest.day_start_utc
+    assert "off_-480" in sports_day_cache_key(off_w)
+
+    for bad_args in (
+        ("not-a-date", None, None),
+        ("2025-01-10", "America/Los_Angeles", None),  # > 2 days past
+        ("2025-01-28", "America/Los_Angeles", None),  # > 8 days future
+        ("2025-01-15", "Mars/Olympus_Mons", None),    # unknown IANA tz
+        ("2025-01-15", None, -900),                   # invalid UTC offset
+    ):
+        with pytest.raises(ValueError):
+            resolve_sports_day_window(
+                bad_args[0], tz=bad_args[1], utc_offset_minutes=bad_args[2], now=now
+            )
+
+
+def test_build_sports_day_candidate_query_compiles_for_postgres_without_box_score() -> None:
+    now = datetime(2025, 1, 15, 20, 0, tzinfo=timezone.utc)
+    window = resolve_sports_day_window("2025-01-14", tz="America/Los_Angeles", now=now)
+    stmt = build_sports_day_candidate_query(window, now=now)
+    compiled_obj = stmt.compile(dialect=postgresql.dialect())
+    compiled = str(compiled_obj).lower()
+
+    assert "events.commence_time >=" in compiled
+    assert "events.commence_time <" in compiled
+    assert 'lower(sports."group") !=' in compiled
+    assert "esports" in [str(v).lower() for v in compiled_obj.params.values()]
+    assert "box_score_data" not in compiled
+
+
+def test_sort_and_dedupe_sports_day_items_never_repeats_ids_and_ranks_highest_first() -> None:
+    items = [
+        {"type": "event", "score": 40, "data": {"id": 2, "commence_time": "2025-01-14T23:00:00Z"}},
+        {"type": "event", "score": 85, "data": {"id": 1, "commence_time": "2025-01-14T20:00:00Z"}},
+        {"type": "event", "score": 85, "data": {"id": 1, "commence_time": "2025-01-14T20:00:00Z"}},
+        {"type": "event", "score": 60, "data": {"id": 3, "commence_time": "2025-01-14T19:00:00Z"}},
+    ]
+    out = sort_and_dedupe_sports_day_items(items)
+    assert [it["data"]["id"] for it in out] == [1, 3, 2]
+
+
+@pytest.mark.asyncio
+async def test_sports_day_route_serves_yesterday_and_future_days_without_repeats_or_drops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2025, 1, 15, 20, 0, tzinfo=timezone.utc)  # Jan 15 12:00 PM PST
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine, tables=[Sport.__table__, Event.__table__])
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    with SessionLocal() as seed:
+        seed.add_all(
+            [
+                _make_sport(1, "basketball_nba", "NBA", "Basketball"),
+                _make_sport(2, "americanfootball_nfl", "NFL", "Football"),
+                _make_sport(3, "esports_cs2", "CS2", "esports"),
+            ]
+        )
+        seed.add_all(
+            [
+                # Yesterday afternoon PT (Jan 14 23:00Z = 3:00 PM PST) — ordinary completed final.
+                _make_event(
+                    id_=101,
+                    sport_id=1,
+                    home="Boston Celtics",
+                    away="Miami Heat",
+                    commence_time=datetime(2025, 1, 14, 23, 0, tzinfo=timezone.utc),
+                    status="completed",
+                    home_prob=0.68,
+                    home_score=112,
+                    away_score=101,
+                ),
+                # Yesterday late-night PT (Jan 15 06:30Z = Jan 14 10:30 PM PST):
+                # belongs to Jan 14 in America/Los_Angeles and Jan 15 in UTC!
+                _make_event(
+                    id_=102,
+                    sport_id=1,
+                    home="Los Angeles Lakers",
+                    away="Denver Nuggets",
+                    commence_time=datetime(2025, 1, 15, 6, 30, tzinfo=timezone.utc),
+                    status="closed",
+                    home_prob=0.45,
+                    home_score=104,
+                    away_score=109,
+                ),
+                # Yesterday esports final — must be excluded from Sports tab.
+                _make_event(
+                    id_=103,
+                    sport_id=3,
+                    home="Team A",
+                    away="Team B",
+                    commence_time=datetime(2025, 1, 14, 21, 0, tzinfo=timezone.utc),
+                    status="completed",
+                    home_prob=0.55,
+                    home_score=2,
+                    away_score=0,
+                ),
+                # Proven duplicate of 101 — must be excluded by not_a_proven_duplicate.
+                _make_event(
+                    id_=104,
+                    sport_id=1,
+                    home="Boston Celtics",
+                    away="Miami Heat",
+                    commence_time=datetime(2025, 1, 14, 23, 1, tzinfo=timezone.utc),
+                    status="completed",
+                    home_prob=0.68,
+                    home_score=112,
+                    away_score=101,
+                    tags=[duplicate_tag(101)],
+                ),
+                # Today live game PT (Jan 15 19:00Z = Jan 15 11:00 AM PST).
+                _make_event(
+                    id_=201,
+                    sport_id=1,
+                    home="New York Knicks",
+                    away="Chicago Bulls",
+                    commence_time=datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc),
+                    status="live",
+                    home_prob=0.61,
+                    home_score=54,
+                    away_score=48,
+                ),
+                # Sunday (Jan 19) upcoming NFL games with probability.
+                _make_event(
+                    id_=301,
+                    sport_id=2,
+                    home="Buffalo Bills",
+                    away="Baltimore Ravens",
+                    commence_time=datetime(2025, 1, 19, 23, 30, tzinfo=timezone.utc),
+                    status="scheduled",
+                    home_prob=0.52,
+                ),
+                # Sunday upcoming unpriced game (no odds yet) — skipped downstream cleanly.
+                _make_event(
+                    id_=302,
+                    sport_id=2,
+                    home="Detroit Lions",
+                    away="Los Angeles Rams",
+                    commence_time=datetime(2025, 1, 20, 1, 0, tzinfo=timezone.utc),  # 5 PM PST Jan 19
+                    status="scheduled",
+                    home_prob=None,
+                ),
+            ]
+        )
+        seed.commit()
+
+    from app.routes import feed as feed_route
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+
+    monkeypatch.setattr(feed_route, "datetime", _FrozenDateTime)
+
+    # Lightweight stubbing of heavy secondary enrichment & Redis cache so the real
+    # route + SQL query + card serializer run cleanly in-memory.
+    async def _no_unified_reads(_db, events, **_kwargs):
+        return SimpleNamespace(
+            events=events,
+            by_id={},
+            fold_result=SimpleNamespace(dropped_ids=[], folded_count=0, merged_sources=[]),
+        )
+
+    monkeypatch.setattr(
+        "app.utils.unified_game_read.load_unified_game_reads", _no_unified_reads
+    )
+    monkeypatch.setattr(
+        feed_route, "_get_championship_probabilities", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        feed_route,
+        "_attach_feed_venue_settlement",
+        AsyncMock(return_value="nothing_askable"),
+    )
+    monkeypatch.setattr(
+        feed_route, "_attach_card_projected_pairs", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        feed_route, "_attach_pregame_projections", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        feed_route, "read_prematch_priors", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        "app.utils.feed_snapshot_fallback.read_snapshot_fallbacks",
+        AsyncMock(return_value={}),
+    )
+
+    redis_store: dict[str, str] = {}
+
+    class _MemRedis:
+        async def get(self, key: str):
+            return redis_store.get(key)
+
+        async def setex(self, key: str, _ttl: int, val: str):
+            redis_store[key] = val
+            return True
+
+    mem_redis = _MemRedis()
+    monkeypatch.setattr(_rc, "get_shared_async_redis", AsyncMock(return_value=mem_redis))
+    monkeypatch.setattr(
+        _rc, "bounded_redis_call", lambda fn, **_kw: _run_redis_fn(fn)
+    )
+    monkeypatch.setattr(_rc, "schedule_background", lambda coro: coro.close())
+
+    async def _override_db():
+        with SessionLocal() as s:
+            yield _AsyncSessionAdapter(s)
+
+    prior_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            # 1. Yesterday in America/Los_Angeles gets both 101 and late-night 102, excluding esports/dup.
+            r_yest = await client.get(
+                "/api/feed/sports-day",
+                params={"day": "2025-01-14", "tz": "America/Los_Angeles"},
+            )
+            assert r_yest.status_code == 200, r_yest.text
+            assert r_yest.headers.get("X-Feed-Cache") == "miss"
+            body_yest = r_yest.json()
+            assert body_yest["day"] == "2025-01-14"
+            assert body_yest["day_kind"] == "past"
+            assert body_yest["timezone"] == "America/Los_Angeles"
+            yest_ids = {item["data"]["id"] for item in body_yest["items"]}
+            assert yest_ids == {101, 102}
+            assert body_yest["total"] == len(body_yest["items"]) == 2
+            # Public item contract: zero underscore keys leaked.
+            assert not any(k.startswith("_") for it in body_yest["items"] for k in it["data"])
+
+            # 2. Today in PT excludes yesterday's late-night 102 (disjoint day boundaries!).
+            r_today_pt = await client.get(
+                "/api/feed/sports-day",
+                params={"day": "2025-01-15", "tz": "America/Los_Angeles"},
+            )
+            assert r_today_pt.status_code == 200
+            today_pt_ids = {it["data"]["id"] for it in r_today_pt.json()["items"]}
+            assert today_pt_ids == {201}
+            assert yest_ids.isdisjoint(today_pt_ids)
+
+            # 3. Same UTC day includes 102 because 06:30Z is Jan 15 in UTC.
+            r_today_utc = await client.get(
+                "/api/feed/sports-day",
+                params={"day": "2025-01-15", "tz": "UTC"},
+            )
+            assert r_today_utc.status_code == 200
+            assert {it["data"]["id"] for it in r_today_utc.json()["items"]} == {102, 201}
+
+            # 4. Sunday future day returns priced NFL game 301 and excludes unpriced 302.
+            r_sun = await client.get(
+                "/api/feed/sports-day",
+                params={"day": "2025-01-19", "tz_offset_minutes": -480},
+            )
+            assert r_sun.status_code == 200, r_sun.text
+            sun_body = r_sun.json()
+            assert sun_body["day_kind"] == "future"
+            assert [it["data"]["id"] for it in sun_body["items"]] == [301]
+
+            # 5. Warm cache hit returns cached response without executing SQL.
+            win_yest = resolve_sports_day_window("2025-01-14", tz="America/Los_Angeles", now=now)
+            redis_store[sports_day_cache_key(win_yest)] = json.dumps(body_yest)
+            r_hit = await client.get(
+                "/api/feed/sports-day",
+                params={"day": "2025-01-14", "tz": "America/Los_Angeles"},
+            )
+            assert r_hit.status_code == 200
+            assert r_hit.headers.get("X-Feed-Cache") == "hit"
+            assert r_hit.json() == body_yest
+
+            # 6. Validation errors return HTTP 400 cleanly.
+            assert (await client.get("/api/feed/sports-day", params={"day": "2025-01-01"})).status_code == 400
+            assert (await client.get("/api/feed/sports-day", params={"day": "bad-day"})).status_code == 400
+            assert (
+                await client.get(
+                    "/api/feed/sports-day",
+                    params={"day": "2025-01-14", "tz": "Bad/Zone"},
+                )
+            ).status_code == 400
+            assert (
+                await client.get(
+                    "/api/feed/sports-day",
+                    params={
+                        "day": "2025-01-14",
+                        "utc_offset_minutes": -480,
+                        "tz_offset_minutes": -300,
+                    },
+                )
+            ).status_code == 400
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prior_overrides)
+        _rc._reset_inflight_for_tests()
+        engine.dispose()
+
+
+async def _run_redis_fn(fn):
+    val = await fn()
+    return _rc.RedisResult(_rc.OK if val is not None else _rc.MISS, val)

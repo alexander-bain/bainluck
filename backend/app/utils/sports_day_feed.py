@@ -1,0 +1,249 @@
+"""Per-day Sports tab feed helpers (#14515, Ruling 584: B / 593).
+
+Builds a single-day, timezone-bounded game candidate pass that:
+- leaves ``GET /api/feed?mode=sports`` (Today) and its prewarmer untouched,
+- partitions local calendar days using a strict half-open ``[day_start, day_end)``
+  interval on ``Event.commence_time`` so every game sits on one day only,
+- scopes to non-esports ``/sports`` categories without Discover's 24h/12h cutoff
+  or ``min_score=30`` gate, and
+- keeps ``box_score_data`` deferred and duplicate fixtures collapsed via
+  ``deduplicated_event_ids``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+import json
+from typing import Any, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import defer, selectinload
+
+from app.models import Event, Sport
+from app.utils.blank_event_cards import not_a_blank_card
+from app.utils.event_completion import EVENT_SUSPENDED
+from app.utils.feed_event_candidates import deduplicated_event_ids
+
+SPORTS_DAY_PAST_LIMIT_DAYS = 2
+SPORTS_DAY_FUTURE_LIMIT_DAYS = 8
+SPORTS_DAY_SAFETY_CAP = 300
+SPORTS_DAY_PAST_TTL_SECONDS = 120
+SPORTS_DAY_ACTIVE_TTL_SECONDS = 60
+
+
+@dataclass(frozen=True)
+class SportsDayWindow:
+    """Resolved UTC query bounds and classification for one local calendar day."""
+
+    day: date
+    day_iso: str
+    day_kind: str  # "past" | "today" | "future"
+    timezone_label: str
+    cache_bucket: str
+    day_start_utc: datetime
+    day_end_utc: datetime
+
+
+def _resolve_timezone(
+    *,
+    tz: Optional[str] = None,
+    utc_offset_minutes: Optional[int] = None,
+) -> tuple[Any, str, str]:
+    """Return ``(tzinfo, display_label, cache_bucket)`` or raise ``ValueError``."""
+    clean_tz = (tz or "").strip()
+    if clean_tz:
+        try:
+            zi = ZoneInfo(clean_tz)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"Unknown timezone: {clean_tz!r}") from exc
+        safe_bucket = clean_tz.replace("/", "_")
+        return zi, clean_tz, safe_bucket
+
+    if utc_offset_minutes is not None:
+        if utc_offset_minutes < -720 or utc_offset_minutes > 840:
+            raise ValueError("utc_offset_minutes must be between -720 and 840")
+        bucket_minutes = (int(utc_offset_minutes) // 15) * 15
+        offset_tz = timezone(timedelta(minutes=int(utc_offset_minutes)))
+        sign = "+" if utc_offset_minutes >= 0 else "-"
+        abs_m = abs(int(utc_offset_minutes))
+        label = f"UTC{sign}{abs_m // 60:02d}:{abs_m % 60:02d}"
+        return offset_tz, label, f"off_{bucket_minutes}"
+
+    return timezone.utc, "UTC", "UTC"
+
+
+def resolve_sports_day_window(
+    day_str: str,
+    *,
+    tz: Optional[str] = None,
+    utc_offset_minutes: Optional[int] = None,
+    now: Optional[datetime] = None,
+) -> SportsDayWindow:
+    """Resolve ``YYYY-MM-DD`` in the caller's timezone into UTC ``[start, end)`` bounds."""
+    clean_day = str(day_str or "").strip()
+    try:
+        target_date = date.fromisoformat(clean_day)
+    except ValueError as exc:
+        raise ValueError(f"Invalid day format {day_str!r}; expected YYYY-MM-DD") from exc
+
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    tzinfo, tz_label, cache_bucket = _resolve_timezone(
+        tz=tz, utc_offset_minutes=utc_offset_minutes
+    )
+    client_today = now_utc.astimezone(tzinfo).date()
+
+    min_date = client_today - timedelta(days=SPORTS_DAY_PAST_LIMIT_DAYS)
+    max_date = client_today + timedelta(days=SPORTS_DAY_FUTURE_LIMIT_DAYS)
+    if target_date < min_date or target_date > max_date:
+        raise ValueError(
+            f"day {target_date.isoformat()} outside supported window "
+            f"[{min_date.isoformat()}, {max_date.isoformat()}]"
+        )
+
+    local_start = datetime(
+        target_date.year, target_date.month, target_date.day, 0, 0, 0, tzinfo=tzinfo
+    )
+    next_date = target_date + timedelta(days=1)
+    local_end = datetime(
+        next_date.year, next_date.month, next_date.day, 0, 0, 0, tzinfo=tzinfo
+    )
+
+    if target_date < client_today:
+        day_kind = "past"
+    elif target_date == client_today:
+        day_kind = "today"
+    else:
+        day_kind = "future"
+
+    return SportsDayWindow(
+        day=target_date,
+        day_iso=target_date.isoformat(),
+        day_kind=day_kind,
+        timezone_label=tz_label,
+        cache_bucket=cache_bucket,
+        day_start_utc=local_start.astimezone(timezone.utc),
+        day_end_utc=local_end.astimezone(timezone.utc),
+    )
+
+
+def sports_day_cache_key(window: SportsDayWindow, *, sport_filter: Optional[str] = None) -> str:
+    """Return Redis + singleflight cache key for a resolved day/timezone/sport slice."""
+    sport_part = (sport_filter or "all").strip().lower() or "all"
+    return f"sports_day:v1:{window.day_iso}:{window.cache_bucket}:{sport_part}"
+
+
+def sports_day_ttl_seconds(day_kind: str) -> int:
+    """Return cache TTL for past vs active/future Sports days."""
+    return SPORTS_DAY_PAST_TTL_SECONDS if day_kind == "past" else SPORTS_DAY_ACTIVE_TTL_SECONDS
+
+
+def sports_day_where_clauses(
+    window: SportsDayWindow,
+    *,
+    now: datetime,
+    sport_filter: Optional[str] = None,
+    matching_sport_ids: Optional[list[int]] = None,
+) -> list[Any]:
+    """Return SQLAlchemy predicates for a single Sports tab day."""
+    if window.day_kind == "past":
+        statuses: tuple[str, ...] = ("completed", "closed", EVENT_SUSPENDED)
+    elif window.day_kind == "future":
+        statuses = ("scheduled", "live")
+    else:
+        statuses = ("live", "scheduled", "completed", "closed", EVENT_SUSPENDED)
+
+    clauses: list[Any] = [
+        Event.commence_time >= window.day_start_utc,
+        Event.commence_time < window.day_end_utc,
+        Event.status.in_(statuses),
+        # /sports scopes out esports (#958).
+        ~Sport.key.ilike("esports%"),
+        or_(Sport.group.is_(None), func.lower(Sport.group) != "esports"),
+        not_a_blank_card(now),
+    ]
+    if matching_sport_ids is not None:
+        clauses.append(Event.sport_id.in_(matching_sport_ids))
+    elif sport_filter:
+        clauses.append(Sport.key.ilike(f"%{sport_filter.strip()}%"))
+    return clauses
+
+
+def build_sports_day_candidate_query(
+    window: SportsDayWindow,
+    *,
+    now: datetime,
+    sport_filter: Optional[str] = None,
+    matching_sport_ids: Optional[list[int]] = None,
+    limit: int = SPORTS_DAY_SAFETY_CAP,
+):
+    """Build single-roundtrip SQLAlchemy ``Select`` for one Sports tab day."""
+    clauses = sports_day_where_clauses(
+        window,
+        now=now,
+        sport_filter=sport_filter,
+        matching_sport_ids=matching_sport_ids,
+    )
+    return (
+        select(Event)
+        .join(Sport, Event.sport_id == Sport.id)
+        .options(
+            selectinload(Event.sport),
+            defer(Event.box_score_data, raiseload=True),
+        )
+        .where(Event.id.in_(deduplicated_event_ids(clauses)))
+        .order_by(Event.commence_time.asc(), Event.id.asc())
+        .limit(limit)
+    )
+
+
+def sort_and_dedupe_sports_day_items(
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Deduplicate by ``data.id`` and order biggest-first (481: A) with deterministic tiebreakers."""
+    seen_ids: set[int] = set()
+    unique: list[dict[str, Any]] = []
+    for item in items:
+        data = item.get("data")
+        raw_id = data.get("id") if isinstance(data, dict) else None
+        try:
+            event_id = int(raw_id) if raw_id is not None else None
+        except (TypeError, ValueError):
+            event_id = None
+        if event_id is not None:
+            if event_id in seen_ids:
+                continue
+            seen_ids.add(event_id)
+        unique.append(item)
+
+    def _sort_key(item: dict[str, Any]) -> tuple[float, str, int]:
+        data = item.get("data") if isinstance(item.get("data"), dict) else {}
+        score = item.get("score")
+        try:
+            score_num = float(score) if score is not None else 0.0
+        except (TypeError, ValueError):
+            score_num = 0.0
+        commence = str(data.get("commence_time") or "")
+        try:
+            eid = int(data.get("id") or 0)
+        except (TypeError, ValueError):
+            eid = 0
+        return (-score_num, commence, eid)
+
+    return sorted(unique, key=_sort_key)
+
+
+def decode_cached_sports_day_payload(raw: Any) -> Optional[dict[str, Any]]:
+    """Decode a cached JSON string/bytes payload from Redis, returning None on corruption."""
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="ignore")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    return raw if isinstance(raw, dict) else None
