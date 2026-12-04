@@ -255,7 +255,8 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     // Call 136 copy & banned-word cleanup.
     expect(shareEl.textContent).toContain("Whoever opens this link plays today's cards.");
     expect(shareEl.textContent).toContain("Add your name and whoever opens the link plays against your score.");
-    expect(host.textContent).toContain("Where you did best.");
+    expect(host.textContent).toContain("Where you did best");
+    expect(host.textContent).not.toContain("Where you did best.");
     expect(host.textContent).not.toContain("Where you were sharpest");
 
     // Plain /guess link before naming: no #g=, no "You" sender, and Copy works without a name.

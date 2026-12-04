@@ -2433,7 +2433,7 @@ export default function ChanceGame({
         )}
 
         <section className={PANEL} data-testid="topic-wins">
-          <div className="text-sm font-black text-text-primary">{solo ? "Where you did best." : "Who won what"}</div>
+          <div className="text-sm font-black text-text-primary">{solo ? "Where you did best" : "Who won what"}</div>
           <ul className="mt-2 space-y-1.5">
             {wins
               .slice()
