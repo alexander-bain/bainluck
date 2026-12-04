@@ -4,10 +4,29 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
+import app.utils.discover_opening_mix as dom
+import app.utils.discover_opening_seating as dos
+import app.utils.roundup_containers as rc
 from app.utils.discover_opening_mix import (
     apply_discover_opening_mix,
     is_opening_range_bucket_card,
 )
+
+
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        fixed = datetime(2026, 12, 4, 4, 51, tzinfo=timezone.utc)
+        return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_wall_clock(monkeypatch):
+    monkeypatch.setattr(dom, "datetime", _FrozenDateTime)
+    monkeypatch.setattr(dos, "datetime", _FrozenDateTime)
+    monkeypatch.setattr(rc, "datetime", _FrozenDateTime)
 
 
 def _roundup_card(
