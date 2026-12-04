@@ -29,6 +29,8 @@ final class LockScreenProjectedFinal14525Tests: XCTestCase {
         dynamicTypeSize: DynamicTypeSize = .large
     ) async throws -> (image: UIImage, height: CGFloat, lines: [String]) {
         let root = view
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
             .environmentObject(PinManager(
                 defaults: UserDefaults(suiteName: "LockScreenProjectedFinal14525Tests")!,
                 serverLoad: { PinsResponse(events: [], futures: []) },
@@ -39,9 +41,13 @@ final class LockScreenProjectedFinal14525Tests: XCTestCase {
 
         let host = hostForMeasurement(root, at: dynamicTypeSize)
         host.additionalSafeAreaInsets = .zero
+        host.view.insetsLayoutMarginsFromSafeArea = false
+        if #available(iOS 16.4, *) {
+            host.safeAreaRegions = []
+        }
         host.overrideUserInterfaceStyle = .light
         let measured = host.sizeThatFits(in: CGSize(width: width, height: 2200))
-        let fittedH = max(80, min(ceil(measured.height), 2200))
+        let fittedH = max(80, min(ceil(measured.height) + 4, 2200))
         host.view.frame = CGRect(origin: .zero, size: CGSize(width: width, height: fittedH))
 
         let window = UIWindow(frame: host.view.bounds)

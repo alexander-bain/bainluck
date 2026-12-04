@@ -648,7 +648,7 @@ struct GameActivityTeamRow: View {
             if reading.phase == .during, showsInlineProjection, let projected = reading.projectedText(side) {
                 Text(projected)
                     .font(HeadlineStyleTable199.secondNumbers(.lockScreen, prominent: false, scaledSize: metrics.scoreRegularSize))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: metrics.projectedWidth, alignment: .trailing)
