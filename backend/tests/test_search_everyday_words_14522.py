@@ -534,3 +534,126 @@ class TestPersonNameMatchesLeadContenderFields14522:
             expanded,
         )
         assert [m.id for m in ranked] == [24014885, 112810, 60481098]
+
+    def test_judge_production_shape_with_traded_decided_tier5_impeachment_last_leads_with_cover_athlete(
+        self,
+    ):
+        expanded = _expand("judge")
+        thin_confirmations = [
+            _market(
+                69150169,
+                "New Senate confirms a Trump Cabinet or federal judge nominee by...?",
+                tier=2,
+                volume=4_500.0,
+                cat="politics",
+                outcomes=[("January 31, 2027", 0.115, None), ("June 30, 2027", 0.365, None)],
+            ),
+            _market(
+                70150730,
+                "How many federal judges will be confirmed in 2027?",
+                tier=2,
+                volume=4_200.0,
+                cat="politics",
+                outcomes=[("At least 1", 0.73, None), ("At least 3", 0.65, None)],
+            ),
+            _market(
+                70160335,
+                "Will the Senate confirm James Sullivan as a federal judge?",
+                tier=2,
+                volume=4_000.0,
+                cat="politics",
+                outcomes=[("Yes", 0.765, None)],
+            ),
+            _market(
+                70150719,
+                "When will the new Senate first confirm a federal judge?",
+                tier=2,
+                volume=3_800.0,
+                cat="politics",
+                outcomes=[("Before Mar 1, 2027", 0.08, None), ("Before Jul 1, 2027", 0.435, None)],
+            ),
+            _market(
+                69157379,
+                "Will the new Senate confirm a Trump Cabinet or federal judge nominee by January 31, 2027?",
+                tier=2,
+                volume=3_500.0,
+                cat="game_prop",
+                outcomes=[("No", 0.885, None), ("Yes", 0.115, None)],
+            ),
+            _market(
+                69157380,
+                "Will the new Senate confirm a Trump Cabinet or federal judge nominee by March 31, 2027?",
+                tier=2,
+                volume=3_200.0,
+                cat="game_prop",
+                outcomes=[("No", 0.85, None), ("Yes", 0.15, None)],
+            ),
+            _market(
+                69157381,
+                "Will the new Senate confirm a Trump Cabinet or federal judge nominee by June 30, 2027?",
+                tier=2,
+                volume=3_000.0,
+                cat="game_prop",
+                outcomes=[("No", 0.635, None), ("Yes", 0.365, None)],
+            ),
+            _market(
+                70160365,
+                "How many federal judges will be confirmed in Dec 2026?",
+                tier=2,
+                volume=2_800.0,
+                cat="politics",
+                outcomes=[("At least 3", 0.965, None), ("At least 10", 0.945, None)],
+            ),
+        ]
+        impeach = _market(
+            112810,
+            "Will the House impeach a federal judge this year?",
+            tier=5,
+            volume=50_000.0,
+            cat="politics",
+            outcomes=[("Yes", 0.006, None)],
+        )
+        show_cover = _market(
+            24014885,
+            "MLB The Show 27: Cover Athlete",
+            tier=5,
+            volume=21_820.0,
+            cat="championship",
+            outcomes=[("Ben Rice", 0.555, None), ("Bryan Woo", 0.535, None), ("Aaron Judge", 0.075, None)],
+        )
+
+        assert events_route._anchors_contender_jump(impeach, expanded) is False
+        ranked = events_route._rerank_search_futures(
+            thin_confirmations + [impeach, show_cover],
+            expanded,
+        )
+        assert ranked[0].id == 24014885
+        assert [m.id for m in ranked[:4]] == [24014885, 69150169, 70150730, 70160335]
+
+        ta_pool = thin_confirmations + [impeach]
+        assert events_route._window_cut_contender_armed(
+            ta_pool[:5], ta_pool, len(ta_pool), expanded
+        ) is True
+        ta_after = events_route._insert_window_cut_contender(
+            ta_pool[:5], [show_cover], expanded, lambda m: str(m.id)
+        )
+        assert [m.id for m in ta_after[:4]] == [24014885, 69150169, 70150730, 70160335]
+
+    def test_altman_production_shape_keeps_tier2_decided_ceo_anchor_on_both_routes(self):
+        expanded = _expand("altman")
+        name_matches, outcome_only = self._altman_pool(person_of_year_volume=5_000.0)
+        ceo_market = next(m for m in name_matches if m.id == 109477)
+        assert events_route._anchors_contender_jump(ceo_market, expanded) is True
+
+        ranked = events_route._rerank_search_futures(
+            outcome_only + list(reversed(name_matches)),
+            expanded,
+        )
+        assert [m.id for m in ranked[:3]] == [65521676, 69998029, 109477]
+        assert ranked[3] in outcome_only
+        assert (
+            events_route._window_cut_contender_armed(
+                ranked[:5], ranked, len(ranked), expanded
+            )
+            is False
+        )
