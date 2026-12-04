@@ -56,6 +56,15 @@ import {
 } from "@/lib/ranking/unifiedLabelSession";
 
 describe("#14559 owner helper labeling results", () => {
+  beforeAll(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-04T06:00:00Z"));
+  });
+
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
   beforeEach(() => {
     mockPageTracking.mockClear();
     mockScrollDepth.mockClear();
