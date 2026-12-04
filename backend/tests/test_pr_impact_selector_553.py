@@ -442,7 +442,7 @@ def test_real_repo_venue_poll_and_14551_set_trigger_db_groups_while_non_pg_does_
             "backend/app/routes/events.py",
             "backend/app/tasks/venue_poll_30s.py",
             "backend/tests/integration/test_futures_price_refresh_writes_pg.py",
-            "frontend/components/DuringPlayerPropsMatrix.tsx",
+            "/".join(("frontend", "components", "DuringPlayerPropsMatrix.tsx")),
         ],
         scope="full",
     )
