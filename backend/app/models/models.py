@@ -3998,6 +3998,48 @@ class GuessGroupEntry(Base):
     )
 
 
+class GuessUserPlay(Base):
+    """Signed-in player's server-scored daily /guess play, streak & topic accuracy (#14505 Piece 4, 545/546/568: A).
+
+    Separated from `guess_group_entries` so group/public board rows keep zero
+    account/email/PII columns while allowing signed-in attribution via
+    nullable `board_entry_id` (`is_signed_in` boolean only on boards).
+    """
+
+    __tablename__ = "guess_user_plays"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    day_pt: Mapped[date] = mapped_column(Date, nullable=False)
+    answers: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    step_times: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    score: Mapped[int] = mapped_column(Integer, nullable=False)
+    correct_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    topic_breakdown: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=dict
+    )
+    board_entry_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("guess_group_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    completed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "day_pt", name="uq_guess_user_plays_user_day"),
+        Index("ix_guess_user_plays_user_day", "user_id", "day_pt"),
+        Index("ix_guess_user_plays_day_board_entry", "day_pt", "board_entry_id"),
+    )
+
+
 class GuessCardRating(Base):
     """Aggregate per-card and per-roast player rating counters (#14482 Part 2, #14495, 588: A).
 

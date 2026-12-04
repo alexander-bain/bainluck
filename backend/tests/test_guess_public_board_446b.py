@@ -601,6 +601,7 @@ async def test_public_board_before_playing_has_no_entry_id_cards_or_answers_467a
         "step_points",
         "step_labels",
         "total_time_seconds",
+        "is_signed_in",
     }
     for entry in payload["entries"]:
         assert set(entry.keys()) == expected_entry_keys
