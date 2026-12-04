@@ -73,11 +73,12 @@ export default function PrivacyPage() {
           name you typed for a board in your browser&apos;s storage, or in the
           app&apos;s storage on an iPhone. The topics you picked for Discover
           are kept there too. So is the first-day guess about whether you will
-          be back tomorrow. So are a few small notes that stop us counting you
-          twice: the first day you opened Bain Luck, and which steps you have
-          already been counted for. These notes stay on your device and are
-          never sent to us. Clearing the site&apos;s data, or deleting the app,
-          removes them.
+          be back tomorrow. So are your answer to &quot;Back tomorrow?&quot;
+          and which first-day prompts you accepted. So are a few small notes that
+          stop us counting you twice: the first day you opened Bain Luck, and
+          which steps you have already been counted for. These notes stay on your
+          device and are never sent to us. Clearing the site&apos;s data, or
+          deleting the app, removes them.
         </p>
         <div className="space-y-3">
           <h3 className="text-base font-semibold text-text-primary">
@@ -200,7 +201,9 @@ export default function PrivacyPage() {
             right. It comes from how often first-day players have come back
             before and how far you got in today&apos;s game. Until then the
             number is kept on your device. If you are signed in we also keep it
-            with your account, so we can check how good our guesses are.
+            with your account, so we can check how good our guesses are. We keep
+            your answer to &quot;Back tomorrow?&quot; and which first-day
+            prompts you accepted alongside it.
           </li>
           <li>
             <strong className="font-semibold text-text-primary">

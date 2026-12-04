@@ -51,7 +51,12 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
       /* eslint-enable @typescript-eslint/no-var-requires */
       markup = renderToStaticMarkup(React.createElement(PrivacyPage));
     });
-    const plain = normalize(markup.replace(/<[^>]+>/g, " ").replace(/\s+([.,])/g, "$1"));
+    const plain = normalize(
+      markup
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&quot;/g, '"')
+        .replace(/\s+([.,])/g, "$1"),
+    );
     expect(plain).toMatch(/Last updated: [A-Z][a-z]+ \d{1,2}, 202\d/);
     expect(plain).not.toContain("(the day this ships)");
     expect(plain).not.toContain("May 17, 2026");
@@ -63,8 +68,19 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
     expect(plain).toContain(
       "a campaign name if the link you followed carried one",
     );
+    expect(plain).toContain(
+      'So are your answer to "Back tomorrow?" and which first-day prompts you accepted.',
+    );
+    expect(plain).toContain(
+      'We keep your answer to "Back tomorrow?" and which first-day prompts you accepted alongside it.',
+    );
     expect(plain).toContain("A board entry you saved: for as long as its board exists.");
     expect(markup).not.toContain("text-text-muted");
+
+    /* eslint-disable @typescript-eslint/no-var-requires */
+    const { metadata: privacyMetadata } = require("@/app/privacy/layout");
+    /* eslint-enable @typescript-eslint/no-var-requires */
+    expect(privacyMetadata.title).toBe("Privacy");
   });
 
   it("#14659 Preferences card shows approved plain copy without host names or muted grey walls", () => {
@@ -76,7 +92,12 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
     const markup = renderToStaticMarkup(
       React.createElement(TelemetryPreferences),
     );
-    const plain = normalize(markup.replace(/<[^>]+>/g, " ").replace(/\s+([.,])/g, "$1"));
+    const plain = normalize(
+      markup
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&quot;/g, '"')
+        .replace(/\s+([.,])/g, "$1"),
+    );
 
     expect(plain).toContain(
       "We count how Bain Luck is used so we can make it better. The detailed kind of measuring is on only if you say yes, and you can switch it off.",

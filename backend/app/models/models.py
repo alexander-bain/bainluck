@@ -4093,6 +4093,13 @@ class GuessReturnUserForecast(Base):
     signals_json: Mapped[dict] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), nullable=False
     )
+    self_forecast: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    asks_accepted: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
     returned_next_day: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     played_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True

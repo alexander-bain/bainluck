@@ -41,9 +41,11 @@ from app.models.models import (
     User,
 )
 from app.utils.guess_return_forecast import (
+    ASK_ACCEPTED_VALUES,
     DEFAULT_SESSION_RULES,
     MAX_RETURN_FORECAST_COST_USD_PER_DAY,
     RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD,
+    SELF_FORECAST_VALUES,
     build_settlement_line,
     compute_session_return_forecast,
     normalize_rules,
@@ -1282,6 +1284,8 @@ async def get_guess_return_forecast(
             "base_pct": int(rules["base_pct"]),
             "basis": sanitize_basis_text(rules.get("base_basis")),
             "rules": rules,
+            "self_forecast": None,
+            "asks_accepted": [],
             "yesterday": None,
         }
 
@@ -1289,6 +1293,8 @@ async def get_guess_return_forecast(
     basis = sanitize_basis_text(rules.get("base_basis"))
     mode = "session"
     stage = "first_session"
+    self_forecast: Optional[str] = None
+    asks_accepted: list[str] = []
     yesterday_payload: Optional[dict] = None
 
     if current_user is not None:
@@ -1309,6 +1315,14 @@ async def get_guess_return_forecast(
                     stage = "first_session"
                     base_pct = int(first_row.predicted_pct)
                     basis = sanitize_basis_text(first_row.basis_text, basis)
+                    if first_row.self_forecast in SELF_FORECAST_VALUES:
+                        self_forecast = first_row.self_forecast
+                    if isinstance(first_row.asks_accepted, list):
+                        asks_accepted = [
+                            str(item)
+                            for item in first_row.asks_accepted
+                            if item in ASK_ACCEPTED_VALUES
+                        ]
                 else:
                     sig = first_row.signals_json if isinstance(first_row.signals_json, dict) else {}
                     if sig.get("grade_shown"):
@@ -1339,17 +1353,21 @@ async def get_guess_return_forecast(
         "base_pct": base_pct,
         "basis": basis,
         "rules": rules,
+        "self_forecast": self_forecast,
+        "asks_accepted": asks_accepted,
         "yesterday": yesterday_payload,
     }
 
 
 class ReturnForecastActivityIn(BaseModel):
-    """Signed-in /guess first-session checkpoint and first-return grade acknowledgement (Call 134)."""
+    """Signed-in /guess first-session checkpoint and first-return grade acknowledgement (Call 134, 627: A)."""
 
     model_config = ConfigDict(extra="forbid")
 
     day_pt: Optional[date] = None
-    stage: Literal["started", "easy_finished", "all_finished", "grade_shown"] = "started"
+    stage: Literal["started", "easy_finished", "all_finished", "grade_shown", "signal_update"] = "started"
+    self_forecast: Optional[Literal["yes", "maybe", "no"]] = None
+    ask_accepted: Optional[Literal["challenge", "follow", "reminder", "account"]] = None
 
 
 @router.post("/return-forecast/activity")
@@ -1364,6 +1382,10 @@ async def record_guess_return_activity(
         raise HTTPException(status_code=422, detail="day_pt out of range")
     now = datetime.now(timezone.utc)
     uid = int(current_user.id)
+    out_pct: Optional[int] = None
+    out_basis: Optional[str] = None
+    out_self_forecast: Optional[str] = None
+    out_asks_accepted: list[str] = []
 
     try:
         first_row = await db.scalar(
@@ -1383,19 +1405,30 @@ async def record_guess_return_activity(
         if first_row is None:
             if body.stage == "grade_shown" or await _account_played_before_day(db, user_id=uid, day=day):
                 return {"recorded": False, "day": day.isoformat(), "stage": body.stage}
-            sig = {
+            sig: dict = {
                 "stage": body.stage,
                 "easy_finished": body.stage in ("easy_finished", "all_finished"),
                 "all_finished": body.stage == "all_finished",
             }
+            out_self_forecast = body.self_forecast
+            if out_self_forecast is not None:
+                for val in SELF_FORECAST_VALUES:
+                    sig[f"self_{val}"] = val == out_self_forecast
+            if body.ask_accepted is not None:
+                out_asks_accepted = [body.ask_accepted]
+                sig[f"ask_{body.ask_accepted}"] = True
             eval_res = compute_session_return_forecast(rules, sig)
+            out_pct = int(eval_res["pct"])
+            out_basis = sanitize_basis_text(eval_res["basis"])
             db.add(
                 GuessReturnUserForecast(
                     day_pt=day,
                     user_id=uid,
-                    predicted_pct=int(eval_res["pct"]),
-                    basis_text=sanitize_basis_text(eval_res["basis"]),
+                    predicted_pct=out_pct,
+                    basis_text=out_basis,
                     signals_json=sig,
+                    self_forecast=out_self_forecast,
+                    asks_accepted=list(out_asks_accepted),
                     played_at=now,
                     created_at=now,
                 )
@@ -1404,21 +1437,47 @@ async def record_guess_return_activity(
         elif first_row.day_pt == day:
             if body.stage != "grade_shown":
                 sig = dict(first_row.signals_json) if isinstance(first_row.signals_json, dict) else {}
-                sig["stage"] = body.stage
+                if body.stage != "signal_update" or not sig.get("stage"):
+                    sig["stage"] = body.stage
                 sig["easy_finished"] = bool(sig.get("easy_finished")) or body.stage in (
                     "easy_finished",
                     "all_finished",
                 )
                 sig["all_finished"] = bool(sig.get("all_finished")) or body.stage == "all_finished"
+                out_self_forecast = (
+                    body.self_forecast
+                    if body.self_forecast is not None
+                    else (
+                        first_row.self_forecast
+                        if first_row.self_forecast in SELF_FORECAST_VALUES
+                        else None
+                    )
+                )
+                for val in SELF_FORECAST_VALUES:
+                    sig[f"self_{val}"] = out_self_forecast == val
+                existing_asks = (
+                    list(first_row.asks_accepted)
+                    if isinstance(first_row.asks_accepted, list)
+                    else []
+                )
+                out_asks_accepted = [a for a in existing_asks if a in ASK_ACCEPTED_VALUES]
+                if body.ask_accepted is not None and body.ask_accepted not in out_asks_accepted:
+                    out_asks_accepted.append(body.ask_accepted)
+                for ask in out_asks_accepted:
+                    sig[f"ask_{ask}"] = True
                 eval_res = compute_session_return_forecast(rules, sig)
+                out_pct = int(eval_res["pct"])
+                out_basis = sanitize_basis_text(eval_res["basis"])
                 await db.execute(
                     sa_update(GuessReturnUserForecast)
                     .where(GuessReturnUserForecast.id == first_row.id)
                     .values(
                         played_at=first_row.played_at or now,
-                        predicted_pct=int(eval_res["pct"]),
-                        basis_text=sanitize_basis_text(eval_res["basis"]),
+                        predicted_pct=out_pct,
+                        basis_text=out_basis,
                         signals_json=sig,
+                        self_forecast=out_self_forecast,
+                        asks_accepted=list(out_asks_accepted),
                     )
                 )
                 await db.commit()
@@ -1442,7 +1501,13 @@ async def record_guess_return_activity(
         await db.rollback()
         return {"recorded": False}
 
-    return {"recorded": True, "day": day.isoformat(), "stage": body.stage}
+    resp: dict = {"recorded": True, "day": day.isoformat(), "stage": body.stage}
+    if out_pct is not None:
+        resp["predicted_pct"] = out_pct
+        resp["basis"] = out_basis
+        resp["self_forecast"] = out_self_forecast
+        resp["asks_accepted"] = out_asks_accepted
+    return resp
 
 
 _RETURN_PING_MIN_DATE = date(2025, 1, 1)

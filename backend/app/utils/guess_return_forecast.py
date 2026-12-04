@@ -50,12 +50,33 @@ DEFAULT_PLAIN_RATE_PCT = 25
 
 _FORBIDDEN_COHORT_RE = re.compile(r"\bcohorts?\b", re.IGNORECASE)
 
+SELF_FORECAST_VALUES: tuple[str, ...] = ("yes", "maybe", "no")
+ASK_ACCEPTED_VALUES: tuple[str, ...] = ("challenge", "follow", "reminder", "account")
+TRACKED_FORECAST_SIGNALS: tuple[str, ...] = (
+    "easy_finished",
+    "all_finished",
+    "self_yes",
+    "self_maybe",
+    "self_no",
+    "ask_challenge",
+    "ask_follow",
+    "ask_reminder",
+    "ask_account",
+)
+
 DEFAULT_SESSION_RULES: dict[str, Any] = {
     "base_pct": 24,
     "base_basis": "Based on what you played today.",
     "deltas": {
         "easy_finished": {"delta": 6, "reason": "Finished the Easy cards."},
         "all_finished": {"delta": 12, "reason": "Finished all 15 cards."},
+        "self_yes": {"delta": 18, "reason": "You said yes to tomorrow."},
+        "self_maybe": {"delta": 4, "reason": "You said maybe to tomorrow."},
+        "self_no": {"delta": -10, "reason": "You said not tomorrow."},
+        "ask_challenge": {"delta": 6, "reason": "Sent a challenge to a friend."},
+        "ask_follow": {"delta": 6, "reason": "Followed a team or market."},
+        "ask_reminder": {"delta": 8, "reason": "Turned on the daily reminder."},
+        "ask_account": {"delta": 8, "reason": "Saved your game to an account."},
     },
 }
 
@@ -117,10 +138,21 @@ def compute_session_return_forecast(
     """Compute a first-session return forecast + plain basis from stored rules and session flags."""
     norm = normalize_rules(rules)
     sig = signals or {}
+    active_flags: dict[str, bool] = {key: bool(sig.get(key)) for key in TRACKED_FORECAST_SIGNALS}
+    raw_self = sig.get("self_forecast")
+    if isinstance(raw_self, str) and raw_self in SELF_FORECAST_VALUES:
+        for val in SELF_FORECAST_VALUES:
+            active_flags[f"self_{val}"] = val == raw_self
+    raw_asks = sig.get("asks_accepted")
+    if isinstance(raw_asks, (list, tuple, set)):
+        for ask in raw_asks:
+            if isinstance(ask, str) and ask in ASK_ACCEPTED_VALUES:
+                active_flags[f"ask_{ask}"] = True
+
     pct = int(norm["base_pct"])
     reasons: list[str] = []
-    for key in ("easy_finished", "all_finished"):
-        if sig.get(key):
+    for key in TRACKED_FORECAST_SIGNALS:
+        if active_flags.get(key):
             spec = norm["deltas"][key]
             pct += int(spec["delta"])
             reasons.append(sanitize_basis_text(spec["reason"], norm["base_basis"]))
@@ -189,7 +221,17 @@ def _build_nightly_prompt(
         "You calibrate next-day first-session return weights for Bain Luck's /guess game from aggregate outcomes.\n"
         'Return JSON NUMBERS ONLY (no prose strings): '
         '{"base_pct": int (5..85), '
-        '"deltas": {"easy_finished": int (-20..25), "all_finished": int (-20..25)}}.'
+        '"deltas": {'
+        '"easy_finished": int (-20..25), '
+        '"all_finished": int (-20..25), '
+        '"self_yes": int (-20..25), '
+        '"self_maybe": int (-20..25), '
+        '"self_no": int (-20..25), '
+        '"ask_challenge": int (-20..25), '
+        '"ask_follow": int (-20..25), '
+        '"ask_reminder": int (-20..25), '
+        '"ask_account": int (-20..25)'
+        "}}."
     )
     user_payload: dict[str, Any] = {
         "target_day": target_day.isoformat(),
@@ -264,10 +306,7 @@ async def _gather_14d_training_aggregates(
         )
     ).all()
 
-    tracked_signals = (
-        "easy_finished",
-        "all_finished",
-    )
+    tracked_signals = TRACKED_FORECAST_SIGNALS
     signal_stats: dict[str, dict[str, dict[str, int]]] = {
         k: {
             "with_signal": {"n": 0, "returned": 0},
@@ -282,8 +321,14 @@ async def _gather_14d_training_aggregates(
         if returned:
             total_returned += 1
         sig = row.signals_json if isinstance(row.signals_json, Mapping) else {}
+        asks = row.asks_accepted if isinstance(row.asks_accepted, list) else []
         for key in tracked_signals:
-            bucket = signal_stats[key]["with_signal" if bool(sig.get(key)) else "without_signal"]
+            active = bool(sig.get(key))
+            if row.self_forecast in SELF_FORECAST_VALUES and key.startswith("self_"):
+                active = key == f"self_{row.self_forecast}"
+            elif key.startswith("ask_") and key[4:] in asks:
+                active = True
+            bucket = signal_stats[key]["with_signal" if active else "without_signal"]
             bucket["n"] += 1
             if returned:
                 bucket["returned"] += 1

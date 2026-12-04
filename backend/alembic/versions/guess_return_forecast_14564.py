@@ -54,6 +54,8 @@ def upgrade() -> None:
         sa.Column("predicted_pct", sa.Integer(), nullable=False),
         sa.Column("basis_text", sa.String(length=240), nullable=False),
         sa.Column("signals_json", json_type, nullable=False),
+        sa.Column("self_forecast", sa.String(length=16), nullable=True),
+        sa.Column("asks_accepted", json_type, nullable=False, server_default=sa.text("'[]'")),
         sa.Column("returned_next_day", sa.Boolean(), nullable=True),
         sa.Column("played_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("settled_at", sa.DateTime(timezone=True), nullable=True),

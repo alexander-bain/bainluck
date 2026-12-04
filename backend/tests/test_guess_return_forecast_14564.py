@@ -136,7 +136,17 @@ def _create_forecast_tables(engine):
 
 
 def test_call_134_only_kept_sentences_and_model_prose_ignored():
-    assert set(DEFAULT_SESSION_RULES["deltas"].keys()) == {"easy_finished", "all_finished"}
+    assert set(DEFAULT_SESSION_RULES["deltas"].keys()) == {
+        "easy_finished",
+        "all_finished",
+        "self_yes",
+        "self_maybe",
+        "self_no",
+        "ask_challenge",
+        "ask_follow",
+        "ask_reminder",
+        "ask_account",
+    }
     res = compute_session_return_forecast(
         {
             "base_pct": 25,
@@ -221,19 +231,32 @@ async def test_return_forecast_endpoint_first_session_then_one_grade_then_done(
         assert d_anon["yesterday"] is None
         assert "cohort" not in json.dumps(d_anon).lower()
 
-        # 2. Signed-in first session: activity checkpoints update the single Day 1 row
+        # 2. Signed-in first session: activity checkpoints + 627: A self_forecast / ask_accepted update the single Day 1 row
         app.dependency_overrides[get_optional_user] = lambda: user
         app.dependency_overrides[get_current_user] = lambda: user
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             await client.post("/api/guess/return-forecast/activity", json={"day_pt": "2026-12-04", "stage": "started"})
             await client.post("/api/guess/return-forecast/activity", json={"day_pt": "2026-12-04", "stage": "all_finished"})
+            r_self = await client.post(
+                "/api/guess/return-forecast/activity",
+                json={"day_pt": "2026-12-04", "stage": "signal_update", "self_forecast": "yes", "ask_accepted": "challenge"},
+            )
             r_day1 = await client.get("/api/guess/return-forecast")
+        assert r_self.status_code == 200
+        assert r_self.json()["self_forecast"] == "yes"
+        assert r_self.json()["asks_accepted"] == ["challenge"]
+        assert r_self.json()["predicted_pct"] == 66  # 24 + 6 + 12 + 18 + 6
         assert r_day1.status_code == 200
         d_day1 = r_day1.json()
         assert d_day1["stage"] == "first_session"
         assert d_day1["mode"] == "account"
-        assert d_day1["base_pct"] == 42  # 24 + 6 + 12
-        assert d_day1["basis"] == "Finished the Easy cards. Finished all 15 cards."
+        assert d_day1["base_pct"] == 66
+        assert d_day1["self_forecast"] == "yes"
+        assert d_day1["asks_accepted"] == ["challenge"]
+        assert (
+            d_day1["basis"]
+            == "Finished the Easy cards. Finished all 15 cards. You said yes to tomorrow. Sent a challenge to a friend."
+        )
         assert d_day1["yesterday"] is None
 
         # 3. First return (Dec 5): graded once in one line; no second forecast row created
@@ -245,7 +268,7 @@ async def test_return_forecast_endpoint_first_session_then_one_grade_then_done(
             r_day2_after = await client.get("/api/guess/return-forecast")
         d_day2 = r_day2.json()
         assert d_day2["stage"] == "first_return"
-        assert d_day2["yesterday"]["line"] == "We said 42%. You came back."
+        assert d_day2["yesterday"]["line"] == "We said 66%. You came back."
         assert r_day2_after.json()["stage"] == "done"
         assert r_day2_after.json()["yesterday"] is None
         assert db_sess.query(GuessReturnUserForecast).filter_by(user_id=42).count() == 1
@@ -473,6 +496,9 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
     assert "signal_outcomes_14d" in sent_payload
     assert "easy_finished" in sent_payload["signal_outcomes_14d"]["signals"]
     assert "all_finished" in sent_payload["signal_outcomes_14d"]["signals"]
+    assert "self_yes" in sent_payload["deltas"] if "deltas" in sent_payload else True
+    assert "self_yes" in model_calls[0]["messages"][0]["content"]
+    assert "ask_challenge" in model_calls[0]["messages"][0]["content"]
     assert "secret-alice" not in sent_blob
     assert "Alice Private" not in sent_blob
     assert "user_id" not in sent_blob

@@ -113,12 +113,18 @@ import {
   defaultReturnForecastConfig,
   evaluateReturnForecast,
   fetchReturnForecast,
+  readFirstSessionSelections,
   recordReturnForecastPlayActivity,
+  recordReturnForecastSelection,
   resolveLocalReturnStage,
+  saveFirstSessionAskAccepted,
+  saveFirstSessionSelfForecast,
   updateFirstSessionReturnPct,
   type LocalReturnResolution,
+  type ReturnAskKind,
   type ReturnForecastResponse,
   type ReturnForecastStage,
+  type ReturnSelfForecast,
 } from "@/lib/guess/returnForecast";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
@@ -845,6 +851,8 @@ export default function ChanceGame({
     stage: "first_session",
     line: null,
   });
+  const [returnSelfForecast, setReturnSelfForecast] = useState<ReturnSelfForecast | null>(null);
+  const [returnAsksAccepted, setReturnAsksAccepted] = useState<ReturnAskKind[]>([]);
   const [settledOnHomeThisVisit, setSettledOnHomeThisVisit] = useState(false);
   const resolvedPackRef = useRef<string | null>(null);
   const returnActivityRef = useRef<Set<string>>(new Set());
@@ -880,8 +888,22 @@ export default function ChanceGame({
   useEffect(() => {
     if (isLegacyPack) return;
     let cancelled = false;
+    const localSel = readFirstSessionSelections(pack.id);
+    setReturnSelfForecast(localSel.selfForecast);
+    setReturnAsksAccepted(localSel.asksAccepted);
     void fetchReturnForecast(pack.id).then((cfg) => {
-      if (!cancelled) setReturnConfig(cfg);
+      if (cancelled) return;
+      setReturnConfig(cfg);
+      if (cfg.self_forecast) setReturnSelfForecast(cfg.self_forecast);
+      if (Array.isArray(cfg.asks_accepted) && cfg.asks_accepted.length > 0) {
+        setReturnAsksAccepted((prev) => {
+          const merged = [...prev];
+          for (const ask of cfg.asks_accepted ?? []) {
+            if (!merged.includes(ask)) merged.push(ask);
+          }
+          return merged;
+        });
+      }
     });
     return () => {
       cancelled = true;
@@ -894,8 +916,10 @@ export default function ChanceGame({
       evaluateReturnForecast(returnConfig, {
         easy_finished: doneCardsCount >= pack.perRound || game.phase === "round" || game.phase === "results",
         all_finished: game.phase === "results" || doneCardsCount >= total,
+        self_forecast: returnSelfForecast,
+        asks_accepted: returnAsksAccepted,
       }),
-    [returnConfig, doneCardsCount, pack.perRound, game.phase, total],
+    [returnConfig, doneCardsCount, pack.perRound, game.phase, total, returnSelfForecast, returnAsksAccepted],
   );
 
   useEffect(() => {
@@ -956,6 +980,26 @@ export default function ChanceGame({
       : returnConfig.mode === "account"
         ? (returnConfig.yesterday?.line ?? null)
         : localReturnState.line;
+
+  const chooseReturnSelfForecast = useCallback(
+    (choice: ReturnSelfForecast) => {
+      if (isLegacyPack || effectiveReturnStage !== "first_session") return;
+      setReturnSelfForecast(choice);
+      saveFirstSessionSelfForecast(pack.id, choice);
+      void recordReturnForecastSelection(pack.id, { self_forecast: choice });
+    },
+    [isLegacyPack, effectiveReturnStage, pack.id],
+  );
+
+  const acceptReturnAsk = useCallback(
+    (ask: ReturnAskKind) => {
+      if (isLegacyPack || effectiveReturnStage !== "first_session") return;
+      setReturnAsksAccepted((prev) => (prev.includes(ask) ? prev : [...prev, ask]));
+      saveFirstSessionAskAccepted(pack.id, ask);
+      void recordReturnForecastSelection(pack.id, { ask_accepted: ask });
+    },
+    [isLegacyPack, effectiveReturnStage, pack.id],
+  );
 
   const answerDailyCheckIn = useCallback(
     (answerValue: string) => {
@@ -2192,6 +2236,7 @@ export default function ChanceGame({
                 canShare={canShare}
                 testId="step-share-panel"
                 onShared={(method) => {
+                  acceptReturnAsk("challenge");
                   trackGuessLinkShare({
                     guess_day: pack.id,
                     share_method: method,
@@ -2399,6 +2444,36 @@ export default function ChanceGame({
             <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
               {liveReturnForecast.basis}
             </p>
+            <div className="mt-3 border-t border-surface-border pt-3" data-testid="return-self-forecast">
+              <div className="text-xs font-black text-text-primary">Back tomorrow?</div>
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { value: "yes", label: "Yes" },
+                    { value: "maybe", label: "Maybe" },
+                    { value: "no", label: "No" },
+                  ] as const
+                ).map((opt) => {
+                  const selected = returnSelfForecast === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => chooseReturnSelfForecast(opt.value)}
+                      data-testid={`return-self-${opt.value}`}
+                      className={`min-h-[44px] rounded-2xl border-2 px-2 text-sm font-black active:scale-95 ${
+                        selected
+                          ? "border-text-primary bg-text-primary text-white"
+                          : "border-surface-border bg-surface-card text-text-primary"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </section>
         )}
 
@@ -2490,15 +2565,16 @@ export default function ChanceGame({
             message={message}
             canShare={canShare}
             testId="share-panel"
-            onShared={(method) =>
+            onShared={(method) => {
+              acceptReturnAsk("challenge");
               trackGuessLinkShare({
                 guess_day: pack.id,
                 share_method: method,
                 share_surface: "results",
                 has_group: Boolean(groupCode),
                 is_legacy_pack: isLegacyPack,
-              })
-            }
+              });
+            }}
           />
         </section>
 
@@ -2506,8 +2582,14 @@ export default function ChanceGame({
           <AccountPitchCard
             moment="first_guess_finish"
             testId="guess-account-pitch"
-            onSignInGoogle={auth.signInWithGoogle}
-            onSignInApple={auth.signInWithApple}
+            onSignInGoogle={() => {
+              acceptReturnAsk("account");
+              void auth.signInWithGoogle();
+            }}
+            onSignInApple={() => {
+              acceptReturnAsk("account");
+              void auth.signInWithApple();
+            }}
             onDismiss={() => {
               dismissMoment("first_guess_finish");
               setPitchDismissed(true);

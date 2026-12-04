@@ -65,6 +65,13 @@ function installFetchMock(stage: "first_session" | "first_return" | "done" = "fi
           deltas: {
             easy_finished: { delta: 6, reason: "Finished the Easy cards." },
             all_finished: { delta: 12, reason: "Finished all 15 cards." },
+            self_yes: { delta: 18, reason: "You said yes to tomorrow." },
+            self_maybe: { delta: 4, reason: "You said maybe to tomorrow." },
+            self_no: { delta: -10, reason: "You said not tomorrow." },
+            ask_challenge: { delta: 6, reason: "Sent a challenge to a friend." },
+            ask_follow: { delta: 6, reason: "Followed a team or market." },
+            ask_reminder: { delta: 8, reason: "Turned on the daily reminder." },
+            ask_account: { delta: 8, reason: "Saved your game to an account." },
           },
         },
         yesterday:
@@ -103,6 +110,10 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     jest.useFakeTimers({ now: new Date("2026-12-04T20:00:00Z") });
     localStorage.clear();
     window.scrollTo = jest.fn();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: jest.fn(async () => undefined) },
+    });
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -185,7 +196,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
       link: [],
     });
 
-    // 1. First session: shows forecast card with plain line under number, no settlement line
+    // 1. First session: shows forecast card with plain line under number, Back tomorrow? buttons, and no settlement line
     installFetchMock("first_session");
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
@@ -198,6 +209,44 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     expect(basisEl.className).toContain("text-text-primary");
     expect(basisEl.className).not.toContain("text-text-secondary");
     expect(host.querySelector('[data-testid="return-settlement"]')).toBeNull();
+
+    // Tapping "Yes" updates forecast live, saves to device storage, and sends identifier-free funnel count
+    const yesBtn = host.querySelector('[data-testid="return-self-yes"]') as HTMLButtonElement;
+    expect(yesBtn).not.toBeNull();
+    await act(async () => {
+      yesBtn.click();
+    });
+    await flushUi(3);
+    expect(yesBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("60%");
+    expect(host.querySelector('[data-testid="return-forecast-basis"]')?.textContent).toBe(
+      "Finished the Easy cards. Finished all 15 cards. You said yes to tomorrow.",
+    );
+
+    const fetchMock = globalThis.fetch as jest.Mock;
+    const funnelCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/funnel/count"));
+    expect(funnelCalls).toHaveLength(1);
+    const [, funnelInit] = funnelCalls[0] as [string, RequestInit];
+    expect(funnelInit.credentials).toBe("omit");
+    expect((funnelInit.headers as Record<string, string>)?.Authorization).toBeUndefined();
+    expect(JSON.parse(String(funnelInit.body))).toEqual({
+      step: "back_tomorrow_yes",
+      door: "G",
+      day_pt: DAILY_PACK.id,
+      app_version: "web",
+      campaign: "none",
+      count: 1,
+    });
+
+    // Sharing a challenge on results records ask_accepted_challenge and updates live forecast
+    const copyBtn = host.querySelector('[data-testid="share-panel-copy"]') as HTMLButtonElement | null;
+    if (copyBtn) {
+      await act(async () => {
+        copyBtn.click();
+      });
+      await flushUi(3);
+      expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe("66%");
+    }
 
     await act(async () => {
       root?.unmount();
