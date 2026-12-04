@@ -361,7 +361,7 @@ const CASES: PageCase[] = [
     site: "app/playoffs · no championship odds",
     emptyState: "playoffs-no-championship-odds",
     states:
-      "This grid covers NBA championship markets from sportsbooks and prediction markets.",
+      "This grid covers NBA championship markets. Bain Luck uses algorithms, prediction markets, and sportsbooks.",
     retired: "Odds will appear when sportsbooks and prediction markets publish",
     render: () =>
       renderInIsolation(

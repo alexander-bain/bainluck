@@ -461,17 +461,51 @@ async def test_fast_grade_deadline_during_commit_does_not_credit_unwritten_grade
 
 
 @pytest.mark.asyncio
-async def test_a_failure_in_the_second_batch_keeps_its_rows_reachable(monkeypatch):
-    """Rows 0-99 were fetched and committed; row 150 raises. The cursor steps to
-    row 99 and no further, so rows 100-199 head the next cycle's selection."""
+async def test_a_failed_expiring_ticker_stops_its_band_without_holding_the_tail(
+    monkeypatch,
+):
     rows = _full_rows(_PROD_BAND)
-    _stats, rc, venue, _seen = await _drive(
+    tail = ["KXTAIL-1", "KXTAIL-2"]
+    stats, rc, venue, _seen = await _drive(
         monkeypatch,
+        tail=tail,
         expiring=rows,
         venue=_FailingKalshi(rows[150][0], RuntimeError("venue 500")),
     )
     assert rows[150][0] in venue.asked
+    assert rc.store[_KEY] == bw._encode_expiring_cursor(rows[149][1], rows[149][0])
+    assert rc.store[_TAIL_KEY] == tail[-1]
+    assert stats["terminal"] == "partial"
+    assert stats["errors"] == [f"{rows[150][0]}: RuntimeError"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_tail_ticker_stops_before_the_gap_within_its_batch(monkeypatch):
+    tail = ["KXTAIL-1", "KXTAIL-2", "KXTAIL-3"]
+    _stats, rc, _venue, _seen = await _drive(
+        monkeypatch,
+        tail=tail,
+        venue=_FailingKalshi(tail[1], RuntimeError("venue 500")),
+    )
+    assert rc.store[_TAIL_KEY] == tail[0]
+
+
+@pytest.mark.asyncio
+async def test_a_rolled_back_batch_cannot_move_its_band_or_hold_another(monkeypatch):
+    class FailsSecondCommit(_LoopSession):
+        async def commit(self):
+            await super().commit()
+            if self.commits == 2:
+                raise RuntimeError("batch commit failed")
+
+    rows = _full_rows(_PROD_BAND)
+    tail = ["KXTAIL-1"]
+    stats, rc, _venue, _seen = await _drive(
+        monkeypatch, tail=tail, expiring=rows, session=FailsSecondCommit()
+    )
     assert rc.store[_KEY] == bw._encode_expiring_cursor(rows[99][1], rows[99][0])
+    assert rc.store[_TAIL_KEY] == tail[-1]
+    assert stats["commit_errors"] == 1
 
 
 @pytest.mark.asyncio
@@ -509,9 +543,8 @@ async def test_a_short_batch_that_fails_does_not_wrap(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_row_shared_with_band_one_is_counted_where_it_was_fetched(monkeypatch):
     """Band 7's row 150 is also a fresh ticker, so it is fetched FIRST, in band
-    1's slot. The first batch then holds it plus rows 0-98; a failure on row 120
-    must leave the cursor at row 98 — row 150 being done does not make 99-149
-    done."""
+    1's slot. A failure on row 120 leaves the cursor immediately before it.
+    Row 150 being fetched earlier cannot bridge the uncommitted prefix."""
     rows = _full_rows(_PROD_BAND)
     _stats, rc, venue, _seen = await _drive(
         monkeypatch,
@@ -520,7 +553,7 @@ async def test_a_row_shared_with_band_one_is_counted_where_it_was_fetched(monkey
         venue=_FailingKalshi(rows[120][0], RuntimeError("venue 500")),
     )
     assert venue.asked[0] == rows[150][0]
-    assert rc.store[_KEY] == bw._encode_expiring_cursor(rows[98][1], rows[98][0])
+    assert rc.store[_KEY] == bw._encode_expiring_cursor(rows[119][1], rows[119][0])
 
 
 def test_the_cursor_round_trips_and_a_garbled_key_reads_as_cold():

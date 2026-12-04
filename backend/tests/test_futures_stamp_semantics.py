@@ -579,6 +579,15 @@ READ_SIDE_CONSUMERS = {
         "steady reads as unreferenced: fewer graded legs, no wrong number and "
         "no write decided by it."
     ),
+    "app/utils/guess_daily_writer.py": (
+        "POLLER ALIVE — #14482's nightly `/guess` writer selects open "
+        "outcomes whose `last_updated >= reference_time - MAX_OUTCOME_AGE` (48h) "
+        "so candidates reflect active poller reads (the same reading as "
+        "`guess_daily`'s morning freeze gate), never `price_changed_at`. Under "
+        "option 1 a steady, actively quoted market whose price holds unchanged "
+        "past 48h would lose its fresh touch-stamp and be dropped from the "
+        "writer's pool."
+    ),
 }
 
 _GATE = re.compile(r"last_updated\s*(?:<|>=|<=|>)\s*")

@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import SwiftUI
+import UserNotifications
 
 // MARK: - Live Container & ViewModels for 364: A First-Run Checklist (#11934)
 
@@ -256,6 +257,7 @@ private struct FirstRunChecklistRootBody364A: View {
     @State private var path: [ChecklistSheetRoute364A] = []
     @State private var draftSetSlugs: Set<String> = []
     @State private var isRequestingAlerts = false
+    @State private var alertsRefusedInStep = false
     @State private var didApplyInitialStep = false
 
     var body: some View {
@@ -320,7 +322,7 @@ private struct FirstRunChecklistRootBody364A: View {
         .onReceive(checklistStore.$state) { newState in
             telemetryTracker.syncCompletedRows(newState.completedRows)
         }
-        .onChange(of: followManager.subjects.count) { _, newCount in
+        .onChange(of: followManager.nonFirstRunSetFollowCount14488) { _, newCount in
             let inFollowStep = standaloneStep ? initialStep == .follow : !path.isEmpty
             checklistStore.syncFollowCount(newCount, markFollowCompleted: inFollowStep && newCount > 0)
         }
@@ -401,6 +403,8 @@ private struct FirstRunChecklistRootBody364A: View {
                 onBack: popTopStep,
                 onDone: {
                     checklistStore.setSelectedSetSlugs(draftSetSlugs, from: coordinatorVM.content.discoverSets)
+                    followManager.syncFirstRunSelectedSets14488(draftSetSlugs, from: coordinatorVM.content.discoverSets)
+                    telemetryTracker.syncFollowedSubjects(followManager.subjects)
                     popTopStep()
                 }
             )
@@ -419,20 +423,40 @@ private struct FirstRunChecklistRootBody364A: View {
             FirstRunAlertsStepView364A(
                 previewUpcomingGame: coordinatorVM.content.startWithTonight.first(where: { $0.slotLabel == "Biggest game" }),
                 alertsAlreadyOn: GameAlertsPreference13083.shared.isEnabled,
+                alertsDenied: alertsRefusedInStep,
                 isBusy: isRequestingAlerts,
                 onTurnOnAlerts: {
                     guard !isRequestingAlerts else { return }
                     isRequestingAlerts = true
                     Task { @MainActor in
-                        _ = await GameAlertsPreference13083.shared.optInAndRequestPermission()
-                        checklistStore.markCompleted(.alerts)
+                        let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+                        let allowed = checklistStore.handleAlertsAuthorizationResult(status)
                         isRequestingAlerts = false
-                        popTopStep()
+                        if allowed {
+                            alertsRefusedInStep = false
+                            popTopStep()
+                        } else {
+                            alertsRefusedInStep = true
+                        }
                     }
                 },
-                onNotNow: popTopStep,
-                onBack: popTopStep,
-                onDone: popTopStep
+                onOpenSettings: {
+                    #if os(iOS)
+                    GameAlertsPreference13083.openAppNotificationSettings()
+                    #endif
+                },
+                onNotNow: {
+                    alertsRefusedInStep = false
+                    popTopStep()
+                },
+                onBack: {
+                    alertsRefusedInStep = false
+                    popTopStep()
+                },
+                onDone: {
+                    alertsRefusedInStep = false
+                    popTopStep()
+                }
             )
         }
     }
@@ -442,6 +466,8 @@ private struct FirstRunChecklistRootBody364A: View {
             draftSetSlugs = checklistStore.state.selectedSetSlugs
         } else if row == .follow {
             followVM.syncFollowedSubjects(followManager.subjects)
+        } else if row == .alerts {
+            alertsRefusedInStep = false
         }
         path.append(.step(row))
     }
@@ -456,7 +482,7 @@ private struct FirstRunChecklistRootBody364A: View {
     }
 
     private func commitFollowChangesAndPop() {
-        let count = followManager.subjects.count
+        let count = followManager.nonFirstRunSetFollowCount14488
         checklistStore.syncFollowCount(count, markFollowCompleted: count > 0 || !followVM.pickedItems.isEmpty)
         telemetryTracker.syncFollowedSubjects(followManager.subjects)
         telemetryTracker.syncCompletedRows(checklistStore.state.completedRows)
@@ -467,7 +493,12 @@ private struct FirstRunChecklistRootBody364A: View {
     private func finishAndDismiss() {
         let wasAlreadyOnboarded = UserDefaults.standard.bool(forKey: FirstRunStorageKeys212A.onboardedKey)
         UserDefaults.standard.set(true, forKey: FirstRunStorageKeys212A.onboardedKey)
-        checklistStore.syncFollowCount(followManager.subjects.count, markFollowCompleted: !followManager.subjects.isEmpty)
+        followManager.syncFirstRunSelectedSets14488(
+            checklistStore.state.selectedSetSlugs,
+            from: coordinatorVM.content.discoverSets
+        )
+        let nonSetCount = followManager.nonFirstRunSetFollowCount14488
+        checklistStore.syncFollowCount(nonSetCount, markFollowCompleted: nonSetCount > 0)
         persistMergedDiscoverPreferences()
         AnonymousLifecycleCounts424A.shared.recordFirstRunFinished(wasAlreadyOnboarded: wasAlreadyOnboarded)
         followVM.finish(
@@ -512,7 +543,8 @@ private struct FirstRunChecklistRootBody364A: View {
     }
 
     private func syncStoreExternalSignals() {
-        checklistStore.syncFollowCount(followManager.subjects.count, markFollowCompleted: !followManager.subjects.isEmpty)
+        let nonSetCount = followManager.nonFirstRunSetFollowCount14488
+        checklistStore.syncFollowCount(nonSetCount, markFollowCompleted: nonSetCount > 0)
         checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
         checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
     }

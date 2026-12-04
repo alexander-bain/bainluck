@@ -14,6 +14,7 @@ import oddsVerified from "../fixtures/verifiedTitle10224/detail-odds-verified.js
 import oddsDefault from "../fixtures/verifiedTitle10224/detail-odds-default.json";
 import oddsRefused from "../fixtures/verifiedTitle10224/detail-odds-refused.json";
 import kalshiVerified from "../fixtures/verifiedTitle10224/detail-kalshi-verified.json";
+import { fetchFuturesByIds } from "@/lib/api";
 import {
   contributorKeys,
   effectiveRepresentation,
@@ -28,6 +29,23 @@ import type { FuturesMarketDetailResponse, RelatedEvent } from "@/lib/types";
 const detail = (x: unknown) => structuredClone(x) as FuturesMarketDetailResponse;
 const BUFFALO_ODDS = 1309486;
 const RAMS_ODDS = 1309485;
+
+it("asks for the registered title board for either of its pinned addresses", async () => {
+  const fetchMock = jest.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    new Response(JSON.stringify(oddsDefault), { headers: { "Content-Type": "application/json" } }),
+  );
+  try {
+    await fetchFuturesByIds([108326, 112897, 86832]);
+    const paths = fetchMock.mock.calls.map(([input]) => String(input).split("/api/futures/")[1]);
+    expect(paths).toEqual([
+      "108326?representation=verified_title",
+      "112897?representation=verified_title",
+      "86832",
+    ]);
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
 
 describe("effective representation", () => {
   it("reads the real verified wire, and everything else is source", () => {

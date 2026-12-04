@@ -1,7 +1,7 @@
 """Add guess_card_ratings table for #14482 Part 2 (#14495 Layer 3).
 
 Revision ID: guess_card_ratings_14482
-Revises: futures_chart_cache_14002
+Revises: user_access_level_11996
 Create Date: 2026-12-03 22:15:00.000000
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "guess_card_ratings_14482"
-down_revision: Union[str, None] = "futures_chart_cache_14002"
+down_revision: Union[str, None] = "user_access_level_11996"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

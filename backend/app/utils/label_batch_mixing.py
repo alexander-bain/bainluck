@@ -172,13 +172,27 @@ def score_labeler_checks(
     }
 
 
+def is_signed_in_grader(grader: str | None) -> bool:
+    """Return True iff `grader` uses the signed-in account key ``user:<positive int>``."""
+    cleaned = str(grader or "").strip()
+    if not cleaned.startswith("user:"):
+        return False
+    suffix = cleaned[5:]
+    return suffix.isdigit() and int(suffix) > 0
+
+
 def compute_peer_agreement(
     grader: str,
     rows: Iterable[Mapping[str, Any]],
     *,
     excluded_keys: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Compute how often `grader` matched other labelers across overlapping cards.
+    """Compute how often `grader` matched signed-in peer accounts across overlapping cards.
+
+    Call 120 (#12538 / #14529): the legacy labels saved under typed names stay
+    untouched for completion/count reporting, while agreement between labelers
+    is counted within signed-in ``user:<id>`` accounts only so one person under
+    a legacy typed name and a signed-in account never counts as two peers agreeing.
 
     Expects deduplicated latest-per-(grader, item_key) dicts with keys
     ``grader``, ``item_key``, and ``grade`` (or ``answer``). Returns ``None``
@@ -186,6 +200,7 @@ def compute_peer_agreement(
     never report a made-up percentage.
     """
     excluded = set(excluded_keys)
+    grader_key = str(grader or "").strip()
     by_grader: dict[str, dict[str, str]] = {}
     for row in rows:
         g = str(row.get("grader") or "").strip()
@@ -195,8 +210,15 @@ def compute_peer_agreement(
             continue
         by_grader.setdefault(g, {})[key] = ans
 
-    mine = by_grader.get(grader, {})
-    others = {g: answers for g, answers in by_grader.items() if g != grader}
+    mine = by_grader.get(grader_key, {})
+    if is_signed_in_grader(grader_key):
+        others = {
+            g: answers
+            for g, answers in by_grader.items()
+            if g != grader_key and is_signed_in_grader(g)
+        }
+    else:
+        others = {}
 
     overlap = 0
     matched = 0

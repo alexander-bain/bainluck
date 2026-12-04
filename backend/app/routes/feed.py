@@ -54,6 +54,10 @@ from app.dependencies.auth import get_optional_user
 # inside a function body, so there is no import-time cycle to break, and a lazy
 # import here would buy nothing while hiding the dependency from the reader.
 from app.routes.futures import withheld_price_outcome_ids_for_markets
+from app.utils.futures_verified_title import (
+    SUPER_BOWL_2027_BOARD_ID,
+    SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
+)
 # Admission bounds for the shared candidate base live WITH the base (they exist
 # to bound its Redis key + process-local map), so there is one definition.
 from app.utils import candidate_base as _cb_limits
@@ -3798,9 +3802,24 @@ def _canonical_dedupe_keys(futures_items: list[dict]) -> list[str | None]:
 
 def _dedupe_futures_by_canonical(futures_items: list[dict]) -> list[dict]:
     """Deduplicate futures by canonical key using the feed's existing rules."""
+    from app.utils.registered_futures_pairs import get_registered_futures_pair
+
+    data_by_id = {
+        data.get("id"): data for item in futures_items if (data := item.get("data"))
+    }
     seen_canonical: dict[str, dict] = {}
     deduped: list[dict] = []
     for fitem, key in zip(futures_items, _canonical_dedupe_keys(futures_items)):
+        data = fitem.get("data") or {}
+        pair = get_registered_futures_pair(data.get("id"))
+        if pair is not None and data.get("id") == pair.alias.market_id:
+            canonical = data_by_id.get(pair.canonical.market_id)
+            if (
+                canonical is not None
+                and canonical.get("source") == pair.canonical.source
+                and data.get("source") == pair.alias.source
+            ):
+                continue
         if key is None or not _canonical_key_identifies_one_question(key):
             deduped.append(fitem)
             continue
@@ -4745,12 +4764,17 @@ async def get_feed(
     )
 
     async def _finish_feed_payload(payload: dict) -> dict:
-        if (mode or "").lower() != "sports" or not payload.get("items"):
+        if not payload.get("items"):
             return payload
-        from app.routes.title_feed_projection import project_super_bowl_card
+        from app.routes.title_feed_projection import (
+            project_registered_futures_cards,
+            project_super_bowl_card,
+        )
 
-        wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-        items = await project_super_bowl_card(payload["items"], db, wait_seconds=wait_seconds)
+        items = await project_registered_futures_cards(payload["items"])
+        if (mode or "").lower() == "sports":
+            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
         return {**payload, "items": items} if items is not payload["items"] else payload
 
     # --- LAT-P271 (#2143): the warm rail refreshes its inputs, it does not
@@ -6127,7 +6151,7 @@ async def get_feed(
                         now=_request_now,
                         include_machinery=True,
                         machinery_only=True,
-                        include_preview=_include_machinery_preview,
+                        include_preview=_include_machinery_preview or _include_machinery_feed,
                         apply_opening_mix=bool(_opening_seating),
                         defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
@@ -7582,7 +7606,7 @@ async def get_feed(
                     ),
                     include_machinery=True,
                     machinery_only=True,
-                    include_preview=_include_machinery_preview,
+                    include_preview=_include_machinery_preview or _include_machinery_feed,
                     apply_opening_mix=bool(_opening_seating),
                     defer_odd_from_first_three=_defer_odd_for_new_reader,
                 )
@@ -15912,7 +15936,12 @@ async def _score_sports_mode_futures(
         # printed legs are needed. `price_observed_at` below has to be the age of
         # exactly THESE rows, and two slices that happen to agree today are how a
         # later edit to one of them dates a card by a leg it stopped printing.
-        printed_outcomes = card_outcomes[:CARD_PRICE_AGE_LEG_COUNT]
+        preview_limit = (
+            SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
+            if market.id == SUPER_BOWL_2027_BOARD_ID
+            else CARD_PRICE_AGE_LEG_COUNT
+        )
+        printed_outcomes = card_outcomes[:preview_limit]
         top_outcomes_data = [
             {
                 "id": o.id,
@@ -16239,6 +16268,11 @@ async def _score_sports_mode_futures(
             # hero stamped 20s and nothing on it said so.
             "price_observed_at": _card_price_observed_at(printed_outcomes),
             "top_outcomes": top_outcomes_data,
+            **(
+                {"preview_outcome_limit": preview_limit}
+                if market.id == SUPER_BOWL_2027_BOARD_ID
+                else {}
+            ),
             **({"full_field_rendered": True} if _full_field_rendered else {}),
             # #2088: served even when null — null is "checked, and they do total
             # 100", which is a different fact from the key being absent (a payload

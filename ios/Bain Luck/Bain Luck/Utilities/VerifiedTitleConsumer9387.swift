@@ -19,6 +19,10 @@ nonisolated enum FuturesRepresentation: String, Sendable, Equatable {
     static func effective(_ raw: String?) -> FuturesRepresentation {
         raw.flatMap(FuturesRepresentation.init(rawValue:)) ?? .source
     }
+
+    static func forFollowedMarket(_ id: Int) -> FuturesRepresentation {
+        id == 108326 || id == 112897 ? .verifiedTitle : .source
+    }
 }
 
 extension FuturesMarketDetail {
@@ -75,7 +79,9 @@ enum VerifiedTitlePresentation {
     /// "Sportsbooks history" for odds_api; nil (no label) for a basis this build
     /// cannot name or a response that carries none.
     static func historyLabel(_ basis: TimelineHistoryBasis?) -> String? {
-        guard let basis, basis.kind == "single_source",
+        guard let basis else { return nil }
+        if basis.kind == "combined" { return "History from both sources" }
+        guard basis.kind == "single_source",
               let name = SourceLabels.label(for: basis.source) else { return nil }
         return "\(name) history"
     }
@@ -101,7 +107,8 @@ enum VerifiedTitlePresentation {
         let verifiedContext = response.effectiveRepresentation == .verifiedTitle
             || expected?.representation == .verifiedTitle
         guard verifiedContext, let history = historyLabel(response.historyBasis) else { return nil }
-        guard !withholdsCurrent, response.effectiveRepresentation == .verifiedTitle,
+        guard response.historyBasis?.kind != "combined", !withholdsCurrent,
+              response.effectiveRepresentation == .verifiedTitle,
               displayed.contains(where: isCurrentBlend) else { return history }
         return "\(history) · Current chances from all sources"
     }

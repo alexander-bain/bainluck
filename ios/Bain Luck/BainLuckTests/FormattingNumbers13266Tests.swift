@@ -199,7 +199,7 @@ final class FormattingNumbers13266Tests: XCTestCase {
             "All five percentages must share one right-aligned column (maxX spread \(spreadDefault) in \(defaultObs))"
         )
 
-        let ax5Light = captureView(sheet, width: 390, fixedHeight: 1500, scheme: .light, at: .accessibility5)
+        let ax5Light = captureView(sheet, width: 390, fixedHeight: 2100, scheme: .light, at: .accessibility5)
         let ax5Obs = try ocrObservations(ax5Light)
         let ax5Texts = ax5Obs.map(\.text)
         let joinedAX5 = ax5Texts.joined(separator: " ")
@@ -211,7 +211,7 @@ final class FormattingNumbers13266Tests: XCTestCase {
         let outDir = URL(fileURLWithPath: "/tmp/renders-13266", isDirectory: true)
         if FileManager.default.fileExists(atPath: outDir.path) {
             let defaultDark = captureView(sheet, width: 390, fixedHeight: 540, scheme: .dark, at: .large)
-            let ax5Dark = captureView(sheet, width: 390, fixedHeight: 1500, scheme: .dark, at: .accessibility5)
+            let ax5Dark = captureView(sheet, width: 390, fixedHeight: 2100, scheme: .dark, at: .accessibility5)
             try XCTUnwrap(defaultLight.pngData()).write(to: outDir.appendingPathComponent("13266-source-sheet-default-light-390.png"))
             try XCTUnwrap(defaultDark.pngData()).write(to: outDir.appendingPathComponent("13266-source-sheet-default-dark-390.png"))
             try XCTUnwrap(ax5Light.pngData()).write(to: outDir.appendingPathComponent("13266-source-sheet-ax5-light-390.png"))

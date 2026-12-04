@@ -22,6 +22,25 @@ jest.mock("@/lib/api", () => ({
 
 import AboutPage from "@/app/about/page";
 
+const APPROVED_SOURCE_LIST = "algorithms, prediction markets, and sportsbooks";
+const APPROVED_ABOUT_LEAD = "This is NOT a gambling product.";
+const APPROVED_ABOUT_COPY =
+  `${APPROVED_ABOUT_LEAD} ` +
+  `We show you one clean number, thoughtfully blended from ${APPROVED_SOURCE_LIST}. ` +
+  "Nothing to bet, nothing to buy.";
+
+function expectApprovedAboutStatement(host: HTMLElement) {
+  const section = Array.from(host.querySelectorAll("section")).find(
+    (element) => element.querySelector("h2")?.textContent === "One number.",
+  );
+  const lead = section?.querySelector("strong");
+  expect(lead?.textContent).toBe(APPROVED_ABOUT_LEAD);
+  expect(lead?.classList.contains("font-semibold")).toBe(true);
+  expect(lead?.parentElement?.classList.contains("text-text-primary")).toBe(true);
+  expect(lead?.parentElement?.textContent).toBe(APPROVED_ABOUT_COPY);
+  expect(section?.textContent?.split(APPROVED_SOURCE_LIST)).toHaveLength(2);
+}
+
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -67,6 +86,8 @@ describe("AboutPage Decision 189 default ON (Ruling 205-A / #12672)", () => {
 
     expect(host.querySelector('[data-testid="about-page-189"]')).toBeNull();
     expect(host.querySelector("h1")?.textContent).toBe("Bain Luck");
+    expectApprovedAboutStatement(host);
+    expect(host.textContent).not.toContain("Six sources");
   });
 
   it("renders Alex and Fable's approved Decision 189 About copy and final Picture credits row by default", () => {
@@ -85,15 +106,12 @@ describe("AboutPage Decision 189 default ON (Ruling 205-A / #12672)", () => {
       "A scoreboard tells you who's ahead. It doesn't tell you who's going to win. Bain Luck does: for tonight's game, next year's election, the Oscars, the weather, the Fed.",
     );
     expect(text).toContain("One number.");
-    expect(text).toContain(
-      "Every day, thousands of people commit to what they expect will happen. We read the prediction markets and the sportsbooks and blend them into a single chance for each outcome.",
-    );
+    expectApprovedAboutStatement(host);
     expect(text).toContain("How to read it.");
     expect(text).toContain(
       "64% means it happens about two times in three. It's the world's best guess, not a promise. Watch it move; the movement is the story.",
     );
-    expect(text).toContain("Not betting.");
-    expect(text).toContain("No odds to decode, no bets to place, nothing to buy.");
+    expect(text).not.toContain("No odds to decode, no bets to place, nothing to buy.");
     expect(text).toContain("We keep score on ourselves.");
     expect(text).toContain(
       "Every finished game and settled market is checked against what we showed. See how we've done.",

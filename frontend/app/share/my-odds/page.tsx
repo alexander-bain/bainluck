@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import Link from "next/link";
 import useSWR from "swr";
 import { fetchSharedTeamFutures } from "@/lib/api";
+import { PROBABILITY_SOURCE_LIST } from "@/lib/probabilitySourceCopy";
 import type { TeamFutureItem } from "@/lib/types";
 import { SkeletonGrid } from "@/components/SkeletonCard";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
@@ -132,7 +133,7 @@ function SharedMyOddsContent() {
             : "Teams\u2019 Odds"}
         </h1>
         <p className="text-xs text-text-muted mt-0.5">
-          Live odds from sportsbooks &amp; prediction markets
+          Bain Luck uses {PROBABILITY_SOURCE_LIST}.
         </p>
       </div>
 

@@ -91,4 +91,8 @@ enum ReleaseSurfaces {
     ) -> Bool {
         enabled || defaults.bool(forKey: eventPageAtlasLaunchKey)
     }
+
+    /// #12619 PR 1 — The playable 15-card native daily game (`GET /api/guess/today`).
+    /// Must ship `false` for all 1.0.8 builds (`dailyGamePR1` condition 1).
+    static let dailyGameEnabled = false
 }

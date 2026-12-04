@@ -263,19 +263,8 @@ struct FirstRunChecklistView364A: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("checklist364A.ownerLine1")
 
-            Text(FirstRunChecklistContent364A.firstScreenOwnerLine2)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(DS.textPrimary)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("checklist364A.ownerLine2")
-
-            Text(FirstRunChecklistContent364A.firstScreenOwnerLine3)
-                .font(.footnote)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("checklist364A.ownerLine3")
+            SourceAttributionSentenceView14490()
+                .accessibilityIdentifier("checklist364A.ownerExplanation")
         }
     }
 
@@ -1153,7 +1142,7 @@ struct FirstRunFollowStepView364A: View {
             let clearChips = chips.filter { $0.ambiguityGroup == nil }
             let ambiguousGroups = Dictionary(grouping: chips.filter { $0.ambiguityGroup != nil }) { $0.ambiguityGroup ?? "" }
             VStack(alignment: .leading, spacing: 10) {
-                Text("Confirm your picks")
+                Text("Confirm your follows")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                 if !clearChips.isEmpty {
@@ -1244,7 +1233,7 @@ struct FirstRunExploreSetsStepView364A: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Pick a few to shape your Discover.")
+                    Text("Follow a few to shape your Discover.")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1274,7 +1263,7 @@ struct FirstRunExploreSetsStepView364A: View {
                                     toggle(choice.slug)
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Text(selected ? "Picked" : "Tap to pick")
+                                        Text(selected ? "Following" : "Tap to follow")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(selected ? DS.blueReadable : DS.textSecondaryReadable)
                                         Spacer()
@@ -1293,7 +1282,7 @@ struct FirstRunExploreSetsStepView364A: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("\(selected ? "Unpick" : "Pick") \(choice.machineryCard.title)")
+                                .accessibilityLabel("\(selected ? "Unfollow" : "Follow") \(choice.machineryCard.title)")
                                 .accessibilityAddTraits(selected ? .isSelected : [])
 
                                 MachineryDiscoverEntryCardView(
@@ -1317,7 +1306,7 @@ struct FirstRunExploreSetsStepView364A: View {
 
             Divider()
             Button(action: onDone) {
-                Text(selectedSlugs.isEmpty ? "Skip" : "Done (\(selectedSlugs.count) picked)")
+                Text(selectedSlugs.isEmpty ? "Skip" : "Done (\(selectedSlugs.count) followed)")
                     .font(.headline)
                     .foregroundStyle(solidButtonForeground)
                     .frame(maxWidth: .infinity, minHeight: 50)
@@ -1450,8 +1439,10 @@ nonisolated enum FirstRunAlertTrigger364A: String, CaseIterable, Identifiable, S
 struct FirstRunAlertsStepView364A: View {
     var previewUpcomingGame: FirstRunTonightCard364A? = nil
     var alertsAlreadyOn: Bool = false
+    var alertsDenied: Bool = false
     var isBusy: Bool = false
     var onTurnOnAlerts: (() -> Void)? = nil
+    var onOpenSettings: (() -> Void)? = nil
     var onNotNow: (() -> Void)? = nil
     var onBack: () -> Void = {}
     var onDone: () -> Void = {}
@@ -1562,15 +1553,32 @@ struct FirstRunAlertsStepView364A: View {
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
 
+                    if alertsDenied && !alertsAlreadyOn {
+                        Text("Alerts stay off because notifications aren\u{2019}t allowed in iPhone Settings. You can allow them in Settings anytime, or tap Not now.")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(amberAccent)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(amberAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(amberAccent.opacity(0.35), lineWidth: 1)
+                            )
+                            .accessibilityIdentifier("checklist364A.alerts.deniedNotice")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     VStack(spacing: 10) {
                         Button {
-                            if let onTurnOnAlerts {
+                            if alertsDenied && !alertsAlreadyOn {
+                                (onOpenSettings ?? onDone)()
+                            } else if let onTurnOnAlerts {
                                 onTurnOnAlerts()
                             } else {
                                 onDone()
                             }
                         } label: {
-                            Text(alertsAlreadyOn ? "Heads-up is on \u{2014} back" : "Turn on heads-up")
+                            Text(alertsAlreadyOn ? "Heads-up is on \u{2014} back" : (alertsDenied ? "Open iPhone Settings" : "Turn on heads-up"))
                                 .font(.headline)
                                 .foregroundStyle(solidButtonForeground)
                                 .frame(maxWidth: .infinity, minHeight: 50)

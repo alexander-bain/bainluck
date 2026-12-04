@@ -104,6 +104,7 @@ from app.utils.futures_verified_title import (
     NFL_TITLE,
     SUPER_BOWL_2027_ALIAS_ID,
     SUPER_BOWL_2027_BOARD_ID,
+    SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
     BoardRow,
     Composition,
     MarketFacts,
@@ -117,6 +118,12 @@ from app.utils.futures_verified_title import (
     parse_aware,
     question_for,
     title_team_index,
+)
+from app.utils.registered_futures_pairs import (
+    RegisteredFuturesPair,
+    compose_registered_futures_pair,
+    get_registered_futures_pair,
+    merge_registered_pair_history,
 )
 from app.utils.generic_market_history import captures_are_coarse, captures_cover_cell
 from app.utils.grid_out_division_legs import drop_out_division_legs, out_legs_by_market
@@ -5555,6 +5562,8 @@ async def get_futures_market(
             )
         ):
             detail["canonical_market_id"] = SUPER_BOWL_2027_BOARD_ID
+    if market.id == SUPER_BOWL_2027_BOARD_ID and detail.get("status") == "open":
+        detail["preview_outcome_limit"] = SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
     served_outcomes = detail.get("outcomes") or ()
     if (
         detail.get("status") in {"open", "active"}
@@ -5746,20 +5755,19 @@ def _verified_title_candidates_stmt(spec, edition: str, exclude_id: int):
     )
 
 
-async def _verified_title_board(db: AsyncSession, market: FuturesMarket) -> list:
-    """Eligible source probabilities, before the final display normalization.
-
-    Use the detail route's withholding union and fleet clock. Source membership,
-    divergence and blending operate on these source values; the composed full
-    field is normalized only after those decisions.
-    """
-    served = _format_market_detail(
+async def _verified_title_source_rows(
+    db: AsyncSession, market: FuturesMarket
+) -> list[dict]:
+    return _format_market_detail(
         market,
         None,
         await _withheld_price_outcome_ids(db, market),
         fleet_newest_observation=await _fleet_newest_observation(db, market),
         normalize_numbers=False,  # blend/gate inputs remain the source probabilities
     )["outcomes"]
+
+
+def _title_quote_rows(market: FuturesMarket, served: list[dict]) -> list[BoardRow]:
     rows_by_id = {o.id: o for o in market.outcomes}
     board = []
     for row in served:
@@ -5778,8 +5786,57 @@ async def _verified_title_board(db: AsyncSession, market: FuturesMarket) -> list
     return board
 
 
+async def _verified_title_board(db: AsyncSession, market: FuturesMarket) -> list[BoardRow]:
+    """Read eligible source prices before any shared display normalization."""
+    return _title_quote_rows(market, await _verified_title_source_rows(db, market))
+
+
+async def _compose_registered_pair(
+    db: AsyncSession,
+    market: FuturesMarket,
+    pair: RegisteredFuturesPair,
+    now: datetime,
+) -> Composition | Refusal:
+    if not pair.identity_for(market.id).matches(market):
+        return Refusal("registered_market_identity_changed")
+    peer_identity = pair.peer_for(market.id)
+    result = await db.execute(
+        _verified_title_market_stmt().where(FuturesMarket.id == peer_identity.market_id)
+    )
+    peer = result.unique().scalar_one_or_none()
+    if peer is None or not peer_identity.matches(peer):
+        return Refusal("registered_peer_identity_changed")
+    loaded = {market.id: market, peer.id: peer}
+    canonical = loaded[pair.canonical.market_id]
+    alias = loaded[pair.alias.market_id]
+    canonical_rows = await _verified_title_source_rows(db, canonical)
+    alias_rows = await _verified_title_source_rows(db, alias)
+    verdict = compose_registered_futures_pair(
+        pair,
+        _title_quote_rows(canonical, canonical_rows),
+        _title_quote_rows(alias, alias_rows),
+        {row["id"]: row for row in [*canonical_rows, *alias_rows]},
+        now,
+        canonical_status=canonical.status,
+        alias_status=alias.status,
+    )
+    from dataclasses import replace
+
+    # The reader has one date only when both venue schedules agree.
+    card_fields = dict(verdict.canonical_card_fields)
+    canonical_date = parse_aware(canonical.resolution_date)
+    alias_date = parse_aware(alias.resolution_date)
+    if canonical_date is not None and alias_date == canonical_date:
+        card_fields["resolution_date"] = canonical_date.isoformat()
+    verdict = replace(verdict, canonical_card_fields=card_fields)
+    return replace(verdict, peer_verdicts={peer.id: verdict})
+
+
 async def _compose_verified_title(db: AsyncSession, market: FuturesMarket):
     now = datetime.now(timezone.utc)
+    pair = get_registered_futures_pair(market.id)
+    if pair is not None:
+        return await _compose_registered_pair(db, market, pair, now)
     spec = question_for(_verified_title_facts(market))
     if spec is None:
         return Refusal("not_a_title_question")
@@ -5986,9 +6043,17 @@ async def _resolve_verified_title(db: AsyncSession, market: FuturesMarket):
         _VERIFIED_TITLE_CACHE.update({mid: (now + ttl, value) for mid, value in entries.items()})
         super_bowl = entries.get(SUPER_BOWL_2027_BOARD_ID)
         if isinstance(super_bowl, Composition):
-            from app.routes.title_feed_projection import remember_super_bowl_projection
+            from app.routes.title_feed_projection import remember_title_projection
 
-            await remember_super_bowl_projection(super_bowl, ttl)
+            await remember_title_projection(SUPER_BOWL_2027_BOARD_ID, super_bowl, ttl)
+        elif (
+            isinstance(verdict, Composition)
+            and verdict.registered_outcomes is not None
+            and verdict.canonical_market_id is not None
+        ):
+            from app.routes.title_feed_projection import remember_title_projection
+
+            await remember_title_projection(verdict.canonical_market_id, verdict, ttl)
     return verdict
 
 
@@ -6055,6 +6120,18 @@ def _apply_verified_title_to_detail(
     )
 
     _stamp_representation(detail, verdict)
+    if isinstance(verdict, Composition) and verdict.registered_outcomes is not None:
+        detail["outcomes"] = [dict(row) for row in verdict.registered_outcomes]
+        detail["outcome_count"] = len(detail["outcomes"])
+        detail["name"] = verdict.canonical_market_name
+        detail["canonical_market_id"] = verdict.canonical_market_id
+        detail["bookmakers"] = list(verdict.contributing_sources)
+        detail["settlement_note"] = verdict.settlement_note
+        detail["outcome_prices_are_independent"] = False
+        detail["status"] = verdict.canonical_card_fields["status"]
+        detail["resolution_date"] = verdict.canonical_card_fields.get("resolution_date")
+        if detail["status"] != "resolved":
+            detail["settled_at"] = None
     field_complete = not detail.get("prices_withheld") or (
         any(row.get("kalshi_no_bid") for row in detail["outcomes"])
         and all(
@@ -6076,6 +6153,8 @@ def _apply_verified_title_to_detail(
                     row["probability"],
                     overlay.aggregation_rule if overlay is not None else "unsupported",
                 )
+                if verdict.settlement_note:
+                    row["source_mark"]["settlement_note"] = verdict.settlement_note
             if (
                 overlay is not None
                 and overlay.probability is not None
@@ -6137,6 +6216,16 @@ def _apply_verified_title_to_detail(
             for key in ("opening_probability", "opening_american_odds", "probability_change_24h"):
                 row[key] = None
     assign_display_ranks(detail["outcomes"])
+    if isinstance(verdict, Composition) and verdict.registered_outcomes is not None:
+        lead = max(
+            (
+                row for row in detail["outcomes"]
+                if row["probability"] is not None and not row.get("is_out")
+            ),
+            key=lambda row: row["probability"],
+            default=None,
+        )
+        detail["lead_outcome_id"] = lead["id"] if lead is not None else None
     source_outcomes = {o.id: o for o in market.outcomes}
     for row in detail["outcomes"]:
         overlay = verdict.overlay.get(row["id"]) if isinstance(verdict, Composition) else None
@@ -8259,6 +8348,40 @@ async def get_probability_timeline_cached(
     fresh: bool = False,
 ):
     """Cached HTTP entry for ``GET /api/futures/{market_id}/probability-timeline``."""
+    pair = get_registered_futures_pair(market_id)
+    if pair is not None and representation == REPRESENTATION_VERIFIED_TITLE:
+        history = await get_futures_history_cached(
+            market_id=pair.canonical.market_id,
+            outcome_id=None,
+            hours=hours,
+            top_n=top,
+            champion=None,
+            db=db,
+            history_range=history_range,
+            fresh=fresh,
+        )
+        by_timestamp: dict[str, dict[str, float]] = defaultdict(dict)
+        for line in history["outcomes"]:
+            for point in line["history"]:
+                by_timestamp[point["timestamp"]][line["name"]] = point["probability"]
+        return {
+            **history,
+            "top": top,
+            "timeline": [
+                {"timestamp": stamp, "outcomes": values}
+                for stamp, values in sorted(by_timestamp.items())
+            ],
+            "outcomes": [
+                {
+                    "id": line["outcome_id"],
+                    "name": line["name"],
+                    "current_probability": line["current_probability"],
+                    "contributing_sources": line["contributing_sources"],
+                    "rank": line["rank"],
+                }
+                for line in history["outcomes"]
+            ],
+        }
     cache_meta: dict[str, bool] = {}
     return await _futures_page_cache.serve_cached_or_build(
         key=_futures_page_cache.probability_timeline_key(
@@ -9669,8 +9792,23 @@ async def get_futures_history_cached(
     db: AsyncSession = Depends(get_db),
     history_range: Optional[str] = Query(None, alias="range", description=_FULL_RANGE_DOC),
     fresh: bool = False,
+    representation: Optional[str] = None,
 ):
     """Cached HTTP entry for ``GET /api/futures/{market_id}/history`` (<= 60 s)."""
+    pair = get_registered_futures_pair(market_id)
+    if pair is not None and representation != REPRESENTATION_SOURCE:
+        key = _futures_page_cache.history_key(
+            pair.canonical.market_id, outcome_id, hours, top_n, champion, history_range
+        )
+        return await _futures_page_cache.serve_cached_or_build(
+            key=f"registered:{key}",
+            fresh=fresh,
+            build=lambda: _registered_history_response(
+                db, pair, outcome_id, hours, top_n, history_range
+            ),
+            ttl_for=_futures_page_cache.history_ttl,
+        )
+    long_range = wants_full_range(history_range) or hours > 168
     return await _futures_page_cache.serve_cached_or_build(
         key=_futures_page_cache.history_key(
             market_id,
@@ -9691,7 +9829,111 @@ async def get_futures_history_cached(
             history_range=history_range,
         ),
         ttl_for=_futures_page_cache.history_ttl,
+        market_lock_key=("history_market", int(market_id)) if long_range else None,
+        allow_stale=long_range,
     )
+
+
+async def _registered_history_response(
+    db: AsyncSession,
+    pair: RegisteredFuturesPair,
+    outcome_id: int | None,
+    hours: int,
+    top_n: int,
+    history_range: str | None,
+) -> dict:
+    result = await db.execute(
+        _verified_title_market_stmt().where(
+            FuturesMarket.id == pair.canonical.market_id
+        )
+    )
+    market = result.unique().scalar_one_or_none()
+    if market is None:
+        raise HTTPException(status_code=404, detail="Market not found")
+    verdict = await _resolve_verified_title(db, market)
+    if not isinstance(verdict, Composition) or verdict.registered_outcomes is None:
+        raise HTTPException(status_code=503, detail="Combined history is unavailable")
+
+    alias_by_canonical = dict(pair.outcomes)
+    canonical_by_alias = {alias: canonical for canonical, alias in pair.outcomes}
+    ranked = sorted(
+        verdict.registered_outcomes,
+        key=lambda row: (-(verdict.overlay[row["id"]].probability or 0), row["id"]),
+    )
+    if outcome_id is None:
+        selected = ranked[: max(1, min(top_n, 50))]
+    else:
+        canonical_id = canonical_by_alias.get(outcome_id, outcome_id)
+        selected = [row for row in ranked if row["id"] in {outcome_id, canonical_id}]
+
+    histories: dict[str, list[dict]] = {}
+    ranges: list[dict] = []
+    actual_hours = hours
+    if selected:
+        requested_ids = {row["id"] for row in selected}
+        for identity in (pair.canonical, pair.alias):
+            side_ids = (
+                {alias_by_canonical.get(oid, oid) for oid in requested_ids}
+                if identity == pair.alias
+                else requested_ids
+            )
+            source = await get_futures_history(
+                market_id=identity.market_id,
+                outcome_id=next(iter(side_ids)) if outcome_id is not None else None,
+                hours=hours,
+                top_n=top_n,
+                champion=None,
+                db=db,
+                history_range=history_range,
+                selected_outcome_ids=side_ids,
+            )
+            histories[identity.source] = source["outcomes"]
+            actual_hours = max(actual_hours, source.get("actual_hours", hours))
+            if detail_range := source.get("history_range"):
+                ranges.append(detail_range)
+
+    lines = merge_registered_pair_history(pair, histories, selected)
+    for rank, line in enumerate(lines, 1):
+        overlay = verdict.overlay[line["outcome_id"]]
+        line["current_probability"] = overlay.probability
+        line["contributing_sources"] = overlay.contributing_sources
+        line["rank"] = rank
+    history_sources = {
+        source
+        for line in lines
+        for point in line["history"]
+        for source in point["contributing_sources"]
+    }
+    response = {
+        "market_id": pair.canonical.market_id,
+        "market_name": pair.title,
+        "hours": hours,
+        "actual_hours": actual_hours,
+        "question_identity": verdict.question_identity,
+        "representation": REPRESENTATION_VERIFIED_TITLE,
+        "contributing_sources": verdict.contributing_sources,
+        "outcomes": lines,
+        "total_data_points": sum(len(line["history"]) for line in lines),
+        **_measure_history_coverage({line["outcome_id"]: line for line in lines}),
+    }
+    if len(history_sources) == 2:
+        response["history_basis"] = {"kind": "combined", "market_id": pair.canonical.market_id}
+    elif history_sources:
+        source = next(iter(history_sources))
+        identity = pair.canonical if source == pair.canonical.source else pair.alias
+        response["history_basis"] = {
+            "kind": "single_source", "market_id": identity.market_id, "source": source,
+        }
+    if ranges:
+        earliest = min(ranges, key=lambda value: value.get("window_start") or "~")
+        partial = any(value.get("served_history") == "partial" for value in ranges)
+        response["history_range"] = {
+            "requested": "full",
+            "window_start": earliest.get("window_start"),
+            "window_start_basis": earliest.get("window_start_basis"),
+            "served_history": "partial" if partial else "complete",
+        }
+    return response
 
 
 _SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS = 1500
@@ -9874,6 +10116,8 @@ async def get_futures_history(
     ),
     db: AsyncSession = Depends(get_db),
     history_range: Optional[str] = None,
+    *,
+    selected_outcome_ids: set[int] | None = None,
 ):
     """
     Get historical odds movement for a futures market.
@@ -10142,12 +10386,16 @@ async def get_futures_history(
             if _hist_straddling:
                 field_rows = list(_hist_straddling) + field_rows
         if field_rows:
+            _use_aligned_grid = bool(full_range or actual_hours > 168)
             field_rows = _expand_folded_snapshot_rows(
                 field_rows,
                 cutoff=cutoff,
                 upper_bound=datetime.now(timezone.utc),
+                step_floor_seconds=3600 if _use_aligned_grid else None,
                 max_points_per_run=min(max(360, int(actual_hours) // 2), 2160),
+                align_interior_to_grid=_use_aligned_grid,
             )
+            _enforce_chart_budget()
     # #5898 — filtered BEFORE the sparse-window decision below, never after. The
     # tiers ask "does this outcome have enough points to draw", and a refused
     # point is not a point: counting it can leave a chart thin rather than widen
@@ -10216,7 +10464,9 @@ async def get_futures_history(
         ]
 
     # Get outcome IDs to chart
-    if outcome_id:
+    if selected_outcome_ids is not None:
+        outcome_ids = [o.id for o in drawable_outcomes if o.id in selected_outcome_ids]
+    elif outcome_id:
         outcome_ids = [outcome_id]
     else:
         outcome_ids = _select_charted_outcome_ids(
@@ -10429,12 +10679,16 @@ async def get_futures_history(
                     if _ext_hist_straddling:
                         extended_field = list(_ext_hist_straddling) + extended_field
                 if extended_field:
+                    _ext_aligned = bool(extended_hours > 168)
                     extended_field = _expand_folded_snapshot_rows(
                         extended_field,
                         cutoff=extended_cutoff,
                         upper_bound=datetime.now(timezone.utc),
+                        step_floor_seconds=3600 if _ext_aligned else None,
                         max_points_per_run=min(max(360, int(extended_hours) // 2), 2160),
+                        align_interior_to_grid=_ext_aligned,
                     )
+                    _enforce_chart_budget()
             # #7936 — SUPPORT-FILTER THE WHOLE EXTENDED FIELD, THEN SELECT, because
             # the selection is about to be re-derived and it needs to see every leg
             # this window can honestly draw, not just the ones the narrow window
@@ -10680,10 +10934,15 @@ async def get_futures_history(
     }
     _so_carry_ms = 0
     _so_devig_ms = 0
+    _chart_deadline = _CURRENT_CHART_DEADLINE.get()
     _so_t_carry0 = perf_counter() if _so_timings is not None else 0.0
     _carried_quotes = carry_forward_quotes(
-        raw_by_time, do_not_carry=_never_carried, carry_until=_cleared_until
+        raw_by_time,
+        do_not_carry=_never_carried,
+        carry_until=_cleared_until,
+        deadline=_chart_deadline,
     )
+    _enforce_chart_budget()
     if _so_timings is not None:
         _so_t_devig0 = perf_counter()
         _so_carry_ms = round((_so_t_devig0 - _so_t_carry0) * 1000)
@@ -10703,10 +10962,13 @@ async def get_futures_history(
             raw_kalshi_no_bid_by_time,
             do_not_carry=_never_carried,
             carry_until=_cleared_until,
+            deadline=_chart_deadline,
         ),
         no_bid_outcome_ids=_no_bid_ids,
         omit_over_sum_cap=_board_uses_scaled,
+        deadline=_chart_deadline,
     )
+    _enforce_chart_budget()
     if _so_timings is not None:
         _so_t_build0 = perf_counter()
         _so_devig_ms = round((_so_t_build0 - _so_t_devig0) * 1000)
@@ -10861,6 +11123,7 @@ async def get_futures_history(
                 oid, devigged, own=time_groups.keys(),
                 observed=observed_at.get(oid, ()),
                 drawn_last=history[-1]["probability"] if history else None,
+                ordered=True,
             )
             if _closing is not None:
                 history.append({

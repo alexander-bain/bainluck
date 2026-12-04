@@ -17,6 +17,7 @@ import copy
 import inspect
 import json
 import logging
+import math
 import re
 import time
 import zlib
@@ -3155,14 +3156,11 @@ def _strip_parent_from_payload(out: dict[str, Any]) -> None:
 
 
 def ensure_optional_roundup_candidates() -> None:
-    """Register flag-gated candidate roundup producers when explicitly enabled."""
+    """Register machinery candidate roundup producers (always ON in code, #14353 / 572: C)."""
     import importlib
-    import os
 
-    flag = os.environ.get("CONTAINER_MACHINERY_SLICE1_ENABLED", "").strip().lower()
-    if flag in {"1", "true", "yes", "on"}:
-        mod = importlib.import_module("app.utils.container_machinery")
-        mod.register_machinery_slice1_candidates()
+    mod = importlib.import_module("app.utils.container_machinery")
+    mod.register_machinery_slice1_candidates()
 
 
 def _parse_iso_timestamp(value: Any) -> Optional[datetime]:
@@ -3667,10 +3665,13 @@ async def roundup_feed_items(
     db: Any,
     *,
     now: Optional[float | datetime] = None,
+    include_machinery: bool = False,
 ) -> list[dict[str, Any]]:
-    """Evaluate every registered producer and return feed cards whose containers would be served."""
+    """Evaluate registered standing (and optional machinery) producers and return feed cards."""
     items: list[dict[str, Any]] = []
     for producer in list(ROUNDUP_PRODUCERS.values()):
+        if not include_machinery and _is_machinery_producer_slug(producer.slug):
+            continue
         feed_item, container_payload = await evaluate_roundup_producer(
             producer, db, now=now
         )
@@ -5354,6 +5355,22 @@ async def add_roundup_feed_items(
         public_producers = producers
         preview_producers = []
     now_ts, _ = _normalize_roundup_now(now)
+    killed_slugs: frozenset[str] = frozenset()
+    if include_machinery or machinery_only:
+        from app.utils.machinery_proposal_feedback import load_killed_machinery_grouping_slugs
+
+        killed_slugs = await load_killed_machinery_grouping_slugs(db)
+        if killed_slugs:
+            public_producers = [
+                p
+                for p in public_producers
+                if not (_is_machinery_producer_slug(p.slug) and p.slug in killed_slugs)
+            ]
+            preview_producers = [
+                p
+                for p in preview_producers
+                if not (_is_machinery_producer_slug(p.slug) and p.slug in killed_slugs)
+            ]
     # #12529: Skip disabled and out-of-window producers up front so seasonal
     # retired producers never burn stage budget or trigger false `dropped_no_copy`.
     public_producers = [
@@ -5834,6 +5851,35 @@ async def add_roundup_feed_items(
                 if prev_fi is not None and prev_cp is not None:
                     produced.append(prev_fi)
 
+    if produced and (include_machinery or machinery_only):
+        from app.utils.machinery_proposal_feedback import (
+            machinery_feed_item_has_percentage_title,
+        )
+
+        filtered_produced: list[dict[str, Any]] = []
+        held_pct_slugs: list[str] = []
+        for cand_fi in produced:
+            if _is_machinery_roundup_item(cand_fi):
+                cand_data = cand_fi.get("data") if isinstance(cand_fi.get("data"), Mapping) else {}
+                cand_slug = str(
+                    (cand_data.get("collection_ref") or {}).get("slug")
+                    or ((cand_data.get("roundup") or {}).get("machinery_card") or {}).get("slug")
+                    or str(cand_data.get("id") or "").removeprefix("roundup:")
+                ).strip()
+                if killed_slugs and cand_slug in killed_slugs:
+                    continue
+                if machinery_feed_item_has_percentage_title(cand_fi):
+                    held_pct_slugs.append(cand_slug)
+                    continue
+            filtered_produced.append(cand_fi)
+        if held_pct_slugs:
+            logger.info(
+                "machinery_grouping_held_percentage_title count=%d slugs=%s",
+                len(held_pct_slugs),
+                held_pct_slugs,
+            )
+        produced = filtered_produced
+
     if not produced:
         if apply_opening_mix:
             from app.utils.discover_opening_mix import apply_discover_opening_mix
@@ -6078,6 +6124,67 @@ def render_machinery_prewarm_bundle(
     }
 
 
+def _discover_member_scores_by_id(raw_items: Sequence[Mapping[str, Any]]) -> dict[int, float]:
+    """Collect best Discover ranking score seen for each market/event id in ``raw_items``."""
+    scores: dict[int, float] = {}
+    for it in raw_items:
+        if not isinstance(it, Mapping):
+            continue
+        item_score = float(it.get("_rank_score") or it.get("score") or 0.0)
+        data = it.get("data")
+        if not isinstance(data, Mapping):
+            continue
+        raw_id = data.get("id")
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            if item_score > scores.get(raw_id, 0.0):
+                scores[raw_id] = item_score
+        for child in data.get("items") or ():
+            if not isinstance(child, Mapping):
+                continue
+            child_score = float(child.get("_rank_score") or child.get("score") or item_score or 0.0)
+            cdata = child.get("data") if isinstance(child.get("data"), Mapping) else {}
+            cid = cdata.get("id")
+            if isinstance(cid, int) and not isinstance(cid, bool):
+                if child_score > scores.get(cid, 0.0):
+                    scores[cid] = child_score
+    return scores
+
+
+def _machinery_pass3_rank_key(
+    r_item: Mapping[str, Any],
+    *,
+    member_score_by_id: Mapping[int, float],
+    reg_order: Mapping[str, int],
+) -> tuple[float, float, float, float, int]:
+    """Rank unplaced Pass 3 machinery groupings highest score first (#14353)."""
+    own_score = float(r_item.get("_rank_score") or r_item.get("score") or 0.0)
+    covered_ids = _roundup_covered_market_ids(r_item)
+    covered_score = max(
+        (member_score_by_id.get(int(mid), 0.0) for mid in covered_ids),
+        default=0.0,
+    )
+    data = r_item.get("data") if isinstance(r_item.get("data"), Mapping) else {}
+    max_ei = 0.0
+    total_vol = 0.0
+    for ch in data.get("items") or ():
+        if not isinstance(ch, Mapping):
+            continue
+        ch_score = float(ch.get("_rank_score") or ch.get("score") or 0.0)
+        cdata = ch.get("data") if isinstance(ch.get("data"), Mapping) else {}
+        ei = float(cdata.get("interestingness_score") or cdata.get("excitement_index") or 0.0)
+        if ch_score > max_ei:
+            max_ei = ch_score
+        if ei > max_ei:
+            max_ei = ei
+        vol = float(cdata.get("volume") or cdata.get("total_volume") or 0.0)
+        if vol > 0.0:
+            total_vol += vol
+    log_vol = math.log10(1.0 + total_vol) if total_vol > 0.0 else 0.0
+    primary_score = max(own_score, covered_score, max_ei)
+    slug = _roundup_item_slug(r_item)
+    return (-primary_score, -covered_score, -max_ei, -log_vol, reg_order.get(slug, 10_000))
+
+
 def _splice_machinery_in_place(
     raw_items: list[dict[str, Any]],
     valid_roundups: Sequence[Mapping[str, Any]],
@@ -6103,6 +6210,7 @@ def _splice_machinery_in_place(
       last standing round-up with non-adjacent spacing so zero standing round-ups shift.
     """
     result: list[dict[str, Any]] = list(raw_items)
+    member_score_by_id = _discover_member_scores_by_id(raw_items)
     existing_ids = {
         it.get("data", {}).get("id")
         for it in result
@@ -6269,9 +6377,16 @@ def _splice_machinery_in_place(
 
     # Pass 3: Non-replacing machinery groupings seat strictly after the last standing
     # round-up (never counting already-placed machinery groupings or score-demoted
-    # lesser-soccer round-ups!) with non-adjacent spacing so zero standing round-ups shift.
+    # lesser-soccer round-ups!), ordered highest-scored first with non-adjacent spacing.
     unplaced = [r for r in ordered_roundups if r["data"].get("id") not in placed_rids]
     if unplaced:
+        unplaced.sort(
+            key=lambda r_item: _machinery_pass3_rank_key(
+                r_item,
+                member_score_by_id=member_score_by_id,
+                reg_order=reg_order,
+            )
+        )
         floor_idx = _opening_eligible_floor_index(result, seat_floor, now=now)
         last_standing_idx = max(
             (

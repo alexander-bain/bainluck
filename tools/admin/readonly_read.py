@@ -131,7 +131,7 @@ def validate_request(
         if "//" in candidate or "\\" in candidate:
             raise ReadOnlyRefusedError(f"Refused malformed path {raw_path!r}.")
         segments = candidate.split("/")[1:]
-        if any(seg in ("", ".", "..") for seg in segments):
+        if any(seg in ("", ".", "..") or ".." in seg for seg in segments):
             raise ReadOnlyRefusedError(f"Refused traversal or empty segment in {raw_path!r}.")
 
     # Reject encoded slashes inside segments so %2f cannot smuggle extra segments.

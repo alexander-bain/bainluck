@@ -135,11 +135,11 @@ const SWEEP = [
   },
   {
     id: "about-blend",
-    surface: "/about — “Six sources. One number.”",
+    surface: "/about — “One number.”",
     was: "Sportsbooks, ESPN, Kalshi, Polymarket, and live stat models each have a guess.",
-    now: "Sportsbooks, ESPN, prediction markets, and live stat models each have a guess.",
+    now: "algorithms, prediction markets, and sportsbooks",
     survives:
-      "the KINDS of guess and that they are independent of each other. The names are still on this page fifty lines down, attributing 63% and 59% in the source table — the amendment's allowed class — so the reader who wants them loses nothing.",
+      "the three kinds of source the owner named for the single chance Bain Luck shows.",
   },
   {
     id: "golf-hero",
@@ -211,16 +211,8 @@ describe("ruling 141's last four sentences, on the pages that serve them", () =>
     }
   });
 
-  it("the blend blurb still names four kinds of guess, not two venues", () => {
-    // The rewrite could have satisfied the ruling by deleting the list. The
-    // heading above it says "Six sources. One number.", and a heading that
-    // counts something the sentence no longer describes is the meaning-loss
-    // failure this ruling warns about.
-    expect(STORY_BLEND.body).toContain("Sportsbooks");
-    expect(STORY_BLEND.body).toContain("ESPN");
-    expect(STORY_BLEND.body).toContain("prediction markets");
-    expect(STORY_BLEND.body).toContain("live stat models");
-    expect(STORY_BLEND.body).toContain("weight them by track record");
+  it("the About copy names the three kinds of source in the owner's order", () => {
+    expect(STORY_BLEND.body).toContain("algorithms, prediction markets, and sportsbooks");
   });
 
   it("writes the artifact when UX_CAPTURE_DIR is set", () => {

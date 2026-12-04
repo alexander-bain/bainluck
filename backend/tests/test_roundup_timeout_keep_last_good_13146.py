@@ -1060,6 +1060,9 @@ async def test_machinery_grouping_with_kept_last_good_copy_is_not_incomplete(
 
     prods = {f"machinery-test-{i}": _make_mach_prod(i) for i in range(1, 6)}
     monkeypatch.setattr("app.utils.roundup_containers.ROUNDUP_PRODUCERS", prods)
+    monkeypatch.setattr(
+        "app.utils.roundup_containers.ensure_optional_roundup_candidates", lambda: None
+    )
 
     db = _RollbackSession()
     t0 = datetime(2026, 11, 20, 10, 0, 0, tzinfo=timezone.utc)

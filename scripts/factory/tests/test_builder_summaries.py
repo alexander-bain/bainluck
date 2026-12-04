@@ -26,6 +26,23 @@ class BuilderSummaries(unittest.TestCase):
             "Long names fit.", None, None, None,
         ])
 
+    def test_keeps_the_whole_line_with_dotted_initials_and_rejects_a_file_name(self):
+        sentence = "you can find the U.S. Open on one screen"
+        floor = {"generated_at": "2026-12-02T18:35:00Z", "changes": [
+            {"number": 1, "builder": "S", "station": "Write"},
+            {"number": 2, "builder": "B", "station": "Write"},
+        ]}
+        pulls = [
+            {"number": 1, "title_trusted": True, "reader_copy": {"reader": sentence}},
+            {"number": 2, "title_trusted": True,
+             "reader_copy": {"reader": "The table comes from U.S.csv."}},
+        ]
+
+        add_builder_summaries(floor, {"pulls": pulls})
+
+        self.assertEqual(floor["changes"][0]["reader_summary"], sentence)
+        self.assertNotIn("reader_summary", floor["changes"][1])
+
     def test_does_not_publish_category_copy_or_engineering_references(self):
         floor = {"generated_at": "2026-12-02T18:35:00Z", "changes": [
             {"number": 1, "builder": "S", "station": "Write"},

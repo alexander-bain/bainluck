@@ -61,12 +61,12 @@ final class MorningDigestOwnerOnly14224Tests: XCTestCase {
         }
         .frame(width: 390)
 
-        let maxHeight: CGFloat = 2_600
+        let viewportHeight: CGFloat = 1_400
         let host = hostForMeasurement(view, at: .large)
         host.safeAreaRegions = []
         host.overrideUserInterfaceStyle = style
 
-        let targetSize = CGSize(width: 390, height: maxHeight)
+        let targetSize = CGSize(width: 390, height: viewportHeight)
         host.view.frame = CGRect(origin: .zero, size: targetSize)
 
         let window: UIWindow
@@ -95,10 +95,49 @@ final class MorningDigestOwnerOnly14224Tests: XCTestCase {
         window.frame = host.view.frame
         host.view.layoutIfNeeded()
 
+        func findScrollView(in root: UIView) -> UIScrollView? {
+            if let scroll = root as? UIScrollView, scroll.contentSize.height > scroll.bounds.height {
+                return scroll
+            }
+            for child in root.subviews {
+                if let found = findScrollView(in: child) { return found }
+            }
+            return nil
+        }
+
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 2.0
-        return UIGraphicsImageRenderer(bounds: host.view.bounds, format: fmt).image { _ in
-            _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+
+        func snapshotViewport() -> UIImage {
+            UIGraphicsImageRenderer(bounds: host.view.bounds, format: fmt).image { _ in
+                _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+        }
+
+        guard let scrollView = findScrollView(in: host.view) else {
+            return snapshotViewport()
+        }
+
+        let minOffset = -scrollView.adjustedContentInset.top
+        let maxOffset = max(minOffset, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        let totalHeight = max(viewportHeight, scrollView.contentSize.height + scrollView.adjustedContentInset.top + 120)
+        var slices: [(offset: CGFloat, image: UIImage)] = []
+        var y: CGFloat = minOffset
+        while true {
+            scrollView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            slices.append((y - minOffset, snapshotViewport()))
+            if y >= maxOffset - 1 { break }
+            y = min(maxOffset, y + viewportHeight - 240)
+        }
+
+        let stitchedSize = CGSize(width: 390, height: totalHeight)
+        return UIGraphicsImageRenderer(size: stitchedSize, format: fmt).image { _ in
+            for slice in slices {
+                slice.image.draw(at: CGPoint(x: 0, y: slice.offset))
+            }
         }
     }
 

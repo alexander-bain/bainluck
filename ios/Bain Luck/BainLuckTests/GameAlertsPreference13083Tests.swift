@@ -87,6 +87,20 @@ final class GameAlertsPreference13083Tests: XCTestCase {
         XCTAssertEqual(asked, 1)
         XCTAssertTrue(pref.isEnabled)
         XCTAssertTrue(pref.hasHandledPinPrompt)
+
+        // #14488 Item 2: refusal must leave isEnabled == false in both Preferences and Manage pins.
+        let refusedStatus = await pref.optInAndRequestPermission { .denied }
+        XCTAssertEqual(refusedStatus, .denied)
+        XCTAssertFalse(pref.isEnabled, "optInAndRequestPermission must keep/clear isEnabled=false when phone denies notifications")
+        XCTAssertFalse(GameAlertsPreference13083.isNotificationAuthorized(.denied))
+        XCTAssertTrue(GameAlertsPreference13083.isNotificationAuthorized(.authorized))
+
+        let prefsSrc = try! String(contentsOf: Self.repoFile("Bain Luck/Views/PreferencesView.swift"), encoding: .utf8)
+        XCTAssertTrue(prefsSrc.contains("gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled"),
+                      "PreferencesView must sync its switch from GameAlertsPreference13083 after permission resolves")
+        let pinSrc = try! String(contentsOf: Self.repoFile("Bain Luck/Views/PinManagementView.swift"), encoding: .utf8)
+        XCTAssertTrue(pinSrc.contains("gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled"),
+                      "PinManagementView must sync its switch from GameAlertsPreference13083 after permission resolves")
     }
 
     func testNotificationDestinationAcceptsIntegerAndStringEventIDsFromGameAlerts() {

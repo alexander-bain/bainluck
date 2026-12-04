@@ -53,7 +53,7 @@ import { useDayReplay } from "./useDayReplay";
 import { useFactoryDisplay } from "./useFactoryDisplay";
 import type { FactoryDisplayReading } from "./displayReading";
 import type { GitHubActivity } from "./githubActivity";
-import { validateSnapshot } from "./data";
+import { compareFactoryPublications, validateSnapshot, type FactoryRead } from "./data";
 import { useReplayJournal } from "./replayJournal";
 import { remainingEvents, transfersSince } from "./liveTransfers";
 import { crossesSegment, eventText, WALK_PER_STATION_MS, useEventPlayer } from "./playback";
@@ -112,6 +112,16 @@ type CrateGroup =
   | { line: Line; station: Station }
   | { shelf: Shelf }
   | { following: true };
+
+type FloorCopy = Pick<FactoryRead, "data" | "readAt">;
+
+function newestFloor(incoming: FloorCopy, displayed: FloorCopy) {
+  const order = compareFactoryPublications(incoming.data, displayed.data);
+  if (order !== 0) return order > 0 ? incoming : displayed;
+  const next = incoming.readAt ? Date.parse(incoming.readAt) : -Infinity;
+  const previous = displayed.readAt ? Date.parse(displayed.readAt) : -Infinity;
+  return next >= previous ? incoming : displayed;
+}
 
 function crateKey(line: Line, number: number) {
   return `${line}/${number}`;
@@ -244,15 +254,8 @@ export default function FactoryFloor(initial: {
   const [speaker, setSpeaker] = useState<NamedBuilder>();
   const { names, ...nameEditor } = useBuilderNames();
   const [knownGoodAt, setKnownGoodAt] = useState(readAt ?? lastGoodAt);
-  const [lastShown, setLastShown] = useState({ data: snapshot, readAt });
-  // Keep the open page intact if a refresh lands on a server with an empty cache.
-  const incomingTime = snapshot ? Date.parse(snapshot.generated_at) : -Infinity;
-  const shownTime = lastShown.data ? Date.parse(lastShown.data.generated_at) : -Infinity;
-  const incomingReadTime = readAt ? Date.parse(readAt) : -Infinity;
-  const shownReadTime = lastShown.readAt ? Date.parse(lastShown.readAt) : -Infinity;
-  const useIncoming = snapshot && (incomingTime > shownTime ||
-    (incomingTime === shownTime && incomingReadTime >= shownReadTime));
-  const { data, readAt: shownReadAt } = useIncoming ? { data: snapshot, readAt } : lastShown;
+  const [lastShown, setLastShown] = useState<FloorCopy>({ data: snapshot, readAt });
+  const { data, readAt: shownReadAt } = newestFloor({ data: snapshot, readAt }, lastShown);
   const detail = useRef<HTMLDialogElement>(null);
   const rememberFloor = useCallback(() => {
     try {
@@ -262,7 +265,7 @@ export default function FactoryFloor(initial: {
     }
   }, [data, shownReadAt]);
   const { now, tabVisible, reducedMotion } = useFactoryDisplay(
-    initial.renderedAt, initial.buildCommit ?? null, rememberFloor, receiveReading,
+    initial.renderedAt, initial.buildCommit ?? null, data, rememberFloor, receiveReading,
   );
   const readingState = data && floorReadingState(data, readFailed, now, activity);
   const behind = readingState !== null && readingState !== "current";
@@ -369,7 +372,7 @@ export default function FactoryFloor(initial: {
       setLastShown(previous =>
         previous.data === data && previous.readAt === shownReadAt
           ? previous
-          : { data, readAt: shownReadAt },
+          : newestFloor({ data, readAt: shownReadAt }, previous),
       );
     }
   }, [data, shownReadAt]);
@@ -378,17 +381,18 @@ export default function FactoryFloor(initial: {
     try {
       const saved = sessionStorage.getItem(RELOAD_FLOOR_KEY);
       sessionStorage.removeItem(RELOAD_FLOOR_KEY);
-      if (snapshot || !saved) return;
+      if (!saved) return;
       const copy: { data: FactoryData; readAt?: string } = JSON.parse(saved);
-      setLastShown({
+      const recovered = {
         data: validateSnapshot(copy.data),
         readAt: typeof copy.readAt === "string" && Number.isFinite(Date.parse(copy.readAt))
           ? copy.readAt : undefined,
-      });
+      };
+      setLastShown(previous => newestFloor(recovered, previous));
     } catch {
       // The unreadable state handles a copy that cannot be recovered.
     }
-  }, [snapshot]);
+  }, []);
 
   useEffect(() => {
     try {

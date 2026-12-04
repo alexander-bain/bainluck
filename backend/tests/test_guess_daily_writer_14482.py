@@ -1,0 +1,926 @@
+"""Tests for #14482 (Ruling 574: A) Part 1 — nightly writer, zero-repeat, guards, Call 116 fallback."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.main import app
+from app.models.models import GuessDailyEdition, GuessGroupEntry
+from app.routes import guess as guess_routes
+from app.services import llm_request
+from app.services.database import get_db_rw
+from app.services.llm_models import CLAUDE_SONNET_MODEL, default_model_for_task
+from app.services.llm_request import MemoryBudgetLedger, set_ledger
+from app.tasks import guess_daily as guess_tasks
+from app.utils import guess_daily as gd_mod
+from app.utils.guess_daily_writer import (
+    MAX_WRITER_CALLS_PER_NIGHT,
+    _extract_json_cards,
+    collect_all_played_fingerprints,
+    validate_written_card,
+    write_guess_daily_day,
+)
+from app.utils.task_verdict import COMPLETE, FAILED, verdict_for
+
+
+class _SyncAsyncSession:
+    def __init__(self, session):
+        self._session = session
+
+    def add(self, instance):
+        self._session.add(instance)
+
+    async def commit(self):
+        self._session.commit()
+
+    async def rollback(self):
+        self._session.rollback()
+
+    @contextlib.asynccontextmanager
+    async def begin_nested(self):
+        nested = self._session.begin_nested()
+        try:
+            yield nested
+            nested.commit()
+        except Exception:
+            nested.rollback()
+            raise
+
+    async def execute(self, statement, params=None):
+        return self._session.execute(statement, params or {})
+
+    async def scalar(self, statement):
+        return self._session.scalar(statement)
+
+    async def scalars(self, statement):
+        return self._session.scalars(statement)
+
+
+def _detail_for(
+    market_id: int,
+    outcomes: list[tuple[str, float]],
+    *,
+    stamp: str,
+    status: str = "open",
+    name: str | None = None,
+    resolution_date: str | None = None,
+) -> dict:
+    detail = {
+        "id": market_id,
+        "name": name or f"Test Market {market_id}",
+        "status": status,
+        "representation": "verified_title",
+        "outcomes": [
+            {
+                "id": market_id * 100 + idx,
+                "name": oname,
+                "probability": prob,
+                "rendered_percent": round(prob * 100),
+                "last_updated": stamp,
+            }
+            for idx, (oname, prob) in enumerate(outcomes, start=1)
+        ],
+    }
+    if resolution_date is not None:
+        detail["resolution_date"] = resolution_date
+    return detail
+
+
+def _sample_written_cards(base_mid: int = 900000) -> list[dict]:
+    """Return 15 valid cards (5 easy, 5 medium, 5 hard) balanced across the 3 topics."""
+    cards: list[dict] = []
+    # Easy: side (>50, <50, >50) + versus + versus
+    cards.append(
+        {
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "extras": ["🏆", "🔥"],
+            "prompt": "Boston finishes top two in the East this season",
+            "short": "Boston top two in the East",
+            "context": "Two wins currently separate the top three teams in the East.",
+            "source": {"market_id": base_mid + 1, "outcome_name": "Yes"},
+        }
+    )
+    cards.append(
+        {
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "🎬",
+            "prompt": "Which is more likely?",
+            "short": "Dune sweeps sound categories, or Severance wins drama",
+            "context": "Both ceremonies open voting next month.",
+            "options": [
+                {
+                    "market_id": base_mid + 2,
+                    "outcome_name": "Yes",
+                    "label": "Dune takes best sound at the Oscars",
+                    "short": "Dune wins sound",
+                    "emoji": "🏜️",
+                },
+                {
+                    "market_id": base_mid + 3,
+                    "outcome_name": "Yes",
+                    "label": "Severance wins best drama series",
+                    "short": "Severance wins drama",
+                    "emoji": "📺",
+                },
+            ],
+        }
+    )
+    cards.append(
+        {
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🚀",
+            "extras": ["🌕", "🛰️"],
+            "prompt": "Starship completes an orbital refuel test by May",
+            "short": "Starship orbital refuel by May",
+            "context": "Flight schedules list the transfer test for spring.",
+            "source": {"market_id": base_mid + 4, "outcome_name": "Yes"},
+        }
+    )
+    cards.append(
+        {
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏒",
+            "prompt": "Which is more likely?",
+            "short": "Edmonton makes the West finals, or Florida defends the East",
+            "context": "Both clubs sit near the top of their divisions.",
+            "options": [
+                {
+                    "market_id": base_mid + 5,
+                    "outcome_name": "Yes",
+                    "label": "Edmonton reaches the Western Conference Final",
+                    "short": "Edmonton in West final",
+                    "emoji": "🍁",
+                },
+                {
+                    "market_id": base_mid + 6,
+                    "outcome_name": "Yes",
+                    "label": "Florida wins the Eastern Conference again",
+                    "short": "Florida wins East",
+                    "emoji": "🐆",
+                },
+            ],
+        }
+    )
+    cards.append(
+        {
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "extras": ["🎶", "💿"],
+            "prompt": "Taylor Swift announces a fall stadium residency",
+            "short": "Taylor fall stadium shows",
+            "context": "Rumored tour stops surfaced ahead of the summer festivals.",
+            "source": {"market_id": base_mid + 7, "outcome_name": "Yes"},
+        }
+    )
+
+    # Medium: 3 four + 2 leader (topics alternating so >=3 per topic overall)
+    for idx, (topic, subj) in enumerate(
+        [
+            ("Odd stuff", "Nuclear fusion startup signs a utility deal by July"),
+            ("Sports", "Denver finishes with at least twelve regular wins"),
+            ("Stars", "Wicked finishes top two at the weekend box office"),
+        ],
+        start=1,
+    ):
+        cards.append(
+            {
+                "kind": "four",
+                "topic": topic,
+                "emoji": "🎯",
+                "extras": ["📊", "⚡"],
+                "prompt": subj,
+                "short": subj[:45],
+                "context": "Markets weigh the next milestone before mid-year.",
+                "source": {"market_id": base_mid + 10 + idx, "outcome_name": "Yes"},
+            }
+        )
+
+    cards.append(
+        {
+            "kind": "leader",
+            "topic": "Odd stuff",
+            "emoji": "🏛️",
+            "prompt": "Who leads next quarter's battery cost race?",
+            "short": "Battery cost race leader",
+            "context": "Cell makers post annual cost-per-kWh benchmarks in Q2.",
+            "options": [
+                {"outcome_name": "AlphaCell", "label": "AlphaCell", "short": "AlphaCell", "emoji": "🔋"},
+                {"outcome_name": "BetaVolt", "label": "BetaVolt", "short": "BetaVolt", "emoji": "⚡"},
+                {"outcome_name": "GammaGrid", "label": "GammaGrid", "short": "GammaGrid", "emoji": "🔌"},
+                {"outcome_name": "DeltaIon", "label": "DeltaIon", "short": "DeltaIon", "emoji": "🧪"},
+            ],
+            "market_id": base_mid + 20,
+        }
+    )
+    cards.append(
+        {
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🏆",
+            "prompt": "Who leads best picture frontrunners this week?",
+            "short": "Best picture frontrunner",
+            "context": "Critics groups announce early festival picks this month.",
+            "options": [
+                {"outcome_name": "FilmOne", "label": "FilmOne", "short": "FilmOne", "emoji": "🎞️"},
+                {"outcome_name": "FilmTwo", "label": "FilmTwo", "short": "FilmTwo", "emoji": "🎬"},
+                {"outcome_name": "FilmThree", "label": "FilmThree", "short": "FilmThree", "emoji": "📽️"},
+                {"outcome_name": "FilmFour", "label": "FilmFour", "short": "FilmFour", "emoji": "🌟"},
+            ],
+            "market_id": base_mid + 21,
+        }
+    )
+
+    # Hard: 5 chance cards with subject-specific roasts never ending on "world says"
+    hard_specs = [
+        ("Sports", "Portland finishes above Seattle in the division standings", "Portland"),
+        ("Stars", "The Bear wins another best comedy acting trophy", "Bear"),
+        ("Odd stuff", "Robotaxi permits clear Austin city council vote by August", "Robotaxi"),
+        ("Sports", "Kansas claims a top-four tournament seed on Selection Sunday", "Kansas"),
+        ("Odd stuff", "High-speed rail clears Nevada environmental review in spring", "Nevada"),
+    ]
+    for idx, (topic, prompt, key_word) in enumerate(hard_specs, start=1):
+        cards.append(
+            {
+                "kind": "chance",
+                "topic": topic,
+                "emoji": "🎲",
+                "extras": ["📈", "⏱️"],
+                "prompt": prompt,
+                "short": prompt[:42],
+                "context": "Current numbers lean strongly one way ahead of the deadline.",
+                "source": {"market_id": base_mid + 30 + idx, "outcome_name": "Yes"},
+                "roastHigh": f"{{n}} said {{g}}% on {key_word}. Way too confident on that ticker.",
+                "roastLow": f"{{n}} said {{g}}% on {key_word}. Selling {key_word} short a bit early.",
+            }
+        )
+    return cards
+
+
+def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[int, dict]:
+    stamp = (now - timedelta(hours=1)).isoformat()
+    details: dict[int, dict] = {
+        base_mid + 1: _detail_for(
+            base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"
+        ),
+        base_mid + 2: _detail_for(
+            base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune sweep best sound?"
+        ),
+        base_mid + 3: _detail_for(
+            base_mid + 3, [("Yes", 0.29), ("No", 0.71)], stamp=stamp, name="Will Severance win best drama series?"
+        ),
+        base_mid + 4: _detail_for(
+            base_mid + 4,
+            [("Yes", 0.28), ("No", 0.72)],
+            stamp=stamp,
+            name="Will Starship complete orbital refuel test by May?",
+            resolution_date="2027-05-31T23:59:00+00:00",
+        ),
+        base_mid + 5: _detail_for(
+            base_mid + 5, [("Yes", 0.33), ("No", 0.67)], stamp=stamp, name="Will Edmonton reach West finals?"
+        ),
+        base_mid + 6: _detail_for(
+            base_mid + 6, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Florida win the East?"
+        ),
+        base_mid + 7: _detail_for(
+            base_mid + 7, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="Will Taylor Swift announce stadium shows?"
+        ),
+        base_mid + 11: _detail_for(
+            base_mid + 11,
+            [("Yes", 0.36), ("No", 0.64)],
+            stamp=stamp,
+            name="Will nuclear fusion startup sign a utility deal by July?",
+            resolution_date="2027-07-31T23:59:00+00:00",
+        ),
+        base_mid + 12: _detail_for(
+            base_mid + 12, [("Yes", 0.63), ("No", 0.37)], stamp=stamp, name="Will Denver finish with twelve regular wins?"
+        ),
+        base_mid + 13: _detail_for(
+            base_mid + 13, [("Yes", 0.44), ("No", 0.56)], stamp=stamp, name="Will Wicked finish top two at the weekend box office?"
+        ),
+        base_mid + 20: _detail_for(
+            base_mid + 20,
+            [("AlphaCell", 0.44), ("BetaVolt", 0.24), ("GammaGrid", 0.16), ("DeltaIon", 0.10)],
+            stamp=stamp,
+            name="Battery cost race leader",
+        ),
+        base_mid + 21: _detail_for(
+            base_mid + 21,
+            [("FilmOne", 0.25), ("FilmTwo", 0.46), ("FilmThree", 0.15), ("FilmFour", 0.08)],
+            stamp=stamp,
+            name="Best picture frontrunner",
+        ),
+    }
+    hard_names = [
+        ("Will Portland finish above Seattle?", None),
+        ("Will The Bear win best comedy acting?", None),
+        ("Will Austin robotaxi permits pass by August?", "2027-08-31T23:59:00+00:00"),
+        ("Will Kansas claim a top-four seed?", None),
+        ("Will Nevada high-speed rail clear review?", None),
+    ]
+    for idx, (mname, res_dt) in enumerate(hard_names, start=1):
+        prob = 0.71 if idx % 2 else 0.34
+        details[base_mid + 30 + idx] = _detail_for(
+            base_mid + 30 + idx,
+            [("Yes", prob), ("No", round(1.0 - prob, 2))],
+            stamp=stamp,
+            name=mname,
+            resolution_date=res_dt,
+        )
+    return details
+
+
+def _fake_openai_client(cards_payload: list[dict], *, p_tok: int = 1200, c_tok: int = 1800):
+    calls: list[dict] = []
+
+    def _msg_create(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=json.dumps({"cards": cards_payload}))],
+            usage=SimpleNamespace(input_tokens=p_tok, output_tokens=c_tok),
+        )
+
+    def _chat_create(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"cards": cards_payload})))],
+            usage=SimpleNamespace(prompt_tokens=p_tok, completion_tokens=c_tok),
+        )
+
+    client = SimpleNamespace(
+        messages=SimpleNamespace(create=_msg_create),
+        chat=SimpleNamespace(completions=SimpleNamespace(create=_chat_create)),
+        calls=calls,
+    )
+    return client
+
+
+@pytest.fixture(autouse=True)
+def _memory_budget():
+    set_ledger(MemoryBudgetLedger())
+    yield
+    set_ledger(None)
+
+
+def test_validation_guards_hold_both_directions():
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+    side_card = cards[0]
+    chance_card = cards[-1]
+
+    # Good cards pass
+    reasons: list[str] = []
+    assert validate_written_card(
+        side_card,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2026-12-06",
+        played_fps=set(),
+        reasons_out=reasons,
+    ), reasons
+    assert validate_written_card(
+        chance_card,
+        expected_step="hard",
+        market_details=details,
+        reference_time=now,
+        day_seed="2026-12-06",
+        played_fps=set(),
+        reasons_out=reasons,
+    ), reasons
+
+    # 1. Closed market refused
+    closed_details = dict(details)
+    closed_details[900001] = _detail_for(
+        900001, [("Yes", 0.72), ("No", 0.28)], stamp=(now - timedelta(hours=1)).isoformat(), status="resolved"
+    )
+    r1: list[str] = []
+    assert not validate_written_card(
+        side_card, expected_step="easy", market_details=closed_details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r1
+    )
+    assert r1
+
+    # 2. Stale (>48h) market refused
+    stale_details = dict(details)
+    stale_details[900001] = _detail_for(
+        900001, [("Yes", 0.72), ("No", 0.28)], stamp=(now - timedelta(hours=60)).isoformat(), status="open"
+    )
+    assert not validate_written_card(
+        side_card, expected_step="easy", market_details=stale_details, reference_time=now, day_seed="2026-12-06", played_fps=set()
+    )
+
+    # 3. Banned reader-language terms refused
+    jargon = dict(side_card, prompt="Kalshi implied probability on Boston finishing top two")
+    r_lang: list[str] = []
+    assert not validate_written_card(
+        jargon, expected_step="easy", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r_lang
+    )
+    assert r_lang == ["banned_reader_language"]
+
+    # 4. Roast ending on "what the world said" refused
+    world_end = dict(chance_card, roastHigh="{n} said {g}% on Nevada against what the world said.")
+    r_roast: list[str] = []
+    assert not validate_written_card(
+        world_end, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r_roast
+    )
+    assert r_roast == ["roast_ends_on_world_says"]
+
+    # 5. Overly generic roast with no card subject word refused
+    generic_roast = dict(chance_card, roastLow="{n} said {g}%. Way off the mark.")
+    r_gen: list[str] = []
+    assert not validate_written_card(
+        generic_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r_gen
+    )
+    assert r_gen == ["roast_too_general"]
+
+
+@pytest.mark.asyncio
+async def test_zero_repeat_rejects_card_played_on_any_earlier_day():
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    try:
+        # Record a frozen pack 25 days earlier (> 7-day old window) using market 900001 / Yes
+        early_day = date(2026, 11, 10)
+        db_sess.add(
+            GuessDailyEdition(
+                day_pt=early_day,
+                edition_code="OLD025",
+                frozen_at=datetime(2026, 11, 10, 16, 0, tzinfo=timezone.utc),
+                pack_json={
+                    "id": early_day.isoformat(),
+                    "code": "OLD025",
+                    "cards": [
+                        {
+                            "id": "old_e1",
+                            "kind": "side",
+                            "topic": "Sports",
+                            "prompt": "Boston finishes top two in the East this season",
+                            "short": "Boston top two in the East",
+                        }
+                    ],
+                },
+                source_snapshot=[{"card_id": "old_e1", "market_id": 900001, "outcome_name": "Yes"}],
+            )
+        )
+        db_sess.commit()
+
+        target_day = date(2026, 12, 5)
+        played = await collect_all_played_fingerprints(async_db, target_day, schedule={"days": {}})
+        now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+        details = _market_details_for_sample(now)
+        cards = _sample_written_cards()
+
+        # Re-phrased prompt on the exact same played (900001, Yes) is still refused
+        repeated = dict(cards[0], prompt="Different wording: Celtics end in top two seeds")
+        reasons: list[str] = []
+        assert not validate_written_card(
+            repeated,
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed="2026-12-05",
+            played_fps=played,
+            reasons_out=reasons,
+        )
+        assert reasons == ["already_played_card"]
+
+        # Full writer run with only the 15 cards (1 repeated from 25 days earlier) fails to form 15
+        client = _fake_openai_client(cards)
+        entry, metrics = await write_guess_daily_day(
+            target_day=target_day,
+            candidates=[{"market_id": mid} for mid in details],
+            market_details=details,
+            played_fps=played,
+            reference_time=now,
+            client=client,
+            today=date(2026, 12, 4),
+        )
+        assert entry is None
+        assert metrics["rejections"].get("already_played_card", 0) >= 1
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_spend_ceiling_stops_before_exceeding_cap_and_records_metrics():
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    # Return empty cards so writer would retry up to max_calls unless capped by tokens/calls
+    client = _fake_openai_client([], p_tok=5000, c_tok=5000)
+    entry, metrics = await write_guess_daily_day(
+        target_day=date(2026, 12, 6),
+        candidates=[{"market_id": 900001}],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=client,
+        max_calls=MAX_WRITER_CALLS_PER_NIGHT,
+        max_tokens=9000,
+        today=date(2026, 12, 5),
+    )
+    assert entry is None
+    assert metrics["llm_calls"] == 1
+    assert metrics["total_tokens"] == 10000
+    assert metrics["stopped_reason"] == "token_ceiling_reached"
+    assert isinstance(metrics["estimated_cost_usd"], float) and metrics["estimated_cost_usd"] > 0
+
+
+@pytest.mark.asyncio
+async def test_read_path_never_calls_llm_and_freezes_evening_draft_with_morning_numbers(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    GuessGroupEntry.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+
+    # Guard: ANY model call anywhere on read path immediately fails the test.
+    def _forbid_llm(*args, **kwargs):
+        raise AssertionError("Model call is forbidden on /guess read paths")
+
+    monkeypatch.setattr(llm_request, "complete_chat_detailed", _forbid_llm)
+    monkeypatch.setattr(llm_request, "complete_chat", _forbid_llm)
+
+    evening_now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)  # Dec 4 7:00 PM PT
+    target_day = date(2026, 12, 5)
+    cards = _sample_written_cards()
+    details_eve = _market_details_for_sample(evening_now)
+
+    # Restore complete_chat_detailed only for offline test writer setup BEFORE read test
+    monkeypatch.undo()
+    client = _fake_openai_client(cards)
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=[{"market_id": mid} for mid in details_eve],
+        market_details=details_eve,
+        played_fps=set(),
+        reference_time=evening_now,
+        client=client,
+        today=date(2026, 12, 4),
+    )
+    assert day_entry is not None
+    assert metrics["plain_restatement_share"] < 1.0
+    assert metrics["our_cards_count"] >= 4
+    await gd_mod.stage_written_daily_draft(
+        async_db, target_day, day_entry, written_at=evening_now, writer_metrics=metrics
+    )
+
+    # Re-install hard ban on model calls BEFORE testing GET /api/guess/today
+    monkeypatch.setattr(llm_request, "complete_chat_detailed", _forbid_llm)
+    monkeypatch.setattr(llm_request, "complete_chat", _forbid_llm)
+
+    morning_now = datetime(2026, 12, 5, 16, 0, tzinfo=timezone.utc)  # Dec 5 8:00 AM PT
+    morning_details = _market_details_for_sample(morning_now)
+    # Shift one card's morning probability from 72% -> 81% to prove morning freeze uses fresh odds
+    morning_details[900001] = _detail_for(
+        900001, [("Yes", 0.81), ("No", 0.19)], stamp=(morning_now - timedelta(minutes=10)).isoformat()
+    )
+
+    orig_freeze = gd_mod.get_or_freeze_daily_edition
+    monkeypatch.setattr(
+        guess_routes,
+        "get_or_freeze_daily_edition",
+        lambda db, requested_day=None: orig_freeze(
+            db,
+            requested_day,
+            now_utc=morning_now,
+            schedule={"days": {}},
+            market_details=morning_details,
+        ),
+    )
+    monkeypatch.setattr(guess_routes, "today_pt", lambda now=None: target_day)
+    monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
+
+    async def _override_rw():
+        yield async_db
+
+    app.dependency_overrides[get_db_rw] = _override_rw
+    try:
+        with patch("app.main.init_db", new_callable=AsyncMock):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
+                resp = await http_client.get("/api/guess/today")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["day"] == "2026-12-05"
+        assert len(body["pack"]["cards"]) == 15
+        assert body["pack"]["cards"][0]["answer"] == 81
+        row = db_sess.scalar(select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day))
+        meta = gd_mod.extract_edition_writer_meta(row)
+        assert meta.get("draft_used") is True
+        assert meta.get("fallback_used") is False
+    finally:
+        app.dependency_overrides.clear()
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_call_116_missing_draft_serves_15_bank_cards_and_reports_failed_verdict(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+
+    class _Ctx:
+        async def __aenter__(self):
+            return async_db
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _Ctx())
+    monkeypatch.setattr("app.utils.heartbeat.ping_heartbeat_async", AsyncMock())
+
+    # Freeze unscheduled Dec 5 with NO evening draft staged -> Call 116 fallback
+    from tests.test_guess_daily_auto_bank_14358 import _build_full_bank_details
+
+    sched = gd_mod.load_daily_schedule()
+    now = datetime(2026, 12, 5, 8, 5, tzinfo=timezone.utc)
+    bank_details = _build_full_bank_details(sched, stamp=(now - timedelta(hours=1)).isoformat())
+    orig_freeze = gd_mod.get_or_freeze_daily_edition
+    monkeypatch.setattr(
+        guess_tasks,
+        "get_or_freeze_daily_edition",
+        lambda db, req_day, now_utc=None: orig_freeze(
+            db, req_day, now_utc=now_utc, schedule=sched, market_details=bank_details
+        ),
+    )
+
+    try:
+        summary = await guess_tasks.run_guess_daily_maintenance(now_utc=now)
+        assert summary["edition_frozen"] is True
+        assert summary["fallback_used"] is True
+        assert summary["terminal"] == FAILED
+        assert summary["fallback_reason"] == "no_written_draft"
+        v = verdict_for("guess_daily_maintenance", summary)
+        assert v.verdict == FAILED
+
+        row = db_sess.scalar(select(GuessDailyEdition).where(GuessDailyEdition.day_pt == date(2026, 12, 5)))
+        assert row is not None
+        assert len(row.pack_json["cards"]) == 15
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+
+def test_task_verdict_enforces_write_guess_daily_cards():
+    assert verdict_for("write_guess_daily_cards", {"terminal": "complete"}).verdict == COMPLETE
+    assert verdict_for("write_guess_daily_cards", {"terminal": "failed", "reason": "no_cards"}).verdict == FAILED
+
+
+def test_truth_grounding_end_date_and_outcome_words_and_sonnet_default():
+    assert default_model_for_task("guess_daily_writer") == CLAUDE_SONNET_MODEL
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    details[900001] = _detail_for(
+        900001,
+        [("Boston Celtics", 0.72), ("Other", 0.28)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name="NBA Eastern Conference Winner",
+        resolution_date="2027-11-15T00:00:00+00:00",
+    )
+    base_card = dict(_sample_written_cards()[0], source={"market_id": 900001, "outcome_name": "Boston Celtics"})
+
+    # 1. Wrong month ("by March" vs November resolution_date) refused
+    r_month: list[str] = []
+    assert not validate_written_card(
+        dict(base_card, prompt="Boston Celtics reach the finals by March"),
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2026-12-06",
+        played_fps=set(),
+        reasons_out=r_month,
+    )
+    assert r_month == ["deadline_mismatch_end_date"]
+
+    # 2. Month mentioned with no end date on market refused
+    no_end_details = dict(details)
+    no_end_details[900001] = _detail_for(
+        900001,
+        [("Boston Celtics", 0.72), ("Other", 0.28)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name="NBA Eastern Conference Winner",
+        resolution_date=None,
+    )
+    r_no_end: list[str] = []
+    assert not validate_written_card(
+        dict(base_card, prompt="Boston Celtics finish top two by March"),
+        expected_step="easy",
+        market_details=no_end_details,
+        reference_time=now,
+        day_seed="2026-12-06",
+        played_fps=set(),
+        reasons_out=r_no_end,
+    )
+    assert r_no_end == ["deadline_unverified_no_end_date"]
+
+    # 3. Unrelated copy missing named outcome words refused
+    r_ungrounded: list[str] = []
+    assert not validate_written_card(
+        dict(base_card, prompt="Miami takes the league crown", short="Miami league crown"),
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2026-12-06",
+        played_fps=set(),
+        reasons_out=r_ungrounded,
+    )
+    assert r_ungrounded == ["outcome_not_grounded"]
+
+
+@pytest.mark.asyncio
+async def test_call_117_scheduled_day_beats_draft_and_preserves_draft_for_reading():
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    try:
+        from tests.test_guess_daily_auto_bank_14358 import _build_full_bank_details
+
+        sched = gd_mod.load_daily_schedule()
+        sched_day = date(2026, 12, 4)
+        sched_entry = sched["days"][sched_day.isoformat()]
+        now = datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc)
+        details = _build_full_bank_details(sched, stamp=(now - timedelta(hours=1)).isoformat())
+        draft_details = _market_details_for_sample(now)
+        merged_details = {**draft_details, **details}
+
+        cards = _sample_written_cards()
+        draft_entry = {
+            "steps": gd_mod.copy.deepcopy(sched_entry["steps"]),
+            "topics": ["Sports", "Stars", "Odd stuff"],
+            "step_cards": {
+                "easy": cards[:5],
+                "medium": cards[5:10],
+                "hard": cards[10:15],
+            },
+            "spares": {"easy": [], "medium": [], "hard": []},
+        }
+        await gd_mod.stage_written_daily_draft(
+            async_db,
+            sched_day,
+            draft_entry,
+            written_at=now - timedelta(hours=12),
+            writer_metrics={"llm_calls": 3},
+        )
+
+        edition = await gd_mod.get_or_freeze_daily_edition(
+            async_db,
+            sched_day,
+            now_utc=now,
+            schedule=sched,
+            market_details=merged_details,
+        )
+        # Scheduled set wins (never overwritten by draft), while draft stays inspectable in snapshot
+        assert edition.pack_json["cards"][0]["id"] == sched_entry["step_cards"]["easy"][0]["id"]
+        meta = gd_mod.extract_edition_writer_meta(edition)
+        assert meta.get("draft_used") is False
+        assert meta.get("scheduled_precedence") is True
+        assert meta.get("kept_draft_day_entry") is not None
+        assert meta.get("writer_metrics") == {"llm_calls": 3}
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_truncated_json_salvage_step_calls_retry_feedback_and_no_idle_db_session(monkeypatch):
+    # 1. Salvage complete cards from truncated JSON array
+    first_card = _sample_written_cards()[0]
+    second_card = _sample_written_cards()[1]
+    truncated_reply = (
+        '{"cards": ['
+        + json.dumps(first_card)
+        + ", "
+        + json.dumps(second_card)
+        + ', {"kind": "side", "prompt": "Cut off mid-card'
+    )
+    salvaged = _extract_json_cards(truncated_reply)
+    assert len(salvaged) == 2
+
+    # 2. Step-by-step calls pass step/count and retry carries accepted ids + rejection reasons
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+    calls: list[dict] = []
+    # Return step-by-step with one intentional bad card on easy so retry receives feedback
+    bad_card = dict(cards[4], prompt="Taylor Swift announces a tour by March", source={"market_id": 900007, "outcome_name": "Yes"})
+    responses = [
+        {"cards": [bad_card, *cards[:5]]},
+        {"cards": cards[5:10]},
+        {"cards": cards[10:15]},
+    ]
+
+    def _msg_create(**kwargs):
+        idx = len(calls)
+        calls.append(kwargs)
+        payload = responses[idx] if idx < len(responses) else {"cards": []}
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=json.dumps(payload))],
+            usage=SimpleNamespace(input_tokens=600, output_tokens=900),
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_msg_create))
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=date(2026, 12, 6),
+        candidates=[{"id": mid, "t": "Sports" if i % 3 == 0 else ("Stars" if i % 3 == 1 else "Odd stuff"), "q": d["name"], "end": None, "o": [[o["name"], o["rendered_percent"]] for o in d["outcomes"]]} for i, (mid, d) in enumerate(details.items())],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=client,
+        today=date(2026, 12, 5),
+    )
+    assert day_entry is not None
+    # Calls 1..3 write easy/medium/hard primaries (5 each); call 4 asks for remaining spares.
+    assert metrics["llm_calls"] == 4
+    assert metrics["cards_written"] == 15
+    assert sum(metrics["cards_per_topic"].values()) == 15
+    assert sum(metrics["candidate_pool_per_topic"].values()) == len(details)
+    assert metrics["rejections"].get("deadline_unverified_no_end_date") == 1
+    second_user_payload = json.loads(calls[1]["messages"][-1]["content"])
+    assert second_user_payload["step"] == "medium"
+    assert second_user_payload["previous_rejection_reasons"]["deadline_unverified_no_end_date"] == 1
+    assert 900001 in second_user_payload["already_accepted_market_ids"]
+
+    # 3. Point 5: DB session is closed BEFORE write_guess_daily_day is invoked in run_write_guess_daily_cards
+    session_states: list[str] = []
+
+    class _TrackedDb:
+        def __init__(self, label: str):
+            self.label = label
+            self.closed = False
+
+        async def __aenter__(self):
+            session_states.append(f"enter:{self.label}")
+            return self
+
+        async def __aexit__(self, *args):
+            self.closed = True
+            session_states.append(f"exit:{self.label}")
+            return False
+
+    sessions = iter([_TrackedDb("read"), _TrackedDb("write")])
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: next(sessions))
+    monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        guess_tasks,
+        "load_candidate_markets_for_writer",
+        AsyncMock(return_value=([{"id": 900001, "t": "Sports"}], details)),
+    )
+
+    async def _checked_write(**kwargs):
+        assert session_states == ["enter:read", "exit:read"]
+        session_states.append("llm_run")
+        return ({"steps": gd_mod.copy.deepcopy(gd_mod.load_daily_schedule()["days"]["2026-12-04"]["steps"]), "topics": ["Sports", "Stars", "Odd stuff"], "step_cards": {"easy": cards[:5], "medium": cards[5:10], "hard": cards[10:15]}, "spares": {"easy": [], "medium": [], "hard": []}}, {"llm_calls": 3})
+
+    monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _checked_write)
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_draft", AsyncMock())
+
+    res = await guess_tasks.run_write_guess_daily_cards(now_utc=now, target_day=date(2026, 12, 6), client=client)
+    assert res["terminal"] == "complete"
+    assert session_states == ["enter:read", "exit:read", "llm_run", "enter:write", "exit:write"]
+
+
+@pytest.mark.asyncio
+async def test_writer_logs_every_returned_card_and_passed_cards_on_failed_night_no_percent(caplog):
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+    # Emit 1 accepted easy card and 1 refused card (no % allowed), causing night to fail (<15 cards)
+    bad_card = dict(cards[4], prompt="Taylor Swift announces a tour by March", source={"market_id": 900007, "outcome_name": "Yes"})
+    client = _fake_openai_client([cards[0], bad_card])
+    with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
+        day_entry, _metrics = await write_guess_daily_day(
+            target_day=date(2026, 12, 6),
+            candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+            market_details=details,
+            played_fps=set(),
+            reference_time=now,
+            client=client,
+            max_calls=1,
+            today=date(2026, 12, 5),
+        )
+    assert day_entry is None
+    card_logs = [rec.getMessage() for rec in caplog.records if "guess_daily_writer_card" in rec.getMessage()]
+    assert any("status=accepted" in line and "market_id=900001" in line and "Boston finishes top two" in line for line in card_logs)
+    assert any("status=refused" in line and "reason=deadline_unverified_no_end_date" in line for line in card_logs)
+    assert any("status=passed_on_failed_night" in line and "market_id=900001" in line for line in card_logs)
+    assert all("%" not in line for line in card_logs)

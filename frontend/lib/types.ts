@@ -1335,6 +1335,8 @@ export interface FuturesMarketDetailResponse extends FuturesMarket {
   contributing_sources?: string[];
   /** Why an opted-in response is source mode (`anchor_missing`, …). */
   representation_fallback?: string;
+  /** The registered contract terms differ only in the case named here. */
+  settlement_note?: string | null;
 }
 
 /** #9387 — `/api/futures/{id}` and `/probability-timeline` opt-in vocabulary. */
@@ -1346,12 +1348,10 @@ export interface FuturesQuestionIdentity {
   question: string;
 }
 
-/** #9387 — whose history an opted-in timeline draws. Always one source. */
-export interface FuturesHistoryBasis {
-  kind: "single_source";
-  source: string;
-  market_id: number;
-}
+/** The basis of the history points actually served. */
+export type FuturesHistoryBasis =
+  | { kind: "single_source"; source: string; market_id: number }
+  | { kind: "combined"; market_id: number };
 
 export interface FuturesHistoryPoint {
   timestamp: string;
@@ -1407,6 +1407,7 @@ export interface FuturesHistoryRange {
 export interface FuturesHistoryResponse {
   market_id: number;
   market_name: string;
+  history_basis?: FuturesHistoryBasis;
   hours: number;
   /** Actual time window used (may be wider than `hours` if auto-extended for sparse data) */
   actual_hours?: number;

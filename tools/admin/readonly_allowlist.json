@@ -48,6 +48,14 @@
       "path": "/api/admin/ranking-judgments/machinery-proposals",
       "templates": [],
       "description": "Read-only list of owner Keep/Kill verdicts and daily keep rates for proposed groupings (575: A, #14353)."
+    },
+    {
+      "name": "celery_task_metrics",
+      "path": null,
+      "templates": [
+        "/api/admin/celery/task-metrics/{task_name}"
+      ],
+      "description": "Read-only stored metrics and verdict for any single Celery task (573: A, #14183)."
     }
   ]
 }

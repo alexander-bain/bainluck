@@ -1135,7 +1135,11 @@ export async function fetchGroupedFeed(opts?: {
 export async function fetchFuturesByIds(ids: number[]): Promise<FuturesMarketDetailResponse[]> {
   if (ids.length === 0) return [];
 
-  const results = await Promise.allSettled(ids.map(id => fetchFuturesMarket(id)));
+  const results = await Promise.allSettled(ids.map((id) =>
+    id === 108326 || id === 112897
+      ? fetchFuturesMarket(id, { representation: VERIFIED_TITLE })
+      : fetchFuturesMarket(id)
+  ));
 
   return results
     .filter((r): r is PromiseFulfilledResult<FuturesMarketDetailResponse> => r.status === 'fulfilled')

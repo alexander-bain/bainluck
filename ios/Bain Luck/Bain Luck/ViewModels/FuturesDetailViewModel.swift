@@ -30,7 +30,8 @@ final class FuturesDetailViewModel: ObservableObject {
     @Published private(set) var chartRefreshToken = 0
     @Published private(set) var streamConnected = false
 
-    let marketId: Int
+    private let requestedMarketId: Int
+    var marketId: Int { market?.id ?? requestedMarketId }
     /// #9387 — what this page ASKS for. The response says what it IS
     /// (`market.effectiveRepresentation`); an ineligible board answers in source
     /// mode and the page draws exactly what it drew before.
@@ -64,7 +65,7 @@ final class FuturesDetailViewModel: ObservableObject {
          sleep: @escaping @Sendable (TimeInterval) async -> Void = {
              try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000))
          }) {
-        self.marketId = marketId
+        self.requestedMarketId = marketId
         self.representation = representation
         self.client = client
         self.makeStreamHandle = makeStreamHandle
@@ -90,11 +91,25 @@ final class FuturesDetailViewModel: ObservableObject {
         // and the page sat on its spinner until the stream rescued it.
         loading = market == nil
         do {
-            async let detailTask = client.fetchFuturesDetail(id: marketId, representation: representation)
-            async let pairedTask: PairedMetricSet? = (try? await client.fetchPairedMetricByMarket(marketId: marketId)) ?? nil
-            let fetched = try await detailTask
-            let fetchedPaired = await pairedTask
-            guard !Task.isCancelled, generation == loadGeneration, fetched.id == marketId else { return }
+            let id = marketId
+            async let detailTask = client.fetchFuturesDetail(id: id, representation: representation)
+            async let pairedTask: PairedMetricSet? = (try? await client.fetchPairedMetricByMarket(marketId: id)) ?? nil
+            var fetched = try await detailTask
+            guard !Task.isCancelled, generation == loadGeneration, fetched.id == id else { return }
+            var fetchedPaired = await pairedTask
+            if let canonicalID = fetched.canonicalMarketId, canonicalID > 0, canonicalID != id {
+                async let canonicalDetail = client.fetchFuturesDetail(id: canonicalID, representation: representation)
+                async let canonicalPaired: PairedMetricSet? = (
+                    try? await client.fetchPairedMetricByMarket(marketId: canonicalID)
+                ) ?? nil
+                fetched = try await canonicalDetail
+                fetchedPaired = await canonicalPaired
+                guard fetched.id == canonicalID,
+                      fetched.canonicalMarketId == nil || fetched.canonicalMarketId == canonicalID else {
+                    throw URLError(.badServerResponse)
+                }
+            }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             let previousMarket = market
             let isFirstCommitOrManualRefresh = !hasCompletedInitialLoad || allowLayoutRebuild
             adopt(fetched)

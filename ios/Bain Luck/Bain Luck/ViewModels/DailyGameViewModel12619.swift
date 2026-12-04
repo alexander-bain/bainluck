@@ -1,0 +1,371 @@
+import Combine
+import Foundation
+
+/// Playable state machine for the iPhone daily game (`#12619` PR 1).
+///
+/// Drives:
+/// - `GET /api/guess/today` loading
+/// - 3 steps (Easy / Medium / Hard, 5 cards each)
+/// - 30-second countdown clock per card (`570: A`), locking at `0` with zero speed bonus
+/// - `"Played today"` milestone at 5 Easy cards + isolated no-op Day-N ping (`569: A`)
+@MainActor
+final class DailyGameViewModel12619: ObservableObject {
+    enum Phase: Equatable {
+        case loading
+        case failed(String)
+        case playingCard
+        case revealedCard(CardReveal)
+        case stepComplete(Int)
+        case finished
+    }
+
+    struct CardReveal: Equatable {
+        let cardIndex: Int
+        let guess: Int?
+        let points: Int
+        let timedOut: Bool
+        let coinTapIndex: Int?
+    }
+
+    struct TopicSummary: Identifiable, Equatable {
+        let topic: String
+        let points: Int
+        let maxPoints: Int
+        var id: String { topic }
+    }
+
+    @Published private(set) var phase: Phase = .loading
+    @Published private(set) var edition: DailyGameEdition12619?
+    @Published private(set) var currentIndex: Int = 0
+    @Published private(set) var answers: [Int?] = []
+    @Published private(set) var timedOutIndices: Set<Int> = []
+    @Published private(set) var secondsRemaining: Int = DailyGameScoring12619.cardTimeLimitSeconds
+    @Published private(set) var isPlayedToday: Bool = false
+    @Published var draftGuess: Int?
+
+    private let loader: @Sendable () async throws -> DailyGameEdition12619
+    private let tracker: DailyGameReturnPing12619
+    private let runClockLoop: Bool
+    private var clockTask: Task<Void, Never>?
+
+    init(
+        loader: (@Sendable () async throws -> DailyGameEdition12619)? = nil,
+        tracker: DailyGameReturnPing12619 = .shared,
+        runClockLoop: Bool = true
+    ) {
+        self.loader = loader ?? { try await APIClient.shared.fetchDailyGameToday12619() }
+        self.tracker = tracker
+        self.runClockLoop = runClockLoop
+    }
+
+    deinit {
+        clockTask?.cancel()
+    }
+
+    var pack: DailyGamePack12619? { edition?.pack }
+
+    var currentCard: DailyGameCard12619? {
+        guard let pack, pack.cards.indices.contains(currentIndex) else { return nil }
+        return pack.cards[currentIndex]
+    }
+
+    var perStepCount: Int {
+        max(1, pack?.perRound ?? 5)
+    }
+
+    var currentStepIndex: Int {
+        currentIndex / perStepCount
+    }
+
+    var indexWithinStep: Int {
+        (currentIndex % perStepCount) + 1
+    }
+
+    var totalPoints: Int {
+        guard let pack else { return 0 }
+        var sum = 0
+        for (idx, card) in pack.cards.enumerated() where idx < answers.count {
+            sum += DailyGameScoring12619.pointsFor(card, guess: answers[idx])
+        }
+        return sum
+    }
+
+    var maxPossiblePoints: Int {
+        guard let pack else { return 0 }
+        return pack.cards.reduce(0) { $0 + DailyGameScoring12619.fullPoints($1) }
+    }
+
+    var topicSummaries: [TopicSummary] {
+        guard let pack else { return [] }
+        let orderedTopics = pack.topics.isEmpty
+            ? Array(NSOrderedSet(array: pack.cards.map(\.topic))) as? [String] ?? []
+            : pack.topics
+        return orderedTopics.map { topic in
+            var earned = 0
+            var possible = 0
+            for (idx, card) in pack.cards.enumerated() where card.topic == topic {
+                possible += DailyGameScoring12619.fullPoints(card)
+                if idx < answers.count {
+                    earned += DailyGameScoring12619.pointsFor(card, guess: answers[idx])
+                }
+            }
+            return TopicSummary(topic: topic, points: earned, maxPoints: possible)
+        }
+    }
+
+    var coinComparison: (playerCorrect: Int, coinCorrect: Int, totalTaps: Int)? {
+        guard let pack, let coinTaps = pack.coinTaps, !coinTaps.isEmpty else { return nil }
+        var playerHits = 0
+        var coinHits = 0
+        var tapTotal = 0
+        for (idx, card) in pack.cards.enumerated() where DailyGameScoring12619.isTap(card) && idx < coinTaps.count {
+            tapTotal += 1
+            let full = DailyGameScoring12619.fullPoints(card)
+            let guess = idx < answers.count ? answers[idx] : nil
+            if DailyGameScoring12619.pointsFor(card, guess: guess) == full {
+                playerHits += 1
+            }
+            if DailyGameScoring12619.pointsFor(card, guess: coinTaps[idx]) == full {
+                coinHits += 1
+            }
+        }
+        guard tapTotal > 0 else { return nil }
+        return (playerHits, coinHits, tapTotal)
+    }
+
+    var canLockInDraft: Bool {
+        guard let card = currentCard, phase == .playingCard else { return false }
+        return DailyGameScoring12619.isValidGuess(card, guess: draftGuess)
+    }
+
+    func completedCount(inStep stepIndex: Int) -> Int {
+        guard let pack else { return 0 }
+        let per = perStepCount
+        let start = stepIndex * per
+        let end = min(pack.cards.count, start + per)
+        guard start < end else { return 0 }
+        return (start..<end).filter { $0 < answers.count }.count
+    }
+
+    func load(restoreSavedCompletion: Bool = true) async {
+        stopClock()
+        phase = .loading
+        do {
+            let loaded = try await loader()
+            edition = loaded
+            let dayPT = loaded.pack.id
+            if restoreSavedCompletion,
+               let saved = tracker.loadLocalCompletion(for: dayPT),
+               saved.answers.count == loaded.pack.cards.count {
+                answers = saved.answers
+                timedOutIndices = Set(saved.timedOutIndices)
+                currentIndex = max(0, loaded.pack.cards.count - 1)
+                isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
+                phase = .finished
+                return
+            }
+            isPlayedToday = tracker.isPlayedToday(dayPT: dayPT)
+            answers = []
+            timedOutIndices = []
+            currentIndex = 0
+            prepareCurrentCard()
+        } catch let error as APIError {
+            if case .httpError(let code, _) = error, code == 503 {
+                phase = .failed(DailyGameCopy12619.unscheduledDetailFallback)
+            } else {
+                phase = .failed(error.errorDescription ?? DailyGameCopy12619.loadErrorFallback)
+            }
+        } catch {
+            phase = .failed(DailyGameCopy12619.loadErrorFallback)
+        }
+    }
+
+    /// Loads an edition directly (used in deterministic SwiftUI snapshot & unit tests).
+    func seedForTesting(
+        _ loaded: DailyGameEdition12619,
+        startAtIndex: Int = 0,
+        answers prefilled: [Int?] = [],
+        phase overridePhase: Phase? = nil,
+        secondsRemaining overrideSeconds: Int? = nil
+    ) {
+        stopClock()
+        edition = loaded
+        answers = prefilled
+        currentIndex = min(max(0, startAtIndex), max(0, loaded.pack.cards.count - 1))
+        isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
+        if let overridePhase {
+            phase = overridePhase
+            secondsRemaining = overrideSeconds ?? DailyGameScoring12619.cardTimeLimitSeconds
+            if let card = currentCard, case .playingCard = overridePhase {
+                draftGuess = defaultDraft(for: card)
+            }
+        } else {
+            prepareCurrentCard()
+            if let overrideSeconds {
+                secondsRemaining = overrideSeconds
+            }
+        }
+    }
+
+    func selectTapOption(_ index: Int) {
+        guard phase == .playingCard else { return }
+        draftGuess = index
+    }
+
+    func updateSliderGuess(_ value: Int) {
+        guard phase == .playingCard, let card = currentCard else { return }
+        let clamped = min(max(0, value), DailyGameScoring12619.maxGuess(card))
+        draftGuess = clamped
+    }
+
+    func lockInCurrentAnswer() {
+        guard phase == .playingCard, let card = currentCard, let pack else { return }
+        let chosen = DailyGameScoring12619.isValidGuess(card, guess: draftGuess) ? draftGuess : nil
+        guard chosen != nil else { return }
+        commitAnswer(chosen, timedOut: false, card: card, pack: pack)
+    }
+
+    /// Advances the active 30s card clock by `seconds` (public for deterministic tests).
+    func advanceClock(by seconds: Int = 1) {
+        guard phase == .playingCard, seconds > 0 else { return }
+        let next = max(0, secondsRemaining - seconds)
+        secondsRemaining = next
+        if next == 0 {
+            expireCurrentCard()
+        }
+    }
+
+    func advanceAfterReveal() {
+        guard case .revealedCard = phase, let pack else { return }
+        let justFinishedIndex = currentIndex
+        let isLastCardOverall = justFinishedIndex + 1 >= pack.cards.count
+        if isLastCardOverall {
+            tracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(
+                    dayPT: pack.id,
+                    answers: answers,
+                    timedOutIndices: Array(timedOutIndices).sorted()
+                )
+            )
+            phase = .finished
+            return
+        }
+        let stepEndBoundary = (justFinishedIndex + 1) % perStepCount == 0
+        if stepEndBoundary {
+            phase = .stepComplete(justFinishedIndex / perStepCount)
+        } else {
+            currentIndex = justFinishedIndex + 1
+            prepareCurrentCard()
+        }
+    }
+
+    func advanceToNextStep() {
+        guard case .stepComplete(let completedStep) = phase, let pack else { return }
+        let nextIndex = (completedStep + 1) * perStepCount
+        if nextIndex >= pack.cards.count {
+            phase = .finished
+        } else {
+            currentIndex = nextIndex
+            prepareCurrentCard()
+        }
+    }
+
+    func restartLocallyForPractice() {
+        guard let pack else { return }
+        stopClock()
+        isPlayedToday = tracker.isPlayedToday(dayPT: pack.id)
+        answers = []
+        timedOutIndices = []
+        currentIndex = 0
+        prepareCurrentCard()
+    }
+
+    // MARK: - Private helpers
+
+    private func expireCurrentCard() {
+        guard phase == .playingCard, let card = currentCard, let pack else { return }
+        let lockedGuess = DailyGameScoring12619.isValidGuess(card, guess: draftGuess) ? draftGuess : nil
+        commitAnswer(lockedGuess, timedOut: true, card: card, pack: pack)
+    }
+
+    private func commitAnswer(
+        _ guess: Int?,
+        timedOut: Bool,
+        card: DailyGameCard12619,
+        pack: DailyGamePack12619
+    ) {
+        stopClock()
+        while answers.count <= currentIndex {
+            answers.append(nil)
+        }
+        answers[currentIndex] = guess
+        if timedOut {
+            timedOutIndices.insert(currentIndex)
+        }
+
+        let completedCount = answers.count
+        if DailyGameScoring12619.hasPlayedToday(completedCardCount: completedCount) {
+            isPlayedToday = true
+            _ = tracker.recordPlayedToday(dayPT: pack.id)
+        }
+
+        let pts = DailyGameScoring12619.pointsFor(card, guess: guess)
+        let coinPick: Int? = {
+            guard DailyGameScoring12619.isTap(card),
+                  let coinTaps = pack.coinTaps,
+                  coinTaps.indices.contains(currentIndex) else {
+                return nil
+            }
+            return coinTaps[currentIndex]
+        }()
+
+        phase = .revealedCard(
+            CardReveal(
+                cardIndex: currentIndex,
+                guess: guess,
+                points: pts,
+                timedOut: timedOut,
+                coinTapIndex: coinPick
+            )
+        )
+    }
+
+    private func prepareCurrentCard() {
+        guard let card = currentCard else { return }
+        secondsRemaining = DailyGameScoring12619.cardTimeLimitSeconds
+        draftGuess = defaultDraft(for: card)
+        phase = .playingCard
+        startClockLoopIfNeeded()
+    }
+
+    private func defaultDraft(for card: DailyGameCard12619) -> Int? {
+        switch card.kind {
+        case .chance:
+            return 50
+        case .count:
+            return max(0, (card.maxCount ?? 0) / 2)
+        case .duo:
+            return 50 * DailyGameScoring12619.duoBase + 50
+        case .side, .versus, .four, .leader:
+            return nil
+        }
+    }
+
+    private func startClockLoopIfNeeded() {
+        stopClock()
+        guard runClockLoop else { return }
+        clockTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { break }
+                guard let self, self.phase == .playingCard else { break }
+                self.advanceClock(by: 1)
+            }
+        }
+    }
+
+    private func stopClock() {
+        clockTask?.cancel()
+        clockTask = nil
+    }
+}

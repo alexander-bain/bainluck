@@ -716,6 +716,8 @@ ENFORCED_TASKS = frozenset({
     # (`complete`/`partial`/`failed`) and slice/byte counters.
     "maintain_futures_chart_cache",
     "fill_futures_chart_cache_scope",
+    # #12031: 90-day search_query_logs aggregation & purge (gated until owner line).
+    "enforce_search_log_retention",
     # #14183: half-hourly Kalshi settlement fast lane (`grade_fresh_kalshi_settlements`).
     # Enrolled so partial/failed venue reads and batch commit failures report
     # honestly instead of reading non-authoritative unknown.
@@ -725,6 +727,9 @@ ENFORCED_TASKS = frozenset({
     # records an authoritative FAILED verdict instead of silently reading GREEN
     # while skipping cohort filing.
     "calibration_sentinel",            # terminal + errors
+    # #14482 / 574: A: daily /guess nightly card writer + morning freeze/Call 116 fallback.
+    "write_guess_daily_cards",         # terminal + reason + cards_written + spend caps
+    "guess_daily_maintenance",         # terminal + reason + fallback_used
 })
 
 
