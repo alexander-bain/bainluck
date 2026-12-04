@@ -2106,7 +2106,10 @@ async def _vp_population(session, venue, *, open_arm):
             v.population_binds([]),
         )
     ).fetchall()
-    return {row[-1] for row in rows}
+    return {
+        external_id for unit in v.build_units(venue, rows)
+        for legs in unit.legs.values() for _, external_id in legs
+    }
 
 
 async def test_kalshi_population_is_shown_minus_both_socket_arms(poll_db):
@@ -2932,6 +2935,81 @@ async def test_polymarket_population_takes_the_socket_games_props_only_when_swit
     assert await _vp_population(db, "polymarket", open_arm=False) == {"0xp01"}
     monkeypatch.delenv("PM_WS_PROPS_TO_POLL", raising=False)
     assert await _vp_population(db, "polymarket", open_arm=False) == {"0xp01"}
+
+
+async def test_polymarket_player_lines_keep_polling_then_withdraw_only_confirmed_empty_books(
+    poll_db, vp_deferred, monkeypatch
+):
+    from sqlalchemy import select, text, update
+
+    from app.models.models import Event, FuturesMarket, FuturesOutcome
+    from app.services.polymarket_api import PolymarketEvent, PolymarketMarket
+    from app.tasks import venue_poll_30s as v
+
+    db = poll_db
+    monkeypatch.setenv("PM_WS_PROPS_TO_POLL", "1")
+    event_id = await _vp_event(db, status="live", starts_in=timedelta(hours=-2))
+    tip = (await db.execute(select(Event.commence_time).where(Event.id == event_id))).scalar_one()
+    label = {"polymarket_event_id": "7001", "content_understanding_v1": {
+        "v": 1, "semantic_type": "total", "venue_type": "total",
+    }}
+
+    async def seed(condition, name, chance):
+        market_id, legs = await _vp_market(
+            db, source="polymarket", ext=condition, event_id=event_id,
+            legs=[(condition + "_yes", False, None)], metadata=label,
+        )
+        await db.execute(update(FuturesMarket).where(FuturesMarket.id == market_id).values(
+            name=name, category="game_prop", resolution_date=tip,
+        ))
+        outcome_id = legs[condition + "_yes"]
+        await db.execute(update(FuturesOutcome).where(FuturesOutcome.id == outcome_id).values(
+            current_probability=chance, price_changed_at=tip - timedelta(minutes=2),
+            last_updated=tip - timedelta(minutes=2),
+        ))
+        return market_id, outcome_id
+
+    henderson_name = "Scoot Henderson: Points O/U 19.5"
+    clingan_name = "Donovan Clingan: Rebounds O/U 15.5"
+    henderson, henderson_leg = await seed("0x101", henderson_name, 0.09)
+    clingan, clingan_leg = await seed("0x102", clingan_name, 0.11)
+    unknown, unknown_leg = await seed("0x103", "Ace Bailey: Assists O/U 3.5", 0.27)
+    await seed("0x104", "Jazz vs. Trail Blazers: Total Points O/U 217.5", 0.52)
+    await db.commit()
+
+    sql = text(v.polymarket_population_sql(open_arm=False))
+    units = v.build_units("polymarket", (await db.execute(sql, v.population_binds([]))).all())
+    assert len(units) == 1
+    assert units[0].kickoff_player_props == set(units[0].legs) == {henderson, clingan, unknown}
+
+    class Gamma:
+        async def get_events_by_ids(self, event_ids):
+            assert event_ids == ["7001"]
+            return [PolymarketEvent(id="7001", title="Jazz vs. Trail Blazers", markets=[
+                PolymarketMarket(condition_id="0x101", question=henderson_name,
+                                 outcome_prices=[0.995, 0.005], best_bid=0.99, best_ask=1, volume=1400),
+                PolymarketMarket(condition_id="0x102", question=clingan_name,
+                                 best_bid=0, best_ask=1, volume=0),
+                PolymarketMarket(condition_id="0x103", question="Ace Bailey: Assists O/U 3.5",
+                                 best_bid=0, best_ask=1, volume=None),
+            ])]
+
+        @staticmethod
+        def _parse_event(event):
+            return event
+
+    stats = {"errors": [], "unknown_outcomes": 0}
+    fetched_at = await v.db_clock(db)
+    found = await v._fetch_group("polymarket", Gamma(), [["7001"]], stats, timeout=3)
+    await v._write_group(db, "polymarket", units, found, fetched_at, stats)
+    probability, points = await _vp_row(db, henderson_leg)
+    assert float(probability) == pytest.approx(0.995) and points == 1
+    assert await _vp_row(db, clingan_leg) == (None, 0)
+    assert float((await _vp_row(db, unknown_leg))[0]) == pytest.approx(0.27)
+    assert stats["pregame_prop_quotes_withdrawn"] == 1 and stats["errors"] == []
+
+    await db.execute(update(Event).where(Event.id == event_id).values(status="completed"))
+    assert await _vp_population(db, "polymarket", open_arm=False) == set()
 
 
 async def test_the_props_arm_statements_run_on_postgres_and_agree(poll_db, monkeypatch):

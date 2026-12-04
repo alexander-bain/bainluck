@@ -526,6 +526,11 @@ def build_during_player_props(
     # ── 2. fold on the typed question key (A1) ──
     questions: dict[str, dict] = {}
     for qkey, legs in legs_by_question.items():
+        if any(leg["own"] is not None for leg in legs):
+            legs = [
+                leg for leg in legs
+                if leg["graded"] or not leg["row"].get("_empty_live_player_book")
+            ]
         legs.sort(key=lambda l: (
             _SOURCE_RANK.get(l["source"], len(_SOURCE_RANK)),
             l["outcome_id"] if isinstance(l["outcome_id"], int) else float("inf"),
@@ -555,6 +560,8 @@ def build_during_player_props(
             result = {k: source_row[k] for k in _GRADE_KEYS if k in source_row}
         elif any(l["own"] is None for l in legs):
             current = {"state": "unavailable", "probability": None, "basis": None, "observed_at": None}
+            if any(leg["row"].get("_empty_live_player_book") for leg in legs):
+                current["reason"] = "no_recent_probability"
             result = None
         else:
             if (

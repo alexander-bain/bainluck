@@ -67,6 +67,16 @@ final class EventPropsMatrix10236Tests: XCTestCase {
 
     // MARK: - Decode
 
+    func testWithdrawnPregameReadingNamesTheMissingProbability() throws {
+        let updated = try editing(judge2) { row in
+            row["current"] = ["state": "unavailable", "reason": "no_recent_probability"]
+        }
+        let quote = try row(props(updated), judge2)
+        XCTAssertEqual(EventPropsMatrixLayout.cellText(quote, now: Self.routeNow), "No recent probability")
+        XCTAssertEqual(EventPropsMatrixLayout.detailResultText(quote, now: Self.routeNow), "No recent probability")
+        XCTAssertTrue(EventPropsMatrixLayout.accessibilityLabel(quote, stat: nil, now: Self.routeNow).contains("No recent probability"))
+    }
+
     func testTheRouteBodyDecodesEveryRowAndAnOlderBodyDecodesNil() throws {
         let during = try props(try specimen())
         XCTAssertEqual(during.contract, "10236.v1")

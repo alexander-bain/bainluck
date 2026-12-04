@@ -13,11 +13,12 @@ TIP = datetime(2026, 12, 4, 0, 30, tzinfo=timezone.utc)
 
 @dataclass(frozen=True)
 class Quote:
-    current: float
+    current: float | None
     pin: float | None
     observed_minute: float | None
     changed_minute: float | None
     pin_minute: float | None = -10
+    book: tuple[float, float] | None = None
 
 
 def _at(minute: float) -> datetime:
@@ -59,6 +60,8 @@ def replay(monkeypatch):
                 "Over",
             ),
         ):
+            if quote is None:
+                continue
             oid = mid * 10 + 1
             pin = None
             if quote.pin is not None:
@@ -84,6 +87,8 @@ def replay(monkeypatch):
             outcome.price_changed_at = (
                 _at(quote.changed_minute) if quote.changed_minute is not None else None
             )
+            if quote.book is not None:
+                outcome.current_yes_bid, outcome.current_yes_ask = quote.book
             outcomes.append(outcome)
             if quote.observed_minute is not None:
                 observations[oid] = _at(quote.observed_minute)
@@ -219,6 +224,28 @@ async def test_a_moving_quote_keeps_its_source_when_it_returns_toward_the_pin(re
     for quote in (six_points, four_points):
         payload = await replay("Jordan Taylor", 8, "Rebounds", KALSHI_HOLD, quote)
         _assert_chance(payload, quote.current, ["polymarket"])
+
+
+@pytest.mark.asyncio
+async def test_live_empty_player_book_has_no_current_price_or_legacy_card(replay):
+    empty = Quote(None, 0.11, -3, 65, book=(0, 1))
+    payload = await replay("Donovan Clingan", 16, "Rebounds", None, empty)
+    assert not payload["player_props"]
+    assert not payload["props_script"]
+    (grid,) = payload["during_player_props"]["rows"]
+    assert grid["current"]["state"] == "unavailable"
+    assert grid["current"]["reason"] == "no_recent_probability"
+    assert grid["current"]["probability"] is None
+    assert grid["current"]["observed_at"] is None
+
+    paired = await replay("Donovan Clingan", 16, "Rebounds", KALSHI_HOLD, empty)
+    (row,) = paired["player_props"]
+    (script,) = paired["props_script"]
+    (grid,) = paired["during_player_props"]["rows"]
+    assert row["over_probability"] == script["current"] == grid["current"]["probability"] == 0.55
+    assert [reading["source"] for reading in grid["contributors"]] == ["kalshi"]
+    for item in (row, script, grid):
+        assert [reading["key"] for reading in item["source_mark"]["sources"]] == ["kalshi"]
 
 
 @pytest.mark.asyncio

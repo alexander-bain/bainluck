@@ -86,6 +86,7 @@ nonisolated struct DuringPropCurrent: Decodable, Equatable, Sendable {
     /// `single_source` · `blend_mean`.
     let basis: String?
     let observedAt: String?
+    var reason: String? = nil
 
     /// The chance a reader may be shown, or nil. A finite 0 is a real quote and
     /// stays; null, NaN, infinite or out-of-range is no chance.
@@ -95,6 +96,7 @@ nonisolated struct DuringPropCurrent: Decodable, Equatable, Sendable {
         return probability
     }
     var isActualOnly: Bool { state == "actual_only" }
+    var hasNoRecentProbability: Bool { state == "unavailable" && reason == "no_recent_probability" }
 
     /// #10236 — the chance a reader may be shown AS CURRENT at `now`: the
     /// quoted chance, unless it was last observed more than
