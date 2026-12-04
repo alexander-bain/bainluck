@@ -14,7 +14,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy import text, func, delete, and_
 
 from app.models import Event, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot, MatchingOverride
-from app.models.models import BugReport, DiscoverInteraction, DiscoverReviewDecision, User, WinProbSnapshot
+from app.models.models import User
 from app.services import get_db, get_db_rw
 from app.utils import health_reads, probability_to_american
 from app.utils.sport_keys import KALSHI_GAME_TICKER_PREFIXES
@@ -78,6 +78,14 @@ class AccessLevelUpdateIn(BaseModel):
     access_level: str = Field(..., min_length=1, max_length=16)
 
 
+_CANONICAL_ACCESS_LEVELS: dict[str, str] = {
+    "reader": "reader",
+    "labeler": "labeler",
+    "admin": "admin",
+    "owner": "owner",
+}
+
+
 @router.get("/access-levels")
 async def list_account_access_levels(
     request: Request,
@@ -111,8 +119,9 @@ async def update_account_access_level(
 ):
     """Owner-only endpoint to change an account's stored access level with audit log (#11996)."""
     actor_id, actor_email = require_owner_account(request)
-    target_level = body.access_level.strip().lower()
-    if target_level not in ACCESS_LEVELS:
+    raw_target_level = body.access_level.strip().lower()
+    canonical_to_level = _CANONICAL_ACCESS_LEVELS.get(raw_target_level)
+    if canonical_to_level is None:
         raise HTTPException(
             status_code=422,
             detail=f"access_level must be one of {ACCESS_LEVELS}",
@@ -124,8 +133,9 @@ async def update_account_access_level(
         raise HTTPException(status_code=404, detail="User not found")
 
     from_level = normalize_access_level(getattr(user, "access_level", None))
+    canonical_from_level = _CANONICAL_ACCESS_LEVELS.get(from_level, "reader")
     changed_at = datetime.now(timezone.utc).isoformat()
-    user.access_level = target_level
+    user.access_level = canonical_to_level
     await db.commit()
 
     _admin_logger.info(
@@ -133,8 +143,8 @@ async def update_account_access_level(
         "from_level=%s to_level=%s at=%s",
         actor_id,
         int(user.id),
-        from_level,
-        target_level,
+        canonical_from_level,
+        canonical_to_level,
         changed_at,
     )
     return {
@@ -142,9 +152,9 @@ async def update_account_access_level(
         "id": int(user.id),
         "email": user.email,
         "display_name": user.display_name,
-        "access_level": target_level,
+        "access_level": canonical_to_level,
         "effective_level": effective_access_level(user),
-        "from_level": from_level,
+        "from_level": canonical_from_level,
         "changed_by_user_id": actor_id,
         "changed_by_email": actor_email,
         "changed_at": changed_at,
