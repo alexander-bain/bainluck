@@ -431,7 +431,9 @@ async def test_label_summary_for_labeler_hides_other_labelers_rows(env_db):
             )
         ).json()
         assert helper_summary["grader"] == "user:502"
-        assert helper_summary["other_labeler_count"] == 2
+        # Call 120 (#14537): other_labeler_count counts signed-in user:<id> peers only,
+        # excluding legacy email rows like other-helper@example.com.
+        assert helper_summary["other_labeler_count"] == 1
         assert helper_summary["expert_labeler_count"] == 1
         assert helper_summary["helper_labeler_count"] == 2
         assert [row["grader"] for row in helper_summary["labelers"]] == ["user:502"]
