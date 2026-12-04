@@ -141,7 +141,7 @@ enum CompactGameCard12616 {
     nonisolated static func formatSingleLiveTenths(_ value: Double?) -> String? {
         guard let value, value.isFinite else { return nil }
         let pct = value * 100
-        if pct < 1 { return "<1%" }
+        if pct < 1 { return belowOnePercent }
         if pct > 99 { return ">99%" }
         let tenths = min(990, max(10, Int(((value * 10000) / 10).rounded())))
         return String(format: "%.1f%%", Double(tenths) / 10.0)

@@ -1,4 +1,5 @@
 import { formatShareProbability } from "./share";
+import { BELOW_ONE_PERCENT } from "./probabilityDisplay";
 // #7906 — the ONE shape measured to hold true peers. Every other shape was read
 // against production and rejected; the tally is in `gradedWinner`'s comment.
 import { SHAPE_PARTICIPATION } from "./marketShape";
@@ -344,11 +345,11 @@ export function hasCurrentPrice(outcome: { probability?: number | null }): boole
 }
 
 export function currentOutcomeBound(
-  outcome: { probability?: number | null; probability_bound?: "<1%" },
+  outcome: { probability?: number | null; probability_bound?: string },
   isResolved: boolean,
-): "<1%" | null {
-  return !isResolved && outcome.probability == null && outcome.probability_bound === "<1%"
-    ? outcome.probability_bound
+): string | null {
+  return !isResolved && outcome.probability == null && outcome.probability_bound === BELOW_ONE_PERCENT
+    ? BELOW_ONE_PERCENT
     : null;
 }
 

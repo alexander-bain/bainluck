@@ -373,9 +373,9 @@ nonisolated struct FuturesOutcome: Decodable, Identifiable, Sendable {
 
     func openProbabilityBound(marketStatus: String?) -> String? {
         guard marketStatus == "open" || marketStatus == "active",
-              probability == nil, isOut != true, probabilityBound == "<1%"
+              probability == nil, isOut != true, probabilityBound == belowOnePercent
         else { return nil }
-        return probabilityBound
+        return belowOnePercent
     }
 }
 
