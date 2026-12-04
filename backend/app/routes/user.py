@@ -751,8 +751,6 @@ async def submit_onboarding(
             )
         raise
 
-    await db.flush()
-
     from app.utils.feed_cache import bump_user_feed_prefs_revision
 
     await bump_user_feed_prefs_revision(user.id)
