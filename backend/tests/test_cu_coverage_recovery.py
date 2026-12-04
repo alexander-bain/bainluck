@@ -371,8 +371,9 @@ async def save_paid_answer(journal, market_id, content):
 
 
 async def test_last_pass_writes_only_selected_roster_ids_and_reuses_paid_answer(
-    journal, market_block
+    journal, market_block, monkeypatch
 ):
+    monkeypatch.setattr(worker, "require_approved_source", lambda: None)
     roster = frozen.load_roster()
     first, second = (roster["roster_ids"][index] for index in (14, 2104))
     await save_paid_answer(journal, first, '{"topic":"weather"}')

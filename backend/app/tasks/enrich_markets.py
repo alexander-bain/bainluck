@@ -638,6 +638,20 @@ _SPORT_VENUE_EQUIPMENT_QUERIES: dict[str, tuple[str, ...]] = {
     ),
 }
 _HEAD_TO_HEAD = re.compile(r"\s(?:vs\.?|v\.?|@)\s", re.IGNORECASE)
+_PERSON_ALT_RE = re.compile(
+    r"\b(?:woman|women|man|men|girl|girls|boy|boys|player|players|"
+    r"athlete|athletes|people|person|persons|lady|ladies|guy|guys|"
+    r"child|children|kid|kids|crowd|crowds|fan|fans|spectator|spectators|"
+    r"coach|coaches|referee|referees|umpire|umpires|runner|runners|"
+    r"boxer|boxers|fighter|fighters|golfer|golfers|swimmer|swimmers|"
+    r"skater|skaters|cyclist|cyclists|portrait|portraits|selfie|selfies)\b",
+    re.IGNORECASE,
+)
+
+
+def _alt_describes_person(alt: str | None) -> bool:
+    """Return True when a stock photo's ``alt`` description names a person (#14624)."""
+    return bool(alt and _PERSON_ALT_RE.search(alt))
 
 
 def _stable_slot(seed: str, count: int) -> int:
@@ -648,13 +662,16 @@ def _stable_slot(seed: str, count: int) -> int:
     return int.from_bytes(digest[:8], "big") % count
 
 
+def _is_refused_image_clause(image_url_col: Any) -> Any:
+    """Match rows whose stored ``image_url`` contains a blocked Pexels ID (#14624)."""
+    return or_(
+        *[image_url_col.like(f"%/photos/{pid}/%") for pid in sorted(BLOCKED_PEXELS_PHOTO_IDS)]
+    )
+
+
 def _needs_image_enrichment_clause(image_url_col: Any) -> Any:
     """Match rows missing ``image_url`` OR still storing a refused Pexels photo (#14624)."""
-    refused_clauses = [
-        image_url_col.like(f"%/photos/{pid}/%")
-        for pid in sorted(BLOCKED_PEXELS_PHOTO_IDS)
-    ]
-    return or_(image_url_col.is_(None), *refused_clauses)
+    return or_(image_url_col.is_(None), _is_refused_image_clause(image_url_col))
 
 
 def _image_query_candidates(
@@ -692,13 +709,15 @@ def _image_query_candidates(
 
 
 async def _fetch_pexels_image(
-    query: str, *, market_id: int | None = None
+    query: str, *, market_id: int | None = None, exclude_people: bool = False
 ) -> tuple[str, int, int] | None:
     """Fetch landscape candidates from Pexels, skip refused photos, and pick deterministically.
 
     Requests 15 candidates so repeated markets in one sport do not collapse
     onto one photo: when ``market_id`` is provided, picks a deterministic slot
     from the top landscape-scored pool; otherwise picks the top-scored candidate.
+    When ``exclude_people`` is True (sports queries), skips candidates whose
+    ``alt`` description names a person.
     """
     if not PEXELS_API_KEY:
         return None
@@ -732,6 +751,8 @@ async def _fetch_pexels_image(
                     or is_blocked_pexels_photo(candidate_url)
                     or is_blocked_pexels_photo(photo.get("url"))
                 ):
+                    continue
+                if exclude_people and _alt_describes_person(photo.get("alt")):
                     continue
                 allowed_photos.append((photo, candidate_url))
                 w = photo.get("width", 0)
@@ -802,7 +823,10 @@ async def enrich_market_images(limit: int = 50):
                 _needs_image_enrichment_clause(FuturesMarket.image_url),
                 FuturesMarket.status == "open",
             )
-            .order_by(FuturesMarket.volume_24h.desc().nullslast())
+            .order_by(
+                case((_is_refused_image_clause(FuturesMarket.image_url), 0), else_=1),
+                FuturesMarket.volume_24h.desc().nullslast(),
+            )
             .limit(limit)
         )
         markets = result.all()
@@ -823,6 +847,7 @@ async def enrich_market_images(limit: int = 50):
             )
             if not candidates:
                 continue
+            is_sport = (category or "").strip().lower() in _SPORT_VENUE_EQUIPMENT_QUERIES
 
             # #4962: the category-qualified query first, the bare name query as
             # the fallback. Stopping on the first hit means a row can only gain
@@ -832,7 +857,9 @@ async def enrich_market_images(limit: int = 50):
             for query in candidates:
                 if request_budget <= 0:
                     break
-                picked = await _fetch_pexels_image(query, market_id=market_id)
+                picked = await _fetch_pexels_image(
+                    query, market_id=market_id, exclude_people=is_sport
+                )
                 request_budget -= 1
                 stats["requests"] += 1
                 if picked:

@@ -477,7 +477,7 @@ async def test_enrich_market_images_replaces_stored_refused_photo_on_ordinary_ru
         72081893: "https://images.pexels.com/photos/1432039/pexels-photo-1432039.jpeg?h=650&w=940",
     }
 
-    async def _fake_fetch(_query, *, market_id=None):
+    async def _fake_fetch(_query, *, market_id=None, **_kw):
         return replacement_by_id[int(market_id)], 940, 650
 
     monkeypatch.setattr(enrich_markets, "_fetch_pexels_image", _fake_fetch)
@@ -585,4 +585,161 @@ def test_no_raw_market_image_url_escapes_routes_or_utils_without_filter() -> Non
             "backend/app/routes/example_tenth_route.py",
         )
         == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_refused_row_with_low_volume_beats_200_higher_volume_null_rows(
+    monkeypatch,
+) -> None:
+    """Refused rows sort ahead of NULL rows even when 200 NULL rows have higher volume."""
+    engine = create_engine("sqlite:///:memory:")
+    FuturesMarket.__table__.create(engine)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    sync_db = SessionLocal()
+
+    rows = [
+        FuturesMarket(
+            id=2000 + i,
+            external_id=f"null-{i}",
+            name=f"Unenriched Market {i}",
+            status="open",
+            source="polymarket",
+            llm_sport_category="tennis",
+            volume_24h=10000.0 + i,
+            image_url=None,
+        )
+        for i in range(200)
+    ]
+    low_vol_refused = FuturesMarket(
+        id=72081893,
+        external_id="poly-72081893",
+        name="2027 Women’s Australian Open Winner",
+        status="open",
+        source="polymarket",
+        llm_sport_category="tennis",
+        volume_24h=1.0,
+        image_url=REFUSED_SLAM_URL,
+    )
+    sync_db.add_all([*rows, low_vol_refused])
+    sync_db.commit()
+
+    monkeypatch.setattr(enrich_markets, "PEXELS_API_KEY", "test-key")
+
+    async def _no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(enrich_markets.asyncio, "sleep", _no_sleep)
+
+    @contextlib.asynccontextmanager
+    async def _task_session():
+        yield _AsyncSessionAdapter(sync_db)
+
+    monkeypatch.setattr(enrich_markets, "get_task_session", _task_session)
+    monkeypatch.setattr(enrich_markets, "delivered_dimensions", lambda _url, w, h: (w, h))
+
+    replacement_url = (
+        "https://images.pexels.com/photos/209977/"
+        "pexels-photo-209977.jpeg?auto=compress&cs=tinysrgb&h=650&w=940"
+    )
+
+    async def _fake_fetch(_query, *, market_id=None, exclude_people=False):
+        assert exclude_people is True
+        return f"{replacement_url}&mid={market_id}", 940, 650
+
+    monkeypatch.setattr(enrich_markets, "_fetch_pexels_image", _fake_fetch)
+
+    try:
+        stats = await enrich_markets.enrich_market_images(limit=200)
+        assert stats["found"] == 200
+        sync_db.expire_all()
+        repaired = sync_db.get(FuturesMarket, 72081893)
+        assert repaired is not None
+        assert repaired.image_url is not None
+        assert "41012782" not in repaired.image_url
+        assert "209977" in repaired.image_url
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_sport_queries_never_pick_pexels_photo_whose_alt_names_a_person(
+    monkeypatch,
+) -> None:
+    """Sport photo selection excludes any candidate whose ``alt`` text describes people."""
+    monkeypatch.setattr(enrich_markets, "PEXELS_API_KEY", "test-key")
+
+    widest_people_alts = [
+        (3000, "Female tennis player serving on court"),
+        (2800, "Athlete holding boxing gloves after match"),
+        (2600, "Two men playing basketball in arena"),
+    ]
+    equipment_candidates = [
+        {
+            "id": 880100 + i,
+            "width": 1600 - i * 10,
+            "height": 900,
+            "alt": f"Empty green tennis court and ball {i}",
+            "url": f"https://www.pexels.com/photo/{880100 + i}/",
+            "src": {
+                "large": f"https://images.pexels.com/photos/{880100 + i}/pexels-photo-{880100 + i}.jpeg?h=650&w=940",
+                "medium": f"https://images.pexels.com/photos/{880100 + i}/pexels-photo-{880100 + i}.jpeg?h=350",
+            },
+        }
+        for i in range(12)
+    ]
+    all_candidates = [
+        {
+            "id": 990000 + i,
+            "width": w,
+            "height": 1200,
+            "alt": alt,
+            "url": f"https://www.pexels.com/photo/{990000 + i}/",
+            "src": {
+                "large": f"https://images.pexels.com/photos/{990000 + i}/pexels-photo-{990000 + i}.jpeg?h=650&w=940",
+                "medium": f"https://images.pexels.com/photos/{990000 + i}/pexels-photo-{990000 + i}.jpeg?h=350",
+            },
+        }
+        for i, (w, alt) in enumerate(widest_people_alts)
+    ] + equipment_candidates
+
+    mode = {"all_people": False}
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "photos": all_candidates[:3] if mode["all_people"] else all_candidates
+            }
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, *_args, **_kw):
+            return _FakeResp()
+
+    monkeypatch.setattr(enrich_markets.httpx, "AsyncClient", _FakeClient)
+
+    for mid in range(72081000, 72081050):
+        picked = await enrich_markets._fetch_pexels_image(
+            "tennis racket ball court", market_id=mid, exclude_people=True
+        )
+        assert picked is not None
+        assert not any(f"/{990000 + i}/" in picked[0] for i in range(3))
+
+    # If every returned candidate describes a person, skip setting a picture on that pass.
+    mode["all_people"] = True
+    assert (
+        await enrich_markets._fetch_pexels_image(
+            "tennis racket ball court", market_id=72081893, exclude_people=True
+        )
+        is None
     )
