@@ -9,7 +9,14 @@ from types import SimpleNamespace
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
+
+
+@compiles(JSONB, "sqlite")
+def _jsonb_on_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+    return "JSON"
 
 from app.dependencies.auth import get_optional_user
 from app.main import app
@@ -70,7 +77,16 @@ class _SyncAsyncSession:
 
 
 @pytest.fixture(autouse=True)
-def _memory_budget():
+def _memory_budget(monkeypatch):
+    from app.utils import guess_return_forecast as _rf_mod
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = datetime(2026, 12, 4, 20, 0, 0, tzinfo=timezone.utc)
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(_rf_mod, "datetime", _FrozenDatetime)
     set_ledger(MemoryBudgetLedger())
     yield
 
