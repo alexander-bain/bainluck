@@ -232,6 +232,7 @@ import {
 } from "@/lib/blendObservationClock";
 import { createFoldedRefetchScheduler, takeFreshRead } from "@/lib/foldedRefetchScheduler";
 import { chartRevisionRefreshKey } from "@/lib/chartRevisionRefresh";
+import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
 import {
   SPORT_KEY_TO_LEAGUE_PATH,
   hasAnyWinProbData,
@@ -918,6 +919,8 @@ export default function EventPage({ params }: EventPageProps) {
   useEffect(() => {
     if (event && isSharedLink && !hasTrackedSharedOpen.current) {
       hasTrackedSharedOpen.current = true;
+      recordFunnelStep("E", "arrived");
+      checkAndRecordFunnelReturn("E");
       track("shared_link_open", {
         content_type: "event",
         item_id: event.id,

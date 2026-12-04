@@ -16,6 +16,7 @@ import FeedUnavailableNotice, { type FeedFailureReason } from "@/components/disc
 import DiscoverSkeletonGrid from "@/components/discover/DiscoverSkeletonGrid";
 import { Button } from "@/components/ui/button";
 import { usePageTracking, useScrollDepth, useEngagementTime, usePinnedFutures } from "@/hooks";
+import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
 import { trackEvent } from "@/lib/analytics";
 import {
   getDiscoverItemAnalytics,
@@ -492,6 +493,11 @@ export default function DiscoverPage() {
   usePageTracking({ pageType: "discover", pageTitle: "Discover" });
   useScrollDepth({ pageType: "discover" });
   useEngagementTime({ pageType: "discover" });
+
+  useEffect(() => {
+    recordFunnelStep("S", "arrived");
+    checkAndRecordFunnelReturn("S");
+  }, []);
 
   // UX-P234 (board item 16) — Alex: "on the web Discover feed there is no
   // indication a card can be pinned at all." It could not be: the Discover card
