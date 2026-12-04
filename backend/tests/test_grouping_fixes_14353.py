@@ -9,6 +9,7 @@ import pytest
 from app.utils.container_machinery import (
     _CANDIDATES_DIR,
     _compute_member_number_parity,
+    _twin_market_key,
     build_container_machinery_producer,
     discover_machinery_candidate_paths,
     load_machinery_definition,
@@ -151,6 +152,7 @@ async def test_item3_fed_and_macro_surfaces_resolution_date_when_year_missing() 
         or re.search(r"\b20\d{2}\b", str(it.get("title") or ""))
         for it in rate_path_items
     ), rate_path_items
+    assert _twin_market_key("Fed Decision in December? (Dec 2024)") == "fomc:december"
     assert len(all_items) >= 4
 
 

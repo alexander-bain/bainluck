@@ -4479,7 +4479,8 @@ def _build_cross_show_paired_set(
 def _twin_market_key(title: str, *, raw_title: str = "") -> str:
     """Canonicalize cross-venue twin titles (e.g. 'Fed Decision in December?' vs 'Fed decision in Dec 2026?',
     or reversed couple names on engagement markets across Kalshi and Polymarket)."""
-    low = re.sub(r"[?!.,]+$", "", title.strip().lower()).strip()
+    cleaned = re.sub(r"\s*\([a-z]{3,9}\s+\d{4}\)\s*$", "", title.strip(), flags=re.IGNORECASE)
+    low = re.sub(r"[?!.,]+$", "", cleaned.lower()).strip()
     m_fomc = re.match(r"^([a-z]+)(?:\s+\d{4})?\s+fed\s+decision$", low)
     if m_fomc:
         return f"fomc:{_expand_month_token(m_fomc.group(1)).lower()}"
@@ -4493,7 +4494,7 @@ def _twin_market_key(title: str, *, raw_title: str = "") -> str:
     if "engaged" in raw_low and "hours" not in raw_low:
         parts = [
             _ascii_fold_key(p)
-            for p in re.split(r"\s+(?:&|and)\s+", title.strip(), flags=re.IGNORECASE)
+            for p in re.split(r"\s+(?:&|and)\s+", cleaned.strip(), flags=re.IGNORECASE)
             if _ascii_fold_key(p)
         ]
         if parts:
@@ -4511,7 +4512,7 @@ def _twin_market_key(title: str, *, raw_title: str = "") -> str:
         if m_oscar_cat:
             oscar_cat = " ".join(m_oscar_cat.group(1).split())
             return f"oscars:{oscar_cat}"
-    return _norm_key(title)
+    return _norm_key(cleaned)
 
 
 def _dedupe_twin_markets(markets: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
