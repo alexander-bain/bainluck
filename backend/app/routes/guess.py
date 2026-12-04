@@ -408,8 +408,9 @@ async def _release_rate_vote_slot(
     if redis_cli is not None:
         try:
             await asyncio.wait_for(redis_cli.delete(dedup_key), timeout=1.0)
-        except Exception:
-            pass
+        except Exception as exc:
+            # Best-effort cleanup during an already-failing request; local fallback is cleared.
+            logger.warning("guess_rate_slot_release_failed err=%s", type(exc).__name__)
 
 
 async def _increment_aggregate_card_rating(
