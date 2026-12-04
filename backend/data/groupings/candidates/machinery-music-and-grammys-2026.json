@@ -22,7 +22,8 @@
     "extra_llm_categories": [
       "culture"
     ],
-    "card_rows": 3,
+    "card_rows": 5,
+    "card_diversify_prefixes": true,
     "card_section_key": "music_grammys",
     "hide_row_art": true,
     "suppress_card_photo": true,
@@ -46,7 +47,7 @@
           "min_items": 3,
           "max_items": 10,
           "max_outcomes": 1,
-          "initial_visible_limit": 3,
+          "initial_visible_limit": 5,
           "min_lifetime_volume": 1
         }
       }
