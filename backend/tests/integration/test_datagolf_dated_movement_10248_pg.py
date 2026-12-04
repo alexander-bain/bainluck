@@ -771,7 +771,8 @@ def test_strawman_shared_arm_only_goes_dark(monkeypatch) -> None:
 def test_strawman_a9_without_the_exclusion_deletes_the_bank(monkeypatch) -> None:
     import app.tasks as tasks_mod
 
-    monkeypatch.setattr(tasks_mod, "MOVEMENT_UNBANK_SLICES", 1)
+    monkeypatch.setattr(tasks_mod, "_load_unbank_cursor", lambda: 0)
+    monkeypatch.setattr(tasks_mod, "_save_unbank_cursor", lambda _c: True)
     line = "AND fm_cand.source IS DISTINCT FROM 'datagolf'"
 
     def _rewrite(sql):
