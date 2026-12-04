@@ -324,3 +324,45 @@ def decode_cached_sports_day_payload(raw: Any) -> Optional[dict[str, Any]]:
             return None
         return parsed if isinstance(parsed, dict) else None
     return raw if isinstance(raw, dict) else None
+
+
+async def count_sports_day_events_for_windows(
+    db: Any,
+    windows: Sequence[SportsDayWindow],
+    *,
+    now: datetime,
+) -> dict[str, int]:
+    """Count non-esports, non-retired candidate timestamps per Sports-day window in one query."""
+    if not windows:
+        return {}
+    from app.utils.event_completion import RETIRED_STATUSES
+    from app.utils.proven_duplicates import not_a_proven_duplicate
+
+    min_start = min(w.day_start_utc for w in windows)
+    max_end = max(w.day_end_utc for w in windows)
+    stmt = (
+        select(Event.commence_time)
+        .join(Sport, Event.sport_id == Sport.id)
+        .where(
+            Event.commence_time >= min_start,
+            Event.commence_time < max_end,
+            Event.status.notin_(list(RETIRED_STATUSES)),
+            not_a_proven_duplicate(),
+            ~Sport.key.ilike("esports%"),
+            or_(Sport.group.is_(None), func.lower(Sport.group) != "esports"),
+            not_a_blank_card(now),
+        )
+    )
+    timestamps = (await db.execute(stmt)).scalars().all()
+    bounds = [
+        (sports_day_cache_key(w), w.day_start_utc, w.day_end_utc) for w in windows
+    ]
+    counts: dict[str, int] = {key: 0 for key, _, _ in bounds}
+    for raw_ct in timestamps:
+        if not isinstance(raw_ct, datetime):
+            continue
+        ct_utc = raw_ct if raw_ct.tzinfo is not None else raw_ct.replace(tzinfo=timezone.utc)
+        for key, start_utc, end_utc in bounds:
+            if start_utc <= ct_utc < end_utc:
+                counts[key] += 1
+    return counts
