@@ -92,8 +92,8 @@ struct Bain_LuckApp: App {
         // previous grant. Everything after this line is gated; nothing before
         // it may touch Firebase.
         TelemetryConsent.shared.initialize()
-        AnonymousLifecycleCounts424A.shared.handleAppLaunch()
         AnonymousFunnelCounts608A.shared.handleAppLaunch()
+        AnonymousLifecycleCounts424A.shared.handleAppLaunch()
         #if os(iOS)
         WatchTelemetryReceiver.shared.start()
         // #12309 — Apple's diagnostics, forwarded only under the grant above.
@@ -288,11 +288,8 @@ struct Bain_LuckApp: App {
             .navigationTitle(navCoordinator.liveGameTitle)
             .task { await pollLiveGames() }
             #endif
-            .onChange(of: PinAccountBinding(userID: authManager.activeFeedUserId, authenticated: authManager.isAuthenticated)) { oldIdentity, identity in
+            .onChange(of: PinAccountBinding(userID: authManager.activeFeedUserId, authenticated: authManager.isAuthenticated)) { _, identity in
                 let isAuth = identity.authenticated
-                if !oldIdentity.authenticated && isAuth {
-                    AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: true)
-                }
                 FirstRunChecklistStore364A.shared.syncAuthState(isAuthenticated: isAuth)
                 #if DEBUG
                 bindPins(identity)

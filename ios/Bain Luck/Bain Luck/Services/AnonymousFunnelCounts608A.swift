@@ -62,6 +62,8 @@ nonisolated final class AnonymousFunnelCounts608A: @unchecked Sendable {
     static let maxDeliveryAttempts = 3
 
     private enum StorageKey {
+        static let initialized = "bl_608a_s_init"
+        static let preexistingInstallExcluded = "bl_608a_s_preexisting_excluded"
         static let firstOpenDayPt = "bl_608a_s_first_open_day_pt"
         static let pendingQueue = "bl_608a_s_pending_queue"
         static func sentFlag(for step: AnonymousFunnelStep608A) -> String {
@@ -202,13 +204,25 @@ nonisolated final class AnonymousFunnelCounts608A: @unchecked Sendable {
 
     // MARK: - Public Lifecycle & Step API
 
-    /// Records `arrived` once per install, evaluates `opened_next_day` / `opened_within_week`
+    /// Records `arrived` once per fresh install, evaluates `opened_next_day` / `opened_within_week`
     /// from the device's first-open Pacific calendar day, and flushes due counts.
+    /// Pre-existing installs (detected on first `608: A` init before `424: A` initializes) are excluded
+    /// so update-day opens never inflate the Door `S` funnel denominator.
     func handleAppLaunch(appVersion: String? = nil, date: Date? = nil) {
         let resolvedDate = date ?? nowProvider()
         let todayPt = Self.pacificDayString(from: resolvedDate)
 
         lock.lock()
+        if !defaults.bool(forKey: StorageKey.initialized) {
+            defaults.set(true, forKey: StorageKey.initialized)
+            if isPreexistingInstallMarkerPresentLocked() {
+                defaults.set(true, forKey: StorageKey.preexistingInstallExcluded)
+            }
+        }
+        if defaults.bool(forKey: StorageKey.preexistingInstallExcluded) {
+            lock.unlock()
+            return
+        }
         let firstDayPt: String
         if let existing = defaults.string(forKey: StorageKey.firstOpenDayPt), !existing.isEmpty {
             firstDayPt = existing
@@ -219,14 +233,14 @@ nonisolated final class AnonymousFunnelCounts608A: @unchecked Sendable {
         let deltaDays = Self.pacificDayDelta(from: firstDayPt, to: todayPt)
         lock.unlock()
 
-        _ = enqueueStep(.arrived, appVersion: appVersion, date: resolvedDate, flushImmediately: false)
+        _ = enqueueStep(.arrived, appVersion: appVersion, date: resolvedDate)
 
         if let deltaDays, deltaDays >= 1 {
             if deltaDays == 1 {
-                _ = enqueueStep(.openedNextDay, appVersion: appVersion, date: resolvedDate, flushImmediately: false)
+                _ = enqueueStep(.openedNextDay, appVersion: appVersion, date: resolvedDate)
             }
             if deltaDays <= 7 {
-                _ = enqueueStep(.openedWithinWeek, appVersion: appVersion, date: resolvedDate, flushImmediately: false)
+                _ = enqueueStep(.openedWithinWeek, appVersion: appVersion, date: resolvedDate)
             }
         }
 
@@ -241,7 +255,7 @@ nonisolated final class AnonymousFunnelCounts608A: @unchecked Sendable {
         date: Date? = nil
     ) -> Bool {
         let resolvedDate = date ?? nowProvider()
-        let enqueued = enqueueStep(step, appVersion: appVersion, date: resolvedDate, flushImmediately: flushImmediately)
+        let enqueued = enqueueStep(step, appVersion: appVersion, date: resolvedDate)
         if enqueued && flushImmediately {
             flush(date: resolvedDate)
         }
@@ -319,11 +333,17 @@ nonisolated final class AnonymousFunnelCounts608A: @unchecked Sendable {
 
     // MARK: - Internals
 
+    private func isPreexistingInstallMarkerPresentLocked() -> Bool {
+        defaults.bool(forKey: FirstRunStorageKeys212A.onboardedKey)
+            || defaults.string(forKey: TelemetryConsent.storageKey) != nil
+            || defaults.integer(forKey: AnonymousLifecycleCounts424A.sessionCountStorageName) > 0
+            || defaults.bool(forKey: "bl_424a_init")
+    }
+
     private func enqueueStep(
         _ step: AnonymousFunnelStep608A,
         appVersion: String?,
-        date: Date,
-        flushImmediately: Bool
+        date: Date
     ) -> Bool {
         let todayPt = Self.pacificDayString(from: date)
         let version = Self.sanitizedAppVersion(appVersion ?? appVersionProvider())
@@ -331,7 +351,8 @@ nonisolated final class AnonymousFunnelCounts608A: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        if recordedInMemory.contains(step)
+        if defaults.bool(forKey: StorageKey.preexistingInstallExcluded)
+            || recordedInMemory.contains(step)
             || defaults.bool(forKey: StorageKey.sentFlag(for: step))
             || pendingEntries[step] != nil
             || inFlightSteps.contains(step) {
@@ -342,7 +363,6 @@ nonisolated final class AnonymousFunnelCounts608A: @unchecked Sendable {
         let item = FunnelCountItem608A(step: step, dayPt: todayPt, appVersion: version)
         pendingEntries[step] = PendingFunnelEntry608A(item: item, attempts: 0)
         persistPendingLocked()
-        _ = flushImmediately
         return true
     }
 
@@ -375,6 +395,8 @@ nonisolated final class AnonymousFunnelCounts608A: @unchecked Sendable {
         recordedInMemory.removeAll()
         pendingEntries.removeAll()
         inFlightSteps.removeAll()
+        defaults.removeObject(forKey: StorageKey.initialized)
+        defaults.removeObject(forKey: StorageKey.preexistingInstallExcluded)
         defaults.removeObject(forKey: StorageKey.firstOpenDayPt)
         defaults.removeObject(forKey: StorageKey.pendingQueue)
         for step in AnonymousFunnelStep608A.allCases {

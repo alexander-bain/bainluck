@@ -224,4 +224,118 @@ final class AnonymousFunnelCounts608ATests: XCTestCase {
     func testDefaultDeliveryGuardDisabledInDebugSimulatorAndTests() {
         XCTAssertFalse(AnonymousFunnelCounts608A.isProductionDeliveryAllowed)
     }
+
+    func testPreexistingInstallMarkersExcludeDoorSCountsAcrossDaysAndDownstreamSteps() {
+        let markerSetups: [(String, (UserDefaults) -> Void)] = [
+            ("onboarded", { $0.set(true, forKey: FirstRunStorageKeys212A.onboardedKey) }),
+            ("telemetry_consent", { $0.set("declined", forKey: TelemetryConsent.storageKey) }),
+            ("prior_sessions", { $0.set(3, forKey: AnonymousLifecycleCounts424A.sessionCountStorageName) }),
+            ("424a_initialized", { $0.set(true, forKey: "bl_424a_init") }),
+        ]
+
+        let day0 = ISO8601DateFormatter().date(from: "2026-12-04T18:00:00Z")!
+        let day1 = ISO8601DateFormatter().date(from: "2026-12-05T18:00:00Z")!
+        let day5 = ISO8601DateFormatter().date(from: "2026-12-09T18:00:00Z")!
+
+        for (label, seedMarker) in markerSetups {
+            let suite = "com.bainluck.tests.608a.preexisting.\(label).\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            seedMarker(defaults)
+
+            var sendCount = 0
+            let service = AnonymousFunnelCounts608A(
+                defaults: defaults,
+                now: { day0 },
+                appVersionProvider: { "1.0.10" },
+                deliveryAllowed: { true },
+                sender: { _, _, completion in
+                    sendCount += 1
+                    completion(true)
+                }
+            )
+
+            service.handleAppLaunch(date: day0)
+            service.handleAppLaunch(date: day1)
+            service.handleAppLaunch(date: day5)
+            XCTAssertNil(defaults.string(forKey: "bl_608a_s_first_open_day_pt"), "marker=\(label)")
+            XCTAssertFalse(service.recordStep(.firstFollow, flushImmediately: true), "marker=\(label)")
+            XCTAssertFalse(service.recordStep(.marketTapThrough, flushImmediately: true), "marker=\(label)")
+            XCTAssertFalse(service.recordStep(.accountYes, flushImmediately: true), "marker=\(label)")
+            XCTAssertEqual(sendCount, 0, "marker=\(label)")
+
+            defaults.removePersistentDomain(forName: suite)
+        }
+    }
+
+    func testFreshInstallContinuesRecordingAfter424AInitializesOnLaterLaunches() {
+        var sentSteps: [String] = []
+        let day0 = ISO8601DateFormatter().date(from: "2026-12-04T18:00:00Z")!
+        let day1 = ISO8601DateFormatter().date(from: "2026-12-05T18:00:00Z")!
+        var now = day0
+
+        let service = AnonymousFunnelCounts608A(
+            defaults: isolatedDefaults,
+            now: { now },
+            appVersionProvider: { "1.0.10" },
+            deliveryAllowed: { true },
+            sender: { body, _, completion in
+                let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+                if let items = obj?["items"] as? [[String: Any]] {
+                    sentSteps.append(contentsOf: items.compactMap { $0["step"] as? String })
+                } else if let step = obj?["step"] as? String {
+                    sentSteps.append(step)
+                }
+                completion(true)
+            }
+        )
+
+        // Fresh install runs 608: A launch BEFORE 424: A sets bl_424a_init or session count.
+        service.handleAppLaunch(date: now)
+        XCTAssertEqual(sentSteps, ["arrived"])
+
+        // Simulate 424: A subsequently initializing on that same fresh install.
+        isolatedDefaults.set(true, forKey: "bl_424a_init")
+        isolatedDefaults.set(1, forKey: AnonymousLifecycleCounts424A.sessionCountStorageName)
+
+        now = day1
+        service.handleAppLaunch(date: now)
+        service.recordFirstFollow()
+        service.flush(date: now)
+        XCTAssertEqual(sentSteps, ["arrived", "opened_next_day", "opened_within_week", "first_follow"])
+    }
+
+    func testLaunchOrderAndInteractiveSignInOnlyWiring() throws {
+        let testURL = URL(fileURLWithPath: #filePath)
+        let iosRoot = testURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Bain Luck")
+        let appSource = try String(contentsOf: iosRoot.appendingPathComponent("Bain_LuckApp.swift"), encoding: .utf8)
+        let authSource = try String(contentsOf: iosRoot.appendingPathComponent("Services/AuthManager.swift"), encoding: .utf8)
+
+        let idx608 = try XCTUnwrap(appSource.range(of: "AnonymousFunnelCounts608A.shared.handleAppLaunch()")?.lowerBound)
+        let idx424 = try XCTUnwrap(appSource.range(of: "AnonymousLifecycleCounts424A.shared.handleAppLaunch()")?.lowerBound)
+        XCTAssertLessThan(idx608, idx424, "608: A must evaluate fresh-install state before 424: A writes its init markers")
+
+        XCTAssertFalse(
+            appSource.contains("recordAccountChoice"),
+            "PinAccountBinding / restore observers must not emit account_yes"
+        )
+
+        let appleLoginRange = try XCTUnwrap(authSource.range(of: "AnalyticsService.trackLogin(method: \"apple\")"))
+        let appleWindow = String(authSource[appleLoginRange.upperBound..<authSource.index(appleLoginRange.upperBound, offsetBy: 160)])
+        XCTAssertTrue(appleWindow.contains("AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: true)"))
+
+        let googleLoginRange = try XCTUnwrap(authSource.range(of: "AnalyticsService.trackLogin(method: \"google\")"))
+        let googleWindow = String(authSource[googleLoginRange.upperBound..<authSource.index(googleLoginRange.upperBound, offsetBy: 160)])
+        XCTAssertTrue(googleWindow.contains("AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: true)"))
+
+        let restoreRange = try XCTUnwrap(authSource.range(of: "private func restoreSession()"))
+        let appleSectionStart = try XCTUnwrap(authSource.range(of: "// MARK: - Apple Sign-In"))
+        let restoreBody = String(authSource[restoreRange.lowerBound..<appleSectionStart.lowerBound])
+        XCTAssertFalse(restoreBody.contains("recordAccountChoice"))
+
+        let silentRange = try XCTUnwrap(authSource.range(of: "private func attemptSilentGoogleRestore()"))
+        let networkRange = try XCTUnwrap(authSource.range(of: "private func checkNetworkAvailable()"))
+        let silentBody = String(authSource[silentRange.lowerBound..<networkRange.lowerBound])
+        XCTAssertFalse(silentBody.contains("recordAccountChoice"))
+    }
 }
