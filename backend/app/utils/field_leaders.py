@@ -558,28 +558,59 @@ def _format_box_office_weekend_dates(resolution_date: Optional[str]) -> Optional
     return f"{fri.strftime('%b')} {fri.day}–{sun.strftime('%b')} {sun.day}"
 
 
-def _box_office_range_sort_key(label: str) -> tuple[int, float, float, str]:
-    """Sort box-office buckets lowest gross range first (#14555)."""
+def _parse_box_office_bounds(label: str) -> tuple[str, Optional[float], Optional[float], str]:
+    """Parse a raw venue box-office range label into ``(kind, lo_millions, hi_millions, raw_text)``."""
     text = str(label or "").strip()
     m_low = _BOX_OFFICE_LOW_TAIL_RE.search(text)
     if m_low:
         raw_v = m_low.group("val") or m_low.group("val2")
         raw_u = m_low.group("u1") or m_low.group("u2")
         if raw_v is not None:
-            return (0, float("-inf"), _to_millions(raw_v, raw_u), text)
+            return ("low", None, _to_millions(raw_v, raw_u), text)
     m_range = _BOX_OFFICE_RANGE_RE.search(text)
     if m_range:
         hi_u = m_range.group("hi_u")
         lo_u = m_range.group("lo_u") or hi_u
         lo = _to_millions(m_range.group("lo"), lo_u)
         hi = _to_millions(m_range.group("hi"), hi_u, lo_u)
-        return (1, lo, hi, text)
+        return ("range", lo, hi, text)
     m_high = _BOX_OFFICE_HIGH_TAIL_RE.search(text)
     if m_high:
         raw_v = m_high.group("val") or m_high.group("val2")
         raw_u = m_high.group("u1") or m_high.group("u2")
         if raw_v is not None:
-            return (2, _to_millions(raw_v, raw_u), float("inf"), text)
+            return ("high", _to_millions(raw_v, raw_u), None, text)
+    return ("raw", None, None, text)
+
+
+def _format_box_office_millions(millions: float) -> str:
+    rounded = round(float(millions), 2)
+    if abs(rounded - round(rounded)) < 1e-6:
+        return f"${int(round(rounded))}M"
+    return f"${rounded:g}M"
+
+
+def _format_box_office_display_label(label: str) -> str:
+    """Format box-office range label with dollar sign & en-dash ('Under $2M', '$4M–$5M', '$7M+') (#14555)."""
+    kind, lo, hi, text = _parse_box_office_bounds(label)
+    if kind == "low" and hi is not None:
+        return f"Under {_format_box_office_millions(hi)}"
+    if kind == "range" and lo is not None and hi is not None:
+        return f"{_format_box_office_millions(lo)}\u2013{_format_box_office_millions(hi)}"
+    if kind == "high" and lo is not None:
+        return f"{_format_box_office_millions(lo)}+"
+    return text
+
+
+def _box_office_range_sort_key(label: str) -> tuple[int, float, float, str]:
+    """Sort box-office buckets lowest gross range first (#14555)."""
+    kind, lo, hi, text = _parse_box_office_bounds(label)
+    if kind == "low" and hi is not None:
+        return (0, float("-inf"), hi, text)
+    if kind == "range" and lo is not None and hi is not None:
+        return (1, lo, hi, text)
+    if kind == "high" and lo is not None:
+        return (2, lo, float("inf"), text)
     return (3, float("inf"), float("inf"), text)
 
 
@@ -602,11 +633,13 @@ def _build_box_office_card_payload(member: _CoherentFieldMember) -> dict[str, An
         "weekend_dates": _format_box_office_weekend_dates(member.resolution_date),
         "resolution_date": member.resolution_date,
         "most_likely_range_label": member.leader.label,
+        "most_likely_display_label": _format_box_office_display_label(member.leader.label),
         "most_likely_percent": member.leader.rendered_percent,
         "ranges": [
             {
                 "outcome_id": b.outcome_id,
                 "label": b.label,
+                "display_label": _format_box_office_display_label(b.label),
                 "probability": b.probability,
                 "rendered_percent": b.rendered_percent,
                 "is_leader": b.outcome_id == member.leader.outcome_id,

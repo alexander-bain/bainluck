@@ -265,6 +265,15 @@ async def test_production_box_office_slate_shapes_quotes_lowercase_m_and_dec_wee
         "27.5m-30m",
         "30m+",
     ]
+    assert [r["display_label"] for r in hg["ranges"]] == [
+        "Under $20M",
+        "$20M–$22.5M",
+        "$22.5M–$25M",
+        "$25M–$27.5M",
+        "$27.5M–$30M",
+        "$30M+",
+    ]
+    assert hg["most_likely_display_label"] == "$22.5M–$25M"
 
     vn = by_id[72243292]
     assert vn["film_title"] == "Violent Night 2"
@@ -280,9 +289,27 @@ async def test_production_box_office_slate_shapes_quotes_lowercase_m_and_dec_wee
         "14m-16m",
         "16m+",
     ]
+    assert [r["display_label"] for r in vn["ranges"]] == [
+        "Under $6M",
+        "$6M–$8M",
+        "$8M–$10M",
+        "$10M–$12M",
+        "$12M–$14M",
+        "$14M–$16M",
+        "$16M+",
+    ]
+    assert vn["most_likely_display_label"] == "$8M–$10M"
 
     fh = by_id[72243293]
     assert fh["film_title"] == "Fackham Hall"
     assert fh["kicker"] == "Opening weekend"
     assert fh["weekend_dates"] == "Dec 4–6"
     assert [r["label"] for r in fh["ranges"]] == ["<2m", "2m-4m", "4m+"]
+    assert [r["display_label"] for r in fh["ranges"]] == [
+        "Under $2M",
+        "$2M–$4M",
+        "$4M+",
+    ]
+    assert fh["most_likely_display_label"] == "Under $2M"
+    assert field_leaders_mod._format_box_office_display_label("4m-5m") == "$4M–$5M"
+    assert field_leaders_mod._format_box_office_display_label("7m+") == "$7M+"
