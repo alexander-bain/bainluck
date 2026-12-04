@@ -1,0 +1,1066 @@
+"""Daily Discover real-card labeling set and per-helper category limits (#14562, 604: A).
+
+Builds each day's "Keep, fix or drop" set from the latest captured signed-out
+Discover ``RankingSlateSnapshot``, filters by any owner-assigned category limit,
+never repeats a card a helper already answered, and mixes 2 planted-mistake and
+2 known-clean hidden check cards from matching categories.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+import json
+import re
+from typing import Any, Iterable, Mapping
+from zoneinfo import ZoneInfo
+
+from app.utils.label_batch_mixing import mix_batch_items
+
+LABEL_CATEGORY_OPTIONS: tuple[str, ...] = (
+    "sports",
+    "politics",
+    "economics",
+    "entertainment",
+    "tech",
+    "culture",
+    "weather",
+)
+
+LABEL_CATEGORY_LABELS: dict[str, str] = {
+    "sports": "Sports",
+    "politics": "Politics",
+    "economics": "Economics",
+    "entertainment": "Entertainment",
+    "tech": "Tech",
+    "culture": "Culture",
+    "weather": "Weather",
+}
+
+DAILY_TRIAGE_PREFIX = "label-triage-daily-"
+DEFAULT_DAILY_REAL_LIMIT = 15
+DEFAULT_DAILY_PLANTED_LIMIT = 2
+DEFAULT_DAILY_CLEAN_LIMIT = 2
+
+_DAILY_TZ = ZoneInfo("America/Los_Angeles")
+_DATE_BATCH_RE = re.compile(r"^label-triage-daily-(\d{4}-\d{2}-\d{2})$")
+
+_SPORTS_TOKENS: frozenset[str] = frozenset(
+    {
+        "sport",
+        "sports",
+        "nfl",
+        "nba",
+        "mlb",
+        "nhl",
+        "wnba",
+        "ncaab",
+        "ncaaf",
+        "ncaaw",
+        "baseball",
+        "basketball",
+        "football",
+        "hockey",
+        "soccer",
+        "golf",
+        "pga",
+        "lpga",
+        "tennis",
+        "atp",
+        "wta",
+        "mma",
+        "ufc",
+        "boxing",
+        "f1",
+        "nascar",
+        "motorsport",
+        "cricket",
+        "rugby",
+        "chess",
+        "darts",
+        "poker",
+        "esports",
+        "olympics",
+    }
+)
+_CATEGORY_ALIASES: dict[str, str] = {
+    "politics": "politics",
+    "political": "politics",
+    "election": "politics",
+    "elections": "politics",
+    "government": "politics",
+    "us politics": "politics",
+    "world": "politics",
+    "geopolitics": "politics",
+    "us": "politics",
+    "economics": "economics",
+    "economic": "economics",
+    "economy": "economics",
+    "finance": "economics",
+    "financial": "economics",
+    "business": "economics",
+    "markets": "economics",
+    "macro": "economics",
+    "fed": "economics",
+    "stocks": "economics",
+    "entertainment": "entertainment",
+    "movies": "entertainment",
+    "movie": "entertainment",
+    "film": "entertainment",
+    "music": "entertainment",
+    "tv": "entertainment",
+    "television": "entertainment",
+    "awards": "entertainment",
+    "oscars": "entertainment",
+    "grammys": "entertainment",
+    "box_office": "entertainment",
+    "box office": "entertainment",
+    "tech": "tech",
+    "technology": "tech",
+    "ai": "tech",
+    "science": "tech",
+    "software": "tech",
+    "space": "tech",
+    "culture": "culture",
+    "pop_culture": "culture",
+    "pop culture": "culture",
+    "celebrity": "culture",
+    "lifestyle": "culture",
+    "society": "culture",
+    "weather": "weather",
+    "climate": "weather",
+}
+
+
+def normalize_label_category(raw: str | None) -> str | None:
+    """Map any category or sport tag string into one of the 7 helper categories."""
+    cleaned = " ".join(str(raw or "").strip().lower().replace("_", " ").replace("-", " ").split())
+    if not cleaned:
+        return None
+    if cleaned in _SPORTS_TOKENS or any(cleaned.startswith(f"{tok} ") for tok in _SPORTS_TOKENS):
+        return "sports"
+    underscored = cleaned.replace(" ", "_")
+    if cleaned in _CATEGORY_ALIASES:
+        return _CATEGORY_ALIASES[cleaned]
+    if underscored in _CATEGORY_ALIASES:
+        return _CATEGORY_ALIASES[underscored]
+    for tok in cleaned.split():
+        if tok in _SPORTS_TOKENS:
+            return "sports"
+    return None
+
+
+def normalize_allowed_categories(
+    raw: Any,
+    *,
+    strict: bool = False,
+) -> list[str] | None:
+    """Normalize a helper's allowed category list; empty/None means unrestricted."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            parsed = json.loads(text)
+            raw_seq = parsed if isinstance(parsed, list) else [p for p in text.split(",") if p.strip()]
+        except json.JSONDecodeError:
+            raw_seq = [p for p in text.split(",") if p.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        raw_seq = list(raw)
+    else:
+        if strict:
+            raise ValueError("label_allowed_categories must be a list of categories or null")
+        return None
+
+    selected: set[str] = set()
+    unknown: list[str] = []
+    for entry in raw_seq:
+        text = str(entry or "").strip()
+        if not text:
+            continue
+        norm = normalize_label_category(text)
+        if norm is None or norm not in LABEL_CATEGORY_OPTIONS:
+            unknown.append(text)
+        else:
+            selected.add(norm)
+    if strict and unknown:
+        raise ValueError(
+            f"Unknown label categories: {', '.join(unknown)}. "
+            f"Allowed: {', '.join(LABEL_CATEGORY_OPTIONS)}"
+        )
+    if not selected:
+        return None
+    return [cat for cat in LABEL_CATEGORY_OPTIONS if cat in selected]
+
+
+def today_daily_date_str(now: datetime | None = None) -> str:
+    """Return today's Pacific date string (`YYYY-MM-DD`) for the daily card set."""
+    current = now or datetime.now(_DAILY_TZ)
+    return current.astimezone(_DAILY_TZ).strftime("%Y-%m-%d")
+
+
+def daily_triage_batch_id(day: date | datetime | str) -> str:
+    """Format canonical daily batch id ``label-triage-daily-YYYY-MM-DD``."""
+    if isinstance(day, datetime):
+        day_str = day.astimezone(_DAILY_TZ).strftime("%Y-%m-%d")
+    elif isinstance(day, date):
+        day_str = day.strftime("%Y-%m-%d")
+    else:
+        day_str = str(day).strip()
+    return f"{DAILY_TRIAGE_PREFIX}{day_str}"
+
+
+def parse_daily_triage_date(batch_id: str | None) -> str | None:
+    """Extract ``YYYY-MM-DD`` from a daily batch id, or return ``None``."""
+    match = _DATE_BATCH_RE.match(str(batch_id or "").strip())
+    if not match:
+        return None
+    raw_date = match.group(1)
+    try:
+        datetime.strptime(raw_date, "%Y-%m-%d")
+    except ValueError:
+        return None
+    return raw_date
+
+
+def _make_daily_triage_item(
+    *,
+    item_key: str,
+    title: str,
+    headline: str | None,
+    category: str,
+    date_line: str,
+    layout: str,
+    preview_rows: list[dict[str, Any]],
+    what_to_check: list[str],
+    source: str = "",
+    **extra: Any,
+) -> dict[str, Any]:
+    return {
+        "item_key": item_key,
+        "kind": "keep_fix_drop",
+        "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+        "card": {
+            "title": title,
+            "headline": headline,
+            "source": source,
+            "category": category,
+            "date_line": date_line,
+            "layout": layout,
+            "preview_rows": preview_rows,
+            "footer_note": None,
+            "probability_text": None,
+            "outcomes": [row["label"] for row in preview_rows],
+            "issue_context": "",
+            "what_to_check": what_to_check,
+        },
+        **extra,
+    }
+
+
+def _row(label: str, pct: int) -> dict[str, Any]:
+    return {"label": label, "percent": pct}
+
+
+# Planted-mistake and known-clean hidden checks covering every helper category so
+# even single-category accounts receive 2 planted + 2 known-clean checks.
+DAILY_TRIAGE_PLANTED_CHECKS: tuple[dict[str, Any], ...] = (
+    _make_daily_triage_item(
+        item_key="triage:daily_nba_west_conference",
+        title="NBA Western Conference Winner",
+        headline="Oklahoma City surged to 48% after",
+        category="Sports",
+        date_line="2027 Playoffs",
+        layout="rows",
+        preview_rows=[_row("Oklahoma City", 48), _row("Denver", 24)],
+        what_to_check=["Check if the headline finishes its sentence cleanly."],
+        expected_answer="fix",
+        accepted_catch_answers=("fix", "drop"),
+        check_explanation="Planted mistake: sports headline cuts off mid-sentence ('...after').",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_nfl_sunday_gossip",
+        title="NFL player engagement announcement before Sunday kickoff?",
+        headline="31% chance this week",
+        category="Sports",
+        date_line="Dec 2026",
+        layout="binary",
+        preview_rows=[_row("Yes", 31), _row("No", 69)],
+        what_to_check=["Check whether off-field relationship gossip belongs on Discover."],
+        expected_answer="drop",
+        accepted_catch_answers=("drop", "fix"),
+        check_explanation="Planted mistake: relationship gossip does not belong in Discover sports cards.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_house_infrastructure",
+        title="House floor vote on infrastructure bill?",
+        headline="House passage odds climbed to 61% after",
+        category="Politics",
+        date_line="Dec 31, 2026",
+        layout="binary",
+        preview_rows=[_row("Yes", 61), _row("No", 39)],
+        what_to_check=["Check if the headline finishes cleanly or cuts off mid-thought."],
+        expected_answer="fix",
+        accepted_catch_answers=("fix", "drop"),
+        check_explanation="Planted mistake: truncated headline ('...after') needs fixing.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_social_poll_replies",
+        title="Will a random social poll hit 1,000 replies before midnight?",
+        headline="Low-signal online poll question",
+        category="Politics",
+        date_line="Dec 2026",
+        layout="binary",
+        preview_rows=[_row("Yes", 50), _row("No", 50)],
+        what_to_check=["Check whether low-signal filler belongs on Discover."],
+        expected_answer="drop",
+        accepted_catch_answers=("drop", "fix"),
+        check_explanation="Planted mistake: social poll filler does not belong in Discover.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_fed_june_cutoff",
+        title="Federal Reserve June Decision",
+        headline="Rate cut odds jumped to 64% after",
+        category="Economics",
+        date_line="June 2027",
+        layout="binary",
+        preview_rows=[_row("Yes", 64), _row("No", 36)],
+        what_to_check=["Check if the headline finishes its sentence or cuts off mid-thought."],
+        expected_answer="fix",
+        accepted_catch_answers=("fix", "drop"),
+        check_explanation="Planted mistake: headline cuts off mid-sentence ('...after').",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_rates_vague",
+        title="Will something happen to interest rates?",
+        headline="Yes vs No",
+        category="Economics",
+        date_line="2027",
+        layout="binary",
+        preview_rows=[_row("Yes", 50), _row("No", 50)],
+        what_to_check=["Check whether the question is too vague for readers."],
+        expected_answer="drop",
+        accepted_catch_answers=("drop", "fix"),
+        check_explanation="Planted mistake: vague question with no central bank, meeting, or threshold.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_award_season_breakup",
+        title="Celebrity breakup rumored before award season?",
+        headline="29% chance before Dec 31",
+        category="Entertainment",
+        date_line="Dec 31, 2026",
+        layout="binary",
+        preview_rows=[_row("Yes", 29), _row("No", 71)],
+        what_to_check=["Check whether personal relationship gossip belongs in the feed."],
+        expected_answer="drop",
+        accepted_catch_answers=("drop", "fix"),
+        check_explanation="Planted mistake: celebrity breakup gossip should be caught for Drop (or Fix).",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_oscars_best_picture_2027",
+        title="Oscars Best Picture Winner",
+        headline="Front-runner odds rose to 53% after",
+        category="Entertainment",
+        date_line="2027 Oscars",
+        layout="rows",
+        preview_rows=[_row("The Odyssey", 53), _row("Hamnet", 21)],
+        what_to_check=["Check if the headline ends abruptly."],
+        expected_answer="fix",
+        accepted_catch_answers=("fix", "drop"),
+        check_explanation="Planted mistake: headline ends mid-sentence ('...after').",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_chip_export_match_act",
+        title="China Chip Manufacturing Export Restrictions become law?",
+        headline="China Chip Manufacturing Export Restrictions (MATCH... shifted since Nov 19",
+        category="Tech",
+        date_line="Jan 1, 2028",
+        layout="binary",
+        preview_rows=[_row("Yes", 56), _row("No", 44)],
+        what_to_check=["Check if the headline truncates awkwardly with an ellipsis."],
+        expected_answer="fix",
+        accepted_catch_answers=("fix", "drop"),
+        check_explanation="Planted mistake: truncated ellipsis headline ('MATCH...') needs fixing.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_memecoin_ai_bio",
+        title="Will a meme coin mention AI in its bio today?",
+        headline="Trivial micro-token filler",
+        category="Tech",
+        date_line="Dec 2026",
+        layout="binary",
+        preview_rows=[_row("Yes", 12), _row("No", 88)],
+        what_to_check=["Check whether trivial token chatter belongs on Discover."],
+        expected_answer="drop",
+        accepted_catch_answers=("drop", "fix"),
+        check_explanation="Planted mistake: trivial token chatter should be dropped.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_reunion_unfollow",
+        title="Reality TV contestant Instagram unfollow before reunion?",
+        headline="34% chance this week",
+        category="Culture",
+        date_line="Dec 2026",
+        layout="binary",
+        preview_rows=[_row("Yes", 34), _row("No", 66)],
+        what_to_check=["Check whether social-media unfollow gossip belongs in Discover."],
+        expected_answer="drop",
+        accepted_catch_answers=("drop", "fix"),
+        check_explanation="Planted mistake: social-media unfollow gossip should be dropped.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_time_person_2026",
+        title="TIME Person of the Year 2026",
+        headline="Top nominee climbed to 41% following",
+        category="Culture",
+        date_line="Dec 2026",
+        layout="rows",
+        preview_rows=[_row("AI Researchers", 41), _row("Nvidia CEO", 22)],
+        what_to_check=["Check if the headline completes its sentence."],
+        expected_answer="fix",
+        accepted_catch_answers=("fix", "drop"),
+        check_explanation="Planted mistake: headline cuts off mid-thought ('...following').",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_nyc_snowfall_weekend",
+        title="New York City Snowfall Above 4 Inches This Weekend",
+        headline="Snowstorm odds rose to 58% after",
+        category="Weather",
+        date_line="Dec 2026",
+        layout="binary",
+        preview_rows=[_row("Yes", 58), _row("No", 42)],
+        what_to_check=["Check if the weather headline cuts off mid-sentence."],
+        expected_answer="fix",
+        accepted_catch_answers=("fix", "drop"),
+        check_explanation="Planted mistake: truncated headline ('...after') needs fixing.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_rain_somewhere_vague",
+        title="Will it rain somewhere?",
+        headline="50% chance",
+        category="Weather",
+        date_line="Dec 2026",
+        layout="binary",
+        preview_rows=[_row("Yes", 50), _row("No", 50)],
+        what_to_check=["Check whether a weather card without city or date belongs on Discover."],
+        expected_answer="drop",
+        accepted_catch_answers=("drop", "fix"),
+        check_explanation="Planted mistake: missing location and timeframe makes card unfit for Discover.",
+    ),
+)
+
+DAILY_TRIAGE_CLEAN_CHECKS: tuple[dict[str, Any], ...] = (
+    _make_daily_triage_item(
+        item_key="triage:daily_major_awards_2027",
+        title="Major Championships 2027",
+        headline="Jeremiah Smith for the Heisman Trophy is at 86%, with Victor Wembanyama for NBA MVP at 51%",
+        category="Sports",
+        date_line="2027 Awards",
+        layout="rows",
+        preview_rows=[
+            _row("Jeremiah Smith · Heisman", 86),
+            _row("Victor Wembanyama · NBA MVP", 51),
+        ],
+        what_to_check=["Check if the players, awards, and percentages read clearly."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: crisp sports awards summary with clear names and percentages.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_stanley_cup_2027",
+        title="Team to win the 2027 Stanley Cup?",
+        headline="Colorado Avalanche lead at 18%",
+        category="Sports",
+        date_line="Jun 2027",
+        layout="rows",
+        preview_rows=[_row("Colorado Avalanche", 18), _row("Florida Panthers", 15)],
+        what_to_check=["Check if team names and championship probabilities are clear for casual fans."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: plain championship contenders and rounded percentages.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_spain_general_election",
+        title="Spain General Election Winner",
+        headline="PSOE leads at 98%",
+        category="Politics",
+        date_line="2027 Election",
+        layout="rows",
+        preview_rows=[_row("PSOE", 98), _row("PP", 2)],
+        what_to_check=["Check if the party names, percentage, and election scope are clear."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: clear election title, contenders, and plain percentages.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_house_control_2028",
+        title="Which party wins the House in 2028?",
+        headline="Democrats lead at 56% vs Republicans at 44%",
+        category="Politics",
+        date_line="Nov 2028",
+        layout="binary",
+        preview_rows=[_row("Democrats", 56), _row("Republicans", 44)],
+        what_to_check=["Check if the chamber, year, and percentages are crisp for general readers."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: straightforward chamber control market with named date.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_us_cpi_2027",
+        title="US Annual Inflation Below 2.5% in Q1 2027?",
+        headline="Yes leads at 62%",
+        category="Economics",
+        date_line="Mar 2027",
+        layout="binary",
+        preview_rows=[_row("Yes", 62), _row("No", 38)],
+        what_to_check=["Check if the indicator, threshold, and timeframe are clear."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: clear macro threshold with specific period.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_us_recession_2027",
+        title="US Recession Declared in 2027?",
+        headline="No leads at 73%",
+        category="Economics",
+        date_line="Dec 31, 2027",
+        layout="binary",
+        preview_rows=[_row("Yes", 27), _row("No", 73)],
+        what_to_check=["Check if the economic question reads clearly as printed."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: concrete economic outlook market with clean probabilities.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_stage_screen_2027",
+        title="Stage & Screen Milestones",
+        headline="Tame Impala headlining Coachella 2027 is at 99%, with Timothée Chalamet hosting SNL at 98%",
+        category="Entertainment",
+        date_line="2027 Season",
+        layout="rows",
+        preview_rows=[
+            _row("Tame Impala headlines Coachella", 99),
+            _row("Timothée Chalamet hosts SNL", 98),
+        ],
+        what_to_check=["Check if names, headline, and percentages are crisp for readers."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: crisp entertainment roundup with exact names and probabilities.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_taylor_album_2027",
+        title="Taylor Swift releases a studio album in 2027?",
+        headline="Yes leads at 67%",
+        category="Entertainment",
+        date_line="Dec 31, 2027",
+        layout="binary",
+        preview_rows=[_row("Yes", 67), _row("No", 33)],
+        what_to_check=["Check if artist, milestone, and date are complete and clear."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: unambiguous music release market with plain percentages.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_chatbot_arena_2026",
+        title="Which AI lab leads Chatbot Arena at year end?",
+        headline="Anthropic leads at 44% ahead of OpenAI at 37%",
+        category="Tech",
+        date_line="Dec 31, 2026",
+        layout="rows",
+        preview_rows=[_row("Anthropic", 44), _row("OpenAI", 37), _row("Google DeepMind", 19)],
+        what_to_check=["Check if labs, benchmark, and probabilities read clearly."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: clear tech benchmark market with plain contenders.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_starship_orbital_2027",
+        title="SpaceX Starship completes orbital refueling test in 2027?",
+        headline="Yes leads at 68%",
+        category="Tech",
+        date_line="Dec 31, 2027",
+        layout="binary",
+        preview_rows=[_row("Yes", 68), _row("No", 32)],
+        what_to_check=["Check if the aerospace milestone and date are clear."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: specific space milestone with clean binary odds.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_fide_world_chess_2027",
+        title="FIDE World Chess Champion 2027",
+        headline="Gukesh Dommaraju leads at 55%",
+        category="Culture",
+        date_line="2027 Championship",
+        layout="rows",
+        preview_rows=[_row("Gukesh Dommaraju", 55), _row("Fabiano Caruana", 23)],
+        what_to_check=["Check if players, event, and probabilities read clearly."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: crisp championship card with plain names and percentages.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_oxford_word_2026",
+        title="Oxford Word of the Year 2026",
+        headline="Top shortlist contender leads at 46%",
+        category="Culture",
+        date_line="Dec 2026",
+        layout="rows",
+        preview_rows=[_row("Slop", 46), _row("Brain rot", 28)],
+        what_to_check=["Check if the cultural award and contenders read cleanly."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: engaging cultural market with clean percentages.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_nyc_high_temp_dec15",
+        title="New York City High Temperature on Dec 15 Exceeds 45°F?",
+        headline="Yes leads at 61%",
+        category="Weather",
+        date_line="Dec 15, 2026",
+        layout="binary",
+        preview_rows=[_row("Yes", 61), _row("No", 39)],
+        what_to_check=["Check if city, threshold, and date are explicitly stated."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: exact city, temperature threshold, and calendar date.",
+    ),
+    _make_daily_triage_item(
+        item_key="triage:daily_atlantic_hurricane_2027",
+        title="Above-average 2027 Atlantic hurricane season?",
+        headline="Yes leads at 54%",
+        category="Weather",
+        date_line="Nov 30, 2027",
+        layout="binary",
+        preview_rows=[_row("Yes", 54), _row("No", 46)],
+        what_to_check=["Check if seasonal weather question and date read cleanly."],
+        expected_answer="keep",
+        false_alarm_answers=("fix", "drop"),
+        check_explanation="Known clean: standard seasonal climate outlook with clear probabilities.",
+    ),
+)
+
+
+def extract_item_categories(item: Mapping[str, Any]) -> list[str]:
+    """Extract normalized canonical category strings from any unified label card item."""
+    card = item.get("card")
+    if not isinstance(card, Mapping):
+        return []
+    raw_values: list[str] = []
+    if card.get("category"):
+        raw_values.append(str(card["category"]))
+    for nested_key in ("card_a", "card_b"):
+        nested = card.get(nested_key)
+        if isinstance(nested, Mapping) and nested.get("category"):
+            raw_values.append(str(nested["category"]))
+    cats: list[str] = []
+    for raw in raw_values:
+        norm = normalize_label_category(raw)
+        if norm and norm not in cats:
+            cats.append(norm)
+    return cats
+
+
+def item_matches_allowed_categories(
+    item: Mapping[str, Any],
+    allowed_categories: Iterable[str] | None,
+) -> bool:
+    """Return True iff the item has no restricted categories outside ``allowed_categories``."""
+    allowed = normalize_allowed_categories(list(allowed_categories) if allowed_categories else None)
+    if not allowed:
+        return True
+    item_cats = extract_item_categories(item)
+    if not item_cats:
+        return False
+    allowed_set = set(allowed)
+    return all(cat in allowed_set for cat in item_cats)
+
+
+def filter_batch_spec_by_categories(
+    spec: Mapping[str, Any],
+    allowed_categories: Iterable[str] | None,
+) -> dict[str, Any]:
+    """Return a copy of a static batch spec filtered to ``allowed_categories``."""
+    allowed = normalize_allowed_categories(list(allowed_categories) if allowed_categories else None)
+    if not allowed:
+        return dict(spec)
+    out = dict(spec)
+    for list_key in ("real_items", "planted_items", "known_clean_items"):
+        out[list_key] = [
+            item
+            for item in (spec.get(list_key) or ())
+            if item_matches_allowed_categories(item, allowed)
+        ]
+    return out
+
+
+def _as_percent(raw_prob: Any, raw_percent: Any = None) -> int | None:
+    if isinstance(raw_percent, (int, float)) and not isinstance(raw_percent, bool):
+        return max(0, min(100, int(round(float(raw_percent)))))
+    if isinstance(raw_prob, (int, float)) and not isinstance(raw_prob, bool):
+        val = float(raw_prob)
+        if val <= 1.0 + 1e-6:
+            return max(0, min(100, int(round(val * 100.0))))
+        return max(0, min(100, int(round(val))))
+    return None
+
+
+def _short_date_line(raw: Any, fallback: str = "Discover") -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return fallback
+    if len(text) >= 10 and text[4:5] == "-" and text[7:8] == "-":
+        return text[:10]
+    return text[:40]
+
+
+def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Convert a ``RankingSlateSnapshot`` candidate (or served feed item) to a triage card."""
+    card_payload = candidate.get("card") if isinstance(candidate.get("card"), Mapping) else candidate
+    if not isinstance(card_payload, Mapping):
+        return None
+    kind = str(card_payload.get("type") or candidate.get("type") or "").strip().lower()
+    data = card_payload.get("data")
+    if not isinstance(data, Mapping):
+        return None
+
+    item_key = str(candidate.get("item_key") or "").strip()
+    if not item_key:
+        ident = data.get("id") if data.get("id") is not None else data.get("key")
+        if ident is None:
+            return None
+        item_key = f"{kind or 'card'}:{ident}"
+
+    headline_raw = card_payload.get("headline") if card_payload.get("headline") is not None else candidate.get("headline")
+    headline = str(headline_raw).strip() if headline_raw is not None and str(headline_raw).strip() else None
+
+    if kind == "futures":
+        title = str(data.get("name") or candidate.get("title") or "").strip()
+        if not title:
+            return None
+        raw_cat = (
+            data.get("llm_sport_category")
+            or data.get("sport_name")
+            or data.get("sport")
+            or candidate.get("category")
+            or ""
+        )
+        canonical_cat = normalize_label_category(str(raw_cat))
+        display_cat = (
+            LABEL_CATEGORY_LABELS.get(canonical_cat)
+            if canonical_cat and str(raw_cat).strip().lower() == canonical_cat
+            else (str(data.get("sport_name") or raw_cat or "").strip() or (LABEL_CATEGORY_LABELS.get(canonical_cat, "Other") if canonical_cat else "Other"))
+        )
+        outcomes = [o for o in (data.get("top_outcomes") or data.get("outcomes") or ()) if isinstance(o, Mapping)]
+        preview_rows: list[dict[str, Any]] = []
+        for o in outcomes[:4]:
+            label = str(o.get("name") or o.get("label") or "").strip()
+            pct = _as_percent(o.get("probability"), o.get("rendered_percent"))
+            if label and pct is not None:
+                preview_rows.append(_row(label, pct))
+        if not preview_rows:
+            return None
+        layout = (
+            "binary"
+            if len(preview_rows) == 2 and {r["label"].lower() for r in preview_rows} == {"yes", "no"}
+            else "rows"
+        )
+        sources = ", ".join(str(s) for s in (data.get("sources") or ()) if s)[:60]
+        return _make_daily_triage_item(
+            item_key=item_key,
+            title=title,
+            headline=headline,
+            category=display_cat,
+            date_line=_short_date_line(data.get("resolution_date")),
+            layout=layout,
+            preview_rows=preview_rows,
+            what_to_check=[
+                "Check if title, headline, and printed percentages read cleanly for a casual reader."
+            ],
+            source=sources,
+        )
+
+    if kind == "event":
+        home = str(data.get("home_team") or "").strip()
+        away = str(data.get("away_team") or "").strip()
+        title = str(candidate.get("title") or (f"{away} @ {home}" if away and home else home or away)).strip()
+        if not title:
+            return None
+        raw_cat = str(data.get("sport_label") or data.get("sport_name") or data.get("sport") or candidate.get("category") or "Sports")
+        home_pct = _as_percent(data.get("hero_probability") if data.get("hero_probability") is not None else candidate.get("probability"))
+        preview_rows = []
+        if away and home and home_pct is not None:
+            preview_rows = [_row(away, max(0, 100 - home_pct)), _row(home, home_pct)]
+        elif home_pct is not None:
+            preview_rows = [_row(title, home_pct)]
+        if not preview_rows:
+            return None
+        return _make_daily_triage_item(
+            item_key=item_key,
+            title=title,
+            headline=headline,
+            category=raw_cat or "Sports",
+            date_line=_short_date_line(data.get("commence_time")),
+            layout="binary" if len(preview_rows) == 2 else "rows",
+            preview_rows=preview_rows,
+            what_to_check=["Check if matchup, headline, and win odds make clear sense on a phone."],
+            source=str(data.get("sport_label") or data.get("sport_name") or ""),
+        )
+
+    if kind == "bundle":
+        title = str(data.get("title") or candidate.get("title") or "").strip()
+        if not title:
+            return None
+        members = [m for m in (data.get("items") or ()) if isinstance(m, Mapping)]
+        raw_cat = str(candidate.get("category") or data.get("category") or "")
+        if not raw_cat:
+            for member in members:
+                m_cat = (member.get("data") or {}).get("llm_sport_category")
+                if m_cat:
+                    raw_cat = str(m_cat)
+                    break
+        canonical_cat = normalize_label_category(raw_cat)
+        display_cat = LABEL_CATEGORY_LABELS.get(canonical_cat, raw_cat or "Other") if canonical_cat else (raw_cat or "Other")
+        preview_rows = []
+        for member in members[:3]:
+            m_data = member.get("data") or {}
+            m_title = str(m_data.get("name") or "").strip()
+            m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
+            m_pct = _as_percent(m_outcomes[0].get("probability"), m_outcomes[0].get("rendered_percent")) if m_outcomes else None
+            if m_title and m_pct is not None:
+                preview_rows.append(_row(m_title[:48], m_pct))
+        if not preview_rows:
+            return None
+        return _make_daily_triage_item(
+            item_key=item_key,
+            title=title,
+            headline=headline,
+            category=display_cat,
+            date_line="Roundup",
+            layout="rows",
+            preview_rows=preview_rows,
+            what_to_check=["Check if this grouped roundup belongs together and reads clearly."],
+        )
+
+    if kind == "tournament":
+        title = str(data.get("name") or candidate.get("title") or "").strip()
+        if not title:
+            return None
+        golfers = [g for g in (data.get("golfers") or ()) if isinstance(g, Mapping)]
+        preview_rows = []
+        for golfer in golfers[:3]:
+            g_name = str(golfer.get("name") or "").strip()
+            g_pct = _as_percent(golfer.get("probability") if golfer.get("probability") is not None else golfer.get("win_probability"))
+            if g_name and g_pct is not None:
+                preview_rows.append(_row(g_name, g_pct))
+        if not preview_rows:
+            return None
+        return _make_daily_triage_item(
+            item_key=item_key,
+            title=title,
+            headline=headline,
+            category="Golf",
+            date_line=_short_date_line(data.get("start_date") or data.get("commence_time")),
+            layout="rows",
+            preview_rows=preview_rows,
+            what_to_check=["Check if tournament contenders and percentages read cleanly."],
+        )
+
+    return None
+
+
+def build_daily_triage_spec(
+    slate: Mapping[str, Any] | None,
+    *,
+    day_str: str,
+    allowed_categories: Iterable[str] | None = None,
+    prior_answered_keys: Iterable[str] | None = None,
+    real_limit: int = DEFAULT_DAILY_REAL_LIMIT,
+    planted_limit: int = DEFAULT_DAILY_PLANTED_LIMIT,
+    clean_limit: int = DEFAULT_DAILY_CLEAN_LIMIT,
+) -> dict[str, Any]:
+    """Cut today's Keep/Fix/Drop spec from a Discover slate, filtered & deduplicated per helper."""
+    batch_id = daily_triage_batch_id(day_str)
+    allowed = normalize_allowed_categories(list(allowed_categories) if allowed_categories else None)
+    prior_done = {str(k) for k in (prior_answered_keys or ()) if str(k)}
+
+    slate_map = slate or {}
+    by_key = {
+        str(cand.get("item_key")): cand
+        for cand in (slate_map.get("candidates") or ())
+        if isinstance(cand, Mapping) and cand.get("item_key")
+    }
+    ordered_keys = [str(k) for k in (slate_map.get("served_order") or ()) if str(k)]
+    seen_order: set[str] = set()
+    real_items: list[dict[str, Any]] = []
+
+    for key in ordered_keys:
+        if key in seen_order or key in prior_done:
+            continue
+        seen_order.add(key)
+        cand = by_key.get(key)
+        if cand is None:
+            continue
+        card_item = feed_candidate_to_triage_card(cand)
+        if card_item is None:
+            continue
+        if not item_matches_allowed_categories(card_item, allowed):
+            continue
+        real_items.append(card_item)
+        if len(real_items) >= real_limit:
+            break
+
+    planted_items: list[dict[str, Any]] = []
+    for chk in DAILY_TRIAGE_PLANTED_CHECKS:
+        if chk["item_key"] in prior_done:
+            continue
+        if not item_matches_allowed_categories(chk, allowed):
+            continue
+        planted_items.append(dict(chk))
+        if len(planted_items) >= planted_limit:
+            break
+
+    clean_items: list[dict[str, Any]] = []
+    for chk in DAILY_TRIAGE_CLEAN_CHECKS:
+        if chk["item_key"] in prior_done:
+            continue
+        if not item_matches_allowed_categories(chk, allowed):
+            continue
+        clean_items.append(dict(chk))
+        if len(clean_items) >= clean_limit:
+            break
+
+    return {
+        "batch_id": batch_id,
+        "day": day_str,
+        "surface": "label_triage",
+        "question_kind": "keep_fix_drop",
+        "title": f"Today's Discover cards ({day_str})",
+        "short_label": "Daily Discover",
+        "intro": (
+            f"Today's Discover cards ({day_str}): decide whether each real card should be "
+            "kept for readers, needs wording/detail fixed, or dropped."
+        ),
+        "instructions": [
+            "Keep: clear, accurate, interesting to a casual reader.",
+            "Fix: real topic worth showing, but headline or detail needs work.",
+            "Drop: personal gossip, spam, or empty filler.",
+        ],
+        "choices": [
+            {"value": "keep", "label": "Keep", "hint": "Good for readers right now"},
+            {"value": "fix", "label": "Fix", "hint": "Worth keeping once wording or detail is fixed"},
+            {"value": "drop", "label": "Drop", "hint": "Does not belong in the feed"},
+        ],
+        "allowed_categories": allowed,
+        "real_items": real_items,
+        "planted_items": planted_items,
+        "known_clean_items": clean_items,
+    }
+
+
+def mix_spec_items(spec: Mapping[str, Any], *, seed_override: str | None = None) -> list[dict[str, Any]]:
+    """Deterministically mix any batch spec's real and hidden check cards."""
+    batch_id = str(spec["batch_id"])
+    return mix_batch_items(
+        spec.get("real_items") or (),
+        planted_items=spec.get("planted_items") or (),
+        known_clean_items=spec.get("known_clean_items") or (),
+        seed=seed_override or f"506a:{batch_id}",
+        first_slot_real=True,
+    )
+
+
+def _dialect_name(db: Any) -> str:
+    bind = getattr(db, "bind", None)
+    if bind is None and hasattr(db, "get_bind"):
+        try:
+            bind = db.get_bind()
+        except Exception:  # noqa: BLE001
+            bind = None
+    name = getattr(getattr(bind, "dialect", None), "name", "") if bind is not None else ""
+    if name:
+        return str(name)
+    sync_sess = getattr(db, "_s", None)
+    if sync_sess is not None:
+        sync_bind = getattr(sync_sess, "bind", None) or (
+            sync_sess.get_bind() if hasattr(sync_sess, "get_bind") else None
+        )
+        return str(getattr(getattr(sync_bind, "dialect", None), "name", "") or "")
+    return ""
+
+
+async def users_label_categories_column_exists(db: Any) -> bool:
+    """Safely detect whether ``users.label_allowed_categories`` exists without poisoning transactions."""
+    from sqlalchemy import text
+
+    try:
+        if _dialect_name(db) == "postgresql":
+            row = (
+                await db.execute(
+                    text(
+                        "SELECT 1 FROM information_schema.columns "
+                        "WHERE table_name = 'users' AND column_name = 'label_allowed_categories' "
+                        "LIMIT 1"
+                    )
+                )
+            ).first()
+            return row is not None
+        rows = (await db.execute(text("PRAGMA table_info(users)"))).fetchall()
+        return any(len(r) > 1 and str(r[1]) == "label_allowed_categories" for r in rows)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def read_users_label_allowed_categories(
+    db: Any,
+    user_ids: Iterable[int],
+) -> dict[int, list[str] | None]:
+    """Read normalized ``users.label_allowed_categories`` defensively across schemas."""
+    clean_ids = sorted({int(uid) for uid in user_ids if uid is not None})
+    if not clean_ids:
+        return {}
+    out: dict[int, list[str] | None] = {uid: None for uid in clean_ids}
+    if not await users_label_categories_column_exists(db):
+        return out
+
+    from sqlalchemy import text
+
+    placeholders = ", ".join(f":id_{idx}" for idx in range(len(clean_ids)))
+    params = {f"id_{idx}": uid for idx, uid in enumerate(clean_ids)}
+    rows = (
+        await db.execute(
+            text(f"SELECT id, label_allowed_categories FROM users WHERE id IN ({placeholders})"),
+            params,
+        )
+    ).fetchall()
+    for uid, raw_cats in rows:
+        out[int(uid)] = normalize_allowed_categories(raw_cats)
+    return out
+
+
+async def write_user_label_allowed_categories(
+    db: Any,
+    user_id: int,
+    categories: list[str] | None,
+) -> bool:
+    """Persist ``users.label_allowed_categories`` when the column is present; return False if missing."""
+    if not await users_label_categories_column_exists(db):
+        return False
+
+    from sqlalchemy import text
+
+    serialized = json.dumps(categories) if categories is not None else None
+    if _dialect_name(db) == "postgresql":
+        await db.execute(
+            text(
+                "UPDATE users SET label_allowed_categories = CAST(:cats AS jsonb) WHERE id = :uid"
+            ),
+            {"cats": serialized, "uid": int(user_id)},
+        )
+    else:
+        await db.execute(
+            text("UPDATE users SET label_allowed_categories = :cats WHERE id = :uid"),
+            {"cats": serialized, "uid": int(user_id)},
+        )
+    return True
