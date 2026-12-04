@@ -3636,7 +3636,9 @@ struct DiscoverView: View {
         if resolution.emittedAction == "like" {
             emitLike()
         }
-        if showSwipeHint {
+        if feedbackAuthState == .signedOut {
+            inviteSignInForFeedback()
+        } else if showSwipeHint {
             ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
         }
@@ -3644,7 +3646,9 @@ struct DiscoverView: View {
 
     private func toggleLike(key: String, item: FeedItem?, source: String) {
         guard DiscoverGuestFeedbackGate.allowsFeedback(startedWith: feedbackAuthState, current: feedbackAuthState) else {
-            inviteSignInForFeedback()
+            if case .signedOut = feedbackAuthState {
+                showFeedbackSignIn = true
+            }
             return
         }
         let resolution = DiscoverLikeFeedbackRule420D.resolveHeartTap(wasLiked: likedStore.isLiked(key))
@@ -3910,7 +3914,9 @@ struct DiscoverView: View {
         source: String
     ) {
         guard DiscoverGuestFeedbackGate.allowsFeedback(startedWith: feedbackAuthState, current: feedbackAuthState) else {
-            inviteSignInForFeedback()
+            if case .signedOut = feedbackAuthState {
+                showFeedbackSignIn = true
+            }
             return
         }
         let key = Self.machineryPreviewLikeKey(slug: card.slug)
@@ -3933,12 +3939,19 @@ struct DiscoverView: View {
     }
 
     private func hideForSession(ids: [String]) {
-        // The context-menu path shares this store with swipe feedback. A guest
-        // must not persist rejects through either entry point (#9644).
-        guard case .signedIn = feedbackAuthState else { return }
+        // 612 / Call 133: when signed out, dismissing removes the card for this
+        // visit only (in memory, never persisted to UserDefaults) and offers
+        // the sign-in invite at most once per visit.
+        let isSignedIn: Bool = {
+            if case .signedIn = feedbackAuthState { return true }
+            return false
+        }()
+        guard isSignedIn || feedbackAuthState == .signedOut else { return }
         let now = Date().timeIntervalSince1970
         for id in ids { dismissedAt[id] = now }
-        Self.saveDismissed(dismissedAt)
+        if isSignedIn {
+            Self.saveDismissed(dismissedAt)
+        }
         // Bump BEFORE the groupedItems read below so the count reflects the
         // just-dismissed card (the memo would otherwise return the pre-dismiss
         // presentation).
@@ -3967,7 +3980,9 @@ struct DiscoverView: View {
            Self.undismissedEligibleCount(in: vm.items, dismissedAt: dismissedAt) < Self.feedFloor {
             Task { await vm.loadMoreIfNeeded() }
         }
-        if showSwipeHint {
+        if feedbackAuthState == .signedOut {
+            inviteSignInForFeedback()
+        } else if showSwipeHint {
             ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
         }
@@ -4082,6 +4097,10 @@ struct DiscoverView: View {
         theme: String?,
         collectionRef: FeedThemeCollectionRef?
     ) -> some View {
+        let isSignedIn: Bool = {
+            if case .signedIn = feedbackAuthState { return true }
+            return false
+        }()
         let lessLikeThisAction: () -> Void = {
             guard case .signedIn = feedbackAuthState else {
                 inviteSignInForFeedback()
@@ -4121,9 +4140,9 @@ struct DiscoverView: View {
                         )
                     }
                 },
-                onLessLikeThis: lessLikeThisAction
+                onLessLikeThis: isSignedIn ? lessLikeThisAction : nil
             )
-        } else {
+        } else if isSignedIn {
             Button {
                 lessLikeThisAction()
             } label: {
@@ -4137,6 +4156,10 @@ struct DiscoverView: View {
         entry: MachineryPreviewEntry,
         card: MachineryCardContract
     ) -> some View {
+        let isSignedIn: Bool = {
+            if case .signedIn = feedbackAuthState { return true }
+            return false
+        }()
         let lessLikeThisAction: () -> Void = {
             guard case .signedIn = feedbackAuthState else {
                 inviteSignInForFeedback()
@@ -4177,9 +4200,9 @@ struct DiscoverView: View {
                         surface: .discoverCard
                     )
                 },
-                onLessLikeThis: lessLikeThisAction
+                onLessLikeThis: isSignedIn ? lessLikeThisAction : nil
             )
-        } else {
+        } else if isSignedIn {
             Button {
                 lessLikeThisAction()
             } label: {
@@ -4190,6 +4213,10 @@ struct DiscoverView: View {
 
     @ViewBuilder
     private func discoverCardMenu(_ item: FeedItem) -> some View {
+        let isSignedIn: Bool = {
+            if case .signedIn = feedbackAuthState { return true }
+            return false
+        }()
         CardContextMenu(
             item: item,
             shareURLStyle: .nativeCard,
@@ -4200,14 +4227,14 @@ struct DiscoverView: View {
             onShare: { _ in
                 recordInteraction(for: item, action: .share, source: ShareSurface.discoverCard.rawValue)
             },
-            onLessLikeThis: {
+            onLessLikeThis: isSignedIn ? {
                 guard case .signedIn = feedbackAuthState else {
                     inviteSignInForFeedback()
                     return
                 }
                 recordInteraction(for: item, action: .unlike, source: "context_menu")
                 hideForSession(itemId(item))
-            }
+            } : nil
         )
     }
 
@@ -5674,9 +5701,16 @@ private struct SwipeToDismiss<Content: View>: View {
             startedWith: effectiveStartAuth,
             current: feedbackAuthState
         )
-        let renderedOffset: CGFloat = allowsSwipeFeedback ? swipe.offset : 0
-        let renderedOpacity: Double = allowsSwipeFeedback ? swipe.opacity : 1
-        let isDraggingOrExiting = allowsSwipeFeedback && (abs(swipe.offset) > 0.5 || swipe.removing)
+        let allowsSessionDismissOnly = !allowsSwipeFeedback && DiscoverGuestFeedbackGate.allowsSessionDismissSwipe(
+            startedWith: effectiveStartAuth,
+            current: feedbackAuthState
+        )
+        let showsGuestLeftMove = allowsSessionDismissOnly && (swipe.offset < 0 || swipe.removing)
+        let renderedOffset: CGFloat = allowsSwipeFeedback ? swipe.offset : (showsGuestLeftMove ? swipe.offset : 0)
+        let renderedOpacity: Double = allowsSwipeFeedback ? swipe.opacity : (showsGuestLeftMove ? swipe.opacity : 1)
+        let isDraggingOrExiting = allowsSwipeFeedback
+            ? (abs(swipe.offset) > 0.5 || swipe.removing)
+            : (allowsSessionDismissOnly && (swipe.offset < -0.5 || swipe.removing))
         ZStack(alignment: swipe.overlayIsLeading ? .leading : .trailing) {
             if allowsSwipeFeedback, swipe.isHorizontal, abs(swipe.offset) > 2 {
                 let isRight = swipe.overlayIsLeading
@@ -5758,7 +5792,12 @@ private struct SwipeToDismiss<Content: View>: View {
                     }
                     let startedWith = feedbackStartedWith ?? .resolving
                     feedbackStartedWith = nil
-                    if !DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                    let allowsFullSwipe = DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState)
+                    let allowsGuestLeftDismiss = !allowsFullSwipe && DiscoverGuestFeedbackGate.allowsSessionDismissSwipe(
+                        startedWith: startedWith,
+                        current: feedbackAuthState
+                    )
+                    if !allowsFullSwipe && (!allowsGuestLeftDismiss || v.translation.width >= 0) {
                         ReduceMotionSupport.withMotion(.spring(response: 0.3), reduceMotion: accessibilityReduceMotion) {
                             swipe.settleAfterCommit()
                         }
@@ -5782,7 +5821,7 @@ private struct SwipeToDismiss<Content: View>: View {
                         swipe.settleAfterCommit()
                     } else {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            if DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                            if DiscoverGuestFeedbackGate.allowsSessionDismissSwipe(startedWith: startedWith, current: feedbackAuthState) {
                                 onSwipeLeft()
                             }
                             // Unconditional. If the row really left the feed this
