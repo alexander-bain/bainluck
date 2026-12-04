@@ -1010,6 +1010,8 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
     assert "%" not in serialized_messages
     assert "0.72" not in serialized_messages and "0.68" not in serialized_messages
     user_payload = json.loads(sl_calls[0]["messages"][-1]["content"])
+    assert "market_question" not in serialized_messages
+    assert "market_name" in user_payload["cards"][0]["target"]
     assert user_payload["cards"][0]["topic"] == chance_card["topic"]
     assert "roast_high" in user_payload["cards"][0] and "roast_low" in user_payload["cards"][0]
     assert "{g}pct" in user_payload["cards"][0]["roast_high"]
@@ -1083,9 +1085,12 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
         )
     assert res_unavail["terminal"] == "failed"
     assert res_unavail["cards_written"] == 0
-    assert res_unavail["reason"] == "second_look_client_unavailable"
+    assert res_unavail["reason"] == "second_look_unavailable"
     assert stage_mock.call_count == 0
-    assert any(rec.levelname == "ERROR" and "guess_daily_second_look_error" in rec.getMessage() for rec in caplog.records)
+    assert any(
+        rec.levelname == "ERROR" and "second_look_unavailable" in rec.getMessage()
+        for rec in caplog.records
+    )
 
     # 4. run_write_guess_daily_cards builds & forwards second_look_client via _get_client
     captured_kwargs: dict = {}

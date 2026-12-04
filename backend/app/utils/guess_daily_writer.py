@@ -1136,7 +1136,7 @@ def _build_second_look_card_summary(
         detail = market_details.get(mid, {})
         summary["target"] = {
             "market_id": mid,
-            "market_question": detail.get("name"),
+            "market_name": detail.get("name"),
             "outcome_name": src.get("outcome_name"),
             "end_date": detail.get("resolution_date"),
         }
@@ -1159,7 +1159,7 @@ def _build_second_look_card_summary(
                         "label": opt.get("label"),
                         "short": opt.get("short"),
                         "market_id": opt_mid,
-                        "market_question": detail.get("name"),
+                        "market_name": detail.get("name"),
                         "outcome_name": opt.get("outcome_name"),
                         "end_date": detail.get("resolution_date"),
                     }
@@ -1178,7 +1178,7 @@ def _build_second_look_messages(
         "titles, outcome names, and end dates.\n"
         "For each item in `cards`, verify:\n"
         "1. `prompt`, `short`, and any option `label`/`short` match the named `outcome_name` and "
-        "`market_question` without inverting Yes/No, swapping winners/teams, or adding unsupported facts.\n"
+        "`market_name` without inverting Yes/No, swapping winners/teams, or adding unsupported facts.\n"
         "2. Any mentioned month, year, or deadline matches `end_date` (or does not invent one when null).\n"
         "3. When `roast_high`/`roast_low` are present on a `chance` card, both lines stay consistent "
         "with the card's topic, prompt, and outcome without contradicting them or inventing facts.\n"
@@ -1453,7 +1453,7 @@ async def write_guess_daily_day(
                 # Fail closed whenever second look is expected but no client could be built.
                 second_look_errors += 1
                 logger.error(
-                    "guess_daily_second_look_error day=%s step=%s client unavailable (fail-closed)",
+                    "guess_daily_second_look_error second_look_unavailable day=%s step=%s",
                     target_day.isoformat(),
                     target_step,
                 )
@@ -1469,7 +1469,7 @@ async def write_guess_daily_day(
                         card=card,
                         reason="second_look_unverified",
                     )
-                stopped_reason = "second_look_client_unavailable"
+                stopped_reason = "second_look_unavailable"
                 break
             else:
                 # Second-look calls are counted in `second_look_calls` separately from
