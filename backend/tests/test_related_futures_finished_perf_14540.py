@@ -1,6 +1,6 @@
 """Regression guards for #14540: finished-game /related-futures latency & worker ping safety.
 
-Production incident (2026-12-04 1:50:45 AM PT, event 15342680 Phoenix Suns vs
+Production incident (Dec 4 1:50:45 AM PT, event 15342680 Phoenix Suns vs
 Orlando Magic, finished Nov 6): `/related-futures` caused a web worker kill
 after 7.5s (`web_supervisor` 5-second ping) and three consecutive 30s timeouts.
 
