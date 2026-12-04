@@ -92,7 +92,7 @@ function ComparePairBody({ card }: { card: ComparePairCardData }) {
             eyebrowDate={side.eyebrow_date || ""}
             title={side.title}
             headline={side.headline}
-            layout={side.layout || "rows"}
+            cardStyle={side.layout || "rows"}
             rows={side.preview_rows || []}
             footerNote={side.footer_note}
           />
@@ -110,7 +110,7 @@ function KeepFixDropBody({ card }: { card: KeepFixDropCardData }) {
         eyebrowDate={card.date_line}
         title={card.title}
         headline={card.headline}
-        layout={card.layout || "rows"}
+        cardStyle={card.layout || "rows"}
         rows={card.preview_rows || []}
         footerNote={card.footer_note}
       />
@@ -123,7 +123,7 @@ function DiscoverReaderCard({
   eyebrowDate,
   title,
   headline,
-  layout,
+  cardStyle,
   rows,
   footerNote,
 }: {
@@ -131,7 +131,7 @@ function DiscoverReaderCard({
   eyebrowDate: string;
   title: string;
   headline?: string | null;
-  layout: ReaderCardLayout;
+  cardStyle: ReaderCardLayout;
   rows: ReaderCardRow[];
   footerNote?: string | null;
 }) {
@@ -163,7 +163,7 @@ function DiscoverReaderCard({
         </h2>
       )}
 
-      {layout === "binary" && firstRow && (
+      {cardStyle === "binary" && firstRow && (
         <div className="mt-3 space-y-1.5">
           {typeof firstRow.percent === "number" ? (
             <>
@@ -200,7 +200,7 @@ function DiscoverReaderCard({
         </div>
       )}
 
-      {layout === "rows" && rows.length > 0 && (
+      {cardStyle === "rows" && rows.length > 0 && (
         <div className="mt-3 space-y-1.5">
           {rows.map((r) => (
             <div

@@ -154,8 +154,8 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
           card_a: {
             label: "Card A",
             category: "College Football",
-            eyebrow_date: "2026 Season",
-            title: "Alabama 2026 Regular Season Wins",
+            eyebrow_date: "2025 Season",
+            title: "Alabama 2025 Regular Season Wins",
             layout: "rows",
             preview_rows: [
               { label: "10 or more wins", percent: 58 },
@@ -165,8 +165,8 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
           card_b: {
             label: "Card B",
             category: "College Football",
-            eyebrow_date: "2026 Season",
-            title: "College Football: 2026 Regular Season Wins",
+            eyebrow_date: "2025 Season",
+            title: "College Football: 2025 Regular Season Wins",
             layout: "rows",
             preview_rows: [
               { label: "Alabama · 10+ wins", percent: 58 },
@@ -180,7 +180,7 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
     );
     expect(compareHtml).toContain("Card A");
     expect(compareHtml).toContain("Card B");
-    expect(compareHtml).toContain("Alabama 2026 Regular Season Wins");
+    expect(compareHtml).toContain("Alabama 2025 Regular Season Wins");
     expect(compareHtml).toContain("quiet-fill-percent-box");
     expect(compareHtml).toContain("+ 28 more teams");
     expect(compareHtml).not.toContain("internal-note-should-not-render");
@@ -190,11 +190,11 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
         kind: "keep_fix_drop",
         prompt: "Should a reader see this card as-is, fix a detail, or drop it?",
         card: {
-          title: "Will Boston Bruins advance to the Second Round of the 2027 Stanley Cup Playoffs?",
-          headline: "Up 39 points since Sep 18",
+          title: "Will Boston Bruins advance to the Second Round of the 2025 Stanley Cup Playoffs?",
+          headline: "Up 39 points recently",
           source: "internal-venue-should-not-render",
           category: "Hockey",
-          date_line: "May 5, 2027",
+          date_line: "Jan 15, 2025",
           layout: "binary",
           preview_rows: [
             { label: "Yes", percent: 52 },
@@ -206,7 +206,7 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
         },
       }),
     );
-    expect(triageHtml).toContain("Up 39 points since Sep 18");
+    expect(triageHtml).toContain("Up 39 points recently");
     expect(triageHtml).toContain("Yes 52%");
     expect(triageHtml).toContain("No 48%");
     expect(triageHtml).not.toContain("internal-venue-should-not-render");
