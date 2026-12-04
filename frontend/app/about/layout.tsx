@@ -35,6 +35,7 @@
 import type { Metadata } from "next";
 
 import { selfCanonical } from "@/lib/routeMetadata";
+import { defaultShareCard } from "@/lib/shareCard";
 import { SITE_DEFAULT_DESCRIPTION } from "@/lib/siteShareMeta";
 
 const aboutCanonical = selfCanonical("/about");
@@ -46,11 +47,13 @@ export const metadata: Metadata = {
     ...aboutCanonical.openGraph,
     title: "About · Bain Luck",
     description: SITE_DEFAULT_DESCRIPTION,
+    images: defaultShareCard(),
   },
   twitter: {
     card: "summary_large_image",
     title: "About · Bain Luck",
     description: SITE_DEFAULT_DESCRIPTION,
+    images: defaultShareCard().map((c) => c.url),
   },
 };
 

@@ -32,10 +32,7 @@ export default function PrivacyPage() {
             detailed kind of measuring is on only if you say yes, and you can
             switch it off.
           </li>
-          <li>
-            Delete your account whenever you like, and everything in it goes
-            too.
-          </li>
+          <li>Delete your account whenever you like.</li>
           <li>We never sell information about you.</li>
         </ul>
       </section>
@@ -108,8 +105,7 @@ export default function PrivacyPage() {
               </strong>{" "}
               To stop one person rating a card a hundred times, we keep a
               scrambled marker made from your network address and a secret that
-              changes every day. It cannot be turned back into your address, and
-              it is gone within 26 hours.
+              changes every day. It is gone within 26 hours.
             </li>
             <li>
               <strong className="font-semibold text-text-primary">
@@ -412,7 +408,9 @@ export default function PrivacyPage() {
           <p className="text-base text-text-primary leading-relaxed">
             The numbers themselves come from public sources we read: prediction
             markets and sportsbooks. Pictures and film details come from Pexels
-            and TMDB. None of these receive anything about you.
+            and TMDB. We send none of them anything about you. Your browser loads
+            some pictures straight from Pexels and TMDB, as it would on any
+            website.
           </p>
         </div>
 
