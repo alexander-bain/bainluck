@@ -603,6 +603,28 @@ class TestSocketStampWaitsOnThePollsLock:
                         seen["socket_waited"] = True
                         break
                     await asyncio.sleep(0.02)
+                if not seen.get("socket_waited"):
+                    activity = (
+                        await probe.execute(
+                            text(
+                                "SELECT pid, state, wait_event_type, "
+                                "       pg_blocking_pids(pid), left(query, 160) "
+                                "  FROM pg_stat_activity "
+                                " WHERE datname = current_database() "
+                                " ORDER BY pid"
+                            )
+                        )
+                    ).all()
+                    seen["last_pg_stat_activity"] = [
+                        {
+                            "pid": row[0],
+                            "state": row[1],
+                            "wait_event_type": row[2],
+                            "blocking_pids": list(row[3] or []),
+                            "query": row[4],
+                        }
+                        for row in activity
+                    ]
             await poll.commit()
             await poll.close()
 
@@ -658,7 +680,8 @@ class TestSocketStampWaitsOnThePollsLock:
 
         assert seen.get("socket_waited") is True, (
             "control: the socket's guarded UPDATE never waited on the poll's "
-            "row lock, so this case did not test the commit-time decision"
+            "row lock, so this case did not test the commit-time decision; "
+            f"pg_stat_activity={seen.get('last_pg_stat_activity')}"
         )
         assert stored["kalshi"]["value"] == POST_GOAL, (
             f"the socket's UPDATE waited on the poll, then wrote the pre-goal "
