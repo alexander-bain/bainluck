@@ -94,7 +94,7 @@ def _clear_rate_limits():
 @pytest.mark.asyncio
 async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_levels(monkeypatch):
     engine, db_sess, async_db = _setup_db()
-    day = date(2026, 12, 6)
+    day = date(2025, 11, 15)
     db_sess.add_all(
         [
             User(id=364, firebase_uid="uid-owner", email="owner@example.com"),
@@ -102,7 +102,7 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
             GuessDailyEdition(
                 day_pt=day,
                 edition_code="DEC006",
-                frozen_at=datetime(2026, 12, 6, 16, 0, tzinfo=timezone.utc),
+                frozen_at=datetime(2025, 11, 15, 16, 0, tzinfo=timezone.utc),
                 pack_json={
                     "id": day.isoformat(),
                     "code": "DEC006",
@@ -122,7 +122,7 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
 
     app.dependency_overrides[get_db] = _override
     app.dependency_overrides[get_db_rw] = _override
-    frozen_ts = datetime(2026, 12, 6, 16, 0, tzinfo=timezone.utc).timestamp()
+    frozen_ts = datetime(2025, 11, 15, 16, 0, tzinfo=timezone.utc).timestamp()
     monkeypatch.setattr(guess_routes.time, "time", lambda: frozen_ts)
     monkeypatch.setattr(guess_routes, "today_pt", lambda now=None: day)
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
@@ -141,7 +141,7 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
                 # 1. Guest vote updates aggregate guess_card_ratings ONLY (0 rows in guess_card_user_ratings)
                 r_guest = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
+                    json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
                 )
                 assert r_guest.status_code == 200
                 assert r_guest.json()["status"] == "recorded"
@@ -149,7 +149,7 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
                 # Same guest voting again on the same (day, card, target) is deduplicated (1/24h)
                 r_guest_dup = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
+                    json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
                 )
                 assert r_guest_dup.status_code == 200
                 assert r_guest_dup.json()["status"] == "already_recorded"
@@ -158,7 +158,7 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
                 r_owner = await client.post(
                     "/api/guess/rate",
                     headers={"Authorization": "Bearer tok-owner"},
-                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
+                    json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
                 )
                 assert r_owner.status_code == 200
                 assert r_owner.json()["status"] == "recorded"
@@ -168,7 +168,7 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
                     r_owner_dup = await client.post(
                         "/api/guess/rate",
                         headers={"Authorization": "Bearer tok-owner"},
-                        json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
+                        json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
                     )
                 assert r_owner_dup.status_code == 200
                 assert r_owner_dup.json()["status"] == "already_recorded"
@@ -177,7 +177,7 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
                 r_u1 = await client.post(
                     "/api/guess/rate",
                     headers={"Authorization": "Bearer tok-101"},
-                    json={"day": "2026-12-06", "card_id": "w_h_chance1", "target": "roast", "vote": "too_good"},
+                    json={"day": "2025-11-15", "card_id": "w_h_chance1", "target": "roast", "vote": "too_good"},
                 )
                 assert r_u1.status_code == 200
                 assert r_u1.json()["status"] == "recorded"
@@ -185,39 +185,39 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
                 # Mismatched vote for target -> 422 (thumbs only on card, faces only on roast)
                 r_bad_roast = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "w_h_chance1", "target": "roast", "vote": "up"},
+                    json={"day": "2025-11-15", "card_id": "w_h_chance1", "target": "roast", "vote": "up"},
                 )
                 assert r_bad_roast.status_code == 422
 
                 r_bad_card = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "funny"},
+                    json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "card", "vote": "funny"},
                 )
                 assert r_bad_card.status_code == 422
 
                 # Tap card has no roast line -> 422
                 r_tap_roast = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "roast", "vote": "good"},
+                    json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "roast", "vote": "good"},
                 )
                 assert r_tap_roast.status_code == 422
 
                 # Missing card -> 404
                 r_missing = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "missing_card", "target": "card", "vote": "up"},
+                    json={"day": "2025-11-15", "card_id": "missing_card", "target": "card", "vote": "up"},
                 )
                 assert r_missing.status_code == 404
 
                 # Extra field forbidden -> 422 (account comes strictly from session)
                 r_extra = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "up", "user_id": 1},
+                    json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "card", "vote": "up", "user_id": 1},
                 )
                 assert r_extra.status_code == 422
 
                 # Eval summary counts every rating in totals + account-level counts only (zero PII)
-                ev = await client.get("/api/guess/admin/eval-summary?days=1&end_day=2026-12-06")
+                ev = await client.get("/api/guess/admin/eval-summary?days=1&end_day=2025-11-15")
                 assert ev.status_code == 200
                 body = ev.json()
                 assert body["card_ratings"] == {

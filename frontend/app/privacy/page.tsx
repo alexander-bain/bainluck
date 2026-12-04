@@ -73,11 +73,10 @@ export default function PrivacyPage() {
             </h3>
             <p className="text-sm text-text-secondary leading-relaxed">
               When you play a Bain Luck game, we save your guesses, accuracy,
-              streaks, and any thumbs-up or thumbs-down you give a card. This
-              data is linked to your account if you are signed in, or to an
-              anonymous session identifier if you are not. We use this data to
-              display your personal stats, leaderboard position, and prediction
-              history.
+              streaks, and ratings. This data is linked to your account if you
+              are signed in, or to an anonymous session identifier if you are
+              not. We use this data to display your personal stats, leaderboard
+              position, and prediction history.
             </p>
           </div>
 

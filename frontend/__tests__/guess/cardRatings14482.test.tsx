@@ -33,13 +33,13 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
       },
     };
 
-    expect(loadCardVote("2026-12-06", "c1", "card")).toBeNull();
-    saveCardVote("2026-12-06", "c1", "card", "up");
-    expect(loadCardVote("2026-12-06", "c1", "card")).toBe("up");
-    expect(loadCardVote("2026-12-06", "c1", "roast")).toBeNull();
+    expect(loadCardVote("2025-11-15", "c1", "card")).toBeNull();
+    saveCardVote("2025-11-15", "c1", "card", "up");
+    expect(loadCardVote("2025-11-15", "c1", "card")).toBe("up");
+    expect(loadCardVote("2025-11-15", "c1", "roast")).toBeNull();
 
-    saveCardVote("2026-12-06", "c1", "roast", "too_good");
-    expect(loadCardVote("2026-12-06", "c1", "roast")).toBe("too_good");
+    saveCardVote("2025-11-15", "c1", "roast", "too_good");
+    expect(loadCardVote("2025-11-15", "c1", "roast")).toBe("too_good");
   });
 
   it("posts 5-face roast and card thumb ratings to /api/guess/rate with optional Authorization", async () => {
@@ -53,7 +53,7 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
     }) as typeof fetch;
 
     await submitCardRating({
-      day: "2026-12-06",
+      day: "2025-11-15",
       cardId: "w_h_chance1",
       target: "roast",
       vote: "too_good",
@@ -64,7 +64,7 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
     expect(calls[0].init.method).toBe("POST");
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBeUndefined();
     expect(JSON.parse(String(calls[0].init.body))).toEqual({
-      day: "2026-12-06",
+      day: "2025-11-15",
       card_id: "w_h_chance1",
       target: "roast",
       vote: "too_good",
@@ -86,7 +86,7 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
     }));
     const { submitCardRating: submitAuthed } = await import("@/lib/guess/api");
     await submitAuthed({
-      day: "2026-12-06",
+      day: "2025-11-15",
       cardId: "w_e_tap1",
       target: "card",
       vote: "up",
@@ -115,7 +115,7 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
       "utf-8",
     );
     expect(privacy.replace(/\s+/g, " ")).toContain(
-      "When you play a Bain Luck game, we save your guesses, accuracy, streaks, and any thumbs-up or thumbs-down you give a card.",
+      "When you play a Bain Luck game, we save your guesses, accuracy, streaks, and ratings.",
     );
   });
 });
