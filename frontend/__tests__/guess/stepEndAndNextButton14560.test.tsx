@@ -1,0 +1,241 @@
+/** @jest-environment jsdom */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+jest.mock("@/lib/analytics/core", () => ({
+  trackEvent: jest.fn(),
+}));
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("@/lib/guess/winChance", () => ({
+  winChances: (_pack: unknown, entries: unknown[]) =>
+    entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+  winChanceHistory: (_pack: unknown, entries: unknown[], upTo: number) =>
+    Array.from({ length: upTo + 1 }, () =>
+      entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+    ),
+}));
+
+import ChanceGame from "@/app/guess/ChanceGame";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import type { GamePack } from "@/lib/guess/types";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const DAILY_PACK: GamePack = { ...GUESS_PACK, id: "2026-12-04", code: "p145" };
+
+function mockJsonResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as unknown as Response;
+}
+
+async function flushUi(rounds = 3): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function setSliderExtreme(host: HTMLDivElement, idx: number): void {
+  const sliders = host.querySelectorAll('input[type="range"]');
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  const val = idx % 2 === 0 ? "0" : "99";
+  sliders.forEach((s) => {
+    setter?.call(s, val);
+    s.dispatchEvent(new Event("input", { bubbles: true }));
+    s.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+async function answerAndLock(host: HTMLDivElement, idx: number): Promise<void> {
+  const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+  if (tapZero) {
+    await act(async () => {
+      tapZero.click();
+    });
+  } else {
+    await act(async () => {
+      setSliderExtreme(host, idx);
+    });
+  }
+  const lockBtn = host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement;
+  await act(async () => {
+    lockBtn.click();
+  });
+}
+
+describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card button", () => {
+  let host: HTMLDivElement;
+  let root: Root | null = null;
+  const ratingCalls: { target: string; vote: string }[] = [];
+
+  beforeEach(() => {
+    localStorage.clear();
+    ratingCalls.length = 0;
+    window.scrollTo = jest.fn();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/rate")) {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        ratingCalls.push({ target: String(body.target || ""), vote: String(body.vote || "") });
+        return mockJsonResponse(200, { ok: true });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAILY_PACK.id,
+          edition_code: DAILY_PACK.code,
+          steps: DAILY_PACK.steps.map((s) => ({ name: s.name })),
+          total_count: 0,
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          entries: [],
+          me: null,
+        });
+      }
+      return mockJsonResponse(200, {});
+    }) as unknown as typeof fetch;
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    host.remove();
+  });
+
+  it("shows overall 15 progress, puts remaining-cards + next-step button first on step 1 & step 2 ends, and keeps Next card in view on rated reveals", async () => {
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi();
+
+    expect(host.textContent).toContain("15 cards in 3 steps.");
+
+    const nameInput = host.querySelector('[data-testid="name-input"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(nameInput, "Alex");
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+
+    // Easy cards (indices 0..4) -> Step 1 end screen
+    for (let i = 0; i < 5; i++) {
+      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`Easy · ${i + 1} of 15`);
+      await answerAndLock(host, i);
+      const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+      expect(nextBtn).not.toBeNull();
+      expect(nextBtn?.textContent).toBe(i === 4 ? "See how Easy went" : "Next card");
+      await act(async () => {
+        nextBtn!.click();
+      });
+    }
+
+    const step1 = host.querySelector('[data-testid="step-end"]') as HTMLElement | null;
+    expect(step1?.getAttribute("data-step")).toBe("1");
+    expect(host.querySelector('[data-testid="step-remaining"]')?.textContent).toBe("10 more cards: Medium, then Hard.");
+    const roundBtn1 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
+    expect(roundBtn1.textContent).toBe("On to Medium");
+    const good1 = host.querySelector('[data-testid="good-cards"]') as HTMLElement;
+    const stepTable1 = host.querySelector('[data-testid="step-table"]') as HTMLElement;
+    expect(stepTable1).toBeTruthy();
+    expect(Boolean(roundBtn1.compareDocumentPosition(stepTable1) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(roundBtn1.compareDocumentPosition(good1) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    await act(async () => {
+      roundBtn1.click();
+    });
+
+    // Medium cards (indices 5..9) -> Step 2 end screen
+    for (let i = 5; i < 10; i++) {
+      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`Medium · ${i + 1} of 15`);
+      await answerAndLock(host, i);
+      const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+      expect(nextBtn).not.toBeNull();
+      await act(async () => {
+        nextBtn!.click();
+      });
+    }
+
+    const step2 = host.querySelector('[data-testid="step-end"]') as HTMLElement | null;
+    expect(step2?.getAttribute("data-step")).toBe("2");
+    expect(host.querySelector('[data-testid="step-remaining"]')?.textContent).toBe("5 more cards: Hard.");
+    const roundBtn2 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
+    expect(roundBtn2.textContent).toBe("On to Hard");
+    const good2 = host.querySelector('[data-testid="good-cards"]') as HTMLElement;
+    const stepTable2 = host.querySelector('[data-testid="step-table"]') as HTMLElement;
+    expect(stepTable2).toBeTruthy();
+    expect(Boolean(roundBtn2.compareDocumentPosition(stepTable2) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(roundBtn2.compareDocumentPosition(good2) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    await act(async () => {
+      roundBtn2.click();
+    });
+
+    // Hard card 11 (index 10): has a roast line (`data-testid="line"`).
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 11 of 15");
+    await answerAndLock(host, 10);
+    const roastLine = host.querySelector('[data-testid="line"]') as HTMLElement | null;
+    expect(roastLine).not.toBeNull();
+    expect(host.textContent).toContain("How was that line?");
+    expect(host.textContent).not.toContain("Tap one to go on.");
+
+    const hardNextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+    const thumbUp = host.querySelector('[data-testid="rate-card-up"]') as HTMLButtonElement;
+    const rate1 = host.querySelector('[data-testid="rate-1"]') as HTMLButtonElement;
+    expect(hardNextBtn).not.toBeNull();
+    expect(hardNextBtn?.textContent).toBe("Next card");
+    // Call 124 Done when #7: ratings sit below Next card so button stays in view at 390pt.
+    expect(Boolean(hardNextBtn!.compareDocumentPosition(thumbUp) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(hardNextBtn!.compareDocumentPosition(rate1) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    const card11Prompt = host.querySelector('[data-testid="prompt"]')?.textContent;
+    // Call 124 Done when #8: thumb alone does not advance and does not hide Next card.
+    await act(async () => {
+      thumbUp.click();
+    });
+    expect(host.querySelector('[data-testid="reveal"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="next-button"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="rate-card-up"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-testid="prompt"]')?.textContent).toBe(card11Prompt);
+
+    // Clicking Next card with no face rating advances to card 12.
+    await act(async () => {
+      (host.querySelector('[data-testid="next-button"]') as HTMLButtonElement).click();
+    });
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 12 of 15");
+
+    // On card 12, tapping a face still submits the roast vote AND advances to card 13.
+    await answerAndLock(host, 11);
+    const rate3 = host.querySelector('[data-testid="rate-3"]') as HTMLButtonElement;
+    await act(async () => {
+      rate3.click();
+    });
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 13 of 15");
+    expect(ratingCalls.some((c) => c.target === "roast" && c.vote === "good")).toBe(true);
+  });
+});

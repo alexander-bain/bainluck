@@ -106,7 +106,8 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
     expect(src).toContain("rate-card-");
     expect(src).toContain('submitRating(card.id, "roast", face.vote)');
     expect(src).toContain("text-xs font-bold text-text-primary\">Was this a good card?");
-    expect(src).toContain("text-sm font-bold text-text-primary\">How was that line? Tap one to go on.");
+    expect(src).toContain("text-sm font-bold text-text-primary\">How was that line?");
+    expect(src).not.toContain("Tap one to go on.");
     expect(src).toContain("whitespace-nowrap text-xs font-bold leading-tight tracking-tight text-text-primary");
     expect(src).not.toMatch(/bg-gray-9|bg-slate-9|dark:/);
 
