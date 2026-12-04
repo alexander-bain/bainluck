@@ -2659,6 +2659,45 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   text-align: center;
   background: var(--paper);
 }
+.waitingFigure {
+  display: flex;
+  flex: 1 1 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px;
+}
+.builderWaitLamp {
+  --wait-tint: var(--secondary);
+  display: grid;
+  flex: 1 1 7.5rem;
+  min-width: 0;
+  text-align: start;
+  gap: 2px;
+  padding: 4px 5px;
+  border: 1px solid var(--wait-tint);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: clamp(11px, .78em, 15px);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.builderWaitLamp[data-waiting-on="owner"] { --wait-tint: var(--amber); }
+.builderWaitLabel {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.builderWaitLabel i {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wait-tint);
+}
 .floorWorker[data-away] { visibility: hidden; }
 .floorWorker:is(:focus-visible, :hover) {
   outline: 1px solid var(--workshop-copper);

@@ -32,6 +32,7 @@ import styles from "./factory.module.css";
 import Worker from "./Worker";
 import EventScene from "./EventScene";
 import BuilderNamePanel from "./BuilderNamePanel";
+import BuilderWaitLamp from "./BuilderWaitLamp";
 import CrewCard from "./CrewCard";
 import DailyPictures from "./DailyPictures";
 import { crewAction, crewPose, placeCrew, type FloorCrew } from "./crewMotion";
@@ -52,6 +53,7 @@ import { clipboard, median } from "./signs";
 import { useDayReplay } from "./useDayReplay";
 import { useFactoryDisplay } from "./useFactoryDisplay";
 import type { FactoryDisplayReading } from "./displayReading";
+import type { WaitLampReading } from "./waitLamps";
 import type { GitHubActivity } from "./githubActivity";
 import { compareFactoryPublications, validateSnapshot, type FactoryRead } from "./data";
 import { useReplayJournal } from "./replayJournal";
@@ -236,16 +238,20 @@ export default function FactoryFloor(initial: {
   readFailed?: boolean;
   buildCommit?: string | null;
   activity?: GitHubActivity;
+  waitReading?: WaitLampReading;
   renderedAt: string;
 }) {
   usePageTracking({ pageType: "home", pageTitle: "The Factory" });
   useScrollDepth({ pageType: "home" });
   useEngagementTime({ pageType: "home" });
   const [refresh, setRefresh] = useState<{ initialAt: string; reading: FactoryDisplayReading }>();
+  const [waitReading, setWaitReading] = useState(initial.waitReading);
   const { data: snapshot, lastGoodAt, readAt, readFailed = false, activity } =
     refresh?.initialAt === initial.renderedAt ? refresh.reading : initial;
   const receiveReading = useCallback((reading: FactoryDisplayReading) => {
     setRefresh({ initialAt: initial.renderedAt, reading });
+    const nextWait = reading.waitReading;
+    if (nextWait) setWaitReading(previous => !previous || nextWait.at >= previous.at ? nextWait : previous);
   }, [initial.renderedAt]);
   const [selectedCrate, selectCrate] = useState<string | null>(null);
   const [selectedGroup, selectGroup] = useState<CrateGroup | null>(null);
@@ -540,6 +546,8 @@ export default function FactoryFloor(initial: {
   const visible = [...onFloor, ...shipped];
   const floorCrew = placeCrew(data, recordTime, visible);
   const resting = floorCrew.filter(person => !person.position);
+  const factoryWait = replay.session ? undefined : waitReading?.lamps.Factory;
+  const factoryBay = factoryWait && visible.find(change => change.builder === "Factory" && onActiveFloor(change));
   const jams = data.jams.filter(
     (jam) =>
       Date.parse(jam.qualifies_at) <= Date.parse(now) &&
@@ -595,7 +603,7 @@ export default function FactoryFloor(initial: {
 
   function workerFigure({ identity: id, pose }: FloorCrew) {
     const away = sceneActor === id;
-    return (
+    const figure = (
       <button
         key={id}
         type="button"
@@ -611,6 +619,14 @@ export default function FactoryFloor(initial: {
         <Worker identity={id} state={pose} onFloor />
       </button>
     );
+    if (id === "Fable" || !waitReading || replay.session) return figure;
+    const lamp = waitReading.lamps[id];
+    return lamp ? (
+      <div key={id} className={styles.waitingFigure}>
+        {figure}
+        <BuilderWaitLamp builder={id} lamp={lamp} now={now} readAt={waitReading.at} />
+      </div>
+    ) : figure;
   }
 
   function crewCard(id: CrewIdentity, titleId?: string) {
@@ -913,6 +929,9 @@ export default function FactoryFloor(initial: {
                         <div>{restHere.map(workerFigure)}</div>
                       </div>
                     )}
+                    {factoryWait && waitReading && !factoryBay && lineIndex === 0 && (
+                      <BuilderWaitLamp builder="Factory" lamp={factoryWait} now={now} readAt={waitReading.at} />
+                    )}
                   </div>
                   <div className={styles.machines}>
                     {stations.map((station) => {
@@ -1057,6 +1076,9 @@ export default function FactoryFloor(initial: {
                             {inspection?.approvals?.bot && <span>Bot approved #{inspection.number}</span>}
                             {inspection?.approvals?.fable && <span>{names.Fable} cleared #{inspection.number}</span>}
                           </div>
+                          {factoryWait && waitReading && factoryBay?.line === line && factoryBay.station === station && (
+                            <BuilderWaitLamp builder="Factory" lamp={factoryWait} now={now} readAt={waitReading.at} />
+                          )}
                         </div>
                       );
                     })}
