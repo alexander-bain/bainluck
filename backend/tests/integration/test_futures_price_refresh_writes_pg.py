@@ -2973,6 +2973,12 @@ async def test_polymarket_player_lines_keep_polling_then_withdraw_only_confirmed
     clingan_name = "Donovan Clingan: Rebounds O/U 15.5"
     henderson, henderson_leg = await seed("0x101", henderson_name, 0.09)
     clingan, clingan_leg = await seed("0x102", clingan_name, 0.11)
+    await db.execute(update(FuturesOutcome).where(FuturesOutcome.id == clingan_leg).values(rank=1))
+    clingan_sibling = FuturesOutcome(
+        market_id=clingan, external_id="0x105_yes", name="Alternate line",
+        current_probability=0.09, rank=2,
+    )
+    db.add(clingan_sibling)
     unknown, unknown_leg = await seed("0x103", "Ace Bailey: Assists O/U 3.5", 0.27)
     await seed("0x104", "Jazz vs. Trail Blazers: Total Points O/U 217.5", 0.52)
     await db.commit()
@@ -3005,6 +3011,12 @@ async def test_polymarket_player_lines_keep_polling_then_withdraw_only_confirmed
     probability, points = await _vp_row(db, henderson_leg)
     assert float(probability) == pytest.approx(0.995) and points == 1
     assert await _vp_row(db, clingan_leg) == (None, 0)
+    ranks = await db.execute(
+        select(FuturesOutcome.id, FuturesOutcome.rank)
+        .where(FuturesOutcome.market_id == clingan)
+        .order_by(FuturesOutcome.rank)
+    )
+    assert ranks.all() == [(clingan_sibling.id, 1), (clingan_leg, 2)]
     assert float((await _vp_row(db, unknown_leg))[0]) == pytest.approx(0.27)
     assert stats["pregame_prop_quotes_withdrawn"] == 1 and stats["errors"] == []
 

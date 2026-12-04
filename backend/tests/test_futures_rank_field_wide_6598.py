@@ -339,7 +339,8 @@ def test_the_stale_row_a_poll_never_saw_keeps_its_age(session):
 #                                     venue-closed withdrawal when no leg
 #                                     priced (#1826)
 #   tournament_price_refresh.py    1  one PARTITION BY statement per pass
-#   kalshi_ws.py                   1  per flush
+#   kalshi_ws.py                   2  per flush and when refreshing a live book
+#   venue_poll_30s.py              1  per repriced market or withdrawn player line
 #   polymarket_ws.py               2  per flush · the wide-book withdrawal (#9934)
 #   datagolf.py                    2  pre-tournament poll · live poll
 #   prediction_market_matching.py  2  the live poll's Kalshi and Polymarket arms
@@ -354,7 +355,8 @@ WIRED_WRITERS = {
     "tasks/polymarket.py": 2,
     "tasks/futures_price_refresh.py": 6,
     "tasks/tournament_price_refresh.py": 1,
-    "tasks/kalshi_ws.py": 1,
+    "tasks/kalshi_ws.py": 2,
+    "tasks/venue_poll_30s.py": 1,
     "tasks/polymarket_ws.py": 2,
     "tasks/datagolf.py": 2,
     "tasks/prediction_market_matching.py": 2,
@@ -818,8 +820,13 @@ def test_each_wired_writer_still_re_derives_at_every_boundary_it_claims():
         assert "from app.utils.futures_rank import" in src, (
             f"{module} does not import the field-wide re-rank"
         )
-        found = src.count("rerank_market_field_stmt(") + src.count(
-            "rerank_market_fields_stmt("
+        found = sum(
+            src.count(f"{statement}(")
+            for statement in (
+                "rerank_market_field_stmt",
+                "rerank_market_fields_stmt",
+                "rerank_market_field_skip_locked_stmt",
+            )
         )
         assert found == boundaries, (
             f"{module} re-derives the field at {found} boundaries, expected "
