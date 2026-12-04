@@ -7,7 +7,11 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 
-from app.utils.generic_market_history import TRADE_EXECUTION_TIER, VenuePoint, validate_payload
+from app.utils.generic_market_history import (
+    TRADE_EXECUTION_TIER,
+    VenuePoint,
+    validate_payload,
+)
 
 SWING_WINDOW = timedelta(hours=48)
 SWING_SIZE = Decimal("0.20")
@@ -25,7 +29,12 @@ class DatedTrade:
     executed_value: Decimal
 
     def as_row(self) -> list[str]:
-        return [self.key, self.at.isoformat(), str(self.probability), str(self.executed_value)]
+        return [
+            self.key,
+            self.at.isoformat(),
+            str(self.probability),
+            str(self.executed_value),
+        ]
 
 
 def _decimal(value) -> Decimal | None:
@@ -58,10 +67,18 @@ def _epoch_time(value) -> datetime | None:
 
 def _trade(key: str, at, price, size, *, invert: bool) -> DatedTrade | None:
     value, quantity = _decimal(price), _decimal(size)
-    if at is None or value is None or quantity is None or not 0 < value < 1 or quantity <= 0:
+    if (
+        at is None
+        or value is None
+        or quantity is None
+        or not 0 < value < 1
+        or quantity <= 0
+    ):
         return None
     probability = 1 - value if invert else value
-    return DatedTrade(sha256(key.encode()).hexdigest(), at, probability, value * quantity)
+    return DatedTrade(
+        sha256(key.encode()).hexdigest(), at, probability, value * quantity
+    )
 
 
 def polymarket_trades(
@@ -118,8 +135,17 @@ def retained_trades(rows, *, now: datetime) -> list[DatedTrade]:
         if not isinstance(row, list) or len(row) != 4 or not isinstance(row[0], str):
             continue
         key, at_raw, probability_raw, value_raw = row
-        at, probability, value = _time(at_raw), _decimal(probability_raw), _decimal(value_raw)
-        if at is not None and at <= now and probability is not None and 0 < probability < 1:
+        at, probability, value = (
+            _time(at_raw),
+            _decimal(probability_raw),
+            _decimal(value_raw),
+        )
+        if (
+            at is not None
+            and at <= now
+            and probability is not None
+            and 0 < probability < 1
+        ):
             if value is not None and value > 0:
                 trades.append(DatedTrade(key, at, probability, value))
     return trades
@@ -149,7 +175,9 @@ def supported_trade_points(trades: Sequence[DatedTrade]) -> list[VenuePoint]:
         largest = max(fill.executed_value for fill in fills)
         prices = {fill.probability for fill in fills if fill.executed_value == largest}
         if len(prices) == 1:
-            points.append(VenuePoint(at, float(prices.pop()), tier=TRADE_EXECUTION_TIER))
+            points.append(
+                VenuePoint(at, float(prices.pop()), tier=TRADE_EXECUTION_TIER)
+            )
     return points
 
 
@@ -175,8 +203,15 @@ def bound_trade_tapes(payload, market, outcomes, *, now: datetime) -> dict:
     tapes = {}
     for outcome in outcomes:
         entry = payload["outcomes"].get(str(outcome.id))
-        if outcome.id not in refused and isinstance(entry, dict) and EXECUTIONS in entry:
-            tapes[outcome.id] = (entry["contract"], retained_trades(entry[EXECUTIONS], now=now))
+        if (
+            outcome.id not in refused
+            and isinstance(entry, dict)
+            and EXECUTIONS in entry
+        ):
+            tapes[outcome.id] = (
+                entry["contract"],
+                retained_trades(entry[EXECUTIONS], now=now),
+            )
     return tapes
 
 
@@ -187,8 +222,10 @@ def volatile_outcomes(
     previous: dict[int, Decimal] = {}
     jumps: dict[int, int] = defaultdict(int)
     window = [
-        row for row in rows
-        if row.bookmaker == venue and (at := getattr(row, "captured_at", None)) is not None
+        row
+        for row in rows
+        if row.bookmaker == venue
+        and (at := getattr(row, "captured_at", None)) is not None
         and since <= at <= through
     ]
     for row in sorted(window, key=lambda record: record.captured_at):

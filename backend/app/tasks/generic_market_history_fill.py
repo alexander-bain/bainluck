@@ -348,7 +348,10 @@ async def publish_durable_history(
 async def read_durable_history(
     db: Any, market_id: int, *, now: datetime | None = None, for_trade_retention: bool = False
 ) -> dict | None:
-    """The durable bank if it is within its declared life, else None. NEVER raises.
+    """Read the quote bank within its TTL or recover saved executions for a fill.
+
+    The normal quote reader treats a failed read as a miss. A trade refresh must
+    distinguish that failure from an empty bank before replacing durable data.
 
     🔴 THE READ RUNS IN A SAVEPOINT THAT IS ROLLED BACK, AND THE ROLLBACK IS THE
     POINT. `read_snapshot` bounds itself with `SET LOCAL statement_timeout =
@@ -378,7 +381,7 @@ async def read_durable_history(
             expected_version=CACHE_VERSION,
             # The generous bound of the two, because which one applies is a fact
             # carried BY the payload and cannot be known before reading it.
-            max_age_s=None if for_trade_retention else SETTLED_CACHE_TTL_SECONDS,
+            max_age_s=float("inf") if for_trade_retention else SETTLED_CACHE_TTL_SECONDS,
             now=stamp,
         )  # ← THE TRAILING COMMENT IS LOAD-BEARING, and not for a reader.
         # `scan_mutation_residue` Pass B sweeps every CHANGED file for the
@@ -391,6 +394,8 @@ async def read_durable_history(
         # right to be blunt, and the cost is one clause. Same fix as
         # `repair_polymarket_single_leg_label.py` and four siblings.
     except Exception as exc:  # noqa: BLE001 — a durable read never breaks a chart
+        if for_trade_retention:
+            raise
         logger.warning("generic market history: durable read failed for %s: %s",
                        market_id, str(exc)[:160])
         return None
@@ -409,7 +414,7 @@ async def read_durable_history(
 async def read_durable_histories(
     db: Any, market_ids: list[int], *, now: datetime
 ) -> dict[int, dict]:
-    """Read the candidate boards' venue evidence with one bounded query."""
+    """Read retained trade evidence for marked boards with one bounded query."""
     from app.services.durable_snapshots import read_snapshots
 
     if not market_ids:
@@ -420,7 +425,7 @@ async def read_durable_histories(
         try:
             reads = await read_snapshots(
                 db, list(identities), expected_version=CACHE_VERSION,
-                max_age_s=SETTLED_CACHE_TTL_SECONDS, now=now,
+                max_age_s=float("inf"), now=now,
             )
         finally:
             await nested.rollback()
@@ -428,9 +433,9 @@ async def read_durable_histories(
         logger.warning("could not read the candidate boards' venue history", exc_info=True)
         return {}
     return {
-        identities[identity]: payload
+        identities[identity]: read.envelope.payload
         for identity, read in reads.items()
-        if (payload := _history_payload_within_ttl(read, now)) is not None
+        if read.ok and read.envelope is not None
     }
 
 
@@ -1247,7 +1252,7 @@ async def build_generic_history(
             except Exception:  # noqa: BLE001, S110 — closing never masks the run
                 pass
 
-    degraded = bool(stats.get("fetch_errors") or stats.get("window_errors"))
+    degraded = bool(stats.get("fetch_errors") or stats.get("window_errors") or stats.get("trade_errors"))
 
     # 🔴 WHAT *THIS* ATTEMPT GOT, COUNTED BEFORE THE LAST-GOOD MERGE — the only
     # line in this function from which that is still visible. Past it, a series
@@ -1285,7 +1290,7 @@ async def build_generic_history(
 
     _compact_entries(outcomes, entries, now, market=market)
     if trade_outcome_ids:
-        prior = bound_trade_tapes(prior_trade_bank or last_good, market, outcomes, now=now)
+        prior = bound_trade_tapes(prior_trade_bank or last_good, market, market.outcomes, now=now)
         _attach_trade_tapes(entries, prior, tapes, trade_outcome_ids, now=now)
     for entry in entries.values():
         if entry["points"]:
@@ -1299,7 +1304,7 @@ async def build_generic_history(
 async def _stamp_bank_marker(
     session: Any, market_id: int, marker: dict | None, *, trade_outcomes: dict | None = None
 ) -> None:
-    """Record durably that this market HAS venue history (#7736).
+    """Record the venue-history receipt and selected contract identities.
 
     Merged into `market_metadata` with a Core ``||`` JSONB merge (gotcha #4 — no
     ORM attribute assignment for JSONB, and `_write_seed_marker`'s idiom), so a
@@ -1404,11 +1409,16 @@ async def fill_generic_market_history(
     trade_targets = await _select_trade_outcomes(session, market, now)
     trade_inputs = {}
     if trade_targets:
+        try:
+            prior_trade_bank = await read_durable_history(
+                session, market_id, now=now, for_trade_retention=True
+            )
+        except Exception:
+            logger.warning("dated trades: prior bank unavailable for %s", market_id, exc_info=True)
+            return {"market_id": market_id, "status": "trade_bank_unavailable"}
         trade_inputs = {
             "trade_outcome_ids": trade_targets,
-            "prior_trade_bank": await read_durable_history(
-                session, market_id, now=now, for_trade_retention=True
-            ),
+            "prior_trade_bank": prior_trade_bank,
         }
     payload = await build_generic_history(
         session, market,
