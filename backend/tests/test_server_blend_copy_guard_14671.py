@@ -89,5 +89,8 @@ def test_discover_bundles_has_no_unapproved_blend_copy():
 
 
 def test_replaced_bain_luck_blend_footer_is_absent():
+    from app.utils.discover_bundles import NFL_DIVISION_ROUNDUP_FOOTER
+
     text = (REPO_ROOT / TARGET_FILE).read_text(encoding="utf-8")
     assert "Bain Luck blend" not in text
+    assert NFL_DIVISION_ROUNDUP_FOOTER == "The 4 closest of 8 divisions"
