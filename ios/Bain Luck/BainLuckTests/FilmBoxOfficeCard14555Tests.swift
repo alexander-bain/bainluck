@@ -72,29 +72,79 @@ final class FilmBoxOfficeCard14555Tests: XCTestCase {
         XCTAssertTrue(openingText.uppercased().contains("OPENING WEEKEND"), "First weekend must read Opening weekend: \(openingText)")
     }
 
+    func testWayBMultiFilmPillsRenderWithoutEllipsisAndKeepUniformCardHeight() throws {
+        let slate = FilmBoxOfficeCard14555.weekendSlateFixture
+        XCTAssertEqual(slate.map(\.shortPillTitle), ["Hunger Games", "Violent Night 2", "Behemoth!"])
+        XCTAssertFalse(slate.contains(where: { $0.shortPillTitle.contains("...") || $0.shortPillTitle.contains("…") }))
+
+        for typeSize in [DynamicTypeSize.large, .xxxLarge] {
+            let canvasHeight: CGFloat = typeSize == .xxxLarge ? 740 : 510
+            let sizeZero = try measureSlateCardSize(
+                films: slate,
+                selectedIndex: 0,
+                typeSize: typeSize,
+                height: canvasHeight
+            )
+            let sizeOne = try measureSlateCardSize(
+                films: slate,
+                selectedIndex: 1,
+                typeSize: typeSize,
+                height: canvasHeight
+            )
+            let sizeTwo = try measureSlateCardSize(
+                films: slate,
+                selectedIndex: 2,
+                typeSize: typeSize,
+                height: canvasHeight
+            )
+            XCTAssertEqual(sizeZero.height, sizeOne.height, accuracy: 0.5, "Switching pills must not change card height at \(typeSize)")
+            XCTAssertEqual(sizeZero.height, sizeTwo.height, accuracy: 0.5, "Switching to film 2 must not change card height at \(typeSize)")
+        }
+
+        let defaultSlateImg = try renderSlate390Light(films: slate, selectedIndex: 0, typeSize: .large, height: 500)
+        let defaultText = try recognizeText(in: defaultSlateImg)
+        XCTAssertTrue(defaultText.contains("Hunger Games"), "Expected first pill in render: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("Violent Night 2"), "Expected second pill in render: \(defaultText)")
+        XCTAssertTrue(defaultText.uppercased().contains("WEEKEND BOX OFFICE"), "Active film 0 uses Weekend box office: \(defaultText)")
+        XCTAssertFalse(defaultText.contains("..."), "Pills must never truncate with ellipsis: \(defaultText)")
+
+        let switchedSlateImg = try renderSlate390Light(films: slate, selectedIndex: 1, typeSize: .large, height: 500)
+        let switchedText = try recognizeText(in: switchedSlateImg)
+        XCTAssertTrue(switchedText.uppercased().contains("OPENING WEEKEND"), "Active film 1 uses Opening weekend: \(switchedText)")
+        XCTAssertTrue(switchedText.contains("$8M"), "Expected Violent Night 2 range when selected: \(switchedText)")
+        XCTAssertTrue(switchedText.contains("58% chance"), "Expected Violent Night 2 chance pill: \(switchedText)")
+
+        let largestSlateImg = try renderSlate390Light(films: slate, selectedIndex: 0, typeSize: .xxxLarge, height: 740)
+        let largestText = try recognizeText(in: largestSlateImg)
+        XCTAssertTrue(largestText.contains("Hunger Games"), "Expected Hunger Games pill at xxxLarge: \(largestText)")
+        XCTAssertTrue(largestText.contains("40% chance"), "Expected 40% chance pill at xxxLarge: \(largestText)")
+        XCTAssertFalse(largestText.contains("..."), "No ellipsis truncation at xxxLarge: \(largestText)")
+    }
+
     func testRenders14555BuiltCardPicturesWhenRequested() throws {
-        guard let outDir = ProcessInfo.processInfo.environment["RENDER_14555_BUILD_DIR"], !outDir.isEmpty else {
+        let env = ProcessInfo.processInfo.environment
+        guard let outDir = env["RENDER_14555_BUILD_DIR"] ?? env["TEST_RUNNER_RENDER_14555_BUILD_DIR"],
+              !outDir.isEmpty else {
             return
         }
         let dir = URL(fileURLWithPath: outDir, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let defaultImg = try renderCard390Light(
-            data: FilmBoxOfficeCard14555.hungerGamesThirdWeekendFixture,
-            typeSize: .large,
-            height: 460
-        )
-        try XCTUnwrap(defaultImg.pngData()).write(
-            to: dir.appendingPathComponent("14555-drawing1-built-light-default-390.png")
+        let slate = FilmBoxOfficeCard14555.weekendSlateFixture
+
+        let wayBDefault = try renderSlate390Light(films: slate, selectedIndex: 0, typeSize: .large, height: 500)
+        try XCTUnwrap(wayBDefault.pngData()).write(
+            to: dir.appendingPathComponent("14555-way-b-light-default-390.png")
         )
 
-        let largestImg = try renderCard390Light(
-            data: FilmBoxOfficeCard14555.hungerGamesThirdWeekendFixture,
-            typeSize: .xxxLarge,
-            height: 670
+        let wayBFilm2 = try renderSlate390Light(films: slate, selectedIndex: 1, typeSize: .large, height: 500)
+        try XCTUnwrap(wayBFilm2.pngData()).write(
+            to: dir.appendingPathComponent("14555-way-b-film2-light-default-390.png")
         )
-        try XCTUnwrap(largestImg.pngData()).write(
-            to: dir.appendingPathComponent("14555-drawing1-built-light-largest-390.png")
+
+        let wayBLargest = try renderSlate390Light(films: slate, selectedIndex: 0, typeSize: .xxxLarge, height: 740)
+        try XCTUnwrap(wayBLargest.pngData()).write(
+            to: dir.appendingPathComponent("14555-way-b-light-largest-390.png")
         )
     }
 
@@ -105,9 +155,58 @@ final class FilmBoxOfficeCard14555Tests: XCTestCase {
         typeSize: DynamicTypeSize,
         height: CGFloat
     ) throws -> UIImage {
+        try renderCanvas390Light(typeSize: typeSize, height: height) {
+            FilmBoxOfficeCardView14555(data: data)
+        }
+    }
+
+    private func renderSlate390Light(
+        films: [FilmBoxOfficeCardData14555],
+        selectedIndex: Int,
+        typeSize: DynamicTypeSize,
+        height: CGFloat
+    ) throws -> UIImage {
+        try renderCanvas390Light(typeSize: typeSize, height: height) {
+            FilmBoxOfficeCardView14555(films: films, initialSelectedIndex: selectedIndex)
+        }
+    }
+
+    private func measureSlateCardSize(
+        films: [FilmBoxOfficeCardData14555],
+        selectedIndex: Int,
+        typeSize: DynamicTypeSize,
+        height: CGFloat
+    ) throws -> CGSize {
+        let host = hostForMeasurement(
+            FilmBoxOfficeCardView14555(films: films, initialSelectedIndex: selectedIndex)
+                .frame(width: 358),
+            at: typeSize
+        )
+        host.overrideUserInterfaceStyle = .light
+        let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) }
+            ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: height))
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: height)
+        host.view.frame = window.bounds
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        return host.sizeThatFits(in: CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude))
+    }
+
+    private func renderCanvas390Light<Content: View>(
+        typeSize: DynamicTypeSize,
+        height: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) throws -> UIImage {
         let canvas = ZStack(alignment: .top) {
             DS.surface.ignoresSafeArea()
-            FilmBoxOfficeCardView14555(data: data)
+            content()
                 .padding(.horizontal, 16)
                 .padding(.top, 16)
         }

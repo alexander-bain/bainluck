@@ -1,25 +1,44 @@
 import SwiftUI
 
-/// Drawing 1 single-film box-office range columns card (#14555 / Ruling 603).
+/// Drawing 1 box-office range columns card (#14555 / Ruling 603), with optional Way B
+/// multi-film switcher pills above the shared card body.
 /// Every text label uses `DS.textPrimary`, `DS.textSecondaryReadable`, `DS.blueReadable`,
 /// or `DS.textOnAccent` (nothing fainter).
 struct FilmBoxOfficeCardView14555: View {
-    let data: FilmBoxOfficeCardData14555
+    let films: [FilmBoxOfficeCardData14555]
     var onLike: (() -> Void)?
     var onShare: (() -> Void)?
 
+    @State private var selectedIndex: Int
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private var columns: [FilmBoxOfficeRange14555] {
-        Array(data.ranges.prefix(4))
+    init(
+        data: FilmBoxOfficeCardData14555,
+        onLike: (() -> Void)? = nil,
+        onShare: (() -> Void)? = nil
+    ) {
+        self.films = [data]
+        self.onLike = onLike
+        self.onShare = onShare
+        self._selectedIndex = State(initialValue: 0)
     }
 
-    private var leaderIndex: Int? {
-        FilmBoxOfficeCard14555.leaderIndex(in: columns)
+    init(
+        films: [FilmBoxOfficeCardData14555],
+        initialSelectedIndex: Int = 0,
+        onLike: (() -> Void)? = nil,
+        onShare: (() -> Void)? = nil
+    ) {
+        self.films = films
+        self.onLike = onLike
+        self.onShare = onShare
+        let clamped = films.isEmpty ? 0 : max(0, min(films.count - 1, initialSelectedIndex))
+        self._selectedIndex = State(initialValue: clamped)
     }
 
-    private var maxColumnPercent: Int {
-        max(1, columns.map(\.percent).max() ?? 1)
+    private var activeIndex: Int {
+        guard !films.isEmpty else { return 0 }
+        return max(0, min(films.count - 1, selectedIndex))
     }
 
     private var posterSize: CGSize {
@@ -32,10 +51,21 @@ struct FilmBoxOfficeCardView14555: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            headerRow
-            filmRow
-            highlightBand
-            columnsChart
+            if films.count > 1 {
+                filmSwitcherRow
+            }
+
+            // Stack all films so the tallest film sets the intrinsic height; switching pills never jumps layout.
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(films.enumerated()), id: \.element.id) { index, film in
+                    let isActive = index == activeIndex
+                    filmBody(for: film)
+                        .opacity(isActive ? 1 : 0)
+                        .allowsHitTesting(isActive)
+                        .accessibilityHidden(!isActive)
+                }
+            }
+
             Divider()
                 .overlay(DS.border)
             footerRow
@@ -52,16 +82,53 @@ struct FilmBoxOfficeCardView14555: View {
 
     // MARK: - Subviews
 
+    private var filmSwitcherRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(films.enumerated()), id: \.element.id) { index, film in
+                    let isSelected = index == activeIndex
+                    Button {
+                        selectedIndex = index
+                    } label: {
+                        Text(film.shortPillTitle)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(isSelected ? DS.textOnAccent : DS.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                isSelected ? DS.blueReadable : DS.trackBg,
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func filmBody(for film: FilmBoxOfficeCardData14555) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            headerRow(for: film)
+            filmRow(for: film)
+            highlightBand(for: film)
+            columnsChart(for: film)
+        }
+    }
+
     @ViewBuilder
-    private var headerRow: some View {
-        let kickerLabel = Text(data.truthKicker)
+    private func headerRow(for film: FilmBoxOfficeCardData14555) -> some View {
+        let kickerLabel = Text(film.truthKicker)
             .textCase(.uppercase)
             .font(.caption.weight(.bold))
             .tracking(0.6)
             .foregroundStyle(DS.textSecondaryReadable)
             .fixedSize(horizontal: false, vertical: true)
 
-        let categoryPill = Text(data.categoryTag)
+        let categoryPill = Text(film.categoryTag)
             .font(.caption2.weight(.bold))
             .tracking(0.5)
             .foregroundStyle(DS.textPrimary)
@@ -84,16 +151,16 @@ struct FilmBoxOfficeCardView14555: View {
         }
     }
 
-    private var filmRow: some View {
+    private func filmRow(for film: FilmBoxOfficeCardData14555) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            posterBadge
+            posterBadge(for: film)
             VStack(alignment: .leading, spacing: 4) {
-                Text(data.filmTitle)
+                Text(film.filmTitle)
                     .font(.headline.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text(data.weekendDetailLine)
+                Text(film.weekendDetailLine)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
@@ -102,8 +169,8 @@ struct FilmBoxOfficeCardView14555: View {
         }
     }
 
-    private var posterBadge: some View {
-        let p = data.posterPalette
+    private func posterBadge(for film: FilmBoxOfficeCardData14555) -> some View {
+        let p = film.posterPalette
         let topCol = Color(red: p.topRed, green: p.topGreen, blue: p.topBlue)
         let botCol = Color(red: p.bottomRed, green: p.bottomGreen, blue: p.bottomBlue)
         let dotCol = Color(red: p.accentRed, green: p.accentGreen, blue: p.accentBlue)
@@ -117,7 +184,7 @@ struct FilmBoxOfficeCardView14555: View {
                 Circle()
                     .fill(dotCol)
                     .frame(width: posterSize.width * 0.44, height: posterSize.width * 0.44)
-                Text(data.posterMonogram)
+                Text(film.posterMonogram)
                     .font(.system(size: 11, weight: .heavy))
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -130,20 +197,20 @@ struct FilmBoxOfficeCardView14555: View {
     }
 
     @ViewBuilder
-    private var highlightBand: some View {
+    private func highlightBand(for film: FilmBoxOfficeCardData14555) -> some View {
         let rangeBlock = VStack(alignment: .leading, spacing: 2) {
-            Text(data.summaryHeading)
+            Text(film.summaryHeading)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(DS.blueReadable)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text(data.mostLikelyRangeLabel)
+            Text(film.mostLikelyRangeLabel)
                 .font(.title3.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
         }
 
-        let chancePill = Text(data.badgeText)
+        let chancePill = Text(film.badgeText)
             .font(.subheadline.weight(.bold))
             .foregroundStyle(DS.textOnAccent)
             .lineLimit(1)
@@ -169,12 +236,16 @@ struct FilmBoxOfficeCardView14555: View {
         .background(DS.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private var columnsChart: some View {
-        VStack(spacing: 8) {
+    private func columnsChart(for film: FilmBoxOfficeCardData14555) -> some View {
+        let columns = Array(film.ranges.prefix(4))
+        let resolvedLeader = FilmBoxOfficeCard14555.leaderIndex(in: columns)
+        let maxPct = max(1, columns.map(\.percent).max() ?? 1)
+
+        return VStack(spacing: 8) {
             HStack(alignment: .bottom, spacing: 8) {
                 ForEach(Array(columns.enumerated()), id: \.element.id) { index, item in
-                    let isLeader = (index == leaderIndex)
-                    let ratio = Double(item.percent) / Double(maxColumnPercent)
+                    let isLeader = (index == resolvedLeader)
+                    let ratio = Double(item.percent) / Double(maxPct)
                     let barHeight = max(16, CGFloat(ratio) * columnAreaHeight)
 
                     VStack(spacing: 6) {
@@ -200,7 +271,7 @@ struct FilmBoxOfficeCardView14555: View {
 
             HStack(alignment: .top, spacing: 6) {
                 ForEach(Array(columns.enumerated()), id: \.element.id) { index, item in
-                    let isLeader = (index == leaderIndex)
+                    let isLeader = (index == resolvedLeader)
                     Text(item.label)
                         .font(.caption2.weight(isLeader ? .bold : .semibold))
                         .foregroundStyle(isLeader ? DS.textPrimary : DS.textSecondaryReadable)

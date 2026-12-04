@@ -39,11 +39,19 @@ nonisolated struct FilmPosterPalette14555: Equatable, Sendable {
         bottomRed: 0.271, bottomGreen: 0.039, bottomBlue: 0.039,
         accentRed: 0.973, accentGreen: 0.443, accentBlue: 0.443
     )
+
+    static let slateIndigo = FilmPosterPalette14555(
+        topRed: 0.118, topGreen: 0.227, topBlue: 0.541,
+        bottomRed: 0.059, bottomGreen: 0.090, bottomBlue: 0.165,
+        accentRed: 0.376, accentGreen: 0.647, accentBlue: 0.980
+    )
 }
 
 nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable {
     let id: String
     let filmTitle: String
+    /// Short name supplied by the server for Way B switcher pills so pills never truncate with ellipsis.
+    let shortPillTitle: String
     let weekendNumber: Int
     let regionSubtitle: String
     let categoryTag: String
@@ -53,6 +61,34 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
     let mostLikelyRangeLabel: String
     let mostLikelyPercent: Int
     let ranges: [FilmBoxOfficeRange14555]
+
+    init(
+        id: String,
+        filmTitle: String,
+        shortPillTitle: String? = nil,
+        weekendNumber: Int,
+        regionSubtitle: String,
+        categoryTag: String,
+        posterMonogram: String,
+        posterPalette: FilmPosterPalette14555,
+        summaryHeading: String,
+        mostLikelyRangeLabel: String,
+        mostLikelyPercent: Int,
+        ranges: [FilmBoxOfficeRange14555]
+    ) {
+        self.id = id
+        self.filmTitle = filmTitle
+        self.shortPillTitle = shortPillTitle ?? filmTitle
+        self.weekendNumber = weekendNumber
+        self.regionSubtitle = regionSubtitle
+        self.categoryTag = categoryTag
+        self.posterMonogram = posterMonogram
+        self.posterPalette = posterPalette
+        self.summaryHeading = summaryHeading
+        self.mostLikelyRangeLabel = mostLikelyRangeLabel
+        self.mostLikelyPercent = mostLikelyPercent
+        self.ranges = ranges
+    }
 
     var truthKicker: String {
         FilmBoxOfficeCard14555.kickerText(weekendNumber: weekendNumber)
@@ -104,6 +140,7 @@ nonisolated enum FilmBoxOfficeCard14555 {
     static let hungerGamesThirdWeekendFixture = FilmBoxOfficeCardData14555(
         id: "fixture-hunger-games-3rd-weekend",
         filmTitle: "Hunger Games: Sunrise on the Reaping",
+        shortPillTitle: "Hunger Games",
         weekendNumber: 3,
         regionSubtitle: "US & Canada",
         categoryTag: "ENTERTAINMENT",
@@ -124,6 +161,7 @@ nonisolated enum FilmBoxOfficeCard14555 {
     static let violentNightOpeningWeekendFixture = FilmBoxOfficeCardData14555(
         id: "fixture-violent-night-2-opening",
         filmTitle: "Violent Night 2",
+        shortPillTitle: "Violent Night 2",
         weekendNumber: 1,
         regionSubtitle: "US & Canada",
         categoryTag: "ENTERTAINMENT",
@@ -139,4 +177,32 @@ nonisolated enum FilmBoxOfficeCard14555 {
             FilmBoxOfficeRange14555(label: "$12M+", percent: 7),
         ]
     )
+
+    /// Third weekend film fixture for Way B multi-film slate tests.
+    static let behemothOpeningWeekendFixture = FilmBoxOfficeCardData14555(
+        id: "fixture-behemoth-opening",
+        filmTitle: "Behemoth!",
+        shortPillTitle: "Behemoth!",
+        weekendNumber: 1,
+        regionSubtitle: "US & Canada",
+        categoryTag: "ENTERTAINMENT",
+        posterMonogram: "BM",
+        posterPalette: .slateIndigo,
+        summaryHeading: "Most likely opening total",
+        mostLikelyRangeLabel: "$4M – $6M",
+        mostLikelyPercent: 46,
+        ranges: [
+            FilmBoxOfficeRange14555(label: "Under $4M", percent: 18),
+            FilmBoxOfficeRange14555(label: "$4M–$6M", percent: 46, isLeader: true),
+            FilmBoxOfficeRange14555(label: "$6M–$8M", percent: 25),
+            FilmBoxOfficeRange14555(label: "$8M+", percent: 11),
+        ]
+    )
+
+    /// Multi-film slate fixture ordered as served (largest expected weekend first).
+    static let weekendSlateFixture: [FilmBoxOfficeCardData14555] = [
+        hungerGamesThirdWeekendFixture,
+        violentNightOpeningWeekendFixture,
+        behemothOpeningWeekendFixture,
+    ]
 }
