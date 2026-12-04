@@ -8453,7 +8453,7 @@ async def _serve_or_prepare_off_path_chart_response(
         resp_scope = response_scope_key(
             route_kind,
             hours=hours,
-            full_range=full_range,
+            full_range=bool(full_range),
             top_n=top_n,
         )
         resp_res = await read_cached_chart_response(
