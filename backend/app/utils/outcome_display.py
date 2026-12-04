@@ -40,7 +40,7 @@ _T = TypeVar("_T")
 # fix. ("Coach K" is a real nickname elsewhere; here it is n=2 inside an unbroken
 # Coach A..T enumeration, so it is a slot like its 19 siblings.)
 _PLACEHOLDER_FAMILY_RE = re.compile(
-    r"^(Player|Person|Candidate|Movie|Nominee|Party|Manager|Driver|Coach|Leader)"
+    r"^(Player|Person|Candidate|Movie|Nominee|Party|Manager|Driver|Coach)"
     r"\s+[A-Z]{1,2}$"
 )
 _PLACEHOLDER_TEAM_RE = re.compile(r"^Team\s+[A-Z]$")

@@ -14,13 +14,11 @@ class _Stub(SimpleNamespace):
         return None
 
 
-def test_numbered_and_lettered_leader_placeholders_filtered():
+def test_numbered_leader_placeholders_filtered():
     for idx in range(1, 41):
         assert is_placeholder_outcome_name(f"Leader {idx}") is True
-    for letter in ("A", "B", "Z", "AA"):
-        assert is_placeholder_outcome_name(f"Leader {letter}") is True
 
-    # Real identities and non-slot phrases containing "Leader" or numbers must stay.
+    # Real identities and non-numbered labels containing "Leader" or numbers must stay.
     for real_name in (
         "Delcy Rodríguez",
         "Edmundo González",
@@ -29,6 +27,7 @@ def test_numbered_and_lettered_leader_placeholders_filtered():
         "Player 7",
         "World Leader",
         "Majority Leader",
+        "Leader A",
     ):
         assert is_placeholder_outcome_name(real_name) is False, real_name
 
