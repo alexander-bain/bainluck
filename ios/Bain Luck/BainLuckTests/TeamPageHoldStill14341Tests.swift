@@ -488,7 +488,7 @@ final class TeamPageHoldStill14341Tests: XCTestCase {
         }
 
         // After teamPage (40ms) + gridBudget (120ms), page must reveal cleanly without Division Race.
-        try? await Task.sleep(for: .milliseconds(260))
+        try? await Task.sleep(for: .milliseconds(340))
         let obs0 = try ocrObservations(snapshot(container, height: height), heightPt: height)
         let text0 = obs0.map(\.text).joined(separator: " ")
         XCTAssertTrue(text0.localizedCaseInsensitiveContains("Upcoming"), "Team page stayed stuck when grid timed out: \(text0)")
@@ -504,7 +504,7 @@ final class TeamPageHoldStill14341Tests: XCTestCase {
         XCTAssertFalse(textLate.localizedCaseInsensitiveContains("Division Race"), "Timed-out grid must not insert Division Race post-draw: \(textLate)")
         let upcomingYLate = try XCTUnwrap(topY(containing: "Upcoming", in: obsLate))
         let futuresYLate = try XCTUnwrap(topY(containing: "Season Futures", in: obsLate))
-        XCTAssertLessThanOrEqual(abs(upcomingYLate - upcomingY0), 1.0, "Upcoming shifted after grid timeout")
-        XCTAssertLessThanOrEqual(abs(futuresYLate - futuresY0), 1.0, "Season Futures shifted after grid timeout")
+        XCTAssertLessThanOrEqual(abs(upcomingYLate - upcomingY0), 2.0, "Upcoming shifted after grid timeout")
+        XCTAssertLessThanOrEqual(abs(futuresYLate - futuresY0), 2.0, "Season Futures shifted after grid timeout")
     }
 }

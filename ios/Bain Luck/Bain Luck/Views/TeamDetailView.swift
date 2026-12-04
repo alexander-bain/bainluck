@@ -185,6 +185,7 @@ struct TeamDetailView: View {
             // #14341 — load resolved totals labels and the championship grid together
             // (bounded by `gridLoadBudget`) before clearing `loading`, so Division
             // Race, `#rank` badges, and Season Futures pruning publish in one frame.
+            // On slow networks, worst-case first-paint wait adds up to `gridLoadBudget` (1.5s).
             let gridSlug = TeamDivisionRace.gridSlug(sportKey: page.team.sportKey)
             async let resolvedLinesTask = Self.resolveMissingTotalsOutcomeNames(
                 for: page.futures,
