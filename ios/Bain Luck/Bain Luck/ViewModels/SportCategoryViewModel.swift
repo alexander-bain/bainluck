@@ -10,6 +10,7 @@ final class SportCategoryViewModel: ObservableObject {
     @Published private(set) var loading = true
     @Published private(set) var error: String?
     @Published private(set) var loadingMore = false
+    @Published private(set) var loadMoreFailed = false
     @Published private(set) var hasMore = true
     @Published private(set) var leagueMarkets: LeagueMarketsResponse?
 
@@ -62,6 +63,7 @@ final class SportCategoryViewModel: ObservableObject {
     func load() async {
         let isInitial = items.isEmpty && leagueMarkets == nil
         if isInitial { loading = true }
+        loadMoreFailed = false
 
         let useCategory = Self.usesCategoryFeed(for: categoryKey)
         let mode = Self.feedMode(for: categoryKey)
@@ -134,12 +136,14 @@ final class SportCategoryViewModel: ObservableObject {
         items = newItems
         self.leagueMarkets = leagueMarkets
         self.hasMore = hasMore
+        loadMoreFailed = false
         loading = false
     }
 
     func loadMore() async {
         guard !loadingMore, hasMore else { return }
         loadingMore = true
+        loadMoreFailed = false
         let useCategory = Self.usesCategoryFeed(for: categoryKey)
         do {
             let feed = try await feedFetch(
@@ -153,7 +157,9 @@ final class SportCategoryViewModel: ObservableObject {
             hasMore = feed.hasMore
             logger.info("Category \(self.categoryKey) loaded more: +\(feed.items.count), total \(self.items.count)")
         } catch {
-            hasMore = false
+            // #14653: never mark a sport's list complete on a failed next-page read.
+            // Keep `hasMore` true and surface the footer retry row instead.
+            loadMoreFailed = !DiscoverViewModel.isCancellation(error)
             logger.error("Category load more error: \(error)")
         }
         loadingMore = false
