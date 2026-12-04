@@ -955,6 +955,8 @@ export interface SettlementDisplay {
 
 export interface FuturesOutcome {
   rendered_percent?: number | null;
+  /** A display-only bound, without a current probability. */
+  probability_bound?: string;
   /** Venue-graded elimination on an otherwise open field. */
   is_out?: boolean;
   id: number;
@@ -2491,6 +2493,9 @@ export interface FeedResponse {
   my_teams_only?: boolean;
   requires_auth?: boolean;
   matched_teams?: string[];
+  // Present when Discover filtered out cards from sports marked Hide (#14346)
+  hidden_sports_filtered_count?: number;
+  hidden_sports_notice?: string;
   // Present when user is authenticated
   personalized?: boolean;
   personalization?: {

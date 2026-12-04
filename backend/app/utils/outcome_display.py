@@ -153,6 +153,27 @@ def display_field_is_complete(
     )
 
 
+def mark_independent_one_cent_kalshi_bounds(detail: dict) -> None:
+    """Label the fresh ask ceiling without publishing a probability (#14521)."""
+    if (
+        detail.get("source") != "kalshi"
+        or detail.get("status") not in {"open", "active"}
+        or detail.get("mutually_exclusive") is not False
+    ):
+        return
+    for row in detail.get("outcomes") or ():
+        ask = row.get("ask_ceiling")
+        if (
+            row.get("probability") is None
+            and row.get("kalshi_no_bid")
+            and row.get("last_updated")
+            and not row.get("is_out")
+            and ask is not None
+            and 0 < ask <= _VENUE_FLOOR_PRICE
+        ):
+            row["probability_bound"] = "<1%"
+
+
 def encode_one_cent_kalshi_bounds(
     market: Any, outcomes: list[dict], source_outcomes: Mapping[int, Any]
 ) -> None:

@@ -2270,7 +2270,7 @@ enum EventSportHeadlines12472 {
         if numberStreams {
             if shares.contains(where: { $0 < 0.0095 || $0 > 0.9905 }) {
                 let formatted = shares.map { p -> String in
-                    if p < 0.0095 { return "<1%" }
+                    if p < 0.0095 { return belowOnePercent }
                     if p > 0.9905 { return ">99%" }
                     return String(format: "%.1f%%", p * 100.0)
                 }

@@ -64,7 +64,55 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
       "a campaign name if the link you followed carried one",
     );
     expect(plain).toContain("A board entry you saved: for as long as its board exists.");
+    expect(plain).toContain("Delete your account whenever you like.");
+    expect(plain).toContain("It is gone within 26 hours.");
+    expect(plain).toContain(
+      "We send none of them anything about you. Your browser loads some pictures straight from Pexels and TMDB, as it would on any website.",
+    );
+    expect(plain).not.toContain(
+      "Delete your account whenever you like, and everything in it goes too.",
+    );
+    expect(plain).not.toContain(
+      "It cannot be turned back into your address, and it is gone within 26 hours.",
+    );
+    expect(plain).not.toContain("None of these receive anything about you.");
     expect(markup).not.toContain("text-text-muted");
+
+    /* eslint-disable @typescript-eslint/no-var-requires */
+    const { metadata: privacyMetadata } = require("@/app/privacy/layout");
+    const { metadata: aboutMetadata } = require("@/app/about/layout");
+    /* eslint-enable @typescript-eslint/no-var-requires */
+    const homeSocialTitle = "Bain Luck — Probability, not betting.";
+    const privacyDescription =
+      "You can use Bain Luck without an account. We never sell information about you.";
+
+    expect(privacyMetadata.title).toBe("Privacy");
+    expect(privacyMetadata.description).toBe(privacyDescription);
+    expect(privacyMetadata.alternates?.canonical).toBe("/privacy");
+    expect(privacyMetadata.openGraph?.url).toBe("/privacy");
+    expect(privacyMetadata.openGraph?.title).toBe("Privacy · Bain Luck");
+    expect(privacyMetadata.openGraph?.description).toBe(privacyDescription);
+    expect(Array.isArray(privacyMetadata.openGraph?.images)).toBe(true);
+    expect((privacyMetadata.openGraph?.images as unknown[]).length).toBeGreaterThan(0);
+    expect(privacyMetadata.twitter?.title).toBe("Privacy · Bain Luck");
+    expect(privacyMetadata.twitter?.description).toBe(privacyDescription);
+    expect(Array.isArray(privacyMetadata.twitter?.images)).toBe(true);
+    expect((privacyMetadata.twitter?.images as unknown[]).length).toBeGreaterThan(0);
+    expect(privacyMetadata.openGraph?.title).not.toBe(homeSocialTitle);
+    expect(privacyMetadata.twitter?.title).not.toBe(homeSocialTitle);
+
+    expect(aboutMetadata.title).toBe("About");
+    expect(aboutMetadata.alternates?.canonical).toBe("/about");
+    expect(aboutMetadata.openGraph?.url).toBe("/about");
+    expect(aboutMetadata.openGraph?.title).toBe("About · Bain Luck");
+    expect(Array.isArray(aboutMetadata.openGraph?.images)).toBe(true);
+    expect((aboutMetadata.openGraph?.images as unknown[]).length).toBeGreaterThan(0);
+    expect(aboutMetadata.twitter?.title).toBe("About · Bain Luck");
+    expect(Array.isArray(aboutMetadata.twitter?.images)).toBe(true);
+    expect((aboutMetadata.twitter?.images as unknown[]).length).toBeGreaterThan(0);
+    expect(aboutMetadata.description).toBeUndefined();
+    expect(aboutMetadata.openGraph?.title).not.toBe(homeSocialTitle);
+    expect(aboutMetadata.twitter?.title).not.toBe(homeSocialTitle);
   });
 
   it("#14659 Preferences card shows approved plain copy without host names or muted grey walls", () => {

@@ -30,6 +30,8 @@ import { TelemetryPreferences } from "@/components/Analytics/TelemetryPreference
 import EventCard from "@/components/EventCard";
 import { hostCuesForEvents } from "@/lib/sameFixtureHostCue";
 import FuturesCard from "@/components/FuturesCard";
+import SignInToPersonalizeInvite from "@/components/discover/SignInToPersonalizeInvite";
+import { Button } from "@/components/ui/button";
 import type { UserFavoriteItem } from "@/lib/types";
 
 // All categories (sports + beyond)
@@ -63,10 +65,10 @@ const ALL_CATEGORIES: { key: string; label: string; emoji: string }[] = [
 ];
 
 const LEVEL_OPTIONS = [
-  { label: "Love it", value: 1.0 },
-  { label: "Big moments", value: 0.3 },
-  { label: "If wild", value: 0.1 },
-  { label: "Nah", value: 0 },
+  { label: "More", value: 1.0 },
+  { label: "Normal", value: 0.3 },
+  { label: "Less", value: 0.1 },
+  { label: "Hide", value: -1.0 },
 ];
 
 export default function PreferencesPage() {
@@ -74,9 +76,11 @@ export default function PreferencesPage() {
   useScrollDepth({ pageType: 'preferences' });
   useEngagementTime({ pageType: 'preferences' });
 
-  const { user, isAuthenticated, isLoading: authLoading, signOut } = useAuthContext();
+  const { user, isAuthenticated, isLoading: authLoading, signInWithGoogle, signInWithApple, signOut } = useAuthContext();
   const router = useRouter();
   const { interests, setInterest } = useCategoryInterests();
+  const [showFineTune, setShowFineTune] = useState(false);
+  const [showSignInModal, setShowSignInModal] = useState(false);
 
   // Pinned events
   const { pinnedIds, isPinned, togglePin, isMaxReached } = usePinnedEvents();
@@ -209,28 +213,87 @@ export default function PreferencesPage() {
       )}
 
       {/* ================================================================
-          Your Interests
+          Your Interests (#14346: More · Normal · Less · Hide; Call 130: signed out shows 1 line + Sign in)
           ================================================================ */}
       <section className="bg-surface-card rounded-xl border border-surface-border p-4">
-        <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
+        <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-1">
           Your Interests
         </h2>
-        <p className="text-xs text-text-muted mb-3">
-          Controls what shows up in your feed. Tap to change.
-        </p>
 
-        <div className="space-y-1">
-          {ALL_CATEGORIES.map(cat => (
-            <InterestRow
-              key={cat.key}
-              category={cat.key}
-              label={cat.label}
-              emoji={cat.emoji}
-              value={interests[cat.key]}
-              onUpdate={setInterest}
-            />
-          ))}
-        </div>
+        {isAuthenticated && user ? (
+          <>
+            <p className="text-xs text-text-muted mb-3">
+              How much of each you see on Discover.
+            </p>
+
+            {!showFineTune && (
+              <div className="space-y-1 mb-2">
+                {ALL_CATEGORIES.some((cat) => interests[cat.key] !== undefined) ? (
+                  ALL_CATEGORIES.filter((cat) => interests[cat.key] !== undefined).map((cat) => (
+                    <InterestRow
+                      key={cat.key}
+                      category={cat.key}
+                      label={cat.label}
+                      emoji={cat.emoji}
+                      value={interests[cat.key]}
+                      onUpdate={setInterest}
+                    />
+                  ))
+                ) : (
+                  <p className="text-xs text-text-secondary py-1">
+                    Every sport is set to Normal right now.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowFineTune((prev) => !prev)}
+              aria-expanded={showFineTune}
+              className="w-full flex items-center justify-between text-xs font-medium text-accent-brand hover:underline py-1.5 border-t border-surface-border/60"
+            >
+              <span>Fine-tune each sport</span>
+              <span>{showFineTune ? "Close" : `All ${ALL_CATEGORIES.length} ›`}</span>
+            </button>
+
+            {showFineTune && (
+              <div className="space-y-1 mt-2 pt-2 border-t border-surface-border/40">
+                {ALL_CATEGORIES.map((cat) => (
+                  <InterestRow
+                    key={cat.key}
+                    category={cat.key}
+                    label={cat.label}
+                    emoji={cat.emoji}
+                    value={interests[cat.key]}
+                    onUpdate={setInterest}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        ) : authLoading ? (
+          <div
+            aria-hidden="true"
+            data-testid="interests-auth-skeleton"
+            className="py-2 animate-pulse"
+          >
+            <p className="text-xs text-transparent select-none">&nbsp;</p>
+          </div>
+        ) : (
+          <div data-testid="interests-signed-out-prompt">
+            <p className="text-sm text-text-primary mb-3">
+              Sign in to choose More, Less, or Hide for each sport, and to keep your teams and pins on every device.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setShowSignInModal(true)}
+            >
+              Sign in
+            </Button>
+          </div>
+        )}
       </section>
 
       {/* ================================================================
@@ -270,9 +333,9 @@ export default function PreferencesPage() {
       )}
 
       {/* ================================================================
-          Account (auth'd) or Sign In prompt (anon)
+          Account (auth'd only; signed-out visitors use YOUR INTERESTS above)
           ================================================================ */}
-      {isAuthenticated && user ? (
+      {isAuthenticated && user && (
         <section className="bg-surface-card rounded-xl border border-surface-border p-4">
           <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
             Account
@@ -314,24 +377,6 @@ export default function PreferencesPage() {
             </button>
           </div>
         </section>
-      ) : authLoading ? (
-        <section
-          aria-hidden="true"
-          data-testid="preferences-auth-skeleton"
-          className="bg-surface-card rounded-xl border border-surface-border p-6 text-center animate-pulse"
-        >
-          <p className="text-sm text-transparent select-none mb-1">&nbsp;</p>
-          <p className="text-xs text-transparent select-none">&nbsp;</p>
-        </section>
-      ) : (
-        <section className="bg-surface-card rounded-xl border border-surface-border p-6 text-center">
-          <p className="text-sm text-text-secondary mb-1">
-            Sign in to sync across devices
-          </p>
-          <p className="text-xs text-text-muted">
-            Your interests are saved locally. Sign in to keep them everywhere.
-          </p>
-        </section>
       )}
 
       {/* ================================================================
@@ -342,6 +387,13 @@ export default function PreferencesPage() {
           property of the browser, not the account.
           ================================================================ */}
       <TelemetryPreferences />
+
+      <SignInToPersonalizeInvite
+        open={showSignInModal}
+        onClose={() => setShowSignInModal(false)}
+        onSignInGoogle={signInWithGoogle}
+        onSignInApple={signInWithApple}
+      />
     </div>
     </ErrorBoundary>
   );

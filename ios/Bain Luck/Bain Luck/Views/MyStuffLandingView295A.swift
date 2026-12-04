@@ -53,6 +53,9 @@ struct MyStuffLandingView295A: View {
     var onRetryTeamFutures: (() async -> Void)? = nil
     var showsEarnedSignIn212A: Bool = false
     var isWaitingForSessionOrFeed14107: Bool = false
+    var isSigningIn212A: Bool = false
+    var signInErrorMessage212A: String? = nil
+    var onClearSignInError212A: (() -> Void)? = nil
     var onAppleSignIn212A: () -> Void = {}
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
@@ -126,6 +129,9 @@ struct MyStuffLandingView295A: View {
             onRetryTeamFutures: onRetryTeamFutures,
             showsEarnedSignIn212A: showsEarnedSignIn212A,
             isWaitingForSessionOrFeed14107: isWaitingForSessionOrFeed14107,
+            isSigningIn212A: isSigningIn212A,
+            signInErrorMessage212A: signInErrorMessage212A,
+            onClearSignInError212A: onClearSignInError212A,
             onAppleSignIn212A: onAppleSignIn212A,
             onGoogleSignIn212A: onGoogleSignIn212A,
             showsChecklistBanner364A: showsChecklistBanner364A,
@@ -149,6 +155,9 @@ private struct MyStuffLandingBody295A: View {
     let onRetryTeamFutures: (() async -> Void)?
     var showsEarnedSignIn212A: Bool = false
     var isWaitingForSessionOrFeed14107: Bool = false
+    var isSigningIn212A: Bool = false
+    var signInErrorMessage212A: String? = nil
+    var onClearSignInError212A: (() -> Void)? = nil
     var onAppleSignIn212A: () -> Void = {}
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
@@ -438,7 +447,11 @@ private struct MyStuffLandingBody295A: View {
                     && !isWaitingForSessionOrFeed14107
                     && !landingVM.loading
                     && (!displayedFollowedSubjects.isEmpty || stripPinnedCount > 0) {
-                    EarnedSignInCard212A(
+                    MakeBainLuckYoursCard14536(
+                        leadWithTeamsAndMarkets: false,
+                        isSigningIn: isSigningIn212A,
+                        errorMessage: signInErrorMessage212A,
+                        onClearError: onClearSignInError212A,
                         onAppleSignIn: onAppleSignIn212A,
                         onGoogleSignIn: onGoogleSignIn212A,
                         onDismissLocalOnly: {

@@ -106,7 +106,7 @@ export default function SportsPage() {
   // Auth state — the feed key is derived from `user` only (never gated on
   // loading), so the anonymous request starts immediately and re-keys onto the
   // personalized path once an identity resolves. See lib/sports/feedKey.ts.
-  const { user } = useAuthContext();
+  const { user, isAuthenticated } = useAuthContext();
 
   const { track } = useAnalytics();
 
@@ -682,8 +682,8 @@ export default function SportsPage() {
                     >
                       <FeedCard
                         item={entry}
-                        onThumbsUp={handleThumbsUp}
-                        onThumbsDown={handleThumbsDown}
+                        onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
+                        onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
                         category={category}
                       />
                     </SportsCardShell>
@@ -715,8 +715,8 @@ export default function SportsPage() {
                     >
                       <FeedCard
                         item={item}
-                        onThumbsUp={handleThumbsUp}
-                        onThumbsDown={handleThumbsDown}
+                        onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
+                        onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
                         category={category}
                       />
                     </SportsCardShell>
@@ -863,8 +863,8 @@ export default function SportsPage() {
                       >
                         <FeedCard
                           item={item}
-                          onThumbsUp={handleThumbsUp}
-                          onThumbsDown={handleThumbsDown}
+                          onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
+                          onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
                           category={getCategoryForLeague(data.sport ?? "")?.key ?? "other"}
                         />
                       </motion.div>
