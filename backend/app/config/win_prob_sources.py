@@ -9,7 +9,7 @@ Source type determines visual treatment:
 
 WIN_PROB_SOURCES = {
     "betting": {
-        "display_name": "Betting Odds",
+        "display_name": "Sportsbooks",
         "source_type": "market",
         "sports": ["*"],
         "color": "#374151",
@@ -57,7 +57,7 @@ WIN_PROB_SOURCES = {
         "sports": ["*"],
         "color": "#22c55e",
         "dash_pattern": "8 4",
-        "description": "Win probability from Kalshi, a CFTC-regulated prediction market where real money is traded on event outcomes. Kalshi odds represent the consensus of market participants betting on game outcomes.",
+        "description": "Win probability from Kalshi, a CFTC-regulated prediction market where contracts trade on event outcomes. Kalshi reflects the consensus of market participants on game outcomes.",
         "methodology": "The midpoint of the bid/ask spread for the 'Yes' contract on the game outcome market. Kalshi contracts settle at $1 if the event occurs and $0 otherwise, so the price directly represents the market's implied probability.",
         "attribution_url": "https://kalshi.com",
         "attribution_name": "Kalshi",
@@ -68,7 +68,7 @@ WIN_PROB_SOURCES = {
         "sports": ["*"],
         "color": "#3b82f6",
         "dash_pattern": "8 4",
-        "description": "Win probability from Polymarket, the world's largest prediction market by volume. Polymarket prices reflect the consensus of thousands of traders betting real money on game outcomes.",
+        "description": "Win probability from Polymarket, the world's largest prediction market by volume. Polymarket reflects the consensus of thousands of participants forecasting game outcomes.",
         "methodology": "The outcome price from Polymarket's CLOB (Central Limit Order Book). Prices range from $0.00 to $1.00 and directly represent implied probability. For binary markets, the 'Yes' price equals the market's probability estimate.",
         "attribution_url": "https://polymarket.com",
         "attribution_name": "Polymarket",
