@@ -262,19 +262,28 @@ enum CompactGameCard12616 {
         if isLive {
             guard hasExplicitThreeWayCurrent(event),
                   let draw = usableProbability(event.currentOdds?.drawProbability) else { return nil }
+            let servedDraw = (event.currentOdds?.awayRenderedPercent != nil
+                && event.currentOdds?.homeRenderedPercent != nil)
+                ? event.currentOdds?.drawRenderedPercent : nil
             return showsLiveTenths
                 ? formatSingleLiveTenths(draw)
-                : formatProbability(draw, renderedPercent: nil)
+                : formatProbability(draw, renderedPercent: servedDraw)
         }
         if isScheduled {
             guard hasExplicitThreeWayCurrent(event),
                   let draw = usableProbability(event.currentOdds?.drawProbability) else { return nil }
-            return formatProbability(draw, renderedPercent: nil)
+            let servedDraw = (event.currentOdds?.awayRenderedPercent != nil
+                && event.currentOdds?.homeRenderedPercent != nil)
+                ? event.currentOdds?.drawRenderedPercent : nil
+            return formatProbability(draw, renderedPercent: servedDraw)
         }
         if isFinished {
             guard hasExplicitThreeWayPrematch(event),
                   let draw = usableProbability(event.prematchOdds?.drawProbability) else { return nil }
-            return formatProbability(draw, renderedPercent: nil)
+            let servedDraw = (event.prematchOdds?.awayRenderedPercent != nil
+                && event.prematchOdds?.homeRenderedPercent != nil)
+                ? event.prematchOdds?.drawRenderedPercent : nil
+            return formatProbability(draw, renderedPercent: servedDraw)
         }
         return nil
     }
@@ -420,7 +429,10 @@ enum CompactGameCard12616 {
         let drawText: String?
         if hasExplicitThreeWayPrematch(event),
            let draw = usableProbability(event.prematchOdds?.drawProbability) {
-            drawText = formatProbability(draw, renderedPercent: nil)
+            let servedDraw = (event.prematchOdds?.awayRenderedPercent != nil
+                && event.prematchOdds?.homeRenderedPercent != nil)
+                ? event.prematchOdds?.drawRenderedPercent : nil
+            drawText = formatProbability(draw, renderedPercent: servedDraw)
         } else {
             drawText = nil
         }

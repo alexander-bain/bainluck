@@ -1651,6 +1651,7 @@ struct SearchView: View {
                           oddsHome: event.currentOdds?.homeProbability,
                           servedAway: event.currentOdds?.awayRenderedPercent,
                           servedHome: event.currentOdds?.homeRenderedPercent,
+                          servedDraw: event.currentOdds?.drawRenderedPercent,
                           heroAway: event.heroProbabilityAway,
                           heroHome: event.heroProbability,
                           sport: event.sport
