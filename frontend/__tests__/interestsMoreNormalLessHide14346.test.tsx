@@ -196,7 +196,11 @@ describe("#14346 More / Normal / Less / Hide contracts", () => {
     });
 
     const modalText = visibleText(host);
-    expect(modalText).toContain("Sign in to personalize Discover");
+    // #14666 gave the sign-in sheet the one account card. Its heading is the
+    // sheet's first line now; the older "Sign in to personalize Discover" no
+    // longer exists anywhere in the app.
+    expect(modalText).toContain("Make Bain Luck yours");
+    expect(modalText).not.toContain("Sign in to personalize Discover");
     expect(modalText).toContain("Continue with Google");
 
     await ReactLocal.act(async () => {
