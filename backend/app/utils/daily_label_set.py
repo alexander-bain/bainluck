@@ -8,13 +8,16 @@ never repeats a card a helper already answered, and mixes 2 planted-mistake and
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import json
 import re
 from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 from app.utils.label_batch_mixing import mix_batch_items
+
+MAX_DAILY_SLATE_AGE_HOURS = 48
+STALE_SLATE_REFUSAL_MESSAGE = "No fresh cards to check yet"
 
 LABEL_CATEGORY_OPTIONS: tuple[str, ...] = (
     "sports",
@@ -194,10 +197,53 @@ def normalize_allowed_categories(
     return [cat for cat in LABEL_CATEGORY_OPTIONS if cat in selected]
 
 
+def utc_now() -> datetime:
+    """Single UTC clock hook for daily set generation & tests."""
+    return datetime.now(timezone.utc)
+
+
 def today_daily_date_str(now: datetime | None = None) -> str:
     """Return today's Pacific date string (`YYYY-MM-DD`) for the daily card set."""
-    current = now or datetime.now(_DAILY_TZ)
+    current = now or utc_now()
     return current.astimezone(_DAILY_TZ).strftime("%Y-%m-%d")
+
+
+def slate_captured_at(slate: Mapping[str, Any] | None) -> datetime | None:
+    """Parse ``slate['captured_at']`` as timezone-aware UTC ``datetime``, or ``None``."""
+    if not isinstance(slate, Mapping):
+        return None
+    raw = str(slate.get("captured_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def slate_age_ok(
+    slate: Mapping[str, Any] | None,
+    *,
+    now: datetime | None = None,
+    max_age_hours: int = MAX_DAILY_SLATE_AGE_HOURS,
+) -> bool:
+    """Return True iff the slate has a valid capture time within ``max_age_hours``."""
+    cap_dt = slate_captured_at(slate)
+    if cap_dt is None:
+        return False
+    now_utc = (now or utc_now()).astimezone(timezone.utc)
+    return (now_utc - cap_dt) <= timedelta(hours=max_age_hours)
+
+
+def slate_day_str(slate: Mapping[str, Any] | None, fallback_day: str) -> str:
+    """Return the slate's own Pacific ``YYYY-MM-DD`` date, falling back only when absent."""
+    cap_dt = slate_captured_at(slate)
+    if cap_dt is None:
+        return fallback_day
+    return cap_dt.astimezone(_DAILY_TZ).strftime("%Y-%m-%d")
 
 
 def daily_triage_batch_id(day: date | datetime | str) -> str:
@@ -874,13 +920,16 @@ def build_daily_triage_spec(
     slate: Mapping[str, Any] | None,
     *,
     day_str: str,
+    today_str: str | None = None,
     allowed_categories: Iterable[str] | None = None,
     prior_answered_keys: Iterable[str] | None = None,
     real_limit: int = DEFAULT_DAILY_REAL_LIMIT,
     planted_limit: int = DEFAULT_DAILY_PLANTED_LIMIT,
     clean_limit: int = DEFAULT_DAILY_CLEAN_LIMIT,
 ) -> dict[str, Any]:
-    """Cut today's Keep/Fix/Drop spec from a Discover slate, filtered & deduplicated per helper."""
+    """Cut a Keep/Fix/Drop set from a Discover slate, filtered & deduplicated per helper."""
+    effective_today = today_str or today_daily_date_str()
+    is_today = day_str == effective_today
     batch_id = daily_triage_batch_id(day_str)
     allowed = normalize_allowed_categories(list(allowed_categories) if allowed_categories else None)
     prior_done = {str(k) for k in (prior_answered_keys or ()) if str(k)}
@@ -931,15 +980,16 @@ def build_daily_triage_spec(
         if len(clean_items) >= clean_limit:
             break
 
+    title_prefix = "Today's Discover cards" if is_today else "Discover cards"
     return {
         "batch_id": batch_id,
         "day": day_str,
         "surface": "label_triage",
         "question_kind": "keep_fix_drop",
-        "title": f"Today's Discover cards ({day_str})",
+        "title": f"{title_prefix} ({day_str})",
         "short_label": "Daily Discover",
         "intro": (
-            f"Today's Discover cards ({day_str}): decide whether each real card should be "
+            f"{title_prefix} ({day_str}): decide whether each real card should be "
             "kept for readers, needs wording/detail fixed, or dropped."
         ),
         "instructions": [

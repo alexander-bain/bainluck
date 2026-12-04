@@ -66,10 +66,14 @@ from app.utils.ranking_slate_capture import snapshot_ranking_slate
 from app.utils.daily_label_set import (
     DAILY_TRIAGE_CLEAN_CHECKS,
     DAILY_TRIAGE_PLANTED_CHECKS,
+    MAX_DAILY_SLATE_AGE_HOURS,
+    STALE_SLATE_REFUSAL_MESSAGE,
     build_daily_triage_spec,
     daily_triage_batch_id,
     parse_daily_triage_date,
     read_users_label_allowed_categories,
+    slate_age_ok,
+    slate_day_str,
     today_daily_date_str,
 )
 from app.utils.unified_labeling import (
@@ -3086,10 +3090,26 @@ async def _caller_allowed_categories(
     return cats_map.get(uid)
 
 
+def _is_missing_slate_table_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "no such table" in msg or "undefinedtable" in msg or (
+        "does not exist" in msg and "ranking_slate_snapshots" in msg
+    )
+
+
 async def _load_discover_slate_for_day(
     db: AsyncSession,
     day_str: str | None = None,
-) -> dict[str, Any] | None:
+    *,
+    allow_fallback_within_48h: bool = False,
+    enforce_freshness: bool = True,
+    now: datetime | None = None,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Load the requested day's Discover slate or fallback (<=48h only).
+
+    Returns ``(slate_dict_or_None, refused_as_stale)``. Raises HTTP 503 on database errors
+    so outages never disguise themselves as an empty/missing slate.
+    """
     try:
         base_stmt = select(RankingSlateSnapshot).where(
             RankingSlateSnapshot.surface == SURFACE_DISCOVER
@@ -3108,17 +3128,35 @@ async def _load_discover_slate_for_day(
                     )
                 ).scalars().first()
                 if row is not None:
-                    return slate_row_dict(row)
-                if day_str != today_daily_date_str():
-                    return None
+                    slate = slate_row_dict(row)
+                    if enforce_freshness and not slate_age_ok(
+                        slate, now=now, max_age_hours=MAX_DAILY_SLATE_AGE_HOURS
+                    ):
+                        return None, True
+                    return slate, False
+                if not allow_fallback_within_48h:
+                    return None, False
+
         row = (
             await db.execute(
                 base_stmt.order_by(RankingSlateSnapshot.captured_at.desc()).limit(1)
             )
         ).scalars().first()
-        return slate_row_dict(row) if row is not None else None
-    except (OperationalError, DBAPIError):
-        return None
+        if row is None:
+            return None, False
+        slate = slate_row_dict(row)
+        if enforce_freshness and not slate_age_ok(
+            slate, now=now, max_age_hours=MAX_DAILY_SLATE_AGE_HOURS
+        ):
+            return None, True
+        return slate, False
+    except (OperationalError, DBAPIError) as err:
+        if _is_missing_slate_table_error(err):
+            return None, False
+        raise HTTPException(
+            status_code=503,
+            detail="Database error reading Discover slate",
+        ) from err
 
 
 async def _prior_triage_answered_keys(
@@ -3157,7 +3195,11 @@ async def _resolve_label_batch_spec(
     if day_str is None:
         raise HTTPException(status_code=404, detail="no such labeling batch")
 
-    slate = await _load_discover_slate_for_day(db, day_str)
+    slate, refused_stale = await _load_discover_slate_for_day(
+        db, day_str, allow_fallback_within_48h=False, enforce_freshness=True
+    )
+    if refused_stale:
+        raise HTTPException(status_code=404, detail=STALE_SLATE_REFUSAL_MESSAGE)
     if slate is None:
         raise HTTPException(status_code=404, detail="no Discover slate captured for that day")
 
@@ -3167,6 +3209,7 @@ async def _resolve_label_batch_spec(
     daily_spec = build_daily_triage_spec(
         slate,
         day_str=day_str,
+        today_str=today_daily_date_str(),
         allowed_categories=allowed_categories,
         prior_answered_keys=prior_done,
     )
@@ -3196,8 +3239,7 @@ async def list_unified_label_batches(
     allowed_categories = await _caller_allowed_categories(db, request)
 
     completed: dict[tuple[str, str], set[str]] = {}
-    prior_triage_done: set[str] = set()
-    today_batch_id = daily_triage_batch_id(today_daily_date_str())
+    all_triage_rows: list[tuple[str, str]] = []
 
     if clean_grader:
         rows = (
@@ -3213,16 +3255,29 @@ async def list_unified_label_batches(
             slate_str = str(r.slate_id)
             item_str = str(r.item_key)
             completed.setdefault((surface_str, slate_str), set()).add(item_str)
-            if surface_str == SURFACE_LABEL_TRIAGE and slate_str != today_batch_id:
-                prior_triage_done.add(item_str)
+            if surface_str == SURFACE_LABEL_TRIAGE:
+                all_triage_rows.append((slate_str, item_str))
 
     daily_spec: dict[str, Any] | None = None
     today_day = today_daily_date_str()
-    slate = await _load_discover_slate_for_day(db, today_day)
+    slate, refused_stale = await _load_discover_slate_for_day(
+        db,
+        today_day,
+        allow_fallback_within_48h=True,
+        enforce_freshness=True,
+    )
     if slate is not None:
+        actual_day = slate_day_str(slate, today_day)
+        actual_batch_id = daily_triage_batch_id(actual_day)
+        prior_triage_done = {
+            item_str
+            for slate_str, item_str in all_triage_rows
+            if slate_str != actual_batch_id
+        }
         daily_spec = build_daily_triage_spec(
             slate,
-            day_str=today_day,
+            day_str=actual_day,
+            today_str=today_day,
             allowed_categories=allowed_categories,
             prior_answered_keys=prior_triage_done,
         )
@@ -3230,6 +3285,7 @@ async def list_unified_label_batches(
     return {
         "grader": clean_grader or None,
         "allowed_categories": allowed_categories,
+        "daily_status_message": STALE_SLATE_REFUSAL_MESSAGE if refused_stale else None,
         "batches": list_batches_payload(
             completed,
             daily_spec=daily_spec,
@@ -3406,7 +3462,9 @@ async def _build_daily_owner_result_specs(
 
     today_day = today_daily_date_str()
     today_id = daily_triage_batch_id(today_day)
-    today_slate = await _load_discover_slate_for_day(db, today_day)
+    today_slate, _ = await _load_discover_slate_for_day(
+        db, today_day, allow_fallback_within_48h=False, enforce_freshness=True
+    )
     if today_slate is not None and today_id not in daily_rows_by_id:
         daily_rows_by_id[today_id] = []
 
@@ -3421,10 +3479,15 @@ async def _build_daily_owner_result_specs(
         day_str = parse_daily_triage_date(bid)
         if day_str is None:
             continue
-        slate = today_slate if bid == today_id else await _load_discover_slate_for_day(db, day_str)
+        if bid == today_id:
+            slate = today_slate
+        else:
+            slate, _ = await _load_discover_slate_for_day(
+                db, day_str, allow_fallback_within_48h=False, enforce_freshness=False
+            )
         if slate is None and not batch_rows:
             continue
-        spec = build_daily_triage_spec(slate, day_str=day_str)
+        spec = build_daily_triage_spec(slate, day_str=day_str, today_str=today_day)
         # Ensure any extra category-limited real cards or checks answered on this day appear cleanly.
         decoded = latest_grades(batch_rows)
         daily_decoded[bid] = decoded

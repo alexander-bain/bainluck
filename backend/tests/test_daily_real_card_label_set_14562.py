@@ -10,6 +10,7 @@ import httpx
 import pytest
 from sqlalchemy import BigInteger, create_engine
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -148,6 +149,13 @@ def _install_auth_and_db(monkeypatch, sync_db: Session, users_by_tok: dict[str, 
     monkeypatch.setattr(admin_utils, "_resolve_account_identity", _fake_resolve)
 
 
+def _freeze_clock(monkeypatch, now_dt: datetime):
+    day_str = now_dt.strftime("%Y-%m-%d")
+    monkeypatch.setattr(daily_label_set, "utc_now", lambda: now_dt)
+    monkeypatch.setattr(daily_label_set, "today_daily_date_str", lambda now=None: day_str)
+    monkeypatch.setattr("app.routes.admin_ranking_eval.today_daily_date_str", lambda now=None: day_str)
+
+
 @pytest.mark.asyncio
 async def test_daily_set_cut_no_repeat_and_hidden_checks(monkeypatch) -> None:
     sync_db, owner, helper_a, helper_b = _setup_db(add_categories_column=True)
@@ -155,12 +163,7 @@ async def test_daily_set_cut_no_repeat_and_hidden_checks(monkeypatch) -> None:
     sync_db.add(_make_discover_slate("2025-01-15"))
     sync_db.commit()
 
-    current_day = {"val": "2025-01-15"}
-    monkeypatch.setattr(daily_label_set, "today_daily_date_str", lambda now=None: current_day["val"])
-    monkeypatch.setattr(
-        "app.routes.admin_ranking_eval.today_daily_date_str",
-        lambda now=None: current_day["val"],
-    )
+    _freeze_clock(monkeypatch, datetime(2025, 1, 15, 16, 0, tzinfo=timezone.utc))
 
     _install_auth_and_db(
         monkeypatch,
@@ -282,11 +285,7 @@ async def test_owner_category_limit_enforced_across_daily_and_static_batches(
     sync_db.add(_make_discover_slate("2025-01-15"))
     sync_db.commit()
 
-    monkeypatch.setattr(daily_label_set, "today_daily_date_str", lambda now=None: "2025-01-15")
-    monkeypatch.setattr(
-        "app.routes.admin_ranking_eval.today_daily_date_str",
-        lambda now=None: "2025-01-15",
-    )
+    _freeze_clock(monkeypatch, datetime(2025, 1, 15, 16, 0, tzinfo=timezone.utc))
     _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-a": helper_a})
 
     caplog.set_level(logging.INFO)
@@ -408,6 +407,90 @@ async def test_access_levels_graceful_before_migration_column_exists(monkeypatch
                 json={"label_allowed_categories": ["sports"]},
             )
             assert r_cat.status_code == 409
+    finally:
+        app.dependency_overrides.clear()
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_stale_slate_titled_by_own_day_refused_over_48h_and_db_errors_503(
+    monkeypatch,
+) -> None:
+    """Fable #14592 fixes: fallback keeps slate's own day, >48h refuses cleanly, DB error -> 503."""
+    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    # 1. Yesterday's slate (~25h old on 2025-01-15 16:00Z): no capture on 2025-01-15 yet
+    sync_db.add(_make_discover_slate("2025-01-14"))
+    sync_db.commit()
+
+    _freeze_clock(monkeypatch, datetime(2025, 1, 15, 16, 0, tzinfo=timezone.utc))
+    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-a": helper_a})
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_list = await client.get(
+                "/api/admin/ranking/label/batches",
+                headers={"Authorization": "Bearer tok-a"},
+            )
+            assert r_list.status_code == 200
+            daily_meta = r_list.json()["batches"][0]
+            assert daily_meta["batch_id"] == "label-triage-daily-2025-01-14"
+            assert daily_meta["title"] == "Discover cards (2025-01-14)"
+            assert "Today's Discover cards" not in daily_meta["title"]
+            assert r_list.json()["daily_status_message"] is None
+
+            # Direct request for 2025-01-15 returns 404 (truly no slate captured for 2025-01-15)
+            r_none = await client.get(
+                "/api/admin/ranking/label/batch/label-triage-daily-2025-01-15",
+                headers={"Authorization": "Bearer tok-a"},
+            )
+            assert r_none.status_code == 404
+
+            # 2. Jump clock > 48h past 2025-01-14 15:00Z -> 2025-01-17 10:00Z (~67h old)
+            _freeze_clock(monkeypatch, datetime(2025, 1, 17, 10, 0, tzinfo=timezone.utc))
+            r_stale_list = await client.get(
+                "/api/admin/ranking/label/batches",
+                headers={"Authorization": "Bearer tok-a"},
+            )
+            assert r_stale_list.status_code == 200
+            stale_data = r_stale_list.json()
+            assert stale_data["daily_status_message"] == "No fresh cards to check yet"
+            assert not any(
+                b["batch_id"].startswith("label-triage-daily-") for b in stale_data["batches"]
+            )
+
+            r_stale_batch = await client.get(
+                "/api/admin/ranking/label/batch/label-triage-daily-2025-01-14",
+                headers={"Authorization": "Bearer tok-a"},
+            )
+            assert r_stale_batch.status_code == 404
+            assert r_stale_batch.json()["detail"] == "No fresh cards to check yet"
+
+        # 3. Database error answers 503, never 404 "no slate"
+        class _FailingDb:
+            async def execute(self, statement, params=None):
+                sql = str(statement)
+                if "ranking_slate_snapshots" in sql:
+                    raise OperationalError("SELECT 1", {}, Exception("connection reset"))
+                return _AsyncSessionAdapter(sync_db)._s.execute(statement, params or {})
+
+        async def _override_failing_db():
+            yield _FailingDb()
+
+        app.dependency_overrides[get_db] = _override_failing_db
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_err_list = await client.get(
+                "/api/admin/ranking/label/batches",
+                headers={"Authorization": "Bearer tok-a"},
+            )
+            assert r_err_list.status_code == 503
+            r_err_batch = await client.get(
+                "/api/admin/ranking/label/batch/label-triage-daily-2025-01-14",
+                headers={"Authorization": "Bearer tok-a"},
+            )
+            assert r_err_batch.status_code == 503
     finally:
         app.dependency_overrides.clear()
         sync_db.close()
