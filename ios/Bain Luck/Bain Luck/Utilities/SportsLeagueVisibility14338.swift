@@ -119,21 +119,88 @@ nonisolated enum SportsLeagueVisibility14338 {
         "nhl": "icehockey_nhl",
         "ncaaf": "americanfootball_ncaaf",
         "ncaa-football": "americanfootball_ncaaf",
+        "college-football": "americanfootball_ncaaf",
         "ncaab": "basketball_ncaab",
         "ncaa-basketball": "basketball_ncaab",
+        "college-basketball": "basketball_ncaab",
         "wncaab": "basketball_wncaab",
         "epl": "soccer_epl",
+        "premier-league": "soccer_epl",
         "mls": "soccer_usa_mls",
         "ucl": "soccer_uefa_champs_league",
+        "champions-league": "soccer_uefa_champs_league",
         "la-liga": "soccer_spain_la_liga",
         "laliga": "soccer_spain_la_liga",
         "serie-a": "soccer_italy_serie_a",
         "bundesliga": "soccer_germany_bundesliga",
         "ligue-1": "soccer_france_ligue_one",
+        "mma": "mma_mixed_martial_arts",
+        "ufc": "mma_mixed_martial_arts",
+        "boxing": "boxing_boxing",
+        "golf": "golf",
+        "pga": "golf",
+        "tennis": "tennis",
+        "atp": "tennis_atp",
+        "wta": "tennis_wta",
     ]
 
     static func normalizedKey(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Maps any stored or alias league identifier (`"basketball_nba"`, `"nba"`,
+    /// `"NBA"`, `"premier-league"`, `"tennis_atp_french_open"`, etc.) to the
+    /// canonical `SportsLeagueGroup401B.leagueKey` used on the Sports tab (#14514).
+    static func canonicalLeagueKey(for raw: String?) -> String? {
+        let key = normalizedKey(raw ?? "")
+        guard !key.isEmpty else { return nil }
+        let dashed = key
+            .replacingOccurrences(of: " ", with: "-")
+            .replacingOccurrences(of: "_", with: "-")
+        if let mapped = leagueSlugAliases[key] ?? leagueSlugAliases[dashed] {
+            return mapped
+        }
+        if key.hasPrefix("tennis_atp") {
+            return "tennis_atp"
+        }
+        if key.hasPrefix("tennis_wta") {
+            return "tennis_wta"
+        }
+        if key.hasPrefix("mma") {
+            return "mma_mixed_martial_arts"
+        }
+        if key.hasPrefix("boxing") {
+            return "boxing_boxing"
+        }
+        if key.hasPrefix("golf") {
+            return "golf"
+        }
+        if key.contains("_") || key == "golf" || key == "tennis" || key == "cricket" {
+            return key
+        }
+        return nil
+    }
+
+    /// Resolves a followed team or league's canonical Sports-tab league key (#14514).
+    /// Returns `nil` for bare generic tokens (e.g. `"basketball"` or `"football"`) so
+    /// an NBA team follow never opens NCAAB/NFL by mistake.
+    static func resolvedLeagueKey(for subject: FollowedSubject295A) -> String? {
+        if let canonical = canonicalLeagueKey(for: subject.sportKey) {
+            return canonical
+        }
+        if subject.kind == .league {
+            if let canonical = canonicalLeagueKey(for: subject.slug) {
+                return canonical
+            }
+            if let canonical = canonicalLeagueKey(for: subject.name) {
+                return canonical
+            }
+        } else if subject.kind == .team {
+            if let canonical = canonicalLeagueKey(for: subject.affinityCategory) {
+                return canonical
+            }
+        }
+        return nil
     }
 
     /// Maps a backend sport/league key (e.g. `"basketball_nba"`, `"soccer_epl"`)
@@ -186,7 +253,8 @@ nonisolated enum SportsLeagueVisibility14338 {
     }
 
     /// Computes default-open league keys across all visible Sports bands (`Live Now`,
-    /// `Upcoming`, `Just Happened`).
+    /// `Upcoming`, `Just Happened`), including Ruling 585: A (`#14526`): Live Now is
+    /// never empty when live games exist across any league.
     static func defaultOpenLeagueKeys(
         allGroupsAcrossBands groups: [SportsLeagueGroup401B],
         followedSubjects: [FollowedSubject295A],
@@ -196,40 +264,70 @@ nonisolated enum SportsLeagueVisibility14338 {
         let uniqueOrderedGroups = uniqueOrderedLeagues(from: groups)
         guard !uniqueOrderedGroups.isEmpty else { return [] }
 
+        var openKeys: Set<String>
         if !hasReaderSignal(
             followedSubjects: followedSubjects,
             pinnedEventIDs: pinnedEventIDs,
             sportAffinities: sportAffinities
         ) {
-            return Set(
+            openKeys = Set(
                 uniqueOrderedGroups
                     .prefix(defaultOpenLeagueCapWhenNoSignal)
                     .map { normalizedKey($0.leagueKey) }
             )
-        }
+        } else {
+            // Merge items across bands per leagueKey so a team/pin signal opens that league
+            // in all bands where it appears.
+            var itemsByLeague: [String: [FeedItem]] = [:]
+            for group in groups {
+                let key = normalizedKey(group.leagueKey)
+                itemsByLeague[key, default: []].append(contentsOf: group.items)
+            }
 
-        // Merge items across bands per leagueKey so a team/pin signal opens that league
-        // in all bands where it appears.
-        var itemsByLeague: [String: [FeedItem]] = [:]
-        for group in groups {
-            let key = normalizedKey(group.leagueKey)
-            itemsByLeague[key, default: []].append(contentsOf: group.items)
-        }
-
-        var openKeys = Set<String>()
-        for group in uniqueOrderedGroups {
-            let key = normalizedKey(group.leagueKey)
-            let items = itemsByLeague[key] ?? group.items
-            if leagueHasInterestSignal(
-                leagueKey: key,
-                items: items,
-                followedSubjects: followedSubjects,
-                pinnedEventIDs: pinnedEventIDs,
-                sportAffinities: sportAffinities
-            ) {
-                openKeys.insert(key)
+            openKeys = Set<String>()
+            for group in uniqueOrderedGroups {
+                let key = normalizedKey(group.leagueKey)
+                let items = itemsByLeague[key] ?? group.items
+                if leagueHasInterestSignal(
+                    leagueKey: key,
+                    items: items,
+                    followedSubjects: followedSubjects,
+                    pinnedEventIDs: pinnedEventIDs,
+                    sportAffinities: sportAffinities
+                ) {
+                    openKeys.insert(key)
+                }
             }
         }
+
+        // Ruling 585: A (#14526): Live Now is never empty. When every league with a live
+        // game would be shut to one line by 544's rules, open the league with the most
+        // live games (ties broken by 544's uniqueOrderedGroups order).
+        var liveCountByLeague: [String: Int] = [:]
+        for group in groups {
+            let liveCount = group.items.filter { EventState.section($0.event?.status) == .live }.count
+            if liveCount > 0 {
+                let key = normalizedKey(group.leagueKey)
+                liveCountByLeague[key, default: 0] += liveCount
+            }
+        }
+        if !liveCountByLeague.isEmpty,
+           !liveCountByLeague.keys.contains(where: { openKeys.contains($0) }) {
+            var bestKey: String?
+            var bestCount = 0
+            for group in uniqueOrderedGroups {
+                let key = normalizedKey(group.leagueKey)
+                let count = liveCountByLeague[key] ?? 0
+                if count > bestCount {
+                    bestCount = count
+                    bestKey = key
+                }
+            }
+            if let bestKey {
+                openKeys.insert(bestKey)
+            }
+        }
+
         return openKeys
     }
 
@@ -330,15 +428,10 @@ nonisolated enum SportsLeagueVisibility14338 {
         guard !followedSports.isEmpty else { return false }
 
         for subject in followedSports {
-            if let sk = subject.sportKey.map(normalizedKey), !sk.isEmpty, sk == leagueKey {
+            if let resolvedKey = resolvedLeagueKey(for: subject), resolvedKey == leagueKey {
                 return true
             }
-            if subject.kind == .league {
-                let slug = normalizedKey(subject.slug)
-                if slug == leagueKey || leagueSlugAliases[slug] == leagueKey {
-                    return true
-                }
-            } else if subject.kind == .team {
+            if subject.kind == .team, resolvedLeagueKey(for: subject) == nil {
                 let targetTeamId = subject.teamId
                 let targetSlug = FollowedSubject295A.normalizeSlug(subject.slug)
                 let targetName = subject.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -495,6 +588,31 @@ nonisolated struct SportsTabSessionStability14338 {
             lockedShelfCards = lockedShelfCards.map { existing in
                 freshByID[existing.id] ?? existing
             }
+        }
+    }
+
+    /// Opens any league that now matches a newly resolved or backfilled follow (#14514)
+    /// without disturbing reader-toggled overrides (`userOverrides`) or closing open leagues.
+    mutating func applyNewlyResolvedFollows14514(
+        allGroupsAcrossBands groups: [SportsLeagueGroup401B],
+        followedSubjects: [FollowedSubject295A],
+        pinnedEventIDs: Set<Int>,
+        sportAffinities: [String: Double],
+        userOverrides: [String: Bool]
+    ) {
+        let combinedGroups = groups.isEmpty
+            ? (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups)
+            : groups
+        guard !combinedGroups.isEmpty else { return }
+        let openState = SportsLeagueVisibility14338.resolvedOpenState(
+            allGroupsAcrossBands: combinedGroups,
+            followedSubjects: followedSubjects,
+            pinnedEventIDs: pinnedEventIDs,
+            sportAffinities: sportAffinities,
+            userOverrides: userOverrides
+        )
+        for (key, shouldBeOpen) in openState where shouldBeOpen && userOverrides[key] == nil {
+            leagueOpenState[key] = true
         }
     }
 

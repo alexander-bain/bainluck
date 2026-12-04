@@ -96,6 +96,10 @@ struct FeedView: View {
             .navigationDestination(for: Route.self) { RouteDestination(route: $0) }
         }
         .onAppear {
+            followManager.backfillSportKeysFromEvents14514(vm.items)
+            Task {
+                await followManager.backfillMissingTeamSportKeys14514()
+            }
             if hasLeftSportsTab14338 {
                 hasLeftSportsTab14338 = false
                 performExplicitReload14338()
@@ -170,7 +174,23 @@ struct FeedView: View {
             handleModelUpdate14338()
         }
         .onChange(of: vm.items.map(\.id)) { _, _ in
+            followManager.backfillSportKeysFromEvents14514(vm.items)
             handleModelUpdate14338()
+        }
+        .onChange(of: followManager.subjects) { _, newSubjects in
+            let allGroups = (
+                SportsLeagueBands401B.grouped(vm.filteredLiveNow(for: selectedCategory), band: .live)
+                    + SportsLeagueBands401B.grouped(vm.filteredUpcoming(for: selectedCategory), band: .upcoming)
+                    + SportsLeagueBands401B.grouped(vm.filteredJustHappened(for: selectedCategory), band: .justHappened)
+            )
+            tabStability14338.applyNewlyResolvedFollows14514(
+                allGroupsAcrossBands: allGroups,
+                followedSubjects: newSubjects,
+                pinnedEventIDs: pinManager.pinnedEventIDs,
+                sportAffinities: effectiveAffinities14338,
+                userOverrides: expansionStore14338.loadOverrides()
+            )
+            reconcileTabStability14338()
         }
         .onChange(of: vm.groupedItems.map(\.id)) { _, _ in
             handleModelUpdate14338()
