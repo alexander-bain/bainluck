@@ -58,6 +58,10 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "calibration_sentinel_last",
         "machinery_proposals",
         "celery_task_metrics",
+        "ranking_label_flagged",
+        "guess_admin_return_counts",
+        "guess_admin_quality",
+        "funnel_summary",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -68,6 +72,10 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/admin/calibration-sentinel/last",
         "/api/admin/ranking-judgments/machinery-proposals",
         None,
+        "/api/admin/ranking/label/flagged",
+        "/api/guess/admin/return-counts",
+        "/api/guess/admin/quality",
+        "/api/admin/funnel-summary",
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
