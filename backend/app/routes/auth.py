@@ -23,6 +23,7 @@ from app.models.models import (
     DeviceToken,
     DiscoverInteraction,
     GuessCardUserRating,
+    GuessUserPlay,
     OscarsPoolMember,
     PredictionChallenge,
     SearchQueryLog,
@@ -69,6 +70,8 @@ _ACCOUNT_OWNED_ROWS = [
     (DiscoverInteraction, DiscoverInteraction.user_id),
     # 581: C / 588: A — signed-in per-card/roast rating rows; aggregate totals remain in guess_card_ratings.
     (GuessCardUserRating, GuessCardUserRating.user_id),
+    # #14505 Piece 4 — signed-in /guess answers, scores, and Pacific-day streaks.
+    (GuessUserPlay, GuessUserPlay.user_id),
 ]
 
 #: Rows that belong to something other than the account and would damage
