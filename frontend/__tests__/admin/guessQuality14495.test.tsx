@@ -1,0 +1,27 @@
+import fs from "fs";
+import path from "path";
+
+describe("/admin/guess-quality page contracts (#14495)", () => {
+  const pagePath = path.join(process.cwd(), "app/admin/guess-quality/page.tsx");
+  const sidebarPath = path.join(process.cwd(), "components/admin/AdminSidebar.tsx");
+
+  it("includes required GA4 tracking hooks unconditionally, uses light-mode design tokens only, and links in AdminSidebar", () => {
+    const src = fs.readFileSync(pagePath, "utf-8");
+    const sidebar = fs.readFileSync(sidebarPath, "utf-8");
+
+    expect(src).toContain("usePageTracking(");
+    expect(src).toContain("useScrollDepth(");
+    expect(src).toContain("useEngagementTime(");
+    expect(src).toContain("/api/guess/admin/quality");
+    expect(src).toContain("One Row Per PT Day");
+    expect(src).toContain("Roast Good+");
+    expect(src).toContain("roast_good_plus_share");
+
+    // Light mode design system invariant: no dark: utility classes or raw hex colors
+    expect(src).not.toMatch(/\bdark:/);
+    expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+
+    // Wired in admin sidebar
+    expect(sidebar).toContain('href: "/admin/guess-quality"');
+  });
+});
