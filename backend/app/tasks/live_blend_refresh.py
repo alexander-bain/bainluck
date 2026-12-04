@@ -10589,7 +10589,6 @@ class LiveBlendRefresher:
         preview = registry()
         if _is_preview_authority_stopped(preview):
             self._note_preview_authority_stopped("capacity", preview)
-            end = "authority_stopped"
             return
         try:
             async with asyncio.timeout(1) as budget:
