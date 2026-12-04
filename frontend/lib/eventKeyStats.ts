@@ -1458,31 +1458,43 @@ export function computeSharedChartDomain(
   periodBoundaries?: PeriodBoundary[] | null,
   /** Admitted display-only probability observation; never a score/source restamp. */
   renderedProbabilityAt?: string,
+  stopAtLastObservation = false,
 ): SharedChartDomain | null {
   if (!historyData) return null;
 
   const timestamps: number[] = [];
+  const addPoint = (pt: {
+    timestamp: string;
+    home_probability: number | null;
+    live_edge?: boolean;
+    evidence?: WinProbHistoryPoint["evidence"];
+    kind?: string;
+  }) => {
+    if (stopAtLastObservation) {
+      const kind = pt.evidence?.kind;
+      if (!Number.isFinite(pt.home_probability) || pt.live_edge || pt.kind === "synthetic" ||
+          kind === "live_edge" || kind === "final" || kind === "terminal_row") return;
+    }
+    const timestamp = Date.parse(pt.timestamp);
+    if (Number.isFinite(timestamp)) timestamps.push(timestamp);
+  };
   for (const pt of historyData.history ?? []) {
-    const t = new Date(pt.timestamp).getTime();
-    if (!isNaN(t)) timestamps.push(t);
+    addPoint(pt);
   }
   for (const pts of Object.values(historyData.win_prob_history ?? {})) {
     for (const pt of pts) {
-      const t = new Date(pt.timestamp).getTime();
-      if (!isNaN(t)) timestamps.push(t);
+      addPoint(pt);
     }
   }
   for (const pt of historyData.espn_history ?? []) {
-    const t = new Date(pt.timestamp).getTime();
-    if (!isNaN(t)) timestamps.push(t);
+    addPoint(pt);
   }
   for (const pts of Object.values(historyData.bookmaker_history ?? {})) {
     for (const pt of pts) {
-      const t = new Date(pt.timestamp).getTime();
-      if (!isNaN(t)) timestamps.push(t);
+      addPoint(pt);
     }
   }
-  if (renderedProbabilityAt && ["live", "scheduled", "suspended"].includes(eventStatus ?? "")) {
+  if (!stopAtLastObservation && renderedProbabilityAt && ["live", "scheduled", "suspended"].includes(eventStatus ?? "")) {
     const renderedAt = Date.parse(renderedProbabilityAt);
     if (Number.isFinite(renderedAt)) timestamps.push(renderedAt);
   }
@@ -1768,7 +1780,8 @@ export function computeSharedChartDomain(
   };
   let start = chartTimeRange === "live" ? liveStart : allModeStart;
   start.setSeconds(0, 0);
-  end = snapEndUp(end);
+  // The stopped chart uses the real reading time for both the cutoff and its label.
+  if (!stopAtLastObservation) end = snapEndUp(end);
 
   // #6349 — A WINDOW MAY NOT END BEFORE IT STARTS. The FLOOR above is the same
   // invariant measured against `allStart`, the first point of the whole event;
@@ -1790,10 +1803,13 @@ export function computeSharedChartDomain(
   // not played in. Fall back to the honest full extent, the same remedy and the
   // same reasoning as the floor above: a visible journey beats a precisely
   // trimmed empty one.
-  if (end.getTime() <= start.getTime() && allEnd.getTime() > allStart.getTime()) {
+  if (
+    end.getTime() <= start.getTime() &&
+    (stopAtLastObservation || allEnd.getTime() > allStart.getTime())
+  ) {
     start = new Date(allStart);
     start.setSeconds(0, 0);
-    end = snapEndUp(allEnd);
+    end = stopAtLastObservation ? allEnd : snapEndUp(allEnd);
   }
 
   // Compute explicit X-axis ticks at clean time boundaries.

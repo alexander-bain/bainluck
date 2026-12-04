@@ -458,6 +458,8 @@ interface OddsChartProps {
   eventId?: number;
   /** Event status - determines default filter: closed/completed defaults to "Since Start", open defaults to "All" */
   eventStatus?: string;
+  /** The page ended without a result. Its shared domain ends at an observed point. */
+  endedWithoutResult?: boolean;
   /** When true, chart fills its parent container height instead of using fixed h-80 */
   fillContainer?: boolean;
   /** Period boundaries for vertical divider annotations (Q1/Q2/Q3/Q4 etc.) */
@@ -809,7 +811,8 @@ export function ChartRowMarks({
   shape,
   rowStartMs,
   layerClassName,
-  afterMarks,
+  drawOverlay,
+  overlayBehind = false,
   ...state
 }: ChartRenderState & {
   rows: ChartRowMark[];
@@ -820,7 +823,9 @@ export function ChartRowMarks({
    * `Customized` spreads the chart's own props onto this element.
    */
   layerClassName?: string;
-  afterMarks?: (state: ChartRenderState) => React.ReactNode;
+  drawOverlay?: (state: ChartRenderState) => React.ReactNode;
+  /** Paint the overlay first when its reading marks would cover the end label. */
+  overlayBehind?: boolean;
   shape: (props: {
     cx: number;
     cy: number;
@@ -863,6 +868,7 @@ export function ChartRowMarks({
   const clipX = !!xAxis?.allowDataOverflow;
   const clipY = !!yAxis.allowDataOverflow;
   const clip = clipX || clipY;
+  const overlay = drawOverlay?.(state);
   return (
     <g
       className={`recharts-layer recharts-scatter${layerClassName ? ` ${layerClassName}` : ""}`}
@@ -880,8 +886,9 @@ export function ChartRowMarks({
           </clipPath>
         </defs>
       )}
+      {overlayBehind && overlay}
       {marks}
-      {afterMarks?.(state)}
+      {!overlayBehind && overlay}
     </g>
   );
 }
@@ -1296,6 +1303,7 @@ export default function OddsChart({
   backendBlendServed = true,
   eventId,
   eventStatus,
+  endedWithoutResult = false,
   fillContainer = false,
   periodBoundaries,
   homeTeamColor,
@@ -1550,6 +1558,7 @@ export default function OddsChart({
    * the same reasoning as `computeSharedChartDomain`'s own FLOOR.
    */
   const rangeEndTime = useMemo(() => {
+    if (endedWithoutResult && chartEndTime) return parseISO(chartEndTime);
     if (!smartEndTime) return null;
     const endMs = smartEndTime.getTime();
     const survives = (points?: { timestamp: string }[] | null): boolean =>
@@ -1565,6 +1574,8 @@ export default function OddsChart({
     }
     return null;
   }, [
+    endedWithoutResult,
+    chartEndTime,
     smartEndTime,
     history,
     espnHistory,
@@ -2090,7 +2101,8 @@ export default function OddsChart({
       if (point.valid_until) {
         const endTime = parseISO(point.valid_until);
         const startTime = parseISO(point.timestamp);
-        if (endTime.getTime() - startTime.getTime() > 60000) {
+        if (endTime.getTime() - startTime.getTime() > 60000 &&
+            (!endedWithoutResult || !inChartRange || inChartRange(point.valid_until))) {
           const endDp = ensurePoint(point.valid_until);
           if (endDp.homeDelta === null) endDp.homeDelta = delta;
           if (threeWay) {
@@ -2130,7 +2142,8 @@ export default function OddsChart({
         if (point.valid_until) {
           const endTime = parseISO(point.valid_until);
           const startTime = parseISO(point.timestamp);
-          if (endTime.getTime() - startTime.getTime() > 60000) {
+          if (endTime.getTime() - startTime.getTime() > 60000 &&
+              (!endedWithoutResult || !inChartRange || inChartRange(point.valid_until))) {
             const endDp = ensurePoint(point.valid_until);
             if (endDp[`${bookmaker}_delta`] === undefined) {
               endDp[`${bookmaker}_delta`] = delta;
@@ -2294,7 +2307,9 @@ export default function OddsChart({
     // between data points silently vanish.
     if (periodBoundaries && periodBoundaries.length > 0) {
       for (const b of periodBoundaries) {
-        ensurePoint(b.timestamp);
+        if (!endedWithoutResult || !inChartRange || inChartRange(b.timestamp)) {
+          ensurePoint(b.timestamp);
+        }
       }
     }
 
@@ -2453,7 +2468,7 @@ export default function OddsChart({
   // by the naive-mean fallback that no longer exists. `showBlendLine` added: it
   // now decides whether `bainLuckDelta` is written at all. (`timeRange` is also
   // unread here, but it predates this change and is left alone.)
-  }, [filteredHistory, filteredBookmakerHistory, filteredWinProbHistory, filteredEspnHistory, useNewWinProbData, nonBettingSources, showBlendLine, filteredAggregateLine, scoringPlays, timeRange, periodBoundaries, plottedProbKeys, observationSupport, checkpointWindow, awayWithheld, sportKey]);
+  }, [filteredHistory, filteredBookmakerHistory, filteredWinProbHistory, filteredEspnHistory, useNewWinProbData, nonBettingSources, showBlendLine, filteredAggregateLine, scoringPlays, timeRange, periodBoundaries, plottedProbKeys, observationSupport, checkpointWindow, awayWithheld, sportKey, endedWithoutResult, inChartRange, chartStartTime, chartEndTime]);
 
   const hasSoccerThreeLines = useMemo(
     () =>
@@ -3166,6 +3181,9 @@ export default function OddsChart({
   // /events/15296797, a 1-1 Argentine Primera game whose books closed 19h52m
   // before kickoff: zero post-start points on every odds series, so "Since
   // Start" drew an empty grid while its own pill sat DISABLED.
+  if (endedWithoutResult && !chartEndTime) {
+    return <p className="py-8 text-center text-sm text-text-muted">No recent probability</p>;
+  }
   if (chartData.length === 0 || !drawnExtent) {
     if (nothingToDrawInLiveWindow) {
       // Data exists but all pre-start — the effect above resets the filter.
@@ -3457,6 +3475,7 @@ export default function OddsChart({
                 {matchingPoint._homeScore != null && matchingPoint._awayScore != null ? (
                   <span className="text-sm font-bold text-text-primary font-mono">
                     {homeShort} {matchingPoint._homeScore as number} – {matchingPoint._awayScore as number} {awayShort}
+                    {endedWithoutResult && <span className="ml-1 text-xs font-normal text-text-muted">last seen</span>}
                   </span>
                 ) : (
                   <span className="text-xs text-text-muted">{label}</span>
@@ -4493,7 +4512,8 @@ export default function OddsChart({
               <Customized component={<ChartRowMarks
                 rows={[{ index: currentCallout.rowIndex, y: currentCallout.delta, payload: chartData[currentCallout.rowIndex], atMs: currentCallout.atMs }]}
                 rowStartMs={rowStartMs}
-                afterMarks={
+                overlayBehind={endedWithoutResult}
+                drawOverlay={
                   atlasMode && atlasSelectionBus && (atlasObservationRows.length > 0 || atlasSettledResult !== null)
                     ? (renderState) => (
                         <AtlasOddsChartMarksLayer
@@ -4580,7 +4600,10 @@ export default function OddsChart({
                         })
                       : cy;
                   return (
-                    <g>
+                    <g
+                      data-testid={endedWithoutResult ? "odds-chart-end-callout" : undefined}
+                      pointerEvents={endedWithoutResult ? "none" : undefined}
+                    >
                       {/* Outer glow */}
                       <circle cx={cx} cy={cy} r={8} fill={fillColor} fillOpacity={0.2} />
                       {/* Inner dot */}
@@ -4990,7 +5013,7 @@ export default function OddsChart({
           wall clock, so the caption is a fact about the drawing rather than a
           claim that expires the moment it is rendered. "None since" is the
           whole claim: it does not say why. */}
-      {staleTrailingEdges.length > 0 && (
+      {!endedWithoutResult && staleTrailingEdges.length > 0 && (
         <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-0.5 shrink-0 mt-1" data-testid="chart-stale-edges">
           {staleTrailingEdges.map((edge) => (
             <span key={`stale-${edge.key}`} className="text-[11px] text-text-muted">

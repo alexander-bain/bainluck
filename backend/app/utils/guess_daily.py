@@ -566,6 +566,137 @@ def score_answers(
     }
 
 
+def score_solo_answers(
+    pack: Mapping[str, Any],
+    answers: Sequence[Any],
+    step_times: Sequence[Any],
+) -> dict[str, Any]:
+    """Server-side validation & scoring for a solo finish (5 Easy cards or full 15)."""
+    cards = pack.get("cards") or []
+    steps = pack.get("steps") or []
+    per_round = int(pack.get("perRound") or 5)
+    if (
+        not isinstance(answers, Sequence)
+        or isinstance(answers, (str, bytes))
+        or len(answers) not in (per_round, len(cards))
+    ):
+        raise GuessInvalidSubmissionError(
+            f"Expected {per_round} answers (Step 1) or {len(cards)} answers (full game)."
+        )
+
+    completed_steps = 1 if len(answers) == per_round else len(steps)
+    if completed_steps < 1 or len(steps) < completed_steps or len(cards) < len(answers):
+        raise GuessInvalidSubmissionError("Edition pack is incomplete.")
+
+    if not isinstance(step_times, Sequence) or isinstance(step_times, (str, bytes)):
+        raise GuessInvalidSubmissionError("step_times must be a list of integers.")
+    if len(step_times) != completed_steps:
+        raise GuessInvalidSubmissionError(f"Expected {completed_steps} step_times.")
+
+    cap = per_round * MAX_CARD_SECONDS
+    validated_times: list[int] = []
+    for val in step_times:
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise GuessInvalidSubmissionError("Each step time must be a non-negative integer.")
+        validated_times.append(min(cap, val))
+
+    target_cards = cards[: len(answers)]
+    validated_answers: list[int] = []
+    card_points: list[int] = []
+    for idx, (card, guess) in enumerate(zip(target_cards, answers, strict=True)):
+        if not is_valid_guess(card, guess):
+            raise GuessInvalidSubmissionError(f"Invalid answer at card index {idx}.")
+        validated_answers.append(guess)
+        card_points.append(points_for(card, guess))
+
+    step_points = [
+        sum(card_points[s * per_round : (s + 1) * per_round])
+        for s in range(completed_steps)
+    ]
+    step_labels = score_step_labels(
+        {"cards": target_cards, "steps": steps[:completed_steps], "perRound": per_round},
+        validated_answers,
+        step_points,
+    )
+    return {
+        "completed_steps": completed_steps,
+        "cards_scored": len(validated_answers),
+        "played_today": True,
+        "answers": validated_answers,
+        "step_times": validated_times,
+        "card_points": card_points,
+        "step_points": step_points,
+        "step_labels": step_labels,
+        "points": sum(step_points),
+        "total_time_seconds": sum(validated_times),
+    }
+
+
+def attach_follow_targets_to_pack(
+    pack: Mapping[str, Any],
+    source_snapshot: Optional[Sequence[Mapping[str, Any]]],
+) -> dict[str, Any]:
+    """Return a non-mutating copy of `pack` with answer-free `follow_targets` on every card.
+
+    Each target exposes ONLY `(market_id, short, topic)` derived from the day's frozen
+    provenance record and public card label/topic — never percent, probability, or answer.
+    """
+    pack_copy = copy.deepcopy(dict(pack))
+    mids_by_card: dict[str, list[int]] = {}
+    for row in source_snapshot or ():
+        if not isinstance(row, Mapping) or row.get("_writer_meta"):
+            continue
+        card_id = row.get("card_id")
+        market_id = row.get("market_id")
+        if (
+            not isinstance(card_id, str)
+            or not card_id
+            or isinstance(market_id, bool)
+            or not isinstance(market_id, int)
+        ):
+            continue
+        bucket = mids_by_card.setdefault(card_id, [])
+        if market_id not in bucket:
+            bucket.append(market_id)
+
+    for card in pack_copy.get("cards") or ():
+        if not isinstance(card, dict):
+            continue
+        card_id = str(card.get("id") or "")
+        topic = str(card.get("topic") or "")
+        short_default = str(card.get("short") or "")
+        unique_mids = mids_by_card.get(card_id, [])
+        options = card.get("options")
+        if (
+            card.get("kind") == "versus"
+            and len(unique_mids) == 2
+            and isinstance(options, Sequence)
+            and len(options) == 2
+        ):
+            follow_targets = [
+                {
+                    "market_id": mid,
+                    "short": str(
+                        (opt.get("short") if isinstance(opt, Mapping) else None) or short_default
+                    ),
+                    "topic": topic,
+                }
+                for mid, opt in zip(unique_mids, options, strict=True)
+            ]
+        else:
+            follow_targets = [
+                {
+                    "market_id": mid,
+                    "short": short_default,
+                    "topic": topic,
+                }
+                for mid in unique_mids
+            ]
+        card["follow_targets"] = follow_targets
+
+    return pack_copy
+
+
 # ---------------------------------------------------------------------------
 # Resolving live site-printed market details into a frozen daily pack
 # ---------------------------------------------------------------------------
@@ -2247,11 +2378,13 @@ def summarize_guess_eval_window(
     *,
     end_day: date,
     days: int = 7,
+    ratings: Optional[Sequence[Any]] = None,
+    signed_in_level_counts: Optional[Mapping[str, int]] = None,
 ) -> dict[str, Any]:
-    """Aggregate read-only /guess eval counts across stored tables (#14082, #12619).
+    """Aggregate read-only /guess eval counts across stored tables (#14082, #12619, #14482).
 
     Privacy invariant: NEVER returns nicknames, group codes, raw answers, or
-    individual entry scores — aggregate counts, shares, and step medians only.
+    individual entry/rating rows — aggregate counts, shares, and step medians only.
     """
     safe_days = max(1, min(30, int(days)))
     start_day = end_day - timedelta(days=safe_days - 1)
@@ -2260,6 +2393,29 @@ def summarize_guess_eval_window(
     entries_by_day: dict[date, list[Any]] = {d: [] for d in day_list}
     boards_by_day: dict[date, dict[str, int]] = {d: {} for d in day_list}
     day_pairs: dict[date, set[tuple[str, str]]] = {d: set() for d in day_list}
+    ratings_by_day: dict[date, list[dict[str, Any]]] = {d: [] for d in day_list}
+
+    for r_row in ratings or ():
+        r_day = _row_field(r_row, "day_pt", None)
+        if not isinstance(r_day, date) or r_day < start_day or r_day > end_day:
+            continue
+        cid = str(_row_field(r_row, "card_id", "") or "").strip()
+        if not cid:
+            continue
+        ratings_by_day[r_day].append(
+            {
+                "card_id": cid,
+                "card_up": max(0, int(_row_field(r_row, "card_up", 0) or 0)),
+                "card_down": max(0, int(_row_field(r_row, "card_down", 0) or 0)),
+                "roast_no": max(0, int(_row_field(r_row, "roast_no", 0) or 0)),
+                "roast_okay": max(0, int(_row_field(r_row, "roast_okay", 0) or 0)),
+                "roast_good": max(0, int(_row_field(r_row, "roast_good", 0) or 0)),
+                "roast_funny": max(0, int(_row_field(r_row, "roast_funny", 0) or 0)),
+                "roast_too_good": max(0, int(_row_field(r_row, "roast_too_good", 0) or 0)),
+            }
+        )
+    for d in day_list:
+        ratings_by_day[d].sort(key=lambda item: item["card_id"])
 
     for row in entries:
         if _row_field(row, "hidden_at", None) is not None:
@@ -2278,14 +2434,28 @@ def summarize_guess_eval_window(
     per_day: list[dict[str, Any]] = []
     for d in day_list:
         board_counts = boards_by_day[d]
+        day_card_ratings = ratings_by_day[d]
         per_day.append(
             {
                 "day": d.isoformat(),
                 "finished_games_joined_board": len(entries_by_day[d]),
                 "boards_with_two_or_more": sum(1 for c in board_counts.values() if c >= 2),
                 "total_boards": len(board_counts),
+                "card_ratings": day_card_ratings,
             }
         )
+
+    total_card_up = sum(c["card_up"] for d in day_list for c in ratings_by_day[d])
+    total_card_down = sum(c["card_down"] for d in day_list for c in ratings_by_day[d])
+    total_roast_by_face = {
+        "no": sum(c["roast_no"] for d in day_list for c in ratings_by_day[d]),
+        "okay": sum(c["roast_okay"] for d in day_list for c in ratings_by_day[d]),
+        "good": sum(c["roast_good"] for d in day_list for c in ratings_by_day[d]),
+        "funny": sum(c["roast_funny"] for d in day_list for c in ratings_by_day[d]),
+        "too_good": sum(c["roast_too_good"] for d in day_list for c in ratings_by_day[d]),
+    }
+    total_roast_ratings = sum(total_roast_by_face.values())
+    rated_cards_in_window = sum(len(ratings_by_day[d]) for d in day_list)
 
     finished_in_window = sum(item["finished_games_joined_board"] for item in per_day)
     boards_2plus_in_window = sum(item["boards_with_two_or_more"] for item in per_day)
@@ -2401,6 +2571,18 @@ def summarize_guess_eval_window(
         round(repeat_count / prior_day_pairs, 4) if prior_day_pairs > 0 else None
     )
 
+    total_ratings_in_window = (
+        total_card_up + total_card_down + total_roast_ratings
+    )
+    level_counts = signed_in_level_counts or {}
+    owner_ratings = max(0, int(level_counts.get("owner", 0) or 0))
+    helper_ratings = max(0, int(level_counts.get("helper", 0) or 0))
+    other_signed_in_ratings = max(0, int(level_counts.get("other", 0) or 0))
+    signed_out_ratings = max(
+        0,
+        total_ratings_in_window - (owner_ratings + helper_ratings + other_signed_in_ratings),
+    )
+
     return {
         "window_days": safe_days,
         "start_day": start_day.isoformat(),
@@ -2432,6 +2614,19 @@ def summarize_guess_eval_window(
             "prior_day_pairs": prior_day_pairs,
             "share": repeat_share,
             "note": "A nickname is not a person, so this is a floor on returning to the same board the next day.",
+        },
+        "card_ratings": {
+            "total_card_up": total_card_up,
+            "total_card_down": total_card_down,
+            "total_roast_by_face": total_roast_by_face,
+            "total_roast_ratings": total_roast_ratings,
+            "rated_cards": rated_cards_in_window,
+            "by_account_level": {
+                "owner": owner_ratings,
+                "helper": helper_ratings,
+                "other": other_signed_in_ratings,
+                "signed_out": signed_out_ratings,
+            },
         },
         "cannot_count_note": (
             "Server tables hold finished games that joined a board only; starts, "

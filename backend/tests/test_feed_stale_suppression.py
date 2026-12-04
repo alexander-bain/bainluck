@@ -689,12 +689,9 @@ class TestDisplayRankMatchesProbability:
 
         return inspect.getsource(feed_module._score_sports_mode_futures)
 
-    #: The slice, spelled the way both serializers now spell it. #5809 bound it
-    #: to a name and read the count off `CARD_PRICE_AGE_LEG_COUNT`, because the
-    #: card's price-age mark folds over the SAME rows and two independent slices
-    #: are how the printed legs and the dated legs stop being the same legs. The
-    #: property THIS class guards is untouched: `rank` comes from `enumerate`,
-    #: never from the stale stored `rank` column.
+    #: Discover uses the default count. Sports can expand a pinned title card.
+    #: Both number their printed rows by position and use those same rows for
+    #: the price age.
     _PRINTED_SLICE = "printed_outcomes = card_outcomes[:CARD_PRICE_AGE_LEG_COUNT]"
     _PRINTED_ENUMERATE = "for position, o in enumerate(printed_outcomes, start=1)"
 
@@ -710,9 +707,10 @@ class TestDisplayRankMatchesProbability:
         # the display scale agree on what the card is (a no-bid ~100% "Other" is in
         # neither) — and since #5809, so that the age mark agrees with both.
         src = self._sports_mode_source()
-        assert self._PRINTED_SLICE in src
+        assert "printed_outcomes = card_outcomes[:preview_limit]" in src
         assert self._PRINTED_ENUMERATE in src
         assert '"rank": position,' in src
+        assert '"price_observed_at": _card_price_observed_at(printed_outcomes)' in src
 
     def test_scoring_paths_keep_the_stored_rank(self):
         # Deliberate boundary: `outcomes_data` feeds SCORING and carries

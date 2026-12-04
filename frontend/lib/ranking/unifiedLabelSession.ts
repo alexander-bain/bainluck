@@ -12,10 +12,18 @@ export interface LabelChoiceSpec {
   hint: string;
 }
 
+export interface ReaderCardRow {
+  label: string;
+  percent?: number | null;
+  display_value?: string | null;
+}
+
+export type ReaderCardLayout = "binary" | "rows" | "bare";
+
 export interface ClaimTruthCardData {
   market_id: number;
   title: string;
-  source: string;
+  source?: string;
   category: string;
   date_line: string;
   outcomes: string[];
@@ -26,13 +34,19 @@ export interface ClaimTruthCardData {
 
 export interface ComparePairSide {
   label: string;
+  category?: string;
+  eyebrow_date?: string;
   title: string;
-  subtitle: string;
-  bullets: string[];
+  headline?: string | null;
+  layout?: ReaderCardLayout;
+  preview_rows?: ReaderCardRow[];
+  footer_note?: string | null;
+  subtitle?: string;
+  bullets?: string[];
 }
 
 export interface ComparePairCardData {
-  context_line: string;
+  context_line?: string;
   card_a: ComparePairSide;
   card_b: ComparePairSide;
   what_to_check: string[];
@@ -41,12 +55,15 @@ export interface ComparePairCardData {
 export interface KeepFixDropCardData {
   title: string;
   headline: string | null;
-  source: string;
+  source?: string;
   category: string;
   date_line: string;
-  probability_text: string | null;
+  layout?: ReaderCardLayout;
+  preview_rows?: ReaderCardRow[];
+  footer_note?: string | null;
+  probability_text?: string | null;
   outcomes: string[];
-  issue_context: string;
+  issue_context?: string;
   what_to_check: string[];
 }
 
@@ -112,6 +129,19 @@ export interface CheckPerformance {
   known_accuracy: number | null;
 }
 
+export interface LabelerSummaryRow extends CheckPerformance {
+  grader: string;
+  display_name?: string;
+  expert: boolean;
+  pool: "expert_gold" | "helper_separate";
+  done_count: number;
+  total_items?: number;
+  last_answered_at: string | null;
+  peer_overlap_items: number;
+  peer_matched_items: number;
+  peer_agreement_rate: number | null;
+}
+
 export interface UnifiedLabelSummaryResponse {
   batch_id: string;
   surface: string;
@@ -128,8 +158,64 @@ export interface UnifiedLabelSummaryResponse {
   other_labeler_count: number;
   check_performance: CheckPerformance;
   helper_rows_kept_apart: boolean;
+  labelers?: LabelerSummaryRow[];
   expert_labeler_count: number;
   helper_labeler_count: number;
+}
+
+export interface OwnerLabelHelperSetRow extends LabelerSummaryRow {
+  batch_id: string;
+  title: string;
+  short_label: string;
+  total_items: number;
+}
+
+export interface OwnerLabelHelperRow {
+  grader: string;
+  display_name: string;
+  expert: boolean;
+  pool: "expert_gold" | "helper_separate";
+  last_answered_at: string | null;
+  sets: OwnerLabelHelperSetRow[];
+}
+
+export interface OwnerLabelCardAnswer {
+  grader: string;
+  display_name: string;
+  expert: boolean;
+  answer: string;
+  note: string;
+  graded_at: string | null;
+}
+
+export interface OwnerLabelCardRow {
+  item_key: string;
+  position: number;
+  kind: QuestionKind;
+  prompt: string;
+  card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
+  is_check: boolean;
+  check_kind?: "planted" | "known_clean" | null;
+  expected_answer?: string | null;
+  answers: OwnerLabelCardAnswer[];
+}
+
+export interface OwnerLabelBatchResults {
+  batch_id: string;
+  surface: string;
+  question_kind: QuestionKind;
+  title: string;
+  short_label: string;
+  total_items: number;
+  real_count: number;
+  check_count: number;
+  labelers: LabelerSummaryRow[];
+  cards: OwnerLabelCardRow[];
+}
+
+export interface OwnerLabelResultsResponse {
+  helpers: OwnerLabelHelperRow[];
+  batches: OwnerLabelBatchResults[];
 }
 
 export const GRADER_NAME_STORAGE_KEY = "bainluck_unified_label_grader";
@@ -150,6 +236,24 @@ export function batchDetailPath(batchId: string, includeCompleted = false): stri
 
 export function batchSummaryPath(batchId: string): string {
   return `/api/admin/ranking/label/summary?batch_id=${encodeURIComponent(batchId)}`;
+}
+
+export function ownerLabelResultsPath(): string {
+  return "/api/admin/ranking/label/results";
+}
+
+export function formatLabelResultTimestampPT(iso: string | null): string {
+  if (!iso) return "—";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(dt);
+  return `${formatted} PT`;
 }
 
 export function labelRequestInit(grader: string | null): RequestInit | undefined {

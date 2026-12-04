@@ -262,7 +262,8 @@ async def test_select_more_sets_respects_machinery_gate_freshness_and_diversity(
             payload = _published_payload(slug, name, category=cat, card=c)
             _roundup_local_cache[(slug, id(fake_db))] = (now_ts, {"type": "roundup"}, payload)
 
-        # With machinery switch OFF: machinery-fed-and-macro is excluded; only 1 fresh non-excluded set exists.
+        # Under #14353 (groupings ON in code), machinery-fed-and-macro is eligible even when
+        # CONTAINER_MACHINERY_SLICE1_ENABLED is unset or "false".
         monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "false")
         picked_off = await select_more_sets(
             fake_db,
@@ -271,7 +272,7 @@ async def test_select_more_sets_respects_machinery_gate_freshness_and_diversity(
             current_category="sports",
             now=FIXED_NOW,
         )
-        assert [p["slug"] for p in picked_off] == ["set-economics"]
+        assert set(p["slug"] for p in picked_off) == {"set-economics", "machinery-fed-and-macro"}
 
         # With machinery switch ON: machinery-fed-and-macro becomes eligible and fills slot 2.
         monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")

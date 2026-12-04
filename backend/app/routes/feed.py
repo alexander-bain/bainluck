@@ -54,6 +54,10 @@ from app.dependencies.auth import get_optional_user
 # inside a function body, so there is no import-time cycle to break, and a lazy
 # import here would buy nothing while hiding the dependency from the reader.
 from app.routes.futures import withheld_price_outcome_ids_for_markets
+from app.utils.futures_verified_title import (
+    SUPER_BOWL_2027_BOARD_ID,
+    SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
+)
 # Admission bounds for the shared candidate base live WITH the base (they exist
 # to bound its Redis key + process-local map), so there is one definition.
 from app.utils import candidate_base as _cb_limits
@@ -6147,7 +6151,7 @@ async def get_feed(
                         now=_request_now,
                         include_machinery=True,
                         machinery_only=True,
-                        include_preview=_include_machinery_preview,
+                        include_preview=_include_machinery_preview or _include_machinery_feed,
                         apply_opening_mix=bool(_opening_seating),
                         defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
@@ -7602,7 +7606,7 @@ async def get_feed(
                     ),
                     include_machinery=True,
                     machinery_only=True,
-                    include_preview=_include_machinery_preview,
+                    include_preview=_include_machinery_preview or _include_machinery_feed,
                     apply_opening_mix=bool(_opening_seating),
                     defer_odd_from_first_three=_defer_odd_for_new_reader,
                 )
@@ -13563,6 +13567,7 @@ async def _score_events(
     timing_records: Optional[list[dict[str, float | str]]] = None,
     timing_started_at: Optional[float] = None,
     precomputed_unified_reads: Any | None = None,
+    day_events: list | None = None,
 ) -> list[dict]:
     """Score and format events for the feed.
 
@@ -13602,13 +13607,17 @@ async def _score_events(
             )
 
     _defer_pers = (
-        defer_personalization and not my_teams_only and price_refresh_events is None
+        defer_personalization
+        and not my_teams_only
+        and price_refresh_events is None
+        and day_events is None
     )
     _from_shared_cache = False
     if (
         share_scored_events
         and not my_teams_only
         and price_refresh_events is None
+        and day_events is None
         and not defer_personalization
         and _pic.shared_build_ttl_s("events_scored") > 0
     ):
@@ -13711,7 +13720,7 @@ async def _score_events(
             marquee_sport_keys=MARQUEE_UPCOMING_SPORT_KEYS,
         )
 
-        if sport_filter:
+        if sport_filter and price_refresh_events is None and day_events is None:
             if isinstance(db, AsyncSession):
                 # Resolve matching sport IDs from the ~80-row `sports` table so
                 # `event_candidate_ids` can filter `events` directly via
@@ -13875,14 +13884,18 @@ async def _score_events(
             )
             query = query.limit(EVENT_CANDIDATE_BUDGET)  # Safety cap (all events)
 
-        if price_refresh_events is None:
-            result = await db.execute(query)
-            events = result.scalars().all()
-            _mark_event_stage("query")
-        else:
+        if price_refresh_events is not None:
             # Already-painted exact identities, freshly loaded/folded by price-cards.
             # No candidate pool, pagination, ranking or response cache is traversed.
             events = list(price_refresh_events)
+        elif day_events is not None:
+            # Explicit day list (#14515 / GET /api/feed/sports-day) supplied its own
+            # timezone-bounded candidate query.
+            events = list(day_events)
+        else:
+            result = await db.execute(query)
+            events = result.scalars().all()
+            _mark_event_stage("query")
 
         if not events:
             return []
@@ -14124,7 +14137,7 @@ async def _score_events(
 
     for event in events:
         try:
-            if not my_teams_only and price_refresh_events is None:
+            if not my_teams_only and price_refresh_events is None and day_events is None:
                 if (
                     event.status == "live"
                     and event.commence_time
@@ -14982,9 +14995,9 @@ async def _score_events(
                 personalized_score = max(personalized_score, 35)
 
             is_low_affinity = any("sport_suppress" in r for r in p_result.reasons)
-            if is_low_affinity and not my_teams_only:
+            if is_low_affinity and not my_teams_only and day_events is None:
                 min_score = 55
-            elif my_teams_only:
+            elif my_teams_only or day_events is not None:
                 min_score = 0
             elif p_result.is_personalized and p_result.multiplier >= 1.0:
                 min_score = 10
@@ -14998,12 +15011,15 @@ async def _score_events(
             _rank_score = max(
                 float(personalized_score), base_score * p_result.multiplier
             )
-            _display_score, _rank_score, _ = apply_completed_freshness_decay(
-                display_score=personalized_score,
-                rank_score=_rank_score,
-                event_status=event_status,
-                hours_since_finish=p_in["hours_since_finish"],
-            )
+            if day_events is None:
+                _display_score, _rank_score, _ = apply_completed_freshness_decay(
+                    display_score=personalized_score,
+                    rank_score=_rank_score,
+                    event_status=event_status,
+                    hours_since_finish=p_in["hours_since_finish"],
+                )
+            else:
+                _display_score = personalized_score
 
             item["score"] = _display_score
             item["_rank_score"] = _rank_score
@@ -15932,7 +15948,12 @@ async def _score_sports_mode_futures(
         # printed legs are needed. `price_observed_at` below has to be the age of
         # exactly THESE rows, and two slices that happen to agree today are how a
         # later edit to one of them dates a card by a leg it stopped printing.
-        printed_outcomes = card_outcomes[:CARD_PRICE_AGE_LEG_COUNT]
+        preview_limit = (
+            SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
+            if market.id == SUPER_BOWL_2027_BOARD_ID
+            else CARD_PRICE_AGE_LEG_COUNT
+        )
+        printed_outcomes = card_outcomes[:preview_limit]
         top_outcomes_data = [
             {
                 "id": o.id,
@@ -16259,6 +16280,11 @@ async def _score_sports_mode_futures(
             # hero stamped 20s and nothing on it said so.
             "price_observed_at": _card_price_observed_at(printed_outcomes),
             "top_outcomes": top_outcomes_data,
+            **(
+                {"preview_outcome_limit": preview_limit}
+                if market.id == SUPER_BOWL_2027_BOARD_ID
+                else {}
+            ),
             **({"full_field_rendered": True} if _full_field_rendered else {}),
             # #2088: served even when null — null is "checked, and they do total
             # 100", which is a different fact from the key being absent (a payload
@@ -20962,3 +20988,220 @@ async def get_tag_counts(
         entry.setdefault("source", "candidate")
 
     return {"counts": counts, "rendered_built_at": created_at}
+
+
+@router.get("/sports-day")
+async def get_sports_day_feed(
+    response: Response,
+    day: str = Query(..., description="Local calendar date (YYYY-MM-DD)"),
+    tz: Optional[str] = Query(
+        None, max_length=80, description="IANA timezone name (e.g. America/Los_Angeles)"
+    ),
+    utc_offset_minutes: Optional[int] = Query(
+        None,
+        ge=-720,
+        le=840,
+        description=(
+            "UTC offset in minutes where local = UTC + offset (e.g. -480 for PST)"
+        ),
+    ),
+    tz_offset_minutes: Optional[int] = Query(
+        None,
+        ge=-720,
+        le=840,
+        description="Alias for utc_offset_minutes when tz is omitted",
+    ),
+    sport: Optional[str] = Query(
+        None, max_length=64, description="Optional sport key filter"
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Per-day Sports tab list (#14515 / Ruling 584: B & 593).
+
+    Serves an arbitrary past/today/upcoming local calendar day on demand when a
+    reader taps a day pill on the Sports tab without altering or slowing
+    ``GET /api/feed?mode=sports``.
+    """
+    from app.utils import request_cache as _rc
+    from app.utils import sports_day_feed as _sdf
+    from app.utils.sports_day_feed import (
+        build_sports_day_candidate_query,
+        decode_cached_sports_day_payload,
+        escape_like_literal,
+        publish_sports_day_items,
+        resolve_sports_day_window,
+        sports_day_cache_key,
+        sports_day_ttl_seconds,
+    )
+
+    started_at = time.perf_counter()
+    if (
+        tz is None
+        and utc_offset_minutes is not None
+        and tz_offset_minutes is not None
+        and utc_offset_minutes != tz_offset_minutes
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="utc_offset_minutes and tz_offset_minutes disagree",
+        )
+    effective_offset = (
+        utc_offset_minutes if utc_offset_minutes is not None else tz_offset_minutes
+    )
+    clean_sport = (sport or "").strip() or None
+    now = datetime.now(timezone.utc)
+    try:
+        window = resolve_sports_day_window(
+            day, tz=tz, utc_offset_minutes=effective_offset, now=now
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    matching_sport_ids: Optional[list[int]] = None
+    if clean_sport:
+        escaped_sport = escape_like_literal(clean_sport)
+        sport_rows = (
+            await db.execute(
+                select(Sport.id)
+                .where(
+                    ~Sport.key.ilike("esports%"),
+                    or_(Sport.group.is_(None), func.lower(Sport.group) != "esports"),
+                    Sport.key.ilike(f"%{escaped_sport}%", escape="\\"),
+                )
+                .order_by(Sport.id.asc())
+            )
+        ).scalars().all()
+        matching_sport_ids = sorted({int(sid) for sid in sport_rows})
+        if not matching_sport_ids:
+            empty_payload: dict[str, Any] = {
+                "day": window.day_iso,
+                "day_kind": window.day_kind,
+                "timezone": window.timezone_label,
+                "window_start_utc": window.day_start_utc.isoformat(),
+                "window_end_utc": window.day_end_utc.isoformat(),
+                "candidate_count": 0,
+                "truncated": False,
+                "total": 0,
+                "items": [],
+            }
+            _set_feed_cache_status(response, "miss")
+            _set_feed_timing_header(response, started_at)
+            return empty_payload
+
+    cache_key = sports_day_cache_key(window, sport_ids=matching_sport_ids)
+    ttl_s = sports_day_ttl_seconds(window.day_kind)
+
+    try:
+        shared_redis = await _rc.get_shared_async_redis()
+    except Exception:
+        shared_redis = None
+
+    if shared_redis is not None:
+        raw_res = await _rc.bounded_redis_call(lambda: shared_redis.get(cache_key))
+        if raw_res.is_ok and raw_res.value is not None:
+            cached = decode_cached_sports_day_payload(raw_res.value)
+            if cached is not None:
+                _set_feed_cache_status(response, "hit")
+                _set_feed_timing_header(response, started_at)
+                return {**cached, "timezone": window.timezone_label}
+
+    is_leader, sf_future = _rc.begin_build(cache_key)
+    if not is_leader:
+        try:
+            coalesced = await asyncio.wait_for(asyncio.shield(sf_future), timeout=8.0)
+        except Exception:
+            coalesced = None
+        if isinstance(coalesced, dict):
+            _set_feed_cache_status(response, "coalesced")
+            _set_feed_timing_header(response, started_at)
+            return {**coalesced, "timezone": window.timezone_label}
+        # If the leader timed out or failed, fall back to a fresh leader build.
+        is_leader, sf_future = _rc.begin_build(cache_key)
+
+    try:
+        cap = int(_sdf.SPORTS_DAY_SAFETY_CAP)
+        stmt = build_sports_day_candidate_query(
+            window,
+            now=now,
+            sport_filter=clean_sport,
+            matching_sport_ids=matching_sport_ids,
+            limit=cap,
+        )
+        raw_events = list((await db.execute(stmt)).scalars().all())
+        truncated = len(raw_events) > cap
+        events = raw_events[:cap]
+        candidate_count = len(events)
+        if truncated:
+            logger.warning(
+                "sports_day cap reached: day=%s tz=%s sport_ids=%s cap=%d "
+                "truncated=True",
+                window.day_iso,
+                window.timezone_label,
+                matching_sport_ids,
+                cap,
+            )
+
+        scored_items: list[dict[str, Any]] = []
+        if events:
+            scored_items = await _score_events(
+                db,
+                now,
+                sport_filter=clean_sport,
+                ctx=PersonalizationContext(),
+                sports_mode=True,
+                day_events=events,
+            )
+            if window.day_kind in ("past", "today") and scored_items:
+                await _attach_feed_venue_settlement(db, scored_items, now)
+            scored_items = publish_sports_day_items(scored_items, _publish_feed_item)
+
+        if len(scored_items) < candidate_count:
+            scored_ids: set[int] = set()
+            for card in scored_items:
+                raw_id = (card.get("data") or {}).get("id")
+                if raw_id is not None:
+                    scored_ids.add(int(raw_id))
+            dropped_ids = [
+                int(ev.id) for ev in events if int(ev.id) not in scored_ids
+            ]
+            logger.warning(
+                "sports_day scoring dropped %d/%d candidate(s): "
+                "day=%s tz=%s sport_ids=%s dropped_event_ids=%s",
+                len(dropped_ids),
+                candidate_count,
+                window.day_iso,
+                window.timezone_label,
+                matching_sport_ids,
+                dropped_ids[:50],
+            )
+
+        payload: dict[str, Any] = {
+            "day": window.day_iso,
+            "day_kind": window.day_kind,
+            "timezone": window.timezone_label,
+            "window_start_utc": window.day_start_utc.isoformat(),
+            "window_end_utc": window.day_end_utc.isoformat(),
+            "candidate_count": candidate_count,
+            "truncated": truncated,
+            "total": len(scored_items),
+            "items": scored_items,
+        }
+        _rc.finish_build(cache_key, sf_future, result=payload)
+
+        if shared_redis is not None:
+            try:
+                encoded = dumps_feed_cache(payload)
+                _rc.schedule_background(
+                    _rc.bounded_redis_call(
+                        lambda: shared_redis.setex(cache_key, ttl_s, encoded)
+                    )
+                )
+            except Exception:
+                pass
+
+        _set_feed_cache_status(response, "miss")
+        _set_feed_timing_header(response, started_at)
+        return payload
+    except BaseException as exc:
+        _rc.finish_build(cache_key, sf_future, exc=exc)
+        raise

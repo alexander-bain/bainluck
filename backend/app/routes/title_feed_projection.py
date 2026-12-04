@@ -19,6 +19,7 @@ from app.utils.futures_verified_title import (
     Composition,
     Refusal,
     SUPER_BOWL_2027_BOARD_ID,
+    SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
     parse_aware,
 )
 from app.utils.registered_futures_pairs import (
@@ -31,7 +32,14 @@ _CACHE_OP_MS = 50
 
 
 def _shared_key(market_id: int) -> str:
-    return f"sports:verified-title:v1:{market_id}"
+    version = 2 if market_id == SUPER_BOWL_2027_BOARD_ID else 1
+    return f"sports:verified-title:v{version}:{market_id}"
+
+
+def _preview_outcome_limit(market_id: int) -> int:
+    if market_id == SUPER_BOWL_2027_BOARD_ID:
+        return SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
+    return 3
 
 
 def _has_price(row: dict) -> bool:
@@ -39,8 +47,8 @@ def _has_price(row: dict) -> bool:
     return isinstance(probability, (int, float)) and 0 <= probability <= 1
 
 
-def _title_projection(verdict: Composition) -> dict | None:
-    """Build the same three rows for a local verdict and its shared copy."""
+def _title_projection(market_id: int, verdict: Composition) -> dict | None:
+    """Build the same preview for a local verdict and its shared copy."""
     display = verdict.display_overlay or {}
     if verdict.registered_outcomes is not None:
         display = {
@@ -64,8 +72,11 @@ def _title_projection(verdict: Composition) -> dict | None:
         rows.append({"id": outcome_id, **fields, "source_mark": mark, "movement": None})
     if not rows or not verdict.contributing_sources:
         return None
-    rows.sort(key=lambda row: row["probability"], reverse=True)
-    top = rows[:3]
+    if market_id == SUPER_BOWL_2027_BOARD_ID:
+        rows.sort(key=lambda row: (-row["probability"], row["id"]))
+    else:
+        rows.sort(key=lambda row: row["probability"], reverse=True)
+    top = rows[:_preview_outcome_limit(market_id)]
     clocks = [parse_aware(verdict.overlay[row["id"]].observed_at) for row in top]
     projection = {
         "top_outcomes": top,
@@ -92,7 +103,7 @@ async def remember_title_projection(
         return
 
     async def store():
-        projection = _title_projection(verdict)
+        projection = _title_projection(market_id, verdict)
         if projection is None:
             return None
         body = json.dumps({"saved_at": time.time(), "projection": projection})
@@ -129,7 +140,9 @@ async def _shared_title_projection(market_id: int, ttl: float, *, redis=None) ->
         rows = projection["top_outcomes"]
         sources = projection["sources"]
         if (
-            0 <= age < ttl and isinstance(rows, list) and 0 < len(rows) <= 3
+            0 <= age < ttl
+            and isinstance(rows, list)
+            and 0 < len(rows) <= _preview_outcome_limit(market_id)
             and isinstance(sources, list) and sources
             and all(isinstance(source, str) for source in sources)
             and all(isinstance(row, dict) and row.get("id") is not None
@@ -198,7 +211,11 @@ async def project_registered_futures_cards(
             continue
         seen.add(canonical_id)
         verdict = _held_verified_title(canonical_id)
-        projection = _title_projection(verdict) if isinstance(verdict, Composition) else None
+        projection = (
+            _title_projection(canonical_id, verdict)
+            if isinstance(verdict, Composition)
+            else None
+        )
         if verdict is None:
             projection = await _shared_title_projection(canonical_id, _verified_title_cache_seconds())
         if projection is not None:
@@ -272,7 +289,11 @@ async def project_super_bowl_card(
     data = item["data"]
     prewarmed = data.get("representation") == "verified_title"
     verdict = _held_verified_title(SUPER_BOWL_2027_BOARD_ID)
-    projection = _title_projection(verdict) if isinstance(verdict, Composition) else None
+    projection = (
+        _title_projection(SUPER_BOWL_2027_BOARD_ID, verdict)
+        if isinstance(verdict, Composition)
+        else None
+    )
     if verdict is None and allow_shared:
         projection = await _shared_title_projection(
             SUPER_BOWL_2027_BOARD_ID, _verified_title_cache_seconds()
@@ -290,7 +311,7 @@ async def project_super_bowl_card(
                     asyncio.shield(task), timeout=wait_seconds
                 )
                 if isinstance(verdict, Composition):
-                    projection = _title_projection(verdict)
+                    projection = _title_projection(SUPER_BOWL_2027_BOARD_ID, verdict)
             except TimeoutError:
                 pass
 
@@ -312,5 +333,7 @@ async def project_super_bowl_card(
         logger.info("sports title projection withheld market_id=%s", SUPER_BOWL_2027_BOARD_ID)
         return items[:index] + items[index + 1 :]
 
-    updated = _with_title_projection(item, projection)
+    updated = _with_title_projection(
+        item, {**projection, "preview_outcome_limit": SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT}
+    )
     return [*items[:index], updated, *items[index + 1 :]]

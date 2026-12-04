@@ -88,6 +88,7 @@ def carry_forward_quotes(
     *,
     do_not_carry: frozenset | set = frozenset(),
     carry_until: Mapping[int, datetime] | None = None,
+    deadline: float | None = None,
 ) -> dict[datetime, dict[str, dict[int, float]]]:
     """Complete each book's column at each instant from that book's last quotes (#8296).
 
@@ -138,9 +139,13 @@ def carry_forward_quotes(
       confirmed read). A leg that was never observed again after that instant
       stands where the hero stands it: outside the field.
     """
+    from app.utils.futures_chart_budget import remaining_budget_ms
+
     completed: dict[datetime, dict[str, dict[int, float]]] = {}
     last: dict[str, dict[int, float]] = {}
-    for captured_at in sorted(raw_by_time):
+    for idx, captured_at in enumerate(sorted(raw_by_time)):
+        if deadline is not None and (idx & 63) == 0:
+            remaining_budget_ms(deadline)
         books = raw_by_time[captured_at]
         column_by_book: dict[str, dict[int, float]] = {}
         for bookmaker, column in books.items():
@@ -172,6 +177,7 @@ def carried_endpoint(
     own: Collection[datetime],
     observed: Collection[datetime],
     drawn_last: float | None,
+    ordered: bool = False,
 ) -> tuple[datetime, float] | None:
     """The point at which a line that did not move is closed by its carried value (#8296).
 
@@ -202,10 +208,15 @@ def carried_endpoint(
     """
     if drawn_last is None:
         return None
-    column_instants = [t for t, point in devigged.items() if oid in point]
-    if not column_instants:
-        return None
-    last = max(column_instants)
+    if ordered:
+        last = next((t for t in reversed(devigged) if oid in devigged[t]), None)
+        if last is None:
+            return None
+    else:
+        column_instants = [t for t, point in devigged.items() if oid in point]
+        if not column_instants:
+            return None
+        last = max(column_instants)
     if last in observed:
         return None
     standing = max((t for t in observed if t <= last), default=None)
@@ -229,6 +240,7 @@ def devigged_consensus_by_time(
     kalshi_no_bid_by_time: Mapping[datetime, Mapping[str, Mapping[int, bool]]] | None = None,
     no_bid_outcome_ids: Collection[int] = (),
     omit_over_sum_cap: bool = False,
+    deadline: float | None = None,
 ) -> dict[datetime, dict[int, float]]:
     """Return ``{captured_at: {outcome_id: probability}}`` on the PRINTED scale.
 
@@ -306,13 +318,17 @@ def devigged_consensus_by_time(
     # still contribute where present; its absent quote is not unknown mass.
     expected_ids.difference_update(graded_outcome_ids)
 
+    from app.utils.futures_chart_budget import remaining_budget_ms
+
     _sentinel = object()
     prev_book_columns: Any = _sentinel
     prev_complete_instant: bool | None = None
     prev_no_bid: Any = None
     prev_point: dict[int, float] | None = None
 
-    for captured_at, books in raw_by_time.items():
+    for idx, (captured_at, books) in enumerate(raw_by_time.items()):
+        if deadline is not None and (idx & 63) == 0:
+            remaining_budget_ms(deadline)
         # Keys are outcome ids; `devig_consensus` is key-agnostic.
         book_columns = {
             bookmaker: dict(column) for bookmaker, column in books.items() if column

@@ -641,8 +641,20 @@ enum FuturesAtlasPresentation11666 {
             return "Medal & Podium Outlook"
         case "poker", "wsop":
             return "Bracelet & Table Field"
-        case "entertainment", "awards", "oscars":
+        case "awards", "oscars":
             return "Ceremony & Release Outlook"
+        case "entertainment":
+            let ceremonyOrReleaseWords = [
+                "oscar", "academy award", "grammy", "emmy", "tony", "golden globe",
+                "bafta", "sag award", "box office", "opening weekend", "gross",
+                "album", "movie", "film", "soundtrack", "billboard", "chart",
+                "release", "premiere", "award", "ceremony", "best picture",
+                "best actor", "best actress", "best director", "best song",
+                "nobel", "pulitzer", "booker",
+            ]
+            return ceremonyOrReleaseWords.contains(where: { lowerTitle.contains($0) })
+                ? "Ceremony & Release Outlook"
+                : nil
         case "economics", "finance", "macro", "earnings":
             let isEarnings = lowerTitle.contains("earnings")
                 || lowerTitle.contains("revenue")
@@ -1017,7 +1029,7 @@ enum FuturesAtlasPresentation11666 {
             && (lower.contains("champion") || lower.contains("winner") || lower.contains("title")) {
             return "Title Odds History"
         }
-        return "Odds History"
+        return "Chance over time"
     }
 
     nonisolated static func chartFooterCaption192A(
@@ -1343,6 +1355,23 @@ struct FuturesAtlasHeadlineCard192A: View {
             }
 
             VStack(spacing: 6) {
+                let pricedHeadlineCount = headlineRows.filter {
+                    if case .chance = $0.displayValue { return true }
+                    return false
+                }.count
+                if MarketChanceLabel14518.showsOutcomeColumnHeading(
+                    pricedOutcomeCount: pricedHeadlineCount,
+                    isResolved: header.isResolved
+                ) {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Text(MarketChanceLabel14518.outcomeColumnHeading)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                }
                 ForEach(Array(headlineRows.enumerated()), id: \.element.id) { idx, row in
                     contenderHeadlineRow(row, index: idx)
                     if idx < headlineRows.count - 1 {
@@ -1381,6 +1410,8 @@ struct FuturesAtlasHeadlineCard192A: View {
         let logoURL = timelineMeta?.logoSmall
         let servedAbbreviation = timelineMeta?.abbreviation
 
+        let showChanceWord = headlineRows.count == 1
+
         if dynamicTypeSize >= .xxLarge {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
@@ -1399,7 +1430,7 @@ struct FuturesAtlasHeadlineCard192A: View {
                 HStack(spacing: 8) {
                     rowSecondaryContext(row)
                     Spacer()
-                    rowPrimaryValue(row, color: color)
+                    rowPrimaryValue(row, color: color, showChanceWord: showChanceWord)
                 }
             }
             .padding(.vertical, 2)
@@ -1418,7 +1449,7 @@ struct FuturesAtlasHeadlineCard192A: View {
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 rowSecondaryContext(row)
-                rowPrimaryValue(row, color: color)
+                rowPrimaryValue(row, color: color, showChanceWord: showChanceWord)
                     .frame(minWidth: 46, alignment: .trailing)
             }
             .padding(.vertical, 2)
@@ -1474,13 +1505,21 @@ struct FuturesAtlasHeadlineCard192A: View {
     @ViewBuilder
     private func rowPrimaryValue(
         _ row: FuturesAtlasPresentation11666.ContenderRow,
-        color: Color
+        color: Color,
+        showChanceWord: Bool
     ) -> some View {
         switch row.displayValue {
-        case .chance:
-            Text(row.displayValue.primaryLabel)
+        case .chance(_, let formattedText, _, _, _, _):
+            Text(showChanceWord ? "\(formattedText) \(MarketChanceLabel14518.unitWord)" : formattedText)
                 .font(.callout.weight(.bold).monospacedDigit())
                 .foregroundStyle(color)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel(
+                    showChanceWord
+                        ? "\(spokenProbabilityText(formattedText)) \(MarketChanceLabel14518.unitWord)"
+                        : spokenProbabilityText(formattedText)
+                )
         case .won:
             Text(row.displayValue.primaryLabel)
                 .font(.subheadline.weight(.bold))
@@ -1502,6 +1541,13 @@ struct FuturesAtlasHeaderCardView11666: View {
     let onOpenDetails: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var headerPrimaryText: String {
+        if case .chance(_, let formattedText, _, _, _, _) = header.primaryDisplay {
+            return "\(formattedText) \(MarketChanceLabel14518.unitWord)"
+        }
+        return header.primaryDisplay.primaryLabel
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1584,7 +1630,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                 if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(header.primaryDisplay.primaryLabel)
+                            Text(headerPrimaryText)
                                 .font(primaryValueFont)
                                 .foregroundStyle(primaryValueColor)
                                 .monospacedDigit()
@@ -1615,7 +1661,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(header.primaryDisplay.primaryLabel)
+                            Text(headerPrimaryText)
                                 .font(primaryValueFont)
                                 .foregroundStyle(primaryValueColor)
                                 .monospacedDigit()
@@ -1646,7 +1692,7 @@ struct FuturesAtlasHeaderCardView11666: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Text(header.primaryDisplay.primaryLabel)
+                                Text(headerPrimaryText)
                                     .font(primaryValueFont)
                                     .foregroundStyle(primaryValueColor)
                                     .monospacedDigit()
