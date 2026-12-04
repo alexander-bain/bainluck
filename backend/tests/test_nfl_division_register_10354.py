@@ -184,7 +184,7 @@ def test_the_roundup_shows_the_four_closest_highest_first_with_the_ruled_footer(
     assert data["kind"] == "roundup" and data["title"] == "NFL division front-runners"
     c = data["roundup"]
     assert c["kicker"] == "Round-up" and c["tag"] == "NFL"
-    assert c["footer"] == NFL_DIVISION_ROUNDUP_FOOTER == "Bain Luck blend · the 4 closest of 8 divisions"
+    assert c["footer"] == NFL_DIVISION_ROUNDUP_FOOTER == "Combined probability · the 4 closest of 8 divisions"
     assert [r["label"] for r in c["rows"]] == [
         "NFC East: Giants",
         "AFC West: Broncos",
