@@ -260,7 +260,7 @@ struct FilmBoxOfficeCardView14555: View {
                     let barHeight: CGFloat = item.percent == 0
                         ? 6
                         : max(16, CGFloat(ratio) * columnAreaHeight)
-                    let pctText = FilmBoxOfficeCard14555.columnPercentText(item.percent)
+                    let pctText = FilmBoxOfficeCard14555.columnPercentText(item.percent, isOpenMarket: film.isOpenMarket)
 
                     Button {
                         inspectedRangeIndex = (inspectedRangeIndex == index) ? nil : index
@@ -281,7 +281,7 @@ struct FilmBoxOfficeCardView14555: View {
                     }
                     .buttonStyle(.plain)
                     .frame(minWidth: usesHorizontalOverflow ? 64 : 0)
-                    .accessibilityLabel("\(item.label), \(FilmBoxOfficeCard14555.spokenPercentText(item.percent))")
+                    .accessibilityLabel("\(item.label), \(FilmBoxOfficeCard14555.spokenPercentText(item.percent, isOpenMarket: film.isOpenMarket))")
                     .accessibilityHint("Shows range label")
                     .accessibilityAddTraits(isTapped ? [.isButton, .isSelected] : .isButton)
                 }
@@ -323,7 +323,7 @@ struct FilmBoxOfficeCardView14555: View {
                     Text("·")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(DS.textSecondaryReadable)
-                    Text(FilmBoxOfficeCard14555.columnPercentText(tapped.percent))
+                    Text(FilmBoxOfficeCard14555.columnPercentText(tapped.percent, isOpenMarket: film.isOpenMarket))
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(DS.blueReadable)
@@ -368,21 +368,29 @@ struct FilmBoxOfficeCardView14555: View {
 
             Spacer(minLength: 8)
 
-            if let midIdx = showMiddle {
-                Text(columns[midIdx].label)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                Spacer(minLength: 8)
-            }
-
             if columns.count > 1, let last = columns.last {
                 let rightHighlighted = (highlightIndex == columns.count - 1)
                 Text(last.label)
                     .font(.caption2.weight(rightHighlighted ? .bold : .semibold))
                     .foregroundStyle(rightHighlighted ? DS.textPrimary : DS.textSecondaryReadable)
                     .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .overlay {
+            if let midIdx = showMiddle {
+                GeometryReader { geo in
+                    let rawCenter = geo.size.width * FilmBoxOfficeCard14555.denseLeaderCenterFraction(
+                        index: midIdx,
+                        count: columns.count
+                    )
+                    let clampedX = min(max(rawCenter, geo.size.width * 0.24), geo.size.width * 0.76)
+                    Text(columns[midIdx].label)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .position(x: clampedX, y: geo.size.height * 0.5)
+                }
             }
         }
     }

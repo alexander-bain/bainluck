@@ -60,6 +60,7 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
     let summaryHeading: String
     let mostLikelyRangeLabel: String
     let mostLikelyPercent: Int
+    let isOpenMarket: Bool
     let ranges: [FilmBoxOfficeRange14555]
 
     init(
@@ -74,6 +75,7 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
         summaryHeading: String,
         mostLikelyRangeLabel: String,
         mostLikelyPercent: Int,
+        isOpenMarket: Bool = true,
         ranges: [FilmBoxOfficeRange14555]
     ) {
         self.id = id
@@ -87,6 +89,7 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
         self.summaryHeading = summaryHeading
         self.mostLikelyRangeLabel = mostLikelyRangeLabel
         self.mostLikelyPercent = mostLikelyPercent
+        self.isOpenMarket = isOpenMarket
         self.ranges = ranges
     }
 
@@ -95,7 +98,7 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
     }
 
     var badgeText: String {
-        FilmBoxOfficeCard14555.chancePillText(percent: mostLikelyPercent)
+        FilmBoxOfficeCard14555.chancePillText(percent: mostLikelyPercent, isOpenMarket: isOpenMarket)
     }
 
     var weekendDetailLine: String {
@@ -110,21 +113,28 @@ nonisolated enum FilmBoxOfficeCard14555 {
         weekendNumber <= 1 ? "Opening weekend" : "Weekend box office"
     }
 
-    /// 592: A headline pill reads "40% chance".
-    static func chancePillText(percent: Int) -> String {
+    /// 592: A headline pill reads "40% chance"; open-market `0` reads "<1% chance".
+    static func chancePillText(percent: Int, isOpenMarket: Bool = true) -> String {
         let clamped = max(0, min(100, percent))
-        return clamped == 0 ? "<1% chance" : "\(clamped)% chance"
+        return (clamped == 0 && isOpenMarket) ? "<1% chance" : "\(clamped)% chance"
     }
 
     /// Open-market column percents print `"<1%"` instead of `"0%"` when a range sits at zero.
-    static func columnPercentText(_ percent: Int) -> String {
+    static func columnPercentText(_ percent: Int, isOpenMarket: Bool = true) -> String {
         let clamped = max(0, min(100, percent))
-        return clamped == 0 ? "<1%" : "\(clamped)%"
+        return (clamped == 0 && isOpenMarket) ? "<1%" : "\(clamped)%"
     }
 
-    static func spokenPercentText(_ percent: Int) -> String {
+    static func spokenPercentText(_ percent: Int, isOpenMarket: Bool = true) -> String {
         let clamped = max(0, min(100, percent))
-        return clamped == 0 ? "under 1 percent" : "\(clamped) percent"
+        return (clamped == 0 && isOpenMarket) ? "under 1 percent" : "\(clamped) percent"
+    }
+
+    /// Fractional horizontal center `[0, 1]` of column `index` within a `count`-column row.
+    static func denseLeaderCenterFraction(index: Int, count: Int) -> CGFloat {
+        let safeCount = max(1, count)
+        let clampedIndex = max(0, min(safeCount - 1, index))
+        return (CGFloat(clampedIndex) + 0.5) / CGFloat(safeCount)
     }
 
     static func ordinalWeekendLabel(_ n: Int) -> String {

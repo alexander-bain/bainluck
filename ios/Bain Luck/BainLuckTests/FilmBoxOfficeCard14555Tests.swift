@@ -165,6 +165,86 @@ final class FilmBoxOfficeCard14555Tests: XCTestCase {
         }
     }
 
+    func testSevenColumnLeaderLabelAlignsUnderActualColumnAtIndices1And5AndZeroGatesOpenMarket() throws {
+        XCTAssertEqual(FilmBoxOfficeCard14555.columnPercentText(0, isOpenMarket: true), "<1%")
+        XCTAssertEqual(FilmBoxOfficeCard14555.columnPercentText(0, isOpenMarket: false), "0%")
+        XCTAssertEqual(FilmBoxOfficeCard14555.chancePillText(percent: 0, isOpenMarket: true), "<1% chance")
+        XCTAssertEqual(FilmBoxOfficeCard14555.chancePillText(percent: 0, isOpenMarket: false), "0% chance")
+        XCTAssertEqual(FilmBoxOfficeCard14555.spokenPercentText(0, isOpenMarket: false), "0 percent")
+        XCTAssertLessThan(FilmBoxOfficeCard14555.denseLeaderCenterFraction(index: 1, count: 7), 0.30)
+        XCTAssertGreaterThan(FilmBoxOfficeCard14555.denseLeaderCenterFraction(index: 5, count: 7), 0.70)
+
+        let leftLeaderCard = FilmBoxOfficeCardData14555(
+            id: "fixture-7col-leader-index-1",
+            filmTitle: "Sleepers",
+            weekendNumber: 1,
+            regionSubtitle: "US & Canada",
+            categoryTag: "ENTERTAINMENT",
+            posterMonogram: "SL",
+            posterPalette: .slateIndigo,
+            summaryHeading: "Most likely opening total",
+            mostLikelyRangeLabel: "2m–3m",
+            mostLikelyPercent: 41,
+            ranges: [
+                FilmBoxOfficeRange14555(label: "<2m", percent: 5),
+                FilmBoxOfficeRange14555(label: "2m–3m", percent: 41, isLeader: true),
+                FilmBoxOfficeRange14555(label: "3m–4m", percent: 24),
+                FilmBoxOfficeRange14555(label: "4m–5m", percent: 15),
+                FilmBoxOfficeRange14555(label: "5m–6m", percent: 9),
+                FilmBoxOfficeRange14555(label: "6m–7m", percent: 4),
+                FilmBoxOfficeRange14555(label: "7m+", percent: 2),
+            ]
+        )
+        let leftImg = try renderCard390Light(data: leftLeaderCard, typeSize: .large, height: 470)
+        let leftObs = try recognizeObservations(in: leftImg)
+        let leftLeaderBox = try XCTUnwrap(
+            leftObs
+                .filter { ($0.text.contains("2m") && $0.text.contains("3m")) && !$0.text.contains("chance") && !$0.text.contains("Most") }
+                .min(by: { $0.midYFraction < $1.midYFraction }),
+            "Missing index-1 leader label on axis in OCR: \(leftObs.map(\.text))"
+        )
+        XCTAssertLessThan(
+            leftLeaderBox.midXFraction,
+            0.44,
+            "Leader at index 1 ('2m–3m') must sit in left half under bar 1, got midX=\(leftLeaderBox.midXFraction)"
+        )
+
+        let rightLeaderCard = FilmBoxOfficeCardData14555(
+            id: "fixture-7col-leader-index-5",
+            filmTitle: "Sleepers",
+            weekendNumber: 1,
+            regionSubtitle: "US & Canada",
+            categoryTag: "ENTERTAINMENT",
+            posterMonogram: "SL",
+            posterPalette: .slateIndigo,
+            summaryHeading: "Most likely opening total",
+            mostLikelyRangeLabel: "6m–7m",
+            mostLikelyPercent: 39,
+            ranges: [
+                FilmBoxOfficeRange14555(label: "<2m", percent: 2),
+                FilmBoxOfficeRange14555(label: "2m–3m", percent: 4),
+                FilmBoxOfficeRange14555(label: "3m–4m", percent: 9),
+                FilmBoxOfficeRange14555(label: "4m–5m", percent: 15),
+                FilmBoxOfficeRange14555(label: "5m–6m", percent: 24),
+                FilmBoxOfficeRange14555(label: "6m–7m", percent: 39, isLeader: true),
+                FilmBoxOfficeRange14555(label: "7m+", percent: 7),
+            ]
+        )
+        let rightImg = try renderCard390Light(data: rightLeaderCard, typeSize: .large, height: 470)
+        let rightObs = try recognizeObservations(in: rightImg)
+        let rightLeaderBox = try XCTUnwrap(
+            rightObs
+                .filter { ($0.text.contains("6m") && $0.text.contains("7m")) && !$0.text.contains("chance") && !$0.text.contains("Most") }
+                .min(by: { $0.midYFraction < $1.midYFraction }),
+            "Missing index-5 leader label on axis in OCR: \(rightObs.map(\.text))"
+        )
+        XCTAssertGreaterThan(
+            rightLeaderBox.midXFraction,
+            0.56,
+            "Leader at index 5 ('6m–7m') must sit in right half under bar 5, got midX=\(rightLeaderBox.midXFraction)"
+        )
+    }
+
     func testRenders14555BuiltCardPicturesWhenRequested() throws {
         let env = ProcessInfo.processInfo.environment
         guard let outDir = env["RENDER_14555_BUILD_DIR"] ?? env["TEST_RUNNER_RENDER_14555_BUILD_DIR"],
@@ -284,14 +364,22 @@ final class FilmBoxOfficeCard14555Tests: XCTestCase {
     }
 
     private func recognizeText(in image: UIImage) throws -> String {
+        try recognizeObservations(in: image)
+            .map(\.text)
+            .joined(separator: " | ")
+    }
+
+    private func recognizeObservations(in image: UIImage) throws -> [(text: String, midXFraction: CGFloat, midYFraction: CGFloat)] {
         let cg = try XCTUnwrap(image.cgImage)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]
         let handler = VNImageRequestHandler(cgImage: cg)
         try handler.perform([request])
-        return (request.results ?? [])
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: " | ")
+        return (request.results ?? []).compactMap { obs in
+            guard let text = obs.topCandidates(1).first?.string else { return nil }
+            return (text: text, midXFraction: obs.boundingBox.midX, midYFraction: obs.boundingBox.midY)
+        }
     }
 }
 #endif
