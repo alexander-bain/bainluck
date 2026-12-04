@@ -1065,3 +1065,292 @@ def test_worker_ready_enqueues_sports_day_prewarm_only_on_discover_base_lane(mon
     finally:
         released_evt.set()
     assert finished_evt.wait(2)
+
+
+def test_sports_day_odds_event_id_filter_skips_completed_and_non_projection_sports():
+    from app.utils.sports_day_feed import sports_day_odds_event_id_filter
+
+    now = datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
+    past = _make_event(
+        id_=1,
+        sport_id=1,
+        home="A",
+        away="B",
+        commence_time=now - timedelta(hours=18),
+        status="completed",
+        home_prob=0.6,
+    )
+    past.sport = _make_sport(1, "basketball_nba", "NBA", "Basketball")
+    past.win_probability_sources = {**(past.win_probability_sources or {}), "betting_book_count": 8}
+
+    hockey_sched = _make_event(
+        id_=2,
+        sport_id=2,
+        home="C",
+        away="D",
+        commence_time=now + timedelta(hours=18),
+        status="scheduled",
+        home_prob=0.55,
+    )
+    hockey_sched.sport = _make_sport(2, "icehockey_nhl", "NHL", "Ice Hockey")
+    hockey_sched.win_probability_sources = {
+        **(hockey_sched.win_probability_sources or {}),
+        "betting_book_count": 6,
+    }
+
+    ncaab_sched = _make_event(
+        id_=3,
+        sport_id=3,
+        home="E",
+        away="F",
+        commence_time=now + timedelta(hours=18),
+        status="scheduled",
+        home_prob=0.52,
+    )
+    ncaab_sched.sport = _make_sport(3, "basketball_ncaab", "NCAAB", "Basketball")
+
+    soccer_sched = _make_event(
+        id_=4,
+        sport_id=4,
+        home="G",
+        away="H",
+        commence_time=now + timedelta(hours=18),
+        status="scheduled",
+        home_prob=0.45,
+    )
+    soccer_sched.sport = _make_sport(4, "soccer_epl", "EPL", "Soccer")
+
+    live_nhl = _make_event(
+        id_=5,
+        sport_id=2,
+        home="I",
+        away="J",
+        commence_time=now - timedelta(minutes=20),
+        status="live",
+        home_prob=0.65,
+    )
+    live_nhl.sport = hockey_sched.sport
+
+    kalshi_only_past = _make_event(
+        id_=6,
+        sport_id=1,
+        home="K",
+        away="L",
+        commence_time=now - timedelta(hours=18),
+        status="completed",
+        home_prob=None,
+    )
+    kalshi_only_past.sport = past.sport
+    kalshi_only_past.win_probability_sources = {"kalshi": {"value": 0.62}}
+
+    betting_missing_count = _make_event(
+        id_=7,
+        sport_id=2,
+        home="M",
+        away="N",
+        commence_time=now + timedelta(hours=18),
+        status="scheduled",
+        home_prob=0.58,
+    )
+    betting_missing_count.sport = hockey_sched.sport
+
+    filtered = sports_day_odds_event_id_filter(
+        [
+            past,
+            hockey_sched,
+            ncaab_sched,
+            soccer_sched,
+            live_nhl,
+            kalshi_only_past,
+            betting_missing_count,
+        ],
+        now=now,
+    )
+    assert filtered == {3, 4, 5, 7}
+
+
+def test_run_sports_day_boot_prewarm_uses_25s_deadline(monkeypatch):
+    import app.tasks as tasks_mod
+    import app.tasks.precompute_category_pages as pcp
+
+    seen_deadlines: list[float] = []
+
+    async def _fake_prewarm(*, deadline_s: float):
+        seen_deadlines.append(deadline_s)
+        return {"outcome": "ok", "terminal": "complete", "warmed": 8, "failed": 0}
+
+    monkeypatch.setattr(pcp, "_prewarm_sports_day_upcoming", _fake_prewarm)
+    tasks_mod._run_sports_day_boot_prewarm()
+    assert seen_deadlines == [25.0]
+
+
+@pytest.mark.asyncio
+async def test_score_events_day_events_falls_back_to_betting_book_count_when_filtered(monkeypatch):
+    from app.routes import feed as feed_route
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    now = datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
+
+    with SessionLocal() as seed:
+        nhl = _make_sport(2, "icehockey_nhl", "NHL", "Ice Hockey")
+        ev = _make_event(
+            id_=901,
+            sport_id=2,
+            home="Toronto Maple Leafs",
+            away="Montreal Canadiens",
+            commence_time=now + timedelta(hours=18),
+            status="scheduled",
+            home_prob=0.58,
+        )
+        ev.sport = nhl
+        ev.win_probability_sources = {**(ev.win_probability_sources or {}), "betting_book_count": 7}
+        seed.add_all([nhl, ev])
+        seed.commit()
+
+    seen_filters: list[set[int] | None] = []
+
+    async def _fake_ugr(_db, events, **kwargs):
+        seen_filters.append(kwargs.get("odds_event_id_filter"))
+        return SimpleNamespace(
+            events=events,
+            by_id={
+                int(e.id): SimpleNamespace(
+                    blend_view=e,
+                    absorbed_ids=(),
+                    three_way_books=None,
+                    bookmaker_count=0,
+                    snapshots=[],
+                    external_sources={},
+                )
+                for e in events
+            },
+            fold_result=SimpleNamespace(dropped_ids=[], folded_count=0, merged_sources=[]),
+        )
+
+    monkeypatch.setattr("app.utils.unified_game_read.load_unified_game_reads", _fake_ugr)
+    monkeypatch.setattr(feed_route, "_get_championship_probabilities", AsyncMock(return_value={}))
+    monkeypatch.setattr(feed_route, "_attach_card_projected_pairs", AsyncMock(return_value=None))
+    monkeypatch.setattr(feed_route, "_attach_pregame_projections", AsyncMock(return_value=None))
+    monkeypatch.setattr(feed_route, "read_prematch_priors", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.utils.feed_snapshot_fallback.read_snapshot_fallbacks", AsyncMock(return_value={}))
+
+    try:
+        with SessionLocal() as s:
+            day_evs = s.query(Event).all()
+            items = await feed_route._score_events(
+                _AsyncSessionAdapter(s),
+                now,
+                sport_filter=None,
+                ctx=feed_route.PersonalizationContext(),
+                sports_mode=True,
+                day_events=day_evs,
+            )
+        assert seen_filters == [set()]
+        assert len(items) == 1
+        assert items[0]["data"]["current_odds"]["bookmaker_count"] == 7
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_card_projected_pair_skips_db_savepoint_when_preloaded_has_recent_lines(monkeypatch):
+    from app.utils import card_projected_pair as cpp
+    from app.utils import recent_line_readings as rl
+
+    now = datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(rl, "_utcnow", lambda: now)
+    monkeypatch.setattr(cpp, "card_projection_cache_enabled", lambda: False)
+
+    class _NoSavepointDB:
+        def __init__(self):
+            self.savepoints = 0
+
+        def begin_nested(self):
+            self.savepoints += 1
+            raise AssertionError("savepoint should not open when preloaded snapshots satisfy lines")
+
+    preloaded = {
+        42: [
+            SimpleNamespace(
+                id=1,
+                event_id=42,
+                bookmaker="draftkings",
+                home_spread=-3.5,
+                over_under=224.5,
+                projected_home_score=113.8,
+                projected_away_score=110.2,
+                captured_at=now - timedelta(minutes=5),
+                valid_until=None,
+            )
+        ]
+    }
+    cards = [
+        {
+            "id": 42,
+            "stored_status": "scheduled",
+            "served_status": "scheduled",
+            "commence_time": now + timedelta(hours=2),
+            "sport_key": "basketball_nba",
+            "live_boundary_at": now + timedelta(hours=2),
+            "period": None,
+            "state_changed_at": None,
+        }
+    ]
+    db = _NoSavepointDB()
+    out = await cpp.read_card_projected_pairs_bounded(
+        db,
+        cards,
+        timeout_ms=1500,
+        preloaded_snapshots_by_event=preloaded,
+    )
+    assert db.savepoints == 0
+    assert 42 in out
+
+
+@pytest.mark.asyncio
+async def test_unified_game_read_uses_4_chunks_at_80_plus_ids(monkeypatch):
+    from app.utils import unified_game_read as ugr
+
+    chunk_sizes: list[int] = []
+
+    class _FakeSessionCtx:
+        def __init__(self, *, bind=None, expire_on_commit=False):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    async def _fake_fetch(session, chunk_ids, _query_fn, *, single_event=False):
+        chunk_sizes.append(len(chunk_ids))
+        return []
+
+    monkeypatch.setattr(ugr, "AsyncSession", _FakeSessionCtx)
+    monkeypatch.setattr(ugr, "_fetch_odds_snapshots", _fake_fetch)
+    monkeypatch.setattr(ugr, "parallel_pool_headroom_ok", lambda _e, **_kw: True)
+    monkeypatch.setattr(ugr._CachedOddsSnapshot, "from_orm", staticmethod(lambda r: r))
+
+    ids = list(range(1, 85))
+    fake_engine = SimpleNamespace(pool=SimpleNamespace(size=lambda: 15, checkedout=lambda: 1))
+    await ugr._fetch_odds_snapshots_parallel(object(), ids, lambda *a: None, async_engine=fake_engine)
+    assert len(chunk_sizes) == 4
+    assert sum(chunk_sizes) == 84
+
+    # Also test _prefetch_page_odds 4-chunk branch at >= 80 db misses.
+    chunk_sizes.clear()
+    prefetched, _hits, _keys = await ugr._prefetch_page_odds(
+        async_engine=fake_engine,
+        ev_list=[SimpleNamespace(id=i) for i in ids],
+        initial_page_ids=ids,
+        clock_now=datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc),
+        bind_token=1,
+        use_odds_cache=False,
+        default_query_fn=lambda *a: None,
+    )
+    assert len(chunk_sizes) == 4
+    assert sum(chunk_sizes) == 84
+    assert len(prefetched) == 84

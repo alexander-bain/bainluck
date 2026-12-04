@@ -157,7 +157,8 @@ SNAPSHOT_FALLBACK_RECENT_WITHDRAWALS_SQL = f"""
 
 SNAPSHOT_FALLBACK_EMPTY_CACHE_ENV = "SNAPSHOT_FALLBACK_EMPTY_CACHE_ENABLED"
 SNAPSHOT_FALLBACK_EMPTY_CACHE_SHARED_ENV = "SNAPSHOT_FALLBACK_EMPTY_CACHE_SHARED_ENABLED"
-SNAPSHOT_FALLBACK_EMPTY_CACHE_TTL_SECONDS = 600
+SNAPSHOT_FALLBACK_PARALLEL_CHUNKS_ENV = "SNAPSHOT_FALLBACK_PARALLEL_CHUNKS_ENABLED"
+SNAPSHOT_FALLBACK_EMPTY_CACHE_TTL_SECONDS = 7200
 _EMPTY_L1_MAX_ENTRIES = 4096
 _EMPTY_L2_PREFIX = "snap_fb_pass2:v2"
 _EMPTY_SQL_DIGEST = hashlib.sha256(
@@ -188,6 +189,12 @@ def snapshot_fallback_empty_cache_enabled() -> bool:
 def snapshot_fallback_empty_cache_shared_enabled() -> bool:
     """Rollback switch for the Redis L2 tier. Defaults ON."""
     raw = os.environ.get(SNAPSHOT_FALLBACK_EMPTY_CACHE_SHARED_ENV, "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def snapshot_fallback_parallel_chunks_enabled() -> bool:
+    """Rollback switch for parallel Pass-2 chunking across short-lived sessions. Defaults ON."""
+    raw = os.environ.get(SNAPSHOT_FALLBACK_PARALLEL_CHUNKS_ENV, "1").strip().lower()
     return raw not in {"0", "false", "no", "off"}
 
 
@@ -344,6 +351,77 @@ async def _lookup_cached_pass2(
     return cached, uncached
 
 
+async def _run_pass2_chunk(session: Any, ids: list[int]) -> list[tuple[Any, Any]]:
+    from sqlalchemy import text
+
+    older = await session.execute(text(SNAPSHOT_FALLBACK_SQL), {"ids": ids})
+    return [(row.event_id, row.home_win_probability) for row in older.all()]
+
+
+def _open_pass2_extra_session(async_engine: Any) -> AsyncSession:
+    return AsyncSession(bind=async_engine, expire_on_commit=False)
+
+
+async def _fetch_pass2_parallel(db: Any, query_rest: list[int]) -> list[tuple[Any, Any]]:
+    """Run Pass 2 across balanced disjoint id chunks when pool headroom allows (#14515).
+
+    Each event's ``DISTINCT ON (s.event_id)`` result depends only on rows for that
+    ``event_id``, so partitioning ``query_rest`` across chunks preserves the exact
+    answer. Chunk 0 reuses ``db``; extra chunks open short-lived sessions on the
+    same async engine. Exceptions are never caught so callers see the same failure
+    behavior and never receive a partial answer.
+    """
+    selected_k = 1
+    async_engine = None
+    if (
+        isinstance(db, AsyncSession)
+        and snapshot_fallback_parallel_chunks_enabled()
+        and len(query_rest) >= 24
+    ):
+        from app.utils.unified_game_read import (
+            parallel_pool_headroom_ok,
+            resolve_postgres_async_engine,
+        )
+
+        async_engine = resolve_postgres_async_engine(db)
+        max_k = 4 if len(query_rest) >= 80 else (3 if len(query_rest) >= 48 else 2)
+        for candidate_k in range(max_k, 1, -1):
+            if parallel_pool_headroom_ok(
+                async_engine, needed=candidate_k - 1, reserve=3
+            ):
+                selected_k = candidate_k
+                break
+
+    if selected_k <= 1 or async_engine is None:
+        return await _run_pass2_chunk(db, query_rest)
+
+    chunks = [query_rest[i::selected_k] for i in range(selected_k)]
+    chunks = [c for c in chunks if c]
+    if len(chunks) <= 1:
+        return await _run_pass2_chunk(db, query_rest)
+
+    async def _fetch_extra_chunk(chunk_ids: list[int]) -> list[tuple[Any, Any]]:
+        async with _open_pass2_extra_session(async_engine) as extra_db:
+            return await _run_pass2_chunk(extra_db, chunk_ids)
+
+    results = await asyncio.gather(
+        _run_pass2_chunk(db, chunks[0]),
+        *(_fetch_extra_chunk(c) for c in chunks[1:]),
+        return_exceptions=True,
+    )
+    combined: list[tuple[Any, Any]] = []
+    first_exc: BaseException | None = None
+    for res in results:
+        if isinstance(res, BaseException):
+            if first_exc is None:
+                first_exc = res
+        else:
+            combined.extend(res)
+    if first_exc is not None:
+        raise first_exc
+    return combined
+
+
 async def read_snapshot_fallbacks(
     db: Any, ids: Sequence[int], *, now: datetime
 ) -> dict[int, Any]:
@@ -397,9 +475,10 @@ async def read_snapshot_fallbacks(
         else:
             query_rest = rest
         if query_rest:
-            older = await db.execute(text(SNAPSHOT_FALLBACK_SQL), {"ids": query_rest})
-            for row in older.all():
-                answered[row.event_id] = row.home_win_probability
+            for event_id, home_win_probability in await _fetch_pass2_parallel(
+                db, query_rest
+            ):
+                answered[event_id] = home_win_probability
             if use_cache:
                 to_cache = {eid: answered.get(eid) for eid in query_rest}
                 for eid, val in to_cache.items():

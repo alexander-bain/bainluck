@@ -1138,13 +1138,14 @@ async def _fetch_odds_snapshots_parallel(
     *,
     async_engine: AsyncEngine,
 ) -> list[Any]:
-    """Fetch cold multi-event odds snapshots across up to 3 balanced chunks
-    concurrently when pool headroom allows (#13573).
+    """Fetch cold multi-event odds snapshots across up to 4 balanced chunks
+    concurrently when pool headroom allows (#13573, #14515).
 
     Chunk 0 reuses ``db`` (inside the caller's savepoint); extra chunks use
     short-lived sessions and convert rows to ``_CachedOddsSnapshot`` before exit.
     """
-    k = min(3, max(2, len(uncached_ids) // 8))
+    max_chunks = 4 if len(uncached_ids) >= 80 else 3
+    k = min(max_chunks, max(2, len(uncached_ids) // 8))
     chunks: list[list[int]] = [[] for _ in range(k)]
     for idx, eid in enumerate(uncached_ids):
         chunks[idx % k].append(eid)
@@ -1239,6 +1240,18 @@ async def _prefetch_page_odds(
             return {}, l2_hits, l2_checked_keys
 
         if (
+            unified_odds_parallel_chunks_enabled()
+            and len(db_miss_ids) >= 80
+            and parallel_pool_headroom_ok(async_engine, needed=4, reserve=3)
+        ):
+            chunks = [db_miss_ids[i::4] for i in range(4) if db_miss_ids[i::4]]
+        elif (
+            unified_odds_parallel_chunks_enabled()
+            and len(db_miss_ids) >= 48
+            and parallel_pool_headroom_ok(async_engine, needed=3, reserve=3)
+        ):
+            chunks = [db_miss_ids[i::3] for i in range(3) if db_miss_ids[i::3]]
+        elif (
             unified_odds_parallel_chunks_enabled()
             and len(db_miss_ids) >= 16
             and parallel_pool_headroom_ok(async_engine, needed=2, reserve=3)

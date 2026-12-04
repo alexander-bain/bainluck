@@ -13989,6 +13989,7 @@ async def _score_events(
         _unified_feed = precomputed_unified_reads
         _proven_absorbed_by_canonical: dict[int, tuple[int, ...]] = {}
         three_way_books_by_event: dict[int, tuple[float, float]] = {}
+        _day_odds_filter: set[int] | None = None
 
         if _unified_feed is None and price_refresh_events is None:
             from app.utils.proven_duplicates import folded_card_numbers_batch
@@ -14014,6 +14015,11 @@ async def _score_events(
                             }
                         )
 
+            if day_events is not None:
+                from app.utils.sports_day_feed import sports_day_odds_event_id_filter
+
+                _day_odds_filter = sports_day_odds_event_id_filter(day_events, now=now)
+
             _unified_feed = await load_unified_game_reads(
                 db,
                 events,
@@ -14021,6 +14027,7 @@ async def _score_events(
                 collapse_in_page=True,
                 include_same_league_external=True,
                 include_odds=True,
+                odds_event_id_filter=_day_odds_filter,
                 fold_card_fn=folded_card_numbers_batch,
                 stage_timer_fn=_stage_timer,
                 fault_tolerant_external=True,
@@ -14742,7 +14749,24 @@ async def _score_events(
                 # which the fold does not touch).
                 hero=card_hero,
                 bookmaker_count=(
-                    _uread.bookmaker_count if _uread is not None else None
+                    (
+                        _ev_blend_view(event).win_probability_sources.get("betting_book_count")
+                        if (
+                            _day_odds_filter is not None
+                            and int(event.id) not in _day_odds_filter
+                            and isinstance(
+                                getattr(_ev_blend_view(event), "win_probability_sources", None),
+                                dict,
+                            )
+                            and isinstance(
+                                _ev_blend_view(event).win_probability_sources.get("betting_book_count"),
+                                int,
+                            )
+                        )
+                        else _uread.bookmaker_count
+                    )
+                    if _uread is not None
+                    else None
                 ),
             )
             # #12581: the feed carries the exact headline trace, including
