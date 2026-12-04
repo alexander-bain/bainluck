@@ -5,8 +5,10 @@ All behaviors tested here are strictly answer-preserving:
    and matches `_page_withheld_outcome_ids` board-for-board (falling back cleanly
    when unit tests patch `_page_withheld_outcome_ids`).
 2. Finished-game matchup props discarded before scoring skip `_count_bookmakers_per_outcome`.
-3. A concurrent 10ms event-loop ping task stays responsive (< 1s max gap, far below
-   `web_supervisor`'s 5s ping kill) even across 80 open markets and slow sync Redis.
+3. `get_related_futures` and `league_context.get_league_context` run sync Redis ops
+   off the event-loop thread (`fast_fail=True`), and tight outcome loops yield
+   cooperatively (`asyncio.sleep(0)`) every `_RELATED_FUTURES_YIELD_EVERY` items
+   (zero wall clock — verified structurally by thread identity and yield count).
 4. `season_market_discovery.claim_or_await` honors `max_wait_seconds=1.5` and
    runs sync Redis calls off the event loop.
 """
@@ -14,7 +16,7 @@ All behaviors tested here are strictly answer-preserving:
 from __future__ import annotations
 
 import asyncio
-import time
+import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -22,6 +24,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.routes import events as events_route
+from app.services import league_context as league_context_svc
 from app.utils import season_market_discovery as smd
 
 pytestmark = pytest.mark.usefixtures("offline_redis_no_retry_sleep")
@@ -243,7 +246,9 @@ async def test_discarded_finished_props_skip_bookmaker_count_query(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_event_loop_ping_lag_stays_well_below_5s_with_many_markets_and_slow_redis(monkeypatch):
+async def test_related_futures_offloads_redis_to_worker_thread_and_yields_cooperatively(
+    monkeypatch,
+):
     boards = [_make_board(8000 + i, n_outcomes=25) for i in range(80)]
     outcomes = [o for b in boards for o in b.outcomes]
     event = SimpleNamespace(
@@ -266,23 +271,38 @@ async def test_event_loop_ping_lag_stays_well_below_5s_with_many_markets_and_slo
         game_clock=None,
     )
 
-    class _SlowRedis:
-        def get(self, _key):
-            time.sleep(0.15)
+    loop_tid = threading.get_ident()
+    redis_calls: list[tuple[str, str, int]] = []
+    fast_fail_flags: list[object] = []
+
+    class _RecordingRedis:
+        def get(self, key):
+            redis_calls.append(("get", str(key), threading.get_ident()))
             return None
 
-        def set(self, *_a, **_kw):
-            time.sleep(0.15)
+        def set(self, key, *_a, **_kw):
+            redis_calls.append(("set", str(key), threading.get_ident()))
             return True
 
-        def setex(self, _k, _t, _v):
-            time.sleep(0.15)
+        def setex(self, key, _ttl, _val):
+            redis_calls.append(("setex", str(key), threading.get_ident()))
+            return True
 
-        def exists(self, _k):
+        def exists(self, key):
+            redis_calls.append(("exists", str(key), threading.get_ident()))
             return 0
 
         def eval(self, *_a):
+            redis_calls.append(("eval", "", threading.get_ident()))
             return 1
+
+        def delete(self, key):
+            redis_calls.append(("delete", str(key), threading.get_ident()))
+            return 0
+
+    def _recording_get_redis_client(*, fast_fail=False):
+        fast_fail_flags.append(fast_fail)
+        return _RecordingRedis()
 
     class _MockDb:
         async def execute(self, stmt, params=None):
@@ -303,24 +323,21 @@ async def test_event_loop_ping_lag_stays_well_below_5s_with_many_markets_and_slo
                 return SimpleNamespace(first=lambda: SimpleNamespace(id=101, alternate_names=["Suns"], roster_players=None), all=lambda: [])
             return SimpleNamespace(all=lambda: [], scalars=lambda: SimpleNamespace(all=lambda: []))
 
-    max_gap_s = 0.0
-    stop_ping = asyncio.Event()
+    real_sleep = asyncio.sleep
+    yield_count = 0
 
-    async def _ping_monitor():
-        nonlocal max_gap_s
-        last = time.perf_counter()
-        while not stop_ping.is_set():
-            await asyncio.sleep(0.01)
-            now_t = time.perf_counter()
-            max_gap_s = max(max_gap_s, now_t - last)
-            last = now_t
+    async def _counting_sleep(delay, *args, **kwargs):
+        nonlocal yield_count
+        if delay == 0:
+            yield_count += 1
+        return await real_sleep(delay, *args, **kwargs)
 
     events_route._related_futures_cache.clear()
-    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda **_kw: _SlowRedis())
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", _recording_get_redis_client)
+    monkeypatch.setattr(events_route.asyncio, "sleep", _counting_sleep)
     monkeypatch.setattr(events_route, "_count_bookmakers_per_outcome", AsyncMock(return_value={}))
     monkeypatch.setattr(events_route, "_related_futures_withheld_ids", AsyncMock(return_value=set()))
 
-    ping_task = asyncio.create_task(_ping_monitor())
     try:
         with (
             patch("app.utils.market_shape.venue_leg_count", return_value=None),
@@ -329,13 +346,27 @@ async def test_event_loop_ping_lag_stays_well_below_5s_with_many_markets_and_slo
             payload = await events_route.get_related_futures(
                 event_id=event.id, debug=False, db=_MockDb()
             )
+        with patch(
+            "app.services.league_context._compute_league_context",
+            AsyncMock(return_value=league_context_svc.LeagueContext(league_slug="nba", league_name="NBA")),
+        ):
+            ctx = await league_context_svc.get_league_context("nba", db=_MockDb())
     finally:
-        stop_ping.set()
-        await ping_task
         events_route._related_futures_cache.clear()
 
     assert payload["event_id"] == event.id
-    assert max_gap_s < 1.0, f"Event-loop ping stalled for {max_gap_s:.3f}s (risk of 5s worker kill)"
+    assert ctx is not None and ctx.league_slug == "nba"
+    assert {"get", "set", "setex"}.issubset({op for op, _key, _tid in redis_calls})
+    assert all(tid != loop_tid for _op, _key, tid in redis_calls), (
+        f"Redis ops ran on event-loop thread {loop_tid}: {redis_calls}"
+    )
+    lc_ops = [(op, tid) for op, key, tid in redis_calls if "league_context:nba" in key]
+    assert {op for op, _ in lc_ops} == {"get", "setex"}
+    assert all(tid != loop_tid for _, tid in lc_ops)
+    assert fast_fail_flags and all(flag is True for flag in fast_fail_flags)
+
+    expected_yields = 2 * ((len(outcomes) - 1) // events_route._RELATED_FUTURES_YIELD_EVERY)
+    assert yield_count == expected_yields
 
 
 @pytest.mark.asyncio

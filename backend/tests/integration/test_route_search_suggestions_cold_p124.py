@@ -159,7 +159,7 @@ def redis_double(monkeypatch):
 
     def install(client):
         holder["client"] = client
-        monkeypatch.setattr(redis_state, "get_redis_client", lambda: client)
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda *_a, **_kw: client)
         return client
 
     return install

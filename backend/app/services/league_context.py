@@ -284,14 +284,10 @@ async def get_league_context(
 
     cache_key = f"bainluck:league_context:{league_slug}"
 
-    def _fast_client():
-        try:
-            return get_redis_client(fast_fail=True)
-        except TypeError:
-            return get_redis_client()
-
     try:
-        cached = await asyncio.to_thread(lambda: _fast_client().get(cache_key))
+        cached = await asyncio.to_thread(
+            lambda: get_redis_client(fast_fail=True).get(cache_key)
+        )
         if cached:
             raw = cached.decode() if isinstance(cached, bytes) else cached
             return LeagueContext.from_json(raw)
@@ -303,7 +299,9 @@ async def get_league_context(
         try:
             payload = ctx.to_json()
             await asyncio.to_thread(
-                lambda: _fast_client().setex(cache_key, LEAGUE_CONTEXT_TTL, payload)
+                lambda: get_redis_client(fast_fail=True).setex(
+                    cache_key, LEAGUE_CONTEXT_TTL, payload
+                )
             )
         except Exception:
             pass  # Cache write failed — still return computed result

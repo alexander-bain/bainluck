@@ -454,13 +454,10 @@ def write_payload(
 def get_client():
     """The bounded shared client, or None. Never raises (gotcha #39: a sync Redis
     client with no socket timeout can freeze the event loop; `get_redis_client(fast_fail=True)`
-    avoids multi-retry stalls on the request path while tolerating zero-arg test doubles)."""
+    avoids multi-retry stalls on the request path)."""
     try:
         from app.tasks.redis_state import get_redis_client
 
-        try:
-            return get_redis_client(fast_fail=True)
-        except TypeError:
-            return get_redis_client()
+        return get_redis_client(fast_fail=True)
     except Exception:
         return None
