@@ -282,8 +282,8 @@ export default function PreferencesPage() {
           </div>
         ) : (
           <div data-testid="interests-signed-out-prompt">
-            <p className="text-xs text-text-secondary mb-3">
-              Sign in to choose More, Less, or Hide for each sport on Discover.
+            <p className="text-sm text-text-primary mb-3">
+              Sign in to choose More, Less, or Hide for each sport, and to keep your teams and pins on every device.
             </p>
             <Button
               type="button"
@@ -333,9 +333,9 @@ export default function PreferencesPage() {
       )}
 
       {/* ================================================================
-          Account (auth'd) or Sign In prompt (anon)
+          Account (auth'd only; signed-out visitors use YOUR INTERESTS above)
           ================================================================ */}
-      {isAuthenticated && user ? (
+      {isAuthenticated && user && (
         <section className="bg-surface-card rounded-xl border border-surface-border p-4">
           <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
             Account
@@ -376,24 +376,6 @@ export default function PreferencesPage() {
               Sign out
             </button>
           </div>
-        </section>
-      ) : authLoading ? (
-        <section
-          aria-hidden="true"
-          data-testid="preferences-auth-skeleton"
-          className="bg-surface-card rounded-xl border border-surface-border p-6 text-center animate-pulse"
-        >
-          <p className="text-sm text-transparent select-none mb-1">&nbsp;</p>
-          <p className="text-xs text-transparent select-none">&nbsp;</p>
-        </section>
-      ) : (
-        <section className="bg-surface-card rounded-xl border border-surface-border p-6 text-center">
-          <p className="text-sm text-text-secondary mb-1">
-            Sign in to sync across devices
-          </p>
-          <p className="text-xs text-text-muted">
-            Sign in to keep your teams, interests, and pins across devices.
-          </p>
         </section>
       )}
 

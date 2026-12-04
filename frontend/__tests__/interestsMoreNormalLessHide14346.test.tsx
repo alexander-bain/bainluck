@@ -175,7 +175,10 @@ describe("#14346 More / Normal / Less / Hide contracts", () => {
     });
 
     const signedOutText = visibleText(host);
-    expect(signedOutText).toContain("Sign in to choose More, Less, or Hide for each sport on Discover.");
+    expect(signedOutText).toContain(
+      "Sign in to choose More, Less, or Hide for each sport, and to keep your teams and pins on every device.",
+    );
+    expect(signedOutText).not.toContain("Sign in to sync across devices");
     expect(signedOutText).not.toContain("Fine-tune each sport");
     expect(signedOutText).not.toContain("Every sport is set to Normal");
     expect(signedOutText).not.toContain("saved locally");
