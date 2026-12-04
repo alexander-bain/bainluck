@@ -370,6 +370,25 @@ export interface GuessEvalSummaryInput {
   cannot_count_note?: string;
 }
 
+export interface FunnelDoorSummary {
+  door: "G" | "S" | "E";
+  totals: Record<string, number>;
+  per_day: {
+    day: string;
+    counts: Record<string, number>;
+  }[];
+}
+
+export interface FunnelSummaryInput {
+  window_days: number;
+  start_day: string;
+  end_day: string;
+  available: boolean;
+  error?: string | null;
+  steps: string[];
+  doors: FunnelDoorSummary[];
+}
+
 export interface BuildAdminEvalsInput {
   forward: { status: "loading" | "ready" | "unavailable"; view?: ForwardRecordView };
   dashboard?: AdminDashboardCoverageInput | null;

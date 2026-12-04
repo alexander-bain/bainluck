@@ -111,6 +111,7 @@ import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
 import { clearGame, loadGame, loadLastPlayerName, saveGame, saveLastPlayerName, type Phase, type SavedGame } from "@/lib/guess/storage";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
+import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
 
 import CardFace, { tintFor } from "./CardFace";
 import CardReveal, { type RevealSlot } from "./CardReveal";
@@ -858,6 +859,11 @@ export default function ChanceGame({
     setCheckInState(loadDailyCheckInState(pack.id, dailyCheckIn));
   }, [pack.id, dailyCheckIn]);
 
+  useEffect(() => {
+    recordFunnelStep("G", "arrived");
+    checkAndRecordFunnelReturn("G");
+  }, [pack.id]);
+
   const answerDailyCheckIn = useCallback(
     (answerValue: string) => {
       if (checkInState.status !== "open") return;
@@ -1168,6 +1174,9 @@ export default function ChanceGame({
     const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
     if (game.turn === game.here.length - 1) {
+      if (game.index === 0) {
+        recordFunnelStep("G", "first_card_answered");
+      }
       trackGuessStepCardAnswer({
         guess_day: pack.id,
         card_index: game.index + 1,
@@ -1216,6 +1225,9 @@ export default function ChanceGame({
 
   const next = useCallback(
     (rating: number) => {
+      if (game.index + 1 === pack.perRound) {
+        recordFunnelStep("G", "easy_finished", { flushImmediately: true });
+      }
       setGame((g) => {
         const here = g.here.map((p, i) => (i === 0 && rating > 0 ? { ...p, ratings: p.ratings.map((v, c) => (c === g.index ? rating : v)) } : p));
         if ((g.index + 1) % pack.perRound === 0) return { ...g, here, phase: "round" };
@@ -1223,7 +1235,7 @@ export default function ChanceGame({
       });
       window.scrollTo(0, 0);
     },
-    [pack.perRound],
+    [game.index, pack.perRound],
   );
 
   const roundStart = Math.floor(game.index / pack.perRound) * pack.perRound;
@@ -1237,6 +1249,7 @@ export default function ChanceGame({
       const scorePoints = primary ? totalPoints(pack, primary) : 0;
       const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
       justFinishedRef.current = true;
+      recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
       trackGuessGameFinish({
         guess_day: pack.id,
         total_cards: total,
@@ -2086,15 +2099,16 @@ export default function ChanceGame({
                 message={stepMessage}
                 canShare={canShare}
                 testId="step-share-panel"
-                onShared={(method) =>
+                onShared={(method) => {
+                  recordFunnelStep("G", "invite_sent", { flushImmediately: true });
                   trackGuessLinkShare({
                     guess_day: pack.id,
                     share_method: method,
                     share_surface: "step_end",
                     has_group: Boolean(groupCode),
                     is_legacy_pack: isLegacyPack,
-                  })
-                }
+                  });
+                }}
               />
             </details>
           )}
@@ -2324,15 +2338,16 @@ export default function ChanceGame({
             message={message}
             canShare={canShare}
             testId="share-panel"
-            onShared={(method) =>
+            onShared={(method) => {
+              recordFunnelStep("G", "invite_sent", { flushImmediately: true });
               trackGuessLinkShare({
                 guess_day: pack.id,
                 share_method: method,
                 share_surface: "results",
                 has_group: Boolean(groupCode),
                 is_legacy_pack: isLegacyPack,
-              })
-            }
+              });
+            }}
           />
         </section>
 

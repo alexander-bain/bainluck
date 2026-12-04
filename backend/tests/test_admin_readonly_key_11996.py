@@ -57,6 +57,7 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/ranking-judgments/summary"),
         ("GET", "/api/admin/ranking/grades"),
         ("GET", "/api/admin/ranking/grading-sheet"),
+        ("GET", "/api/admin/funnel-summary"),
         ("GET", "/api/admin/ranking/grouping-deck"),
         ("GET", "/api/admin/ranking/grouping-kind-proposals"),
         ("GET", "/api/admin/ranking/scout-deck"),
@@ -171,6 +172,9 @@ class _FakeResult:
 class _FakeAsyncDB:
     async def execute(self, stmt, *args, **kwargs):
         return _FakeResult(scalar_val=0, rows=[])
+
+    async def scalars(self, stmt, *args, **kwargs):
+        return _FakeResult(scalar_val=0, rows=[]).scalars()
 
 
 @pytest.fixture(autouse=True)
@@ -295,6 +299,7 @@ def test_readonly_key_rejected_on_mutating_routes_http(method, path, payload):
     "path",
     [
         "/api/admin/ranking/slates",
+        "/api/admin/funnel-summary",
         "/api/admin/ranking/grades",
         "/api/admin/ranking/grouping-deck",
         "/api/admin/ranking-judgments/summary",
