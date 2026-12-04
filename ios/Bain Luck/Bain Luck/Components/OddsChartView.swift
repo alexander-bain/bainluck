@@ -1688,6 +1688,9 @@ struct OddsChartView: View {
             .font(.subheadline)
             .fontWeight(.semibold)
             .foregroundStyle(.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.55)
+            .allowsTightening(true)
             // The title is the one thing in this row that must never be clipped;
             // the picker and controls are all fixed-size, so without this SwiftUI
             // takes the space out of the only flexible child.
