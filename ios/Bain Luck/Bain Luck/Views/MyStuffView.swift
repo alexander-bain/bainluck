@@ -14,6 +14,7 @@ struct MyStuffView: View {
     @StateObject private var vm: MyStuffViewModel
     @StateObject private var pinContent: SavedPinContentViewModel
     @StateObject private var landingVM: MyStuffLandingViewModel295A
+    @ObservedObject private var dailyLabelingStore14562 = DailyLabelingStore14562.shared
     @State private var predictionStats: PredictionStats?
     @State private var path: NavigationPath
     @State private var showOnboarding = false
@@ -334,7 +335,10 @@ struct MyStuffView: View {
                         onRemovePin14337: { pin in
                             pinManager.togglePin(type: pin.type, id: pin.value)
                             landingVM.removeCommittedPin14337(pin)
-                        }
+                        },
+                        showsDailyLabeling14562: authManager.isListedLabeler,
+                        dailyLabelingRemainingCount14562: dailyLabelingStore14562.remainingDailyCount,
+                        dailyLabelingStreak14562: dailyLabelingStore14562.dailyStreak
                     )
                     .onAppear {
                         let hasStrip = hasTopStripForInitialLock14460
@@ -569,6 +573,9 @@ struct MyStuffView: View {
             checklistStore.syncFollowCount(nonSetCount, markFollowCompleted: nonSetCount > 0)
             checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
             checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
+            if authManager.isListedLabeler && dailyLabelingStore14562.batches.isEmpty {
+                Task { await dailyLabelingStore14562.refreshIfListedLabeler(true) }
+            }
         }
         .onChange(of: followManager.nonFirstRunSetFollowCount14488) { _, newCount in
             checklistStore.syncFollowCount(newCount, markFollowCompleted: newCount > 0)
@@ -1236,6 +1243,15 @@ struct MyStuffView: View {
                 }
 
                 Section {
+                    if authManager.isListedLabeler {
+                        NavigationLink(value: Route.dailyLabeling14562()) {
+                            TodayLabelingRow14562(
+                                remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                                dailyStreak: dailyLabelingStore14562.dailyStreak,
+                                surfaceStyle: .listRow
+                            )
+                        }
+                    }
                     if authManager.isAdmin {
                         NavigationLink(value: Route.discoverLabeling) {
                             Label("Discover Labeling", systemImage: "tag.circle.fill")

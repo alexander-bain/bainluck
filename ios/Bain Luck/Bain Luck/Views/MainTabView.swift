@@ -9,6 +9,14 @@ struct MainTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
     @State private var didApplyLaunchLanding295A = false
+    @ObservedObject private var dailyLabelingStore14562 = DailyLabelingStore14562.shared
+
+    private var listedLabelerBadgeText14562: String? {
+        guard authManager.isListedLabeler, dailyLabelingStore14562.remainingDailyCount > 0 else {
+            return nil
+        }
+        return "\(dailyLabelingStore14562.remainingDailyCount)"
+    }
 
     var body: some View {
         // #10878: the Mac gets its own window; iPhone and iPad keep the
@@ -52,6 +60,7 @@ struct MainTabView: View {
                     Label("My Stuff", systemImage: "person.fill")
                 }
                 .tag(AppTab.myStuff)
+                .badge(listedLabelerBadgeText14562)
 
             DiscoverView()
                 .tabItem {
@@ -100,8 +109,21 @@ struct MainTabView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: tabSelection) {
                 Section {
-                    Label("My Stuff", systemImage: "person.fill")
-                        .tag(AppTab.myStuff)
+                    HStack {
+                        Label("My Stuff", systemImage: "person.fill")
+                        Spacer()
+                        if let badge = listedLabelerBadgeText14562 {
+                            Text(badge)
+                                .font(.caption2)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.red)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .tag(AppTab.myStuff)
 
                     Label("Discover", systemImage: "safari")
                         .tag(AppTab.discover)
