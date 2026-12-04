@@ -86,6 +86,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
   const ratingCalls: { target: string; vote: string }[] = [];
 
   beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2026-12-04T20:00:00Z") });
     localStorage.clear();
     ratingCalls.length = 0;
     window.scrollTo = jest.fn();
@@ -124,6 +125,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
       root = null;
     }
     host.remove();
+    jest.useRealTimers();
   });
 
   it("shows overall 15 progress, puts remaining-cards + next-step button first on step 1 & step 2 ends, and keeps Next card in view on rated reveals", async () => {
