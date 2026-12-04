@@ -566,6 +566,137 @@ def score_answers(
     }
 
 
+def score_solo_answers(
+    pack: Mapping[str, Any],
+    answers: Sequence[Any],
+    step_times: Sequence[Any],
+) -> dict[str, Any]:
+    """Server-side validation & scoring for a solo finish (5 Easy cards or full 15)."""
+    cards = pack.get("cards") or []
+    steps = pack.get("steps") or []
+    per_round = int(pack.get("perRound") or 5)
+    if (
+        not isinstance(answers, Sequence)
+        or isinstance(answers, (str, bytes))
+        or len(answers) not in (per_round, len(cards))
+    ):
+        raise GuessInvalidSubmissionError(
+            f"Expected {per_round} answers (Step 1) or {len(cards)} answers (full game)."
+        )
+
+    completed_steps = 1 if len(answers) == per_round else len(steps)
+    if completed_steps < 1 or len(steps) < completed_steps or len(cards) < len(answers):
+        raise GuessInvalidSubmissionError("Edition pack is incomplete.")
+
+    if not isinstance(step_times, Sequence) or isinstance(step_times, (str, bytes)):
+        raise GuessInvalidSubmissionError("step_times must be a list of integers.")
+    if len(step_times) != completed_steps:
+        raise GuessInvalidSubmissionError(f"Expected {completed_steps} step_times.")
+
+    cap = per_round * MAX_CARD_SECONDS
+    validated_times: list[int] = []
+    for val in step_times:
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise GuessInvalidSubmissionError("Each step time must be a non-negative integer.")
+        validated_times.append(min(cap, val))
+
+    target_cards = cards[: len(answers)]
+    validated_answers: list[int] = []
+    card_points: list[int] = []
+    for idx, (card, guess) in enumerate(zip(target_cards, answers, strict=True)):
+        if not is_valid_guess(card, guess):
+            raise GuessInvalidSubmissionError(f"Invalid answer at card index {idx}.")
+        validated_answers.append(guess)
+        card_points.append(points_for(card, guess))
+
+    step_points = [
+        sum(card_points[s * per_round : (s + 1) * per_round])
+        for s in range(completed_steps)
+    ]
+    step_labels = score_step_labels(
+        {"cards": target_cards, "steps": steps[:completed_steps], "perRound": per_round},
+        validated_answers,
+        step_points,
+    )
+    return {
+        "completed_steps": completed_steps,
+        "cards_scored": len(validated_answers),
+        "played_today": True,
+        "answers": validated_answers,
+        "step_times": validated_times,
+        "card_points": card_points,
+        "step_points": step_points,
+        "step_labels": step_labels,
+        "points": sum(step_points),
+        "total_time_seconds": sum(validated_times),
+    }
+
+
+def attach_follow_targets_to_pack(
+    pack: Mapping[str, Any],
+    source_snapshot: Optional[Sequence[Mapping[str, Any]]],
+) -> dict[str, Any]:
+    """Return a non-mutating copy of `pack` with answer-free `follow_targets` on every card.
+
+    Each target exposes ONLY `(market_id, short, topic)` derived from the day's frozen
+    provenance record and public card label/topic — never percent, probability, or answer.
+    """
+    pack_copy = copy.deepcopy(dict(pack))
+    mids_by_card: dict[str, list[int]] = {}
+    for row in source_snapshot or ():
+        if not isinstance(row, Mapping) or row.get("_writer_meta"):
+            continue
+        card_id = row.get("card_id")
+        market_id = row.get("market_id")
+        if (
+            not isinstance(card_id, str)
+            or not card_id
+            or isinstance(market_id, bool)
+            or not isinstance(market_id, int)
+        ):
+            continue
+        bucket = mids_by_card.setdefault(card_id, [])
+        if market_id not in bucket:
+            bucket.append(market_id)
+
+    for card in pack_copy.get("cards") or ():
+        if not isinstance(card, dict):
+            continue
+        card_id = str(card.get("id") or "")
+        topic = str(card.get("topic") or "")
+        short_default = str(card.get("short") or "")
+        unique_mids = mids_by_card.get(card_id, [])
+        options = card.get("options")
+        if (
+            card.get("kind") == "versus"
+            and len(unique_mids) == 2
+            and isinstance(options, Sequence)
+            and len(options) == 2
+        ):
+            follow_targets = [
+                {
+                    "market_id": mid,
+                    "short": str(
+                        (opt.get("short") if isinstance(opt, Mapping) else None) or short_default
+                    ),
+                    "topic": topic,
+                }
+                for mid, opt in zip(unique_mids, options, strict=True)
+            ]
+        else:
+            follow_targets = [
+                {
+                    "market_id": mid,
+                    "short": short_default,
+                    "topic": topic,
+                }
+                for mid in unique_mids
+            ]
+        card["follow_targets"] = follow_targets
+
+    return pack_copy
+
+
 # ---------------------------------------------------------------------------
 # Resolving live site-printed market details into a frozen daily pack
 # ---------------------------------------------------------------------------
