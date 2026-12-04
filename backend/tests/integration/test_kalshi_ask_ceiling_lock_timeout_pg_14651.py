@@ -39,7 +39,18 @@ async def test_periodic_flush_ask_ceilings_commits_on_real_postgres():
     from app.tasks.kalshi_ws import _KalshiPriceOwner
 
     engine = create_async_engine(DB_URL, pool_size=1, max_overflow=0)
-    wanted = [Base.metadata.tables["futures_markets"], Base.metadata.tables["futures_outcomes"]]
+    wanted = [
+        Base.metadata.tables[name]
+        for name in (
+            "sports",
+            "teams",
+            "venues",
+            "events",
+            "futures_markets",
+            "futures_outcomes",
+            "win_prob_snapshots",
+        )
+    ]
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all, tables=wanted, checkfirst=True)
