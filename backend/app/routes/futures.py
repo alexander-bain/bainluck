@@ -19,15 +19,31 @@ from sqlalchemy import select, and_, or_, func, exists, union, true, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
-from app.models import Event, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot, Sport, Team
+from app.models import (
+    Event,
+    FuturesChartCache,
+    FuturesMarket,
+    FuturesOutcome,
+    FuturesOddsSnapshot,
+    Sport,
+    Team,
+)
 from app.services import get_db, OddsAPIService
 from app.services.futures_chart_cache import (
+    LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD,
+    LARGE_CHART_OUTCOME_THRESHOLD,
+    LARGE_CHART_ROW_THRESHOLD,
+    compute_market_fingerprint,
+    enqueue_futures_chart_cache_fill,
+    read_cached_chart_response,
     read_cached_market_rows as _read_cached_market_rows,
     read_cached_single_outcome_history as _read_cached_single_outcome_history,
+    response_scope_key,
 )
 from app.utils import futures_page_cache as _futures_page_cache
 from app.utils import futures_price_screen, movement_pool, probability_to_american
 from app.utils.futures_chart_budget import (
+    BYPASS_OFF_PATH_CHART_GATE,
     CURRENT_CHART_DEADLINE,
     ChartBudgetExceeded,
     new_chart_deadline,
@@ -8329,6 +8345,203 @@ async def _consider_generic_history_fill(
                        market.id, str(exc)[:200])
 
 
+_SHORTER_FALLBACK_HOURS = 168
+_SHORTER_FALLBACK_SECOND_STEP_HOURS = 24
+
+
+async def _is_large_chart_off_path_candidate(
+    db: AsyncSession,
+    *,
+    market_id: int,
+    hours: int,
+    history_range: Optional[str],
+    deadline: float,
+) -> tuple[bool, FuturesMarket | None, str | None]:
+    """Identify heavy long-range futures charts that must never build inline on web."""
+    full_range = wants_full_range(history_range)
+    res = await run_bounded_db_stage(
+        db,
+        deadline,
+        lambda: db.execute(
+            select(FuturesMarket)
+            .options(selectinload(FuturesMarket.outcomes))
+            .where(FuturesMarket.id == market_id)
+        ),
+    )
+    market = res.scalar_one_or_none()
+    if market is None:
+        return False, None, None
+
+    outcomes = list(getattr(market, "outcomes", None) or ())
+    outcome_count = len(outcomes) or int(getattr(market, "total_outcomes", 0) or 0)
+    is_large = (
+        int(market_id) == 86832
+        or outcome_count >= LARGE_CHART_OUTCOME_THRESHOLD
+        or (full_range and outcome_count >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD)
+    )
+    if not is_large:
+        try:
+            row_res = await run_bounded_db_stage(
+                db,
+                deadline,
+                lambda: db.execute(
+                    select(func.max(FuturesChartCache.row_count)).where(
+                        FuturesChartCache.market_id == market_id,
+                        ~FuturesChartCache.scope_key.startswith("resp:"),
+                    )
+                ),
+            )
+            scalar_val = row_res.scalar_one_or_none()
+            if asyncio.iscoroutine(scalar_val):
+                scalar_val.close()
+                scalar_val = 0
+            max_rows = int(scalar_val or 0)
+            is_large = max_rows >= LARGE_CHART_ROW_THRESHOLD
+        except ChartBudgetExceeded:
+            raise
+        except Exception:  # noqa: BLE001 — slim stub sessions without FuturesChartCache
+            is_large = False
+
+    fingerprint = compute_market_fingerprint(
+        [o.id for o in outcomes],
+        mutually_exclusive=getattr(market, "mutually_exclusive", True),
+        source=getattr(market, "source", None),
+    )
+    return is_large, market, fingerprint
+
+
+async def _serve_or_prepare_off_path_chart_response(
+    *,
+    db: AsyncSession,
+    route_kind: str,
+    market_id: int,
+    hours: int,
+    top_n: int,
+    history_range: Optional[str],
+    fresh: bool,
+    page_cache_key: tuple,
+    fallback_build_for_hours,
+) -> Optional[Response]:
+    """Serve kept pre-built large/long-range chart JSON or Call 121 shorter fallback.
+
+    Returns ``None`` when the market/scope is small enough for normal inline build.
+    """
+    if BYPASS_OFF_PATH_CHART_GATE.get():
+        return None
+    full_range = wants_full_range(history_range)
+    if not full_range and hours <= _SHORTER_FALLBACK_HOURS:
+        return None
+
+    if not fresh:
+        l1_hit = _futures_page_cache.read(page_cache_key)
+        if l1_hit is not None:
+            return _futures_page_cache._json_response(l1_hit, "hit")
+
+    deadline = new_chart_deadline()
+    dl_token = _CURRENT_CHART_DEADLINE.set(deadline)
+    try:
+        is_large, market, fingerprint = await _is_large_chart_off_path_candidate(
+            db,
+            market_id=market_id,
+            hours=hours,
+            history_range=history_range,
+            deadline=deadline,
+        )
+        if not is_large or market is None:
+            return None
+
+        resp_scope = response_scope_key(
+            route_kind,
+            hours=hours,
+            full_range=full_range,
+            top_n=top_n,
+        )
+        resp_res = await read_cached_chart_response(
+            db,
+            market_id=market_id,
+            scope_key=resp_scope,
+            fingerprint=fingerprint,
+            market=market,
+            enqueue_if_stale=True,
+            force_refresh=fresh,
+        )
+    except ChartBudgetExceeded as exc:
+        await safe_rollback(db)
+        raise HTTPException(status_code=504, detail="Chart history timed out") from exc
+    finally:
+        _CURRENT_CHART_DEADLINE.reset(dl_token)
+
+    if resp_res.hit and resp_res.body_bytes:
+        if not fresh and not resp_res.stale:
+            resolved_full = bool(
+                full_range
+                and isinstance(getattr(market, "status", None), str)
+                and market.status.lower() == "resolved"
+            )
+            ttl = (
+                _futures_page_cache.RESOLVED_TIMELINE_TTL
+                if (route_kind == "tl" and resolved_full)
+                else _futures_page_cache.SUBROUTE_TTL
+            )
+            _futures_page_cache.write(page_cache_key, resp_res.body_bytes, ttl, allow_stale=True)
+        return Response(
+            content=resp_res.body_bytes,
+            media_type="application/json",
+            headers={"X-Feed-Cache": "chart-store-stale" if resp_res.stale else "chart-store"},
+        )
+
+    # Call 121 #2 & #3: no kept response yet — enqueue off-path full build once and
+    # serve a real shorter recent window (< 1 s) with explicit range + preparing metadata.
+    enqueued = enqueue_futures_chart_cache_fill(market_id, resp_scope)
+    fallback_hours = _SHORTER_FALLBACK_HOURS
+    try:
+        fallback_payload = dict(await fallback_build_for_hours(fallback_hours))
+    except HTTPException as exc:
+        if exc.status_code != 504:
+            raise
+        fallback_hours = _SHORTER_FALLBACK_SECOND_STEP_HOURS
+        fallback_payload = dict(await fallback_build_for_hours(fallback_hours))
+
+    served_hours = int(fallback_payload.get("actual_hours") or fallback_hours)
+    fallback_payload["preparing"] = True
+    fallback_payload["preparing_full_range"] = bool(full_range)
+    fallback_payload["preparing_scope"] = resp_scope
+    fallback_payload["requested_hours"] = int(hours)
+    fallback_payload["served_hours"] = served_hours
+    fallback_payload["retry_after_seconds"] = 20
+    if route_kind == "hist":
+        existing_vh = fallback_payload.get("venue_history")
+        if isinstance(existing_vh, dict):
+            fallback_payload["venue_history"] = {**existing_vh, "fill": "requested"}
+        else:
+            fallback_payload["venue_history"] = {
+                "fill": "requested",
+                "status": "preparing",
+            }
+
+    logger.info(
+        "futures_chart_shorter_fallback route=%s market_id=%s scope=%s "
+        "requested_hours=%s requested_range=%s served_hours=%s enqueued=%s",
+        route_kind,
+        market_id,
+        resp_scope,
+        hours,
+        history_range,
+        served_hours,
+        enqueued,
+    )
+    return Response(
+        content=_futures_page_cache._encode_body(fallback_payload),
+        media_type="application/json",
+        status_code=200,
+        headers={
+            "X-Feed-Cache": "shorter-fallback",
+            "Retry-After": "20",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.get("/{market_id}/probability-timeline")
 async def get_probability_timeline_cached(
     market_id: int,
@@ -8383,14 +8596,36 @@ async def get_probability_timeline_cached(
             ],
         }
     cache_meta: dict[str, bool] = {}
+    tl_key = _futures_page_cache.probability_timeline_key(
+        market_id,
+        top,
+        hours,
+        representation,
+        history_range,
+    )
+    if representation == REPRESENTATION_SOURCE:
+        off_path_resp = await _serve_or_prepare_off_path_chart_response(
+            db=db,
+            route_kind="tl",
+            market_id=market_id,
+            hours=hours,
+            top_n=top,
+            history_range=history_range,
+            fresh=fresh,
+            page_cache_key=tl_key,
+            fallback_build_for_hours=lambda short_h: get_probability_timeline(
+                market_id=market_id,
+                top=top,
+                hours=short_h,
+                db=db,
+                representation=representation,
+                history_range=None,
+            ),
+        )
+        if off_path_resp is not None:
+            return off_path_resp
     return await _futures_page_cache.serve_cached_or_build(
-        key=_futures_page_cache.probability_timeline_key(
-            market_id,
-            top,
-            hours,
-            representation,
-            history_range,
-        ),
+        key=tl_key,
         fresh=fresh,
         build=lambda: get_probability_timeline(
             market_id=market_id,
@@ -8432,13 +8667,18 @@ def _enforce_chart_budget() -> None:
 
 
 def _with_chart_deadline(route_name: str):
-    """Bound cumulative chart handler execution and DB queries to ~10 s (#14002)."""
+    """Bound cumulative chart handler execution and DB queries (#14002, #14540)."""
 
     def _decorator(fn):
         @wraps(fn)
         async def _wrapped(*args, **kwargs):
             req_t0 = perf_counter()
-            deadline = new_chart_deadline()
+            existing_deadline = _CURRENT_CHART_DEADLINE.get()
+            deadline = (
+                existing_deadline
+                if (BYPASS_OFF_PATH_CHART_GATE.get() and existing_deadline is not None)
+                else new_chart_deadline()
+            )
             token = _CURRENT_CHART_DEADLINE.set(deadline)
             try:
                 return await fn(*args, **kwargs)
@@ -8749,6 +8989,7 @@ async def get_probability_timeline(
             max_points_per_run=max(
                 360, int((actual_hours * 3600) // _timeline_bucket_seconds) + 2
             ),
+            deadline=_CURRENT_CHART_DEADLINE.get(),
         )
     # #5898. This endpoint takes the MEDIAN across bookmakers per bucket, which
     # makes an unsupported row worse than one bad line: a demoted source still
@@ -8891,6 +9132,7 @@ async def get_probability_timeline(
                     max_points_per_run=max(
                         360, int((extended_hours * 3600) // _timeline_bucket_seconds) + 2
                     ),
+                    deadline=_CURRENT_CHART_DEADLINE.get(),
                 )
             extended_snapshots = _drop_unsupported_snapshot_points(
                 _ext_timeline_rows, charted_outcomes, _field_ids
@@ -9809,15 +10051,38 @@ async def get_futures_history_cached(
             ttl_for=_futures_page_cache.history_ttl,
         )
     long_range = wants_full_range(history_range) or hours > 168
+    hist_key = _futures_page_cache.history_key(
+        market_id,
+        outcome_id,
+        hours,
+        top_n,
+        champion,
+        history_range,
+    )
+    if outcome_id is None and not (isinstance(champion, str) and champion.strip()):
+        off_path_resp = await _serve_or_prepare_off_path_chart_response(
+            db=db,
+            route_kind="hist",
+            market_id=market_id,
+            hours=hours,
+            top_n=top_n,
+            history_range=history_range,
+            fresh=fresh,
+            page_cache_key=hist_key,
+            fallback_build_for_hours=lambda short_h: get_futures_history(
+                market_id=market_id,
+                outcome_id=outcome_id,
+                hours=short_h,
+                top_n=top_n,
+                champion=champion,
+                db=db,
+                history_range=None,
+            ),
+        )
+        if off_path_resp is not None:
+            return off_path_resp
     return await _futures_page_cache.serve_cached_or_build(
-        key=_futures_page_cache.history_key(
-            market_id,
-            outcome_id,
-            hours,
-            top_n,
-            champion,
-            history_range,
-        ),
+        key=hist_key,
         fresh=fresh,
         build=lambda: get_futures_history(
             market_id=market_id,
@@ -10394,6 +10659,7 @@ async def get_futures_history(
                 step_floor_seconds=3600 if _use_aligned_grid else None,
                 max_points_per_run=min(max(360, int(actual_hours) // 2), 2160),
                 align_interior_to_grid=_use_aligned_grid,
+                deadline=_CURRENT_CHART_DEADLINE.get(),
             )
             _enforce_chart_budget()
     # #5898 — filtered BEFORE the sparse-window decision below, never after. The
@@ -10687,6 +10953,7 @@ async def get_futures_history(
                         step_floor_seconds=3600 if _ext_aligned else None,
                         max_points_per_run=min(max(360, int(extended_hours) // 2), 2160),
                         align_interior_to_grid=_ext_aligned,
+                        deadline=_CURRENT_CHART_DEADLINE.get(),
                     )
                     _enforce_chart_budget()
             # #7936 — SUPPORT-FILTER THE WHOLE EXTENDED FIELD, THEN SELECT, because
