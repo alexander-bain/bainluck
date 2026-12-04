@@ -75,9 +75,11 @@ jest.mock("../../components/discover/utils", () => ({
 import DiscoverCard from "../../components/DiscoverCard";
 import SignInToPersonalizeInvite from "../../components/discover/SignInToPersonalizeInvite";
 import {
+  decideDiscoverDismissAttempt,
   decideDiscoverFeedbackAttempt,
   resolveDiscoverLearning,
   runDiscoverInviteSignIn,
+  type DiscoverFeedbackKind,
   type DiscoverLearningState,
 } from "../../lib/discoverFeedbackGate";
 import type { FeedItem } from "../../lib/types";
@@ -86,18 +88,30 @@ import type { DiscoverGroupedItem } from "../../components/discover/types";
 const item = { type: "event", data: {} } as unknown as FeedItem;
 const grouped: DiscoverGroupedItem = { type: "single", item } as DiscoverGroupedItem;
 
-/** The page's `handleFeedbackAttempt`, driven by a settable auth state. */
+/** The page's `handleFeedbackAttempt` + `handleDismiss` boundary, driven by a settable auth state. */
 function pageGate(initial: DiscoverLearningState) {
-  const state = { current: initial, invites: 0 };
-  const attempt = () => {
+  const state = { current: initial, invites: 0, dismissInviteOffered: false };
+  const attempt = (kind: DiscoverFeedbackKind = "like") => {
+    if (kind === "dismiss") {
+      const d = decideDiscoverDismissAttempt(state.current, state.dismissInviteOffered);
+      if (d.invite) {
+        state.dismissInviteOffered = true;
+        state.invites += 1;
+      }
+      return d.proceedFeedback;
+    }
     const d = decideDiscoverFeedbackAttempt(state.current);
     if (d.invite) state.invites += 1;
     return d.proceed;
   };
-  return { state, attempt };
+  const guardDismiss = (onDismiss: () => void) => () => {
+    if (state.current === "hold") return;
+    onDismiss();
+  };
+  return { state, attempt, guardDismiss };
 }
 
-function mountCard(onDismiss: () => void, onFeedbackAttempt?: () => boolean): SwipeCallbacks {
+function mountCard(onDismiss: () => void, onFeedbackAttempt?: (kind?: DiscoverFeedbackKind) => boolean): SwipeCallbacks {
   swipe = {};
   renderToStaticMarkup(
     <DiscoverCard groupedItem={grouped} positionIndex={0} onDismiss={onDismiss} onFeedbackAttempt={onFeedbackAttempt} />,
@@ -148,25 +162,32 @@ describe("DiscoverCard — the gate sits in front of every preference write", ()
     expect(onDismiss).toHaveBeenCalledTimes(2);
   });
 
-  it("guest: a swipe either way writes nothing, dismisses nothing, and invites", () => {
+  it("guest (612 / Call 133): Like stores nothing and invites; dismiss hides for visit only and invites once", () => {
     const onDismiss = jest.fn();
-    const { state, attempt } = pageGate("invite");
-    const s = mountCard(onDismiss, attempt);
+    const gate = pageGate("invite");
+    const s = mountCard(gate.guardDismiss(onDismiss), gate.attempt);
 
-    s.left!();
     s.right!();
-
     expect(recordDiscoverInteraction).not.toHaveBeenCalled();
     expect(sendDiscoverInteraction).not.toHaveBeenCalled();
     expect(trackEvent).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
-    expect(state.invites).toBe(2);
+    expect(gate.state.invites).toBe(1);
+
+    // Dismissing twice hides both cards for this visit, stores nothing, and invites once total for dismisses.
+    s.left!();
+    s.left!();
+    expect(recordDiscoverInteraction).not.toHaveBeenCalled();
+    expect(sendDiscoverInteraction).not.toHaveBeenCalled();
+    expect(trackEvent).not.toHaveBeenCalled();
+    expect(onDismiss).toHaveBeenCalledTimes(2);
+    expect(gate.state.invites).toBe(2);
   });
 
   it("auth loading: refused silently — no writes and no invitation", () => {
     const onDismiss = jest.fn();
-    const { state, attempt } = pageGate("hold");
-    const s = mountCard(onDismiss, attempt);
+    const gate = pageGate("hold");
+    const s = mountCard(gate.guardDismiss(onDismiss), gate.attempt);
 
     s.left!();
     s.right!();
@@ -174,7 +195,7 @@ describe("DiscoverCard — the gate sits in front of every preference write", ()
     expect(recordDiscoverInteraction).not.toHaveBeenCalled();
     expect(sendDiscoverInteraction).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
-    expect(state.invites).toBe(0);
+    expect(gate.state.invites).toBe(0);
   });
 
   it("guest tap still opens the card — taps never pass through the gate", () => {
@@ -195,17 +216,18 @@ describe("DiscoverCard — the gate sits in front of every preference write", ()
     expect(gate).not.toHaveBeenCalled();
   });
 
-  it("cancelled sign-in, then signed in: the refused swipe is never replayed", () => {
+  it("cancelled sign-in, then signed in: dismissed guest card hides locally, liked swipe records nothing until signed in", () => {
     const onDismiss = jest.fn();
     const gate = pageGate("invite");
 
-    // Guest swipes, sees the invitation, cancels.
-    mountCard(onDismiss, gate.attempt).left!();
+    // Guest swipes left -> hides for visit, stores nothing, invites once.
+    mountCard(gate.guardDismiss(onDismiss), gate.attempt).left!();
     expect(gate.state.invites).toBe(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(recordDiscoverInteraction).not.toHaveBeenCalled();
 
-    // Browsing continues signed out: the next swipe is refused the same way.
-    mountCard(onDismiss, gate.attempt).right!();
+    // Browsing continues signed out: right swipe (Like) stores nothing and invites again.
+    mountCard(gate.guardDismiss(onDismiss), gate.attempt).right!();
     expect(gate.state.invites).toBe(2);
     expect(recordDiscoverInteraction).not.toHaveBeenCalled();
 
@@ -215,22 +237,22 @@ describe("DiscoverCard — the gate sits in front of every preference write", ()
     expect(sendDiscoverInteraction).not.toHaveBeenCalled();
 
     // Their first signed-in swipe is the only thing recorded.
-    mountCard(onDismiss, gate.attempt).right!();
+    mountCard(gate.guardDismiss(onDismiss), gate.attempt).right!();
     expect(recordDiscoverInteraction.mock.calls).toEqual([["nfl", "like"]]);
     expect(sendDiscoverInteraction).toHaveBeenCalledTimes(1);
-    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(2);
   });
 
   it("sign-out stops learning on the very next swipe, without a remount", () => {
     const onDismiss = jest.fn();
     const gate = pageGate("learn");
-    const s = mountCard(onDismiss, gate.attempt);
+    const s = mountCard(gate.guardDismiss(onDismiss), gate.attempt);
 
     s.left!();
     expect(recordDiscoverInteraction).toHaveBeenCalledTimes(1);
 
     gate.state.current = "invite";
-    s.left!();
+    s.right!();
     expect(recordDiscoverInteraction).toHaveBeenCalledTimes(1);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(gate.state.invites).toBe(1);
@@ -339,12 +361,17 @@ describe("the page wiring", () => {
     expect(page).toContain("onFeedbackAttempt={handleFeedbackAttempt}");
   });
 
-  it("the page's own dismiss write refuses anything but `learn` before it writes", () => {
+  it("the page's own dismiss handler keeps signed-out dismissals in sessionDismissed only before saveDismissed", () => {
     const body = page.slice(page.indexOf("const handleDismiss = useCallback("));
-    const guard = body.indexOf('if (learningStateRef.current !== "learn") return;');
-    expect(guard).toBeGreaterThan(-1);
-    expect(guard).toBeLessThan(body.indexOf("saveDismissed("));
-    expect(guard).toBeLessThan(body.indexOf("sharedAnonEligibleRef.current = false"));
+    const holdGuard = body.indexOf('if (learningStateRef.current === "hold") return;');
+    const inviteBranch = body.indexOf('if (learningStateRef.current === "invite") {');
+    const learnGuard = body.indexOf('if (learningStateRef.current !== "learn") return;');
+    expect(holdGuard).toBeGreaterThan(-1);
+    expect(inviteBranch).toBeGreaterThan(holdGuard);
+    expect(learnGuard).toBeGreaterThan(inviteBranch);
+    expect(body.indexOf("setSessionDismissed")).toBeLessThan(learnGuard);
+    expect(learnGuard).toBeLessThan(body.indexOf("saveDismissed("));
+    expect(learnGuard).toBeLessThan(body.indexOf("sharedAnonEligibleRef.current = false"));
   });
 
   it("the gate reads auth state through the resolver, not `user` alone", () => {

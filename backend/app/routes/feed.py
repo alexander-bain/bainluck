@@ -568,6 +568,9 @@ _DISCOVER_ACTIONS = {
     "context_expand",
     "context_collapse",
 }
+# Decision 612 / Call 133: signed-out visitors never write likes or dismissals
+# against a session code; only signed-in users teach Discover.
+_SIGNED_IN_ONLY_DISCOVER_ACTIONS = frozenset({"like", "like_undo", "unlike", "dismiss"})
 #: The actions that mean "I do not want this card". Both clients send `unlike`
 #: for the dismissal swipe — web's `"dismiss"` string is only the swipe-overlay
 #: LABEL (`DiscoverCard.tsx:159`), and its tracked action is `unlike`
@@ -1073,6 +1076,8 @@ async def record_discover_interactions(
         action = _normalize_discover_value(
             event.action, _DISCOVER_ACTIONS, "impression"
         )
+        if user_id is None and action in _SIGNED_IN_ONLY_DISCOVER_ACTIONS:
+            continue
         item_type = _normalize_discover_value(
             event.item_type, _DISCOVER_ITEM_TYPES, "futures"
         )
@@ -1118,6 +1123,9 @@ async def record_discover_interactions(
                 ),
             )
         )
+
+    if not rows:
+        return {"status": "ok", "recorded": 0}
 
     maybe_add = db.add_all(rows)
     if inspect.isawaitable(maybe_add):
