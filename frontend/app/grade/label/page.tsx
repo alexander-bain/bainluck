@@ -83,6 +83,7 @@ function UnifiedLabelSession() {
   const [sessionSaved, setSessionSaved] = useState(0);
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
+  const [flaggedResolvedMessage, setFlaggedResolvedMessage] = useState<string | null>(null);
   const [checkScore, setCheckScore] = useState<CheckScoreSummary | null>(null);
   const [lastCheckFeedback, setLastCheckFeedback] = useState<AnswerCheckFeedback | null>(null);
   const [loading, setLoading] = useState(true);
@@ -118,6 +119,9 @@ function UnifiedLabelSession() {
         setDailyStatusMessage(res.daily_status_message ?? null);
         if (typeof res.daily_streak === "number") {
           setDailyStreak(res.daily_streak);
+        }
+        if (res.flagged_resolved_message !== undefined) {
+          setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
         if (res.batches.length && !res.batches.some((b) => b.batch_id === selectedBatchId)) {
           setSelectedBatchId(res.batches[0].batch_id);
@@ -193,6 +197,9 @@ function UnifiedLabelSession() {
         setCheckScore(detail.check_score ?? null);
         if (typeof detail.daily_streak === "number") {
           setDailyStreak(detail.daily_streak);
+        }
+        if (detail.flagged_resolved_message !== undefined) {
+          setFlaggedResolvedMessage(detail.flagged_resolved_message ?? null);
         }
         setExampleIdx(0);
         setExamplePick(null);
@@ -402,6 +409,15 @@ function UnifiedLabelSession() {
             </div>
           )}
 
+          {flaggedResolvedMessage && (
+            <div
+              data-testid="flagged-resolved-banner"
+              className="mt-3 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
+            >
+              {flaggedResolvedMessage}
+            </div>
+          )}
+
           <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Choose a question style
           </p>
@@ -590,11 +606,11 @@ function UnifiedLabelSession() {
 
     return (
       <Shell showAdminFooterLinks={showAdminFooterLinks}>
-        <div className="mb-2 flex items-center justify-between text-xs text-text-secondary-strong">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-text-secondary-strong">
           <span>
             {grader} · Card {itemIdx + 1} of {total}
           </span>
-          <span>
+          <span className="text-right">
             {checkScore && checkScore.checks_total > 0
               ? `Hidden test cards: ${checkScore.checks_correct} of ${checkScore.checks_total} right`
               : isAccountLabeler
@@ -622,7 +638,7 @@ function UnifiedLabelSession() {
                 : "border-accent-warning bg-accent-warning/10"
             }`}
           >
-            {lastCheckFeedback.line}
+            Last card: {lastCheckFeedback.line}
           </div>
         )}
 
@@ -691,7 +707,16 @@ function UnifiedLabelSession() {
                 : "border-accent-warning bg-accent-warning/10"
             }`}
           >
-            {lastCheckFeedback.line}
+            Last card: {lastCheckFeedback.line}
+          </div>
+        )}
+
+        {flaggedResolvedMessage && (
+          <div
+            data-testid="flagged-resolved-banner"
+            className="mt-3 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
+          >
+            {flaggedResolvedMessage}
           </div>
         )}
 
