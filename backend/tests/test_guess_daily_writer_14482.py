@@ -18,7 +18,7 @@ from app.models.models import GuessDailyEdition, GuessGroupEntry
 from app.routes import guess as guess_routes
 from app.services import llm_request
 from app.services.database import get_db_rw
-from app.services.llm_models import CLAUDE_SONNET_MODEL, default_model_for_task
+from app.services.llm_models import CLAUDE_SONNET_MODEL, LEGACY_MODEL, default_model_for_task
 from app.services.llm_request import MemoryBudgetLedger, set_ledger
 from app.tasks import guess_daily as guess_tasks
 from app.utils import guess_daily as gd_mod
@@ -924,3 +924,154 @@ async def test_writer_logs_every_returned_card_and_passed_cards_on_failed_night_
     assert any("status=refused" in line and "reason=deadline_unverified_no_end_date" in line for line in card_logs)
     assert any("status=passed_on_failed_night" in line and "market_id=900001" in line for line in card_logs)
     assert all("%" not in line for line in card_logs)
+
+
+@pytest.mark.asyncio
+async def test_chance_roast_logging_emits_roast_high_low_without_percent(caplog):
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    chance_card = next(c for c in _sample_written_cards() if c["kind"] == "chance")
+    client = _fake_openai_client([chance_card])
+    with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
+        day_entry, _metrics = await write_guess_daily_day(
+            target_day=date(2026, 12, 6),
+            candidates=[{"id": 900031, "t": "Sports", "q": "Portland", "end": None, "o": [["Yes", 71]]}],
+            market_details=details,
+            played_fps=set(),
+            reference_time=now,
+            client=client,
+            max_calls=1,
+            today=date(2026, 12, 5),
+        )
+    assert day_entry is None
+    card_logs = [rec.getMessage() for rec in caplog.records if "guess_daily_writer_card" in rec.getMessage()]
+    assert any(
+        "kind=chance" in line
+        and "status=accepted" in line
+        and "roast_high=" in line
+        and "roast_low=" in line
+        and "{g}pct" in line
+        for line in card_logs
+    )
+    assert any("kind=chance" in line and "status=passed_on_failed_night" in line and "roast_high=" in line for line in card_logs)
+    assert all("%" not in line for line in card_logs)
+
+
+@pytest.mark.asyncio
+async def test_second_look_grounding_check_budget_and_error_handling(caplog, monkeypatch):
+    assert default_model_for_task("guess_daily_second_look") == LEGACY_MODEL
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+
+    # 1. Second look rejects mismatched card, sends zero %, accounts tokens & USD
+    writer_client = _fake_openai_client([cards[0], cards[1]], p_tok=400, c_tok=600)
+    sl_calls: list[dict] = []
+
+    def _sl_ok_and_reject(**kwargs):
+        sl_calls.append(kwargs)
+        payload = {
+            "verdicts": [
+                {"idx": 0, "ok": True, "reason": "ok"},
+                {"idx": 1, "ok": False, "reason": "contradicts outcome"},
+            ]
+        }
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
+            usage=SimpleNamespace(prompt_tokens=200, completion_tokens=50),
+        )
+
+    second_look_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=_sl_ok_and_reject))
+    )
+    with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
+        day_entry, metrics = await write_guess_daily_day(
+            target_day=date(2026, 12, 6),
+            candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+            market_details=details,
+            played_fps=set(),
+            reference_time=now,
+            client=writer_client,
+            second_look_client=second_look_client,
+            max_calls=1,
+            today=date(2026, 12, 5),
+        )
+    assert day_entry is None
+    assert len(sl_calls) == 1
+    assert sl_calls[0]["model"] == LEGACY_MODEL
+    serialized_messages = json.dumps(sl_calls[0]["messages"])
+    assert "%" not in serialized_messages
+    assert "0.72" not in serialized_messages and "0.68" not in serialized_messages
+    assert metrics["second_look_calls"] == 1
+    assert metrics["second_look_checked"] == 2
+    assert metrics["second_look_refused"] == 1
+    assert metrics["second_look_errors"] == 0
+    assert metrics["rejections"].get("second_look_mismatch") == 1
+    assert metrics["cards_written"] == 1
+    assert metrics["total_tokens"] == 400 + 600 + 200 + 50
+    card_logs = [rec.getMessage() for rec in caplog.records if "guess_daily_writer_card" in rec.getMessage()]
+    assert any("market_id=900002" in line and "status=refused" in line and "reason=second_look_mismatch" in line for line in card_logs)
+
+    # 2. Second look exception fails closed and logs guess_daily_second_look_error loudly
+    caplog.clear()
+    writer_client_err = _fake_openai_client([cards[0]], p_tok=400, c_tok=600)
+
+    def _sl_boom(**kwargs):
+        raise RuntimeError("openai upstream 503")
+
+    failing_sl_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=_sl_boom))
+    )
+    with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
+        day_entry_err, metrics_err = await write_guess_daily_day(
+            target_day=date(2026, 12, 6),
+            candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+            market_details=details,
+            played_fps=set(),
+            reference_time=now,
+            client=writer_client_err,
+            second_look_client=failing_sl_client,
+            max_calls=1,
+            today=date(2026, 12, 5),
+        )
+    assert day_entry_err is None
+    assert metrics_err["second_look_calls"] == 1
+    assert metrics_err["second_look_errors"] == 1
+    assert metrics_err["second_look_refused"] == 1
+    assert metrics_err["rejections"].get("second_look_unverified") == 1
+    assert metrics_err["cards_written"] == 0
+    assert any(rec.levelname == "ERROR" and "guess_daily_second_look_error" in rec.getMessage() for rec in caplog.records)
+
+    # 3. run_write_guess_daily_cards builds & forwards second_look_client via _get_client
+    captured_kwargs: dict = {}
+
+    class _DummyDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _DummyDb())
+    monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        guess_tasks,
+        "load_candidate_markets_for_writer",
+        AsyncMock(return_value=([{"id": 900001, "t": "Sports"}], details)),
+    )
+
+    async def _capture_write(**kwargs):
+        captured_kwargs.update(kwargs)
+        return None, {"stopped_reason": "test_stop", "llm_calls": 0}
+
+    monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _capture_write)
+    sentinel_sl_client = object()
+    monkeypatch.setattr("app.services.llm._get_client", lambda: sentinel_sl_client)
+
+    res = await guess_tasks.run_write_guess_daily_cards(
+        now_utc=now,
+        target_day=date(2026, 12, 6),
+        client=writer_client,
+    )
+    assert res["terminal"] == "failed"
+    assert captured_kwargs.get("second_look_client") is sentinel_sl_client
