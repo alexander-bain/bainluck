@@ -317,6 +317,7 @@ async def claim_or_await(
     event_is_finished: bool,
     rc=None,
     *,
+    max_wait_seconds: float | None = None,
     sleep=asyncio.sleep,
     clock=time.monotonic,
 ):
@@ -339,7 +340,12 @@ async def claim_or_await(
     if client is None:
         return None, None
     task = build_task_name(sport_key, event_is_finished)
-    deadline = clock() + BUILD_LEASE_TTL_SECONDS
+    wait_bound = (
+        BUILD_LEASE_TTL_SECONDS
+        if max_wait_seconds is None
+        else min(float(BUILD_LEASE_TTL_SECONDS), max(0.0, float(max_wait_seconds)))
+    )
+    deadline = clock() + wait_bound
     while True:
         lease = _single_flight.acquire(task, BUILD_LEASE_TTL_SECONDS, rc=client)
         if lease.acquired:
@@ -361,9 +367,9 @@ async def claim_or_await(
                 return market_ids, None
             if clock() >= deadline:
                 logger.warning(
-                    "season-market discovery: waited %ss for a peer's %s build "
+                    "season-market discovery: waited %.1fs for a peer's %s build "
                     "and got nothing — running it here",
-                    BUILD_LEASE_TTL_SECONDS,
+                    wait_bound,
                     sport_key,
                 )
                 return None, None

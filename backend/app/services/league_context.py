@@ -283,8 +283,14 @@ async def get_league_context(
 
     cache_key = f"bainluck:league_context:{league_slug}"
 
+    def _fast_client():
+        try:
+            return get_redis_client(fast_fail=True)
+        except TypeError:
+            return get_redis_client()
+
     try:
-        r = get_redis_client()
+        r = _fast_client()
         cached = r.get(cache_key)
         if cached:
             raw = cached.decode() if isinstance(cached, bytes) else cached
@@ -295,7 +301,7 @@ async def get_league_context(
     ctx = await _compute_league_context(league_slug, db)
     if ctx:
         try:
-            r = get_redis_client()
+            r = _fast_client()
             r.setex(cache_key, LEAGUE_CONTEXT_TTL, ctx.to_json())
         except Exception:
             pass  # Cache write failed — still return computed result
