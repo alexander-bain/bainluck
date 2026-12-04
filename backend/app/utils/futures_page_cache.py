@@ -274,6 +274,8 @@ def write(
     body: bytes,
     ttl: float,
     now: Optional[float] = None,
+    *,
+    allow_stale: bool = False,
 ) -> None:
     """Store serialized JSON bytes for ``key`` under the process LRU cap."""
     global _total_bytes
@@ -288,7 +290,7 @@ def write(
     _total_bytes += len(stored)
     while _total_bytes > MAX_BYTES and _entries:
         _drop(next(iter(_entries)))
-    if key and key[0] in ("history", "probability_timeline"):
+    if allow_stale:
         _write_stale(key, current + float(ttl), stored)
 
 
@@ -396,6 +398,7 @@ async def serve_cached_or_build(
     ttl_for: Callable[[dict], float],
     market_lock_key: Optional[tuple] = None,
     wait_timeout_seconds: Optional[float] = 8.0,
+    allow_stale: bool = False,
 ) -> Response:
     """Serve a cached futures-page body or build once under per-key singleflight."""
     if fresh:
@@ -431,7 +434,7 @@ async def serve_cached_or_build(
                         await lock.acquire()
                     lock_acquired = True
                 except (asyncio.TimeoutError, TimeoutError) as exc:
-                    stale = read_stale(key)
+                    stale = read_stale(key) if allow_stale else None
                     if stale is not None:
                         _rc.finish_build(flight_key, fut, result=stale)
                         return _json_response(stale, "stale-fallback")
@@ -454,7 +457,7 @@ async def serve_cached_or_build(
                 payload = await build()
                 body = _encode_body(payload)
             except Exception as exc:
-                if _is_timeout_failure(exc):
+                if allow_stale and _is_timeout_failure(exc):
                     stale = read_stale(key)
                     if stale is not None:
                         _rc.finish_build(flight_key, fut, result=stale)
@@ -471,7 +474,7 @@ async def serve_cached_or_build(
 
             ttl = ttl_for(payload)
             if ttl > 0:
-                write(key, body, ttl)
+                write(key, body, ttl, allow_stale=allow_stale)
             _rc.finish_build(flight_key, fut, result=body)
             return _json_response(body, "miss")
         finally:

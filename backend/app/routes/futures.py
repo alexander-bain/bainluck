@@ -9805,6 +9805,7 @@ async def get_futures_history_cached(
             ),
             ttl_for=_futures_page_cache.history_ttl,
         )
+    long_range = wants_full_range(history_range) or hours > 168
     return await _futures_page_cache.serve_cached_or_build(
         key=_futures_page_cache.history_key(
             market_id,
@@ -9825,11 +9826,8 @@ async def get_futures_history_cached(
             history_range=history_range,
         ),
         ttl_for=_futures_page_cache.history_ttl,
-        market_lock_key=(
-            ("history_market", int(market_id))
-            if (wants_full_range(history_range) or hours > 168)
-            else None
-        ),
+        market_lock_key=("history_market", int(market_id)) if long_range else None,
+        allow_stale=long_range,
     )
 
 
