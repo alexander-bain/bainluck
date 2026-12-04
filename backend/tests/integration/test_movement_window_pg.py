@@ -2984,18 +2984,19 @@ def test_a_client_that_goes_quiet_inside_a_chunk_releases_its_rows() -> None:
 
 
 def test_a9_unbank_slices_and_skips_locked_markets_without_affecting_active_banks() -> None:
-    """#14183 row 1: A9 clears expired banks in the matching `id % 12` slice, skips
-    locked market rows (`SKIP LOCKED`), leaves other slices untouched, and preserves
-    active claim-scope banks."""
+    """#14183 row 1: A9 clears expired banks in the matching contiguous PK range
+    (`_unbank_id_range`), skips locked market rows (`SKIP LOCKED`), leaves other
+    slices untouched, and preserves active claim-scope banks."""
     import json
 
     from sqlalchemy import text
 
     import app.tasks as tasks_mod
 
-    # Seed 14 dead-bank candidates so at least two share one `id % MOVEMENT_UNBANK_SLICES`
-    # bucket (pigeonhole across 12 slices) plus at least one in a different slice,
-    # and one active market carrying a valid dated basis.
+    # Seed 14 dead-bank candidates plus one active market carrying a valid dated
+    # basis (15 consecutive IDs -> across 4 slices, each of the first 3 slices
+    # holds 4 markets so at least one slice holds >=2 dead markets and another
+    # holds >=1 dead market outside that slice's PK range).
     seed_rows: list[tuple] = [
         (f"dead_{idx}", "open", 48, None, None) for idx in range(14)
     ]
@@ -3004,16 +3005,27 @@ def test_a9_unbank_slices_and_skips_locked_markets_without_affecting_active_bank
     )
     ids = asyncio.run(_reset_and_seed(seed_rows))
 
-    slices = tasks_mod.MOVEMENT_UNBANK_SLICES
+    slices = 4
     dead_mids = [ids[f"dead_{idx}"][0] for idx in range(14)]
+    all_mids = dead_mids + [ids["active"][0]]
+    min_id, max_id = min(all_mids), max(all_mids)
     by_slice: dict[int, list[int]] = {}
-    for mid in dead_mids:
-        by_slice.setdefault(mid % slices, []).append(mid)
+    for sl in range(slices):
+        bounds = tasks_mod._unbank_id_range(min_id, max_id, sl, slices)
+        if bounds is None:
+            continue
+        lo, hi = bounds
+        mids = [mid for mid in dead_mids if lo <= mid <= hi]
+        if mids:
+            by_slice[sl] = mids
     target_slice, in_slice_mids = next(
         (sl, mids) for sl, mids in by_slice.items() if len(mids) >= 2
     )
+    target_lo, target_hi = tasks_mod._unbank_id_range(min_id, max_id, target_slice, slices)
     unbank_mid, locked_mid = in_slice_mids[0], in_slice_mids[1]
-    other_slice_mid = next(mid for mid in dead_mids if mid % slices != target_slice)
+    other_slice_mid = next(
+        mid for mid in dead_mids if not (target_lo <= mid <= target_hi)
+    )
 
     async def _seed_dead_banks():
         engine = _engine()
@@ -3049,14 +3061,17 @@ def test_a9_unbank_slices_and_skips_locked_markets_without_affecting_active_bank
 
     asyncio.run(_seed_dead_banks())
 
-    real_slice_fn = tasks_mod._opening_book_slice
-    tasks_mod._opening_book_slice = lambda _ts: target_slice
+    orig_slices = tasks_mod.MOVEMENT_UNBANK_SLICES
+    real_slice_fn = tasks_mod._unbank_slice
+    tasks_mod.MOVEMENT_UNBANK_SLICES = slices
+    tasks_mod._unbank_slice = lambda _ts, _n=None: target_slice
     lock_conn = _hold_row_lock("futures_markets", locked_mid)
     try:
         result = _run_task()
     finally:
         lock_conn.close()
-        tasks_mod._opening_book_slice = real_slice_fn
+        tasks_mod._unbank_slice = real_slice_fn
+        tasks_mod.MOVEMENT_UNBANK_SLICES = orig_slices
 
     unbank_meta = asyncio.run(_metadata(unbank_mid))
     locked_meta = asyncio.run(_metadata(locked_mid))
@@ -3126,10 +3141,10 @@ def test_a9_unbank_respects_batch_limit_across_multiple_batches_real_pg() -> Non
 
     orig_slices = tasks_mod.MOVEMENT_UNBANK_SLICES
     orig_batch = tasks_mod.MOVEMENT_UNBANK_BATCH
-    orig_slice_fn = tasks_mod._opening_book_slice
+    orig_slice_fn = tasks_mod._unbank_slice
     tasks_mod.MOVEMENT_UNBANK_SLICES = 1
     tasks_mod.MOVEMENT_UNBANK_BATCH = 2
-    tasks_mod._opening_book_slice = lambda _ts: 0
+    tasks_mod._unbank_slice = lambda _ts, _n=None: 0
     try:
         r1 = _run_task()
         after_1 = asyncio.run(_bank_states())
@@ -3152,4 +3167,48 @@ def test_a9_unbank_respects_batch_limit_across_multiple_batches_real_pg() -> Non
     finally:
         tasks_mod.MOVEMENT_UNBANK_SLICES = orig_slices
         tasks_mod.MOVEMENT_UNBANK_BATCH = orig_batch
-        tasks_mod._opening_book_slice = orig_slice_fn
+        tasks_mod._unbank_slice = orig_slice_fn
+
+
+def test_a9_unbank_uses_primary_key_range_predicate_not_modulus() -> None:
+    """#14183: A9's inner candidate query uses contiguous PK range predicates
+    that Postgres can serve via `futures_markets_pkey` instead of scanning
+    every row via `id % N`."""
+    from sqlalchemy import text
+
+    import app.tasks as tasks_mod
+
+    seed_rows: list[tuple] = [
+        (f"dead_{idx}", "open", 48, None, None) for idx in range(6)
+    ]
+    ids = asyncio.run(_reset_and_seed(seed_rows))
+    mids = [ids[f"dead_{idx}"][0] for idx in range(6)]
+    min_id, max_id = min(mids), max(mids)
+    lo, hi = tasks_mod._unbank_id_range(min_id, max_id, 0, 2)
+
+    async def _explain_plan() -> dict:
+        engine = _engine()
+        async with engine.begin() as conn:
+            await conn.execute(text("SET LOCAL enable_seqscan = off"))
+            row = (
+                await conn.execute(
+                    text("""
+                        EXPLAIN (FORMAT JSON)
+                        SELECT fm_cand.id
+                        FROM futures_markets fm_cand
+                        WHERE fm_cand.id >= :lo
+                          AND fm_cand.id <= :hi
+                          AND jsonb_exists(fm_cand.market_metadata, 'dated_movement_basis')
+                          AND fm_cand.source IS DISTINCT FROM 'datagolf'
+                        LIMIT 500
+                        FOR NO KEY UPDATE OF fm_cand SKIP LOCKED
+                    """),
+                    {"lo": lo, "hi": hi},
+                )
+            ).scalar_one()
+        await engine.dispose()
+        return row[0]["Plan"]
+
+    plan = asyncio.run(_explain_plan())
+    plan_text = str(plan)
+    assert "futures_markets_pkey" in plan_text, plan_text

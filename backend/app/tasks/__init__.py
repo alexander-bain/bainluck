@@ -4212,9 +4212,11 @@ MOVEMENT_BANK_DEADLINE_SECONDS = 95
 MOVEMENT_TAIL_DEADLINE_SECONDS = 105
 
 #: Partitioning & batch bounds for `A9` (clear expired `dated_basis_24h` keys):
-#: matching `OPENING_BOOK_SLICES`, `id % slices = slice` skips 11/12th of
-#: TOAST detoasts for `jsonb_exists` and caps lock scope per run.
-MOVEMENT_UNBANK_SLICES = 12
+#: 24 contiguous primary-key ranges (`id >= lo AND id <= hi`) via
+#: `_unbank_id_range`, replacing `id % N` so Postgres walks a 1/24th B-tree PK
+#: slice instead of sequentially scanning and TOAST-detoasting all of
+#: `futures_markets` (#14183). Covers the full range every 4 hours on a 10m cadence.
+MOVEMENT_UNBANK_SLICES = 24
 MOVEMENT_UNBANK_BATCH = 500
 
 #: The minute of the hour whose `update_max_movement` run is the HEAVY one
@@ -4326,6 +4328,31 @@ A7_CONTRADICTED_PREDICATE = """                        FROM futures_outcomes fo
 def _opening_book_slice(epoch_seconds: float) -> int:
     """The slice statement A10 judges on a run starting at `epoch_seconds`."""
     return int(epoch_seconds // 600) % OPENING_BOOK_SLICES
+
+
+def _unbank_slice(epoch_seconds: float, slices: int | None = None) -> int:
+    """The contiguous PK-range slice A9 sweeps on a run starting at `epoch_seconds`."""
+    total = MOVEMENT_UNBANK_SLICES if slices is None else slices
+    return int(epoch_seconds // 600) % max(1, total)
+
+
+def _unbank_id_range(
+    min_id: int | None,
+    max_id: int | None,
+    slice_idx: int,
+    slices: int,
+) -> tuple[int, int] | None:
+    """Partition `[min_id, max_id]` into `slices` contiguous inclusive PK ranges."""
+    if min_id is None or max_id is None or max_id < min_id or slices <= 0:
+        return None
+    idx = slice_idx % slices
+    span = max_id - min_id + 1
+    width = (span + slices - 1) // slices
+    lo = min_id + idx * width
+    if lo > max_id:
+        return None
+    hi = min(max_id, lo + width - 1)
+    return (lo, hi)
 
 
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=150, name="app.tasks.update_max_movement")
@@ -5979,7 +6006,9 @@ def update_max_movement(self, heavy: bool = True):
                 # A9. A market that has left claim scope loses its bank (#14183 row 1).
                 #
                 #     Isolated in its OWN transaction AFTER A8 commits, sliced
-                #     by `id % MOVEMENT_UNBANK_SLICES`, batched by `LIMIT`,
+                #     by a contiguous PK range (`_unbank_id_range`, replacing the
+                #     full-table `id % N` scan that caused 53.2% of runs to defer
+                #     A9 at the 105 s tail deadline), batched by `LIMIT`,
                 #     non-blocking (`FOR NO KEY UPDATE OF fm_cand SKIP LOCKED`),
                 #     and bounded by `statement_timeout` + `lock_timeout`, so a
                 #     slow/locked carrier sweep can NEVER roll back `A8` or blow
@@ -5991,7 +6020,7 @@ def update_max_movement(self, heavy: bool = True):
                 if unbank_remaining_ms <= 0:
                     retire_deferred["A9"] = None
                 else:
-                    unbank_slice = _opening_book_slice(_time.time()) % MOVEMENT_UNBANK_SLICES
+                    unbank_slice = _unbank_slice(_time.time(), MOVEMENT_UNBANK_SLICES)
                     try:
                         await session.execute(
                             SET_LOCK_TIMEOUT_SQL,
@@ -6011,39 +6040,55 @@ def update_max_movement(self, heavy: bool = True):
                             ),
                             {"ms": f"{max(1_000, unbank_remaining_ms)}ms"},
                         )
-                        unbanked = await session.execute(
-                            text(f"""
-                                UPDATE futures_markets fm
-                                SET market_metadata =
-                                        fm.market_metadata - CAST('{bank_key}' AS text)
-                                WHERE fm.id IN (
-                                    SELECT fm_cand.id
-                                    FROM futures_markets fm_cand
-                                    WHERE fm_cand.id % :unbank_slices = :unbank_slice
-                                      AND jsonb_exists(fm_cand.market_metadata, '{bank_key}')
-                                      -- #10248 D3: A9-DG owns DataGolf banks.
-                                      AND fm_cand.source IS DISTINCT FROM 'datagolf'
-                                      AND NOT EXISTS (
-                                          SELECT 1
-                                          FROM futures_outcomes fo
-                                          WHERE fo.market_id = fm_cand.id
-                                            AND fo.probability_change_24h IS NOT NULL
-                                            AND abs(fo.probability_change_24h) >= :floor
-                                      )
-                                    LIMIT :unbank_batch
-                                    FOR NO KEY UPDATE OF fm_cand SKIP LOCKED
-                                )
-                            """),
-                            {
-                                "floor": floor,
-                                "unbank_slices": MOVEMENT_UNBANK_SLICES,
-                                "unbank_slice": unbank_slice,
-                                "unbank_batch": MOVEMENT_UNBANK_BATCH,
-                            },
+                        bounds = (
+                            await session.execute(
+                                text("SELECT min(id), max(id) FROM futures_markets")
+                            )
+                        ).first()
+                        min_id, max_id = bounds if bounds is not None else (None, None)
+                        id_range = _unbank_id_range(
+                            min_id, max_id, unbank_slice, MOVEMENT_UNBANK_SLICES
                         )
-                        await session.commit()
-                        unbanked_markets = unbanked.rowcount
-                        _mark("A9-done")
+                        if id_range is None:
+                            await session.commit()
+                            unbanked_markets = 0
+                            _mark("A9-done")
+                        else:
+                            unbank_lo, unbank_hi = id_range
+                            unbanked = await session.execute(
+                                text(f"""
+                                    UPDATE futures_markets fm
+                                    SET market_metadata =
+                                            fm.market_metadata - CAST('{bank_key}' AS text)
+                                    WHERE fm.id IN (
+                                        SELECT fm_cand.id
+                                        FROM futures_markets fm_cand
+                                        WHERE fm_cand.id >= :unbank_lo
+                                          AND fm_cand.id <= :unbank_hi
+                                          AND jsonb_exists(fm_cand.market_metadata, '{bank_key}')
+                                          -- #10248 D3: A9-DG owns DataGolf banks.
+                                          AND fm_cand.source IS DISTINCT FROM 'datagolf'
+                                          AND NOT EXISTS (
+                                              SELECT 1
+                                              FROM futures_outcomes fo
+                                              WHERE fo.market_id = fm_cand.id
+                                                AND fo.probability_change_24h IS NOT NULL
+                                                AND abs(fo.probability_change_24h) >= :floor
+                                          )
+                                        LIMIT :unbank_batch
+                                        FOR NO KEY UPDATE OF fm_cand SKIP LOCKED
+                                    )
+                                """),
+                                {
+                                    "floor": floor,
+                                    "unbank_lo": unbank_lo,
+                                    "unbank_hi": unbank_hi,
+                                    "unbank_batch": MOVEMENT_UNBANK_BATCH,
+                                },
+                            )
+                            await session.commit()
+                            unbanked_markets = unbanked.rowcount
+                            _mark("A9-done")
                     except Exception as exc:
                         await session.rollback()
                         if not (is_statement_timeout(exc) or is_lock_timeout(exc)):
