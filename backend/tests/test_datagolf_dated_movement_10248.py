@@ -147,10 +147,14 @@ class _Recording:
 
 @pytest.fixture
 def sweep(monkeypatch):
+    import app.tasks as tasks_mod
     import app.tasks.base as base_mod
     import app.tasks.futures_movers_warm as warm_mod
     import app.tasks.redis_state as redis_state_mod
     from app.tasks import update_max_movement
+
+    monkeypatch.setattr(tasks_mod, "_load_unbank_cursor", lambda: 0)
+    monkeypatch.setattr(tasks_mod, "_save_unbank_cursor", lambda _c: True)
 
     session = _Recording()
 

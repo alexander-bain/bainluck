@@ -69,6 +69,9 @@ def _run_with_session(monkeypatch, session: _TimeoutRecordingSession, *, heavy: 
     import app.tasks.futures_movers_warm as warm_mod
     import app.tasks.redis_state as redis_state_mod
 
+    monkeypatch.setattr(tasks_mod, "_load_unbank_cursor", lambda: 0)
+    monkeypatch.setattr(tasks_mod, "_save_unbank_cursor", lambda _c: True)
+
     recorded: dict[str, list] = {"started": [], "success": [], "incomplete": [], "failure": []}
 
     monkeypatch.setattr(base_mod, "get_task_session", lambda: _SessionCtx(session))
@@ -157,7 +160,7 @@ def test_a3_timeout_defers_cleanly_without_premature_warm(monkeypatch):
 
 
 def test_a9_sql_uses_slice_batch_and_skip_locked(monkeypatch):
-    from app.tasks import MOVEMENT_UNBANK_BATCH, MOVEMENT_UNBANK_SLICES
+    from app.tasks import MOVEMENT_UNBANK_BATCH, MOVEMENT_UNBANK_PAGE_SIZE
     from app.utils.task_verdict import COMPLETE, verdict_for
 
     session = _TimeoutRecordingSession()
@@ -166,12 +169,15 @@ def test_a9_sql_uses_slice_batch_and_skip_locked(monkeypatch):
     a9_calls = [(sql, params) for sql, params in session.calls if "fm_cand" in sql]
     assert len(a9_calls) == 1, a9_calls
     sql, params = a9_calls[0]
-    assert "fm_cand.id % :unbank_slices = :unbank_slice" in sql
+    assert "WHERE id > :unbank_cursor" in sql
+    assert "ORDER BY id ASC LIMIT :unbank_page_size" in sql
+    assert "fm_cand.id % :unbank_slices" not in sql
     assert "LIMIT :unbank_batch" in sql
     assert "FOR NO KEY UPDATE OF fm_cand SKIP LOCKED" in sql
-    assert params["unbank_slices"] == MOVEMENT_UNBANK_SLICES
-    assert params["unbank_batch"] == MOVEMENT_UNBANK_BATCH
-    assert 0 <= params["unbank_slice"] < MOVEMENT_UNBANK_SLICES
+    expected_page_size = min(MOVEMENT_UNBANK_PAGE_SIZE, MOVEMENT_UNBANK_BATCH)
+    assert params["unbank_page_size"] == expected_page_size
+    assert params["unbank_batch"] == expected_page_size
+    assert params["unbank_cursor"] >= 0
 
     assert result["terminal"] == "complete", result
     verdict = verdict_for("update_max_movement", result)

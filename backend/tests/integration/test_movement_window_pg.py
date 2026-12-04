@@ -2983,42 +2983,33 @@ def test_a_client_that_goes_quiet_inside_a_chunk_releases_its_rows() -> None:
     )
 
 
-def test_a9_unbank_slices_and_skips_locked_markets_without_affecting_active_banks() -> None:
-    """#14183 row 1: A9 clears expired banks in the matching `id % 12` slice, skips
-    locked market rows (`SKIP LOCKED`), leaves other slices untouched, and preserves
-    active claim-scope banks."""
+def test_a9_unbank_walks_pages_from_saved_cursor_skips_locked_and_wraps_real_pg() -> None:
+    """#14183 row 1: A9 walks PKs forward in bounded pages from a saved cursor,
+    skips locked market rows (`SKIP LOCKED`), stops at `MOVEMENT_UNBANK_MAX_PAGES`,
+    resumes from the saved cursor on the next run, wraps at end-of-table, and
+    preserves active claim-scope banks."""
     import json
 
     from sqlalchemy import text
 
     import app.tasks as tasks_mod
 
-    # Seed 14 dead-bank candidates so at least two share one `id % MOVEMENT_UNBANK_SLICES`
-    # bucket (pigeonhole across 12 slices) plus at least one in a different slice,
-    # and one active market carrying a valid dated basis.
     seed_rows: list[tuple] = [
-        (f"dead_{idx}", "open", 48, None, None) for idx in range(14)
+        (f"dead_{idx}", "open", 48, None, None) for idx in range(6)
     ]
     seed_rows.append(
         ("active", "open", 1, -0.30, 0.30, None, 0.30, [(20, 0.60), (1, 0.30)]),
     )
     ids = asyncio.run(_reset_and_seed(seed_rows))
-
-    slices = tasks_mod.MOVEMENT_UNBANK_SLICES
-    dead_mids = [ids[f"dead_{idx}"][0] for idx in range(14)]
-    by_slice: dict[int, list[int]] = {}
-    for mid in dead_mids:
-        by_slice.setdefault(mid % slices, []).append(mid)
-    target_slice, in_slice_mids = next(
-        (sl, mids) for sl, mids in by_slice.items() if len(mids) >= 2
-    )
-    unbank_mid, locked_mid = in_slice_mids[0], in_slice_mids[1]
-    other_slice_mid = next(mid for mid in dead_mids if mid % slices != target_slice)
+    dead_mids = sorted(ids[f"dead_{idx}"][0] for idx in range(6))
+    locked_mid = dead_mids[1]
+    unbank_mid = dead_mids[0]
+    tail_mid = dead_mids[5]
 
     async def _seed_dead_banks():
         engine = _engine()
         async with engine.begin() as conn:
-            for idx in range(14):
+            for idx in range(6):
                 mid, oid = ids[f"dead_{idx}"]
                 payload = {
                     "other_key": "kept",
@@ -3049,30 +3040,155 @@ def test_a9_unbank_slices_and_skips_locked_markets_without_affecting_active_bank
 
     asyncio.run(_seed_dead_banks())
 
-    real_slice_fn = tasks_mod._opening_book_slice
-    tasks_mod._opening_book_slice = lambda _ts: target_slice
+    cursor_cell = [0]
+    orig_page_size = tasks_mod.MOVEMENT_UNBANK_PAGE_SIZE
+    orig_max_pages = tasks_mod.MOVEMENT_UNBANK_MAX_PAGES
+    orig_batch = tasks_mod.MOVEMENT_UNBANK_BATCH
+    orig_load = tasks_mod._load_unbank_cursor
+    orig_save = tasks_mod._save_unbank_cursor
+    tasks_mod.MOVEMENT_UNBANK_PAGE_SIZE = 2
+    tasks_mod.MOVEMENT_UNBANK_MAX_PAGES = 2
+    tasks_mod.MOVEMENT_UNBANK_BATCH = 500
+    tasks_mod._load_unbank_cursor = lambda: cursor_cell[0]
+    tasks_mod._save_unbank_cursor = lambda c: (cursor_cell.__setitem__(0, c), True)[1]
+
     lock_conn = _hold_row_lock("futures_markets", locked_mid)
+    try:
+        r1 = _run_task()
+    finally:
+        lock_conn.close()
+
+    try:
+        assert r1["terminal"] == "complete", r1
+        # Run 1 walked 2 pages of 2 (first 4 sorted IDs), skipping locked_mid
+        assert cursor_cell[0] == dead_mids[3], cursor_cell
+        assert "dated_movement_basis" not in asyncio.run(_metadata(unbank_mid))
+        assert asyncio.run(_metadata(unbank_mid)).get("other_key") == "kept"
+        assert "dated_movement_basis" in asyncio.run(_metadata(locked_mid))
+        assert "dated_movement_basis" in asyncio.run(_metadata(tail_mid))
+        assert asyncio.run(_read_bank({"active": ids["active"]}))["active"] is not None
+
+        # Run 2 resumes from dead_mids[3], reaches end of table, wraps cursor to 0
+        r2 = _run_task()
+        assert r2["terminal"] == "complete", r2
+        assert cursor_cell[0] == 0, cursor_cell
+        assert "dated_movement_basis" not in asyncio.run(_metadata(tail_mid))
+        assert asyncio.run(_read_bank({"active": ids["active"]}))["active"] is not None
+
+        # Run 3 starts from wrapped 0, clears locked_mid, and advances cursor to dead_mids[3]
+        r3 = _run_task()
+        assert r3["terminal"] == "complete", r3
+        assert "dated_movement_basis" not in asyncio.run(_metadata(locked_mid))
+        assert cursor_cell[0] == dead_mids[3], cursor_cell
+    finally:
+        tasks_mod.MOVEMENT_UNBANK_PAGE_SIZE = orig_page_size
+        tasks_mod.MOVEMENT_UNBANK_MAX_PAGES = orig_max_pages
+        tasks_mod.MOVEMENT_UNBANK_BATCH = orig_batch
+        tasks_mod._load_unbank_cursor = orig_load
+        tasks_mod._save_unbank_cursor = orig_save
+
+
+def test_a9_unbank_commits_each_page_so_deadline_keeps_prior_pages_real_pg(caplog) -> None:
+    """#14183 row 1: Each page commits independently so hitting the tail deadline
+    after page 1 preserves page 1's cleared banks, saves its cursor, stays
+    `complete`, and emits one walk summary log line."""
+    import json
+    import logging
+
+    from sqlalchemy import text
+
+    import app.tasks as tasks_mod
+
+    seed_rows: list[tuple] = [
+        (f"dead_{idx}", "open", 48, None, None) for idx in range(6)
+    ]
+    ids = asyncio.run(_reset_and_seed(seed_rows))
+    dead_mids = sorted(ids[f"dead_{idx}"][0] for idx in range(6))
+
+    async def _seed_dead_banks():
+        engine = _engine()
+        async with engine.begin() as conn:
+            for idx in range(6):
+                mid, oid = ids[f"dead_{idx}"]
+                payload = {
+                    "other_key": "kept",
+                    "dated_movement_basis": {str(oid): [0.55, "2026-09-24T11:50:27Z"]},
+                }
+                await conn.execute(
+                    text(
+                        "UPDATE futures_markets SET market_metadata = CAST(:m AS jsonb)"
+                        " WHERE id = :i"
+                    ),
+                    {"m": json.dumps(payload), "i": mid},
+                )
+        await engine.dispose()
+
+    async def _bank_states() -> dict[int, bool]:
+        engine = _engine()
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text("SELECT id, market_metadata FROM futures_markets WHERE id = ANY(:mids)"),
+                    {"mids": dead_mids},
+                )
+            ).all()
+        await engine.dispose()
+        return {
+            mid: "dated_movement_basis" in (json.loads(cell) if isinstance(cell, str) else dict(cell))
+            for mid, cell in rows
+        }
+
+    asyncio.run(_seed_dead_banks())
+
+    cursor_cell = [0]
+    a9_started = [False]
+    a9_clock_calls = [0]
+    orig_page_size = tasks_mod.MOVEMENT_UNBANK_PAGE_SIZE
+    orig_max_pages = tasks_mod.MOVEMENT_UNBANK_MAX_PAGES
+    orig_load = tasks_mod._load_unbank_cursor
+    orig_save = tasks_mod._save_unbank_cursor
+    orig_clock = tasks_mod._movement_run_clock
+
+    def _load_started():
+        a9_started[0] = True
+        return cursor_cell[0]
+
+    def _clock_deadline_after_p1():
+        if not a9_started[0]:
+            return 0.0
+        a9_clock_calls[0] += 1
+        return 0.0 if a9_clock_calls[0] == 1 else float(tasks_mod.MOVEMENT_TAIL_DEADLINE_SECONDS - 1)
+
+    tasks_mod.MOVEMENT_UNBANK_PAGE_SIZE = 2
+    tasks_mod.MOVEMENT_UNBANK_MAX_PAGES = 10
+    tasks_mod._load_unbank_cursor = _load_started
+    tasks_mod._save_unbank_cursor = lambda c: (cursor_cell.__setitem__(0, c), True)[1]
+    tasks_mod._movement_run_clock = _clock_deadline_after_p1
+
+    caplog.set_level(logging.INFO, logger=tasks_mod.logger.name)
+    caplog.clear()
     try:
         result = _run_task()
     finally:
-        lock_conn.close()
-        tasks_mod._opening_book_slice = real_slice_fn
+        tasks_mod.MOVEMENT_UNBANK_PAGE_SIZE = orig_page_size
+        tasks_mod.MOVEMENT_UNBANK_MAX_PAGES = orig_max_pages
+        tasks_mod._load_unbank_cursor = orig_load
+        tasks_mod._save_unbank_cursor = orig_save
+        tasks_mod._movement_run_clock = orig_clock
 
-    unbank_meta = asyncio.run(_metadata(unbank_mid))
-    locked_meta = asyncio.run(_metadata(locked_mid))
-    other_meta = asyncio.run(_metadata(other_slice_mid))
-    active_bank = asyncio.run(_read_bank({"active": ids["active"]}))
-
+    states = asyncio.run(_bank_states())
     assert result["terminal"] == "complete", result
-    assert "dated_movement_basis" not in unbank_meta, unbank_meta
-    assert unbank_meta.get("other_key") == "kept", unbank_meta
-    assert "dated_movement_basis" in locked_meta, locked_meta
-    assert "dated_movement_basis" in other_meta, other_meta
-    assert active_bank["active"] is not None, active_bank
+    assert result["dated_basis_unbanked"] == 2, result
+    assert cursor_cell[0] == dead_mids[1], (cursor_cell, dead_mids)
+    assert states[dead_mids[0]] is False and states[dead_mids[1]] is False
+    assert all(states[mid] is True for mid in dead_mids[2:]), states
+    walk_logs = [r.message for r in caplog.records if "A9 unbank walk" in r.message]
+    assert len(walk_logs) == 1, walk_logs
+    assert f"pages=1 ids=2 cleared=2 cursor=0->{dead_mids[1]}" in walk_logs[0]
 
 
 def test_a9_unbank_respects_batch_limit_across_multiple_batches_real_pg() -> None:
-    """Owed on #14250 (#14183 row 1): A9 enforces ``LIMIT :unbank_batch`` per run on real Postgres."""
+    """Owed on #14250 (#14183 row 1): A9 enforces ``MOVEMENT_UNBANK_BATCH`` per run on real Postgres."""
     import json
 
     from sqlalchemy import text
@@ -3124,12 +3240,13 @@ def test_a9_unbank_respects_batch_limit_across_multiple_batches_real_pg() -> Non
 
     asyncio.run(_seed_dead_banks())
 
-    orig_slices = tasks_mod.MOVEMENT_UNBANK_SLICES
+    cursor_cell = [0]
     orig_batch = tasks_mod.MOVEMENT_UNBANK_BATCH
-    orig_slice_fn = tasks_mod._opening_book_slice
-    tasks_mod.MOVEMENT_UNBANK_SLICES = 1
+    orig_load = tasks_mod._load_unbank_cursor
+    orig_save = tasks_mod._save_unbank_cursor
     tasks_mod.MOVEMENT_UNBANK_BATCH = 2
-    tasks_mod._opening_book_slice = lambda _ts: 0
+    tasks_mod._load_unbank_cursor = lambda: cursor_cell[0]
+    tasks_mod._save_unbank_cursor = lambda c: (cursor_cell.__setitem__(0, c), True)[1]
     try:
         r1 = _run_task()
         after_1 = asyncio.run(_bank_states())
@@ -3148,8 +3265,71 @@ def test_a9_unbank_respects_batch_limit_across_multiple_batches_real_pg() -> Non
         remaining_3 = sum(1 for m in after_3 if "dated_movement_basis" in m)
         assert r3["dated_basis_unbanked"] == 1, r3
         assert remaining_3 == 0, after_3
+        assert cursor_cell[0] == 0, cursor_cell
         assert all(m.get("other_key") == "kept" for m in after_3), after_3
     finally:
-        tasks_mod.MOVEMENT_UNBANK_SLICES = orig_slices
         tasks_mod.MOVEMENT_UNBANK_BATCH = orig_batch
-        tasks_mod._opening_book_slice = orig_slice_fn
+        tasks_mod._load_unbank_cursor = orig_load
+        tasks_mod._save_unbank_cursor = orig_save
+
+
+def test_a9_unbank_page_query_uses_primary_key_index_real_pg() -> None:
+    """#14183: A9's cursor-paged CTE walks `futures_markets` via
+    `futures_markets_pkey` Index Cond instead of scanning the whole table."""
+    from sqlalchemy import text
+
+    seed_rows: list[tuple] = [
+        (f"dead_{idx}", "open", 48, None, None) for idx in range(6)
+    ]
+    asyncio.run(_reset_and_seed(seed_rows))
+
+    async def _explain_plan() -> dict:
+        engine = _engine()
+        async with engine.begin() as conn:
+            await conn.execute(text("SET LOCAL enable_seqscan = off"))
+            row = (
+                await conn.execute(
+                    text("""
+                        EXPLAIN (FORMAT JSON)
+                        WITH page AS (
+                            SELECT id
+                            FROM futures_markets
+                            WHERE id > :unbank_cursor
+                            ORDER BY id ASC
+                            LIMIT :unbank_page_size
+                        ),
+                        unbanked AS (
+                            UPDATE futures_markets fm
+                            SET market_metadata =
+                                    fm.market_metadata - CAST('dated_movement_basis' AS text)
+                            WHERE fm.id IN (
+                                SELECT fm_cand.id
+                                FROM futures_markets fm_cand
+                                JOIN page ON page.id = fm_cand.id
+                                WHERE jsonb_exists(fm_cand.market_metadata, 'dated_movement_basis')
+                                  AND fm_cand.source IS DISTINCT FROM 'datagolf'
+                                LIMIT :unbank_batch
+                                FOR NO KEY UPDATE OF fm_cand SKIP LOCKED
+                            )
+                            RETURNING fm.id
+                        )
+                        SELECT v
+                        FROM (
+                            VALUES
+                                (1, (SELECT count(*)::bigint FROM page)),
+                                (2, COALESCE((SELECT max(id)::bigint FROM page), 0)),
+                                (3, (SELECT count(*)::bigint FROM unbanked))
+                        ) AS stats(ord, v)
+                        ORDER BY ord
+                    """),
+                    {"unbank_cursor": 0, "unbank_page_size": 500, "unbank_batch": 500},
+                )
+            ).scalar_one()
+            await conn.rollback()
+        await engine.dispose()
+        return row[0]["Plan"]
+
+    plan = asyncio.run(_explain_plan())
+    plan_text = str(plan)
+    assert "futures_markets_pkey" in plan_text, plan_text
+    assert "Index Cond" in plan_text, plan_text
