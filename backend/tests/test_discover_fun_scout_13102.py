@@ -192,9 +192,11 @@ class TestCodeEnforcedChecks:
         assert check_scout_member(None, now=FROZEN_NOW) == (False, "market_missing")
         assert check_scout_member(_mk(1, "Will GTA VI ship?", status="closed"), now=FROZEN_NOW)[0] is False
         assert check_scout_member(_mk(2, "Will GTA VI ship?", volume=500.0), now=FROZEN_NOW)[0] is False
-        # Taste guard (273: B): blocks health/divorce/pregnancy/nukes, ALLOWS engagements
-        assert check_scout_member(_mk(3, "Will Taylor Swift divorce in 2025?"), now=FROZEN_NOW)[0] is False
-        assert check_scout_member(_mk(4, "Will Zendaya be pregnant in 2025?"), now=FROZEN_NOW)[0] is False
+        # Taste guard (273: B + 623): allows engagements/pregnancy/divorce, blocks health/miscarriage/nukes
+        assert check_scout_member(_mk(3, "Will Taylor Swift divorce in 2025?"), now=FROZEN_NOW) == (True, None)
+        assert check_scout_member(_mk(4, "Will Zendaya be pregnant in 2025?"), now=FROZEN_NOW) == (True, None)
+        assert check_scout_member(_mk(8, "Will Celebrity M suffer a miscarriage in 2025?"), now=FROZEN_NOW)[0] is False
+        assert check_scout_member(_mk(9, "Will Actor Y be hospitalized in 2025?"), now=FROZEN_NOW)[0] is False
         assert check_scout_member(_mk(5, "Nuclear weapon detonated before 2026?"), now=FROZEN_NOW)[0] is False
         assert check_scout_member(_mk(6, "Will Zendaya get engaged in 2025?"), now=FROZEN_NOW) == (True, None)
         # Past-dated event refused
@@ -1908,9 +1910,10 @@ class TestStep2FirstPassRecallAndHygiene:
         catalog = {
             1: _mk(1, "Will Taylor Swift drop an album?", volume=50_000),
             2: _mk(2, "Thin Taylor Swift market?", volume=100),
-            3: _mk(3, "Taylor Swift pregnant by...?", volume=2_000_000),
+            3: _mk(3, "Taylor Swift hospitalized before...?", volume=2_000_000),
             4: _mk(4, "Will GTA VI ship before 2026?", volume=80_000),
             5: _mk(5, "Will Winds of Winter ship before 2026?", volume=60_000),
+            6: _mk(6, "Will Celebrity B announce a pregnancy in 2026?", volume=2_000_000),
         }
         tagged = [
             ScoutTaggedMarket(1, "taylor-swift", "approved", False),
@@ -1918,6 +1921,7 @@ class TestStep2FirstPassRecallAndHygiene:
             ScoutTaggedMarket(3, "taylor-swift", "approved", False),
             ScoutTaggedMarket(4, "long-awaited", "approved", False),
             ScoutTaggedMarket(5, "long-awaited", "approved", False),
+            ScoutTaggedMarket(6, "taylor-swift", "approved", False),
         ]
         captured_prompts: list[str] = []
 
@@ -1945,7 +1949,8 @@ class TestStep2FirstPassRecallAndHygiene:
         prompt = captured_prompts[0]
         assert "Will Taylor Swift drop an album?" in prompt
         assert "Thin Taylor Swift market?" not in prompt
-        assert "pregnant" not in prompt
+        assert "hospitalized" not in prompt
+        assert "Will Celebrity B announce a pregnancy in 2026?" in prompt
         # Candidates are grouped by fun_group (long-awaited precedes taylor-swift).
         assert prompt.index("group=long-awaited") < prompt.index("group=taylor-swift")
 

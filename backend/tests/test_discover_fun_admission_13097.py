@@ -122,39 +122,50 @@ class TestFunGuards:
     @pytest.mark.parametrize(
         ("title", "expected_category"),
         [
-            ("Will Celebrity X announce a pregnancy in 2026?", "pregnancy"),
             ("Will Actor Y be hospitalized before 2027?", "health"),
+            ("Will Celebrity M suffer a miscarriage before 2027?", "health"),
             ("Did Politician Z have an affair this year?", "affairs"),
-            ("Will Couple A and B file for divorce in 2026?", "divorce"),
             ("Will Person C be arrested before 2027?", "arrest"),
             ("Will Defendant D be convicted in murder trial?", "trial"),
             ("Will Public Figure E die before 2027?", "death"),
         ],
     )
-    def test_check_2_taste_guard_blocks_all_seven_prohibited_categories(
+    def test_check_2_taste_guard_blocks_all_five_prohibited_categories(
         self, title: str, expected_category: str
     ):
         ok, reason = check_fun_taste_guard(title)
         assert ok is False
         assert reason == f"taste:{expected_category}"
 
-    def test_check_2_taste_guard_checks_description_and_allows_engagements(self):
-        # Ruling 273: B — engagements are allowed as a set.
+    def test_check_2_taste_guard_checks_description_and_allows_ruling_623_and_engagements(self):
+        # Ruling 273: B (engagements) + Ruling 623 (pregnancy, wedding, baby, divorce) are allowed.
         for title in (
             "Timothee Chalamet and Kylie Jenner: engaged in 2026?",
             "Katy Perry and Justin Trudeau: engaged in 2026?",
             "Tom Brady and Alix Earle: engaged in 2026?",
             "Kim Kardashian and Lewis Hamilton: engaged in 2026?",
+            "Will Celebrity X announce a pregnancy in 2026?",
+            "Anne Hathaway baby: Boy or Girl?",
+            "Bill Belichick and Jordon Hudson: Married before 2027?",
+            "Will Couple A and B file for divorce in 2026?",
+            "Justin & Hailey Bieber split up before 2027?",
         ):
             assert check_fun_taste_guard(title) == (True, None)
 
-        # Description-only taste violation is also caught.
+        # Description-only taste violation is also caught, including miscarriage under health.
         ok, reason = check_fun_taste_guard(
             "Big celebrity news in 2026?",
             description="Resolves Yes if the actor is arrested on criminal charges.",
         )
         assert ok is False
         assert reason == "taste:arrest"
+
+        ok_misc, reason_misc = check_fun_taste_guard(
+            "Celebrity family update",
+            description="Mentions hospitalization or miscarriage recovery.",
+        )
+        assert ok_misc is False
+        assert reason_misc == "taste:health"
 
     def test_check_3_still_ahead_blocks_concluded_wedding_and_past_markets(self):
         # Both Taylor Swift wedding markets fail even if status='open' and resolution_date is future.

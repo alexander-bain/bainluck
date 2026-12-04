@@ -1,0 +1,83 @@
+{
+  "slug": "machinery-splits",
+  "stage": "preview",
+  "look": "faces",
+  "membership": "computed-produced",
+  "kind": "roundup",
+  "relations": [
+    "same_window",
+    "same_measure",
+    "sibling"
+  ],
+  "level": "member",
+  "kicker": "ENTERTAINMENT · COUPLES",
+  "name": "Celebrity Splits",
+  "category": "entertainment",
+  "tag": "ENTERTAINMENT",
+  "section_title": "Couple Split & Divorce Odds",
+  "footer": "",
+  "rule": {
+    "producer": "container_machinery",
+    "refusal": "all-or-nothing",
+    "materialize": "read-time",
+    "extra_llm_categories": [
+      "culture"
+    ],
+    "card_rows": 3,
+    "card_section_key": "couple_splits",
+    "suppress_card_photo": true,
+    "sections": [
+      {
+        "key": "couple_splits",
+        "title": "Couple Split & Divorce Odds",
+        "item_noun": "couples",
+        "note": "Divorce, breakup, and relationship split markets grouped together.",
+        "atom_query": {
+          "kind": "markets",
+          "any_tokens": [
+            "divorce",
+            "divorced",
+            "divorcing",
+            "split up",
+            "split in",
+            "break up",
+            "breakup",
+            "annulment"
+          ],
+          "exclude_tokens": [
+            "stock split",
+            "reverse split",
+            "split vote",
+            "coalition",
+            "party split",
+            "eu ",
+            "nato",
+            "supreme court",
+            "miscarriage",
+            "cancer",
+            "tumor",
+            "tumour",
+            "hospitalized",
+            "hospitalised",
+            "arrested",
+            "affair",
+            "trial",
+            "death",
+            "die",
+            "dead",
+            "murder",
+            "killed"
+          ],
+          "min_lifetime_volume": 5000,
+          "shape": "binary",
+          "order_by": "lead_prob_desc",
+          "min_items": 3,
+          "max_items": 20,
+          "max_outcomes": 1,
+          "initial_visible_limit": 3
+        }
+      }
+    ],
+    "card_subtitle": "Divorce, breakup, and split odds for high-profile couples."
+  }
+}
