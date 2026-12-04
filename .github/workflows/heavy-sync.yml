@@ -124,6 +124,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   sync:
@@ -160,6 +161,8 @@ jobs:
       # secret is a benign UNKNOWN, never a failure — gotcha #9 keeps the check
       # inside the run block, and the gate's own polarity does the rest.
       ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      NOW_ISSUE: ${{ vars.NOW_ISSUE }}
       DISPATCHED: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
     steps:
       - uses: actions/checkout@v6
@@ -245,6 +248,45 @@ jobs:
 
           read_facts
 
+          # #14549: when a hold leaves a new or changed beat_schedule entry uncarried >= 60m
+          # or before its next due time, post one deduped line on #14274 rather than exiting quietly.
+          notify_schedule_hold() {
+            local reason="$1"
+            if [ "${ANCESTOR:-}" != true ] || [ -z "${MAIN_LIVE:-}" ] || [ -z "${HEAVY_LIVE:-}" ]; then
+              return 0
+            fi
+            local notice
+            local floor_exempt="${FLOOR_EXEMPT:-}"
+            local releases_24h="${HEAVY_RELEASES_24H:-}"
+            notice="$(python3 scripts/heavy_sync_decision.py schedule-hold-notice \
+              --from "$HEAVY_LIVE" \
+              --to "$MAIN_LIVE" \
+              --hold-reason "$reason" \
+              --heavy-release-age-min "${HEAVY_AGE_MIN:-}" \
+              --floor-exempt "$floor_exempt" \
+              --heavy-releases-24h "$releases_24h" \
+              2>/dev/null || true)"
+            if [ -z "$notice" ]; then
+              return 0
+            fi
+            local marker="<!-- heavy-schedule-hold:${HEAVY_LIVE:0:10}:${MAIN_LIVE:0:10} -->"
+            local issue="${NOW_ISSUE:-}"
+            if [ -z "$issue" ] && [ -f .github/now-lines-issue.txt ]; then
+              issue="$(tr -d '[:space:]' < .github/now-lines-issue.txt)"
+            fi
+            issue="${issue:-14274}"
+            local since_iso
+            since_iso="$(python3 -c "from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(hours=4)).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
+            local existing=""
+            existing="$(gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/issues/${issue}/comments?since=${since_iso}&per_page=100" \
+              --jq '.[].body' 2>/dev/null || true)"
+            if printf '%s' "$existing" | grep -qF "$marker"; then
+              return 0
+            fi
+            printf '%s\n' "$notice" | gh api "repos/${GITHUB_REPOSITORY}/issues/${issue}/comments" -X POST -F body=@- >/dev/null 2>&1 || true
+          }
+
           DISPATCH_FLAG=""
           if [ -n "${DISPATCHED:-}" ]; then
             DISPATCH_FLAG="--dispatched"
@@ -319,21 +361,23 @@ jobs:
 
           # Never piped, and the VALUE of the code is what is read (gotcha #54).
           set +e
-          python3 scripts/heavy_sync_decision.py decide \
+          DECIDE_OUT="$(python3 scripts/heavy_sync_decision.py decide \
             --main-live "${MAIN_LIVE:-}" \
             --heavy-live "${HEAVY_LIVE:-}" \
             --heavy-is-ancestor "$ANCESTOR" \
             --heavy-release-age-min "${HEAVY_AGE_MIN:-}" \
             --floor-exempt "${FLOOR_EXEMPT:-}" \
             --heavy-releases-24h "${HEAVY_RELEASES_24H:-}" \
-            $DISPATCH_FLAG
+            $DISPATCH_FLAG)"
           DECISION=$?
           set -e
+          printf '%s\n' "$DECIDE_OUT"
 
           # The push is gated on the verdict, not merely reported beside it.
           case "$DECISION" in
             0) echo "Decision: PUSH." ;;
             1) echo "Decision: HOLD — nothing to do this run, exiting green."
+               type notify_schedule_hold >/dev/null 2>&1 && notify_schedule_hold "${DECIDE_OUT#HOLD: }"
                exit 0 ;;
             2) echo "Decision: REFUSE — somebody should look. Failing loudly."
                exit 1 ;;
@@ -557,6 +601,7 @@ jobs:
                  echo "In flight: clear to cycle worker-heavy."
                fi ;;
             1) echo "Decision: HOLD — a heavy job is mid-run, exiting green."
+               type notify_schedule_hold >/dev/null 2>&1 && notify_schedule_hold "busy worker-heavy in-flight"
                exit 0 ;;
             *) echo "::warning::the in-flight gate exited $INFLIGHT, which is a"
                echo "::warning::story about the harness and not a verdict. Proceeding:"
@@ -586,6 +631,7 @@ jobs:
             if [ "$BAND_LEFT" -eq 0 ]; then
               echo "Decision: HOLD — the band closed while the fleet was being read."
               echo "The next trigger re-reads both live refs and re-judges."
+              type notify_schedule_hold >/dev/null 2>&1 && notify_schedule_hold "band closed while reading worker-heavy"
               exit 0
             fi
           fi
@@ -613,19 +659,21 @@ jobs:
           if [ "$MAIN_LIVE" != "$DECIDED_MAIN" ] || [ "$HEAVY_LIVE" != "$DECIDED_HEAVY" ]; then
             echo "A live ref moved while this run waited (main ${DECIDED_MAIN:0:9} -> ${MAIN_LIVE:0:9}, heavy ${DECIDED_HEAVY:0:9} -> ${HEAVY_LIVE:0:9}); re-judging."
             set +e
-            python3 scripts/heavy_sync_decision.py decide \
+            REDECIDE_OUT="$(python3 scripts/heavy_sync_decision.py decide \
               --main-live "${MAIN_LIVE:-}" \
               --heavy-live "${HEAVY_LIVE:-}" \
               --heavy-is-ancestor "$ANCESTOR" \
               --heavy-release-age-min "${HEAVY_AGE_MIN:-}" \
               --floor-exempt "${FLOOR_EXEMPT:-}" \
               --heavy-releases-24h "${HEAVY_RELEASES_24H:-}" \
-              $DISPATCH_FLAG
+              $DISPATCH_FLAG)"
             REDECISION=$?
             set -e
+            printf '%s\n' "$REDECIDE_OUT"
             case "$REDECISION" in
               0) echo "Re-decision: PUSH the newer target." ;;
               1) echo "Re-decision: HOLD — nothing to do on the moved refs, exiting green."
+                 type notify_schedule_hold >/dev/null 2>&1 && notify_schedule_hold "${REDECIDE_OUT#HOLD: }"
                  exit 0 ;;
               2) echo "Re-decision: REFUSE — somebody should look. Failing loudly."
                  exit 1 ;;
