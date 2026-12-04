@@ -381,21 +381,44 @@ export async function fetchPackForMetadata(day?: string | string[] | null): Prom
   }
 }
 
+export function buildGuessShareImageUrl(input: {
+  challenge: ChallengeMetaParams;
+  rawDay?: string | string[] | null;
+}): string {
+  const cleanDay = firstParam(input.rawDay)?.trim() ?? "";
+  if (input.challenge.score === null && !cleanDay) {
+    return GUESS_SHARE_IMAGE;
+  }
+  const params = new URLSearchParams();
+  if (input.challenge.score !== null) {
+    params.set("s", String(input.challenge.score));
+    if (input.challenge.name !== null) {
+      params.set("n", input.challenge.name);
+    }
+  }
+  if (cleanDay) {
+    params.set("day", cleanDay);
+  }
+  return `/api/guess/og?${params.toString()}`;
+}
+
 export function buildGuessShareMetadata(input: {
   pack: GamePack | null;
   rawName?: string | string[] | null;
   rawScore?: string | string[] | null;
+  rawDay?: string | string[] | null;
 }): Metadata {
   const picked = input.pack ? pickPreviewSubjects(input.pack.cards) : null;
 
   let shareTitle = DEFAULT_GUESS_TITLE;
   let shareDescription = PLAIN_GUESS_DESCRIPTION;
+  let challenge: ChallengeMetaParams = { name: null, score: null };
 
   if (input.pack && picked) {
     const [a, b, c] = picked.subjects;
     const nMore = picked.remaining;
     const subjectList = `${a}, ${b}, ${c} and ${nMore} more`;
-    const challenge = parseChallengeParams(
+    challenge = parseChallengeParams(
       input.rawName,
       input.rawScore,
       maxPackScore(input.pack),
@@ -414,6 +437,8 @@ export function buildGuessShareMetadata(input: {
     }
   }
 
+  const imageUrl = buildGuessShareImageUrl({ challenge, rawDay: input.rawDay });
+
   return {
     description: shareDescription,
     alternates: { canonical: "/guess" },
@@ -424,7 +449,7 @@ export function buildGuessShareMetadata(input: {
       url: "/guess",
       images: [
         {
-          url: GUESS_SHARE_IMAGE,
+          url: imageUrl,
           width: 1200,
           height: 630,
           alt: GUESS_SHARE_ALT,
@@ -435,7 +460,7 @@ export function buildGuessShareMetadata(input: {
       card: "summary_large_image",
       title: shareTitle,
       description: shareDescription,
-      images: [GUESS_SHARE_IMAGE],
+      images: [imageUrl],
     },
   };
 }

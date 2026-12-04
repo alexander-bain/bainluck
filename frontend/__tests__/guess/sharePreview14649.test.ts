@@ -193,9 +193,9 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
     );
     expect(meta.twitter?.description).toBe(meta.openGraph?.description);
     expect(meta.openGraph?.images).toEqual([
-      { url: GUESS_SHARE_IMAGE, width: 1200, height: 630, alt: GUESS_SHARE_ALT },
+      { url: "/api/guess/og?s=165&n=Sam", width: 1200, height: 630, alt: GUESS_SHARE_ALT },
     ]);
-    expect(meta.twitter?.images).toEqual([GUESS_SHARE_IMAGE]);
+    expect(meta.twitter?.images).toEqual(["/api/guess/og?s=165&n=Sam"]);
   });
 
   test("row 3: valid s with missing or control-only n uses Can you beat {s} today?", () => {

@@ -150,21 +150,22 @@ describe("openGraph / twitter metadata parity (#14649)", () => {
     expect(guessTw?.images).toEqual(["/guess/opengraph-image"]);
   });
 
-  it("/guess opengraph-image uses clear clover mark and Call 140 copy", () => {
-    const source = fs.readFileSync(
+  it("/guess opengraph-image and Decision 642: B card use clear clover mark and Take 3 copy", () => {
+    const ogSource = fs.readFileSync(
       path.join(APP_DIR, "guess", "opengraph-image.tsx"),
       "utf8"
     );
-    expect(source).toContain("BRAND_CLEAR_MARK_DATA_URI");
-    expect(source).not.toContain("BRAND_DRAWING_DATA_URI");
-    expect(source).toContain("Guess what the world thinks will happen.");
-    expect(source).toContain("See how close you get. No betting.");
-    expect(source).toContain("15 cards");
-    expect(source).toContain("Guess the");
-    expect(source).toContain("Chance");
-    expect(source).toContain("CARD 1 / 15");
-    expect(source).toContain("What&apos;s the chance?");
-    expect(source).toContain("bainluck.com/guess");
+    const cardSource = fs.readFileSync(
+      path.join(APP_DIR, "..", "lib", "guess", "shareCardImage.tsx"),
+      "utf8"
+    );
+    expect(ogSource).toContain("renderGuessShareCard");
+    expect(cardSource).toContain("BRAND_CLEAR_MARK_DATA_URI");
+    expect(cardSource).not.toContain("BRAND_DRAWING_DATA_URI");
+    expect(cardSource).toContain("Guess the chance");
+    expect(cardSource).toContain("No betting.");
+    expect(cardSource).toContain("?%");
+    expect(cardSource).toContain("Can you beat it?");
   });
 
   const hasBuiltHtml = fs.existsSync(BUILT_HTML_DIR);
