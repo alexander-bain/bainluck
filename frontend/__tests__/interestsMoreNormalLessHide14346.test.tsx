@@ -196,7 +196,8 @@ describe("#14346 More / Normal / Less / Hide contracts", () => {
     });
 
     const modalText = visibleText(host);
-    expect(modalText).toContain("Sign in to personalize Discover");
+    expect(modalText).toContain("Make Bain Luck yours");
+    expect(modalText).not.toContain("Sign in to personalize Discover");
     expect(modalText).toContain("Continue with Google");
 
     await ReactLocal.act(async () => {
