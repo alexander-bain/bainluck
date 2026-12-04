@@ -10,12 +10,14 @@ from app.routes.feed import (
     apply_discover_display_chain,
 )
 from app.routes.user import _compress_sport_affinities, _expand_sport_affinities
+from app.utils.feed_cache import feed_response_cache_key
 from app.utils.personalization import (
     HIDE_AFFINITY_VALUE,
     LESS_AFFINITY_VALUE,
     MORE_AFFINITY_VALUE,
     NORMAL_AFFINITY_VALUE,
     filter_hidden_sport_items,
+    is_hide_affinity_value,
     is_sport_hidden,
     normalize_sport_affinity_tier,
 )
@@ -120,6 +122,20 @@ class TestSportAffinityTierMappingAndCompression:
         assert normalize_sport_affinity_tier(HIDE_AFFINITY_VALUE) == "hide"
         assert normalize_sport_affinity_tier(-1.0) == "hide"
         assert normalize_sport_affinity_tier(None) == "unset"
+        # Unified Hide predicate: both normalize_sport_affinity_tier and
+        # is_sport_hidden enforce HIDE_AFFINITY_THRESHOLD (-0.5), never diverging on (-0.5, 0).
+        assert is_hide_affinity_value(-0.4) is False
+        assert normalize_sport_affinity_tier(-0.4) == "less"
+        assert is_hide_affinity_value(-0.5) is True
+        assert normalize_sport_affinity_tier(-0.5) == "hide"
+        ctx_border = PersonalizationContext(
+            is_authenticated=True, sport_affinities={"baseball_mlb": -0.4}
+        )
+        assert is_sport_hidden(ctx_border, sport_key="baseball_mlb") is False
+        ctx_hidden = PersonalizationContext(
+            is_authenticated=True, sport_affinities={"baseball_mlb": -0.5}
+        )
+        assert is_sport_hidden(ctx_hidden, sport_key="baseball_mlb") is True
 
     def test_compress_and_expand_preserve_negative_hide_value(self):
         expanded = _expand_sport_affinities(
@@ -270,3 +286,112 @@ class TestDiscoverHideBehavior:
         )
         assert len(served_my_stuff) == 2
         assert meta_my_stuff["hidden_sport_filtered_count"] == 0
+
+    def test_sport_only_futures_hide_requires_every_league_of_split_sport_hidden(self):
+        # Hide College Basketball only -> basketball-only futures card STAYS,
+        # basketball_ncaab card GOES, basketball_nba card STAYS.
+        ctx_cbb_only = PersonalizationContext(
+            is_authenticated=True,
+            sport_affinities=_expand_sport_affinities({"college_basketball": -1.0}),
+        )
+        basketball_only = _futures_item(
+            301, sport_key="", sport_category="basketball"
+        )
+        cbb_card = _futures_item(
+            302, sport_key="basketball_ncaab", sport_category="basketball"
+        )
+        nba_card = _futures_item(
+            303, sport_key="basketball_nba", sport_category="basketball"
+        )
+        assert is_sport_hidden(ctx_cbb_only, sport_key=None, sport_category="basketball") is False
+        served, meta = apply_discover_display_chain(
+            [basketball_only, cbb_card, nba_card],
+            limit=20,
+            ctx=ctx_cbb_only,
+            event_pct=0.2,
+            cold_start=False,
+        )
+        assert meta["hidden_sport_filtered_count"] == 1
+        assert [it["data"]["id"] for it in served] == [301, 303]
+
+        # Hide NBA only + College Basketball = More -> basketball_nba GOES, basketball-only STAYS.
+        ctx_nba_hide_cbb_more = PersonalizationContext(
+            is_authenticated=True,
+            sport_affinities=_expand_sport_affinities(
+                {"nba": -1.0, "college_basketball": 1.0}
+            ),
+        )
+        assert is_sport_hidden(ctx_nba_hide_cbb_more, sport_key="basketball_nba", sport_category="basketball") is True
+        assert is_sport_hidden(ctx_nba_hide_cbb_more, sport_key=None, sport_category="basketball") is False
+        served2, meta2 = apply_discover_display_chain(
+            [basketball_only, cbb_card, nba_card],
+            limit=20,
+            ctx=ctx_nba_hide_cbb_more,
+            event_pct=0.2,
+            cold_start=False,
+        )
+        assert meta2["hidden_sport_filtered_count"] == 1
+        assert [it["data"]["id"] for it in served2] == [301, 302]
+
+        # Hide NBA AND College Basketball -> basketball-only GOES.
+        ctx_both_bball = PersonalizationContext(
+            is_authenticated=True,
+            sport_affinities=_expand_sport_affinities(
+                {"nba": -1.0, "college_basketball": -1.0}
+            ),
+        )
+        assert is_sport_hidden(ctx_both_bball, sport_key=None, sport_category="basketball") is True
+        served3, meta3 = apply_discover_display_chain(
+            [basketball_only, cbb_card, nba_card],
+            limit=20,
+            ctx=ctx_both_bball,
+            event_pct=0.2,
+            cold_start=False,
+        )
+        assert meta3["hidden_sport_filtered_count"] == 3
+        assert served3 == []
+
+        # Hide NFL only -> americanfootball_nfl GOES, football-only STAYS;
+        # hide NFL + College Football -> football-only GOES.
+        football_only = _futures_item(401, sport_key="", sport_category="football")
+        nfl_card = _futures_item(402, sport_key="americanfootball_nfl", sport_category="football")
+        ncaaf_card = _futures_item(403, sport_key="americanfootball_ncaaf", sport_category="football")
+        ctx_nfl_only = PersonalizationContext(
+            is_authenticated=True,
+            sport_affinities=_expand_sport_affinities({"nfl": -1.0}),
+        )
+        assert is_sport_hidden(ctx_nfl_only, sport_key=None, sport_category="football") is False
+        served4, meta4 = apply_discover_display_chain(
+            [football_only, nfl_card, ncaaf_card],
+            limit=20,
+            ctx=ctx_nfl_only,
+            event_pct=0.2,
+            cold_start=False,
+        )
+        assert meta4["hidden_sport_filtered_count"] == 1
+        assert [it["data"]["id"] for it in served4] == [401, 403]
+
+        ctx_both_fball = PersonalizationContext(
+            is_authenticated=True,
+            sport_affinities=_expand_sport_affinities({"nfl": -1.0, "college_football": -1.0}),
+        )
+        assert is_sport_hidden(ctx_both_fball, sport_key=None, sport_category="football") is True
+
+    def test_prefs_rev_cache_key_preserves_anon_keys_and_invalidates_on_bump(self):
+        base = feed_response_cache_key(user_id=None, session_id=None, limit=20, offset=0)
+        with_none = feed_response_cache_key(
+            user_id=None, session_id=None, limit=20, offset=0, prefs_rev=None
+        )
+        assert with_none == base
+
+        user_rev0 = feed_response_cache_key(
+            user_id=9, session_id=None, limit=20, offset=0, prefs_rev=None
+        )
+        user_rev1 = feed_response_cache_key(
+            user_id=9, session_id=None, limit=20, offset=0, prefs_rev="1"
+        )
+        user_rev2 = feed_response_cache_key(
+            user_id=9, session_id=None, limit=20, offset=0, prefs_rev="2"
+        )
+        assert user_rev0 != user_rev1
+        assert user_rev1 != user_rev2

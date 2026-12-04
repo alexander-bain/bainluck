@@ -293,6 +293,7 @@ from app.utils.feed_cache import (
     feed_response_cache_key,
     feed_response_cache_ttl,
     feed_response_cache_ttls,
+    get_user_feed_prefs_revision,
     strip_live_and_started_items_for_last_good,
     inert_principal_share_enabled,
     live_stale_ceiling_seconds,
@@ -5398,11 +5399,17 @@ async def get_feed(
             machinery=_machinery_cache_mode,
             fun_admission=_fun_admission_enabled,
         )
+        _user_prefs_rev = (
+            await get_user_feed_prefs_revision(feed_user.id)
+            if feed_user is not None
+            else None
+        )
         # LAT-P001: shared key builder — the pre-warm beat writes through the
         # SAME function, so a warmed key can never drift from the read key.
         _cache_key = feed_response_cache_key(
             user_id=feed_user.id if feed_user else None,
             session_id=feed_session_id,
+            prefs_rev=_user_prefs_rev,
             **_cache_shape,
         )
         if _prewarm_rebuild:

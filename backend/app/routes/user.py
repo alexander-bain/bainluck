@@ -751,6 +751,12 @@ async def submit_onboarding(
             )
         raise
 
+    await db.flush()
+
+    from app.utils.feed_cache import bump_user_feed_prefs_revision
+
+    await bump_user_feed_prefs_revision(user.id)
+
     logger.info(
         f"Onboarding completed for user={user.id}: "
         f"{len(seen_pairs)} team-relations, {len(expanded_affinities)} sport keys"
@@ -1525,6 +1531,10 @@ async def update_sport_affinities(
         db.add(prefs)
 
     await db.flush()
+
+    from app.utils.feed_cache import bump_user_feed_prefs_revision
+
+    await bump_user_feed_prefs_revision(user.id)
 
     logger.info(f"Updated sport affinities for user={user.id}: {len(expanded)} keys")
     return {"status": "updated"}

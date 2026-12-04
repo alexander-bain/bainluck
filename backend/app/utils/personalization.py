@@ -93,15 +93,21 @@ LOW_AFFINITY_PENALTY = -0.3     # penalty for low-affinity sports ("If wild" = 0
 NAH_AFFINITY_PENALTY = -0.6     # stronger penalty for "Nah" (0.0) sports
 
 
+def is_hide_affinity_value(value: Optional[float]) -> bool:
+    """Single shared predicate for whether a stored affinity value means Hide."""
+    return value is not None and value <= HIDE_AFFINITY_THRESHOLD
+
+
 def normalize_sport_affinity_tier(value: Optional[float]) -> str:
     """Map stored ``sport_affinities`` values (including legacy 0.0) to Decision 548: A tiers.
 
     ``1.0`` -> ``"more"``, ``0.3`` -> ``"normal"``, ``0.1`` and legacy ``0.0`` ("Nah") -> ``"less"``,
-    negative values (``-1.0``) -> ``"hide"``. Absent (``None``) returns ``"unset"``.
+    values passing :func:`is_hide_affinity_value` (``<= -0.5``, written ``-1.0``) -> ``"hide"``.
+    Absent (``None``) returns ``"unset"``.
     """
     if value is None:
         return "unset"
-    if value <= HIDE_AFFINITY_THRESHOLD or value < 0.0:
+    if is_hide_affinity_value(value):
         return "hide"
     if value >= HIGH_AFFINITY_THRESHOLD:
         return "more"
@@ -1182,6 +1188,51 @@ def _lookup_sport_affinity(
     return best
 
 
+_SPLIT_SPORT_LEAGUE_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "football": (
+        ("americanfootball_nfl", "nfl"),
+        ("americanfootball_ncaaf", "college_football"),
+    ),
+    "americanfootball": (
+        ("americanfootball_nfl", "nfl"),
+        ("americanfootball_ncaaf", "college_football"),
+    ),
+    "basketball": (
+        ("basketball_nba", "nba"),
+        ("basketball_ncaab", "basketball_wncaab", "college_basketball"),
+    ),
+    "golf": (
+        (
+            "golf_pga",
+            "golf_masters_tournament_winner",
+            "golf_pga_championship_winner",
+            "golf_the_open_championship_winner",
+            "golf_us_open_winner",
+        ),
+        ("golf_dp_world",),
+        ("golf_lpga",),
+        ("golf_liv",),
+    ),
+}
+
+
+def _all_split_leagues_hidden(
+    split_name: str,
+    sport_affinities: dict[str, float],
+) -> bool:
+    """True iff every league group of a split sport has at least one set key and all set keys are Hide."""
+    groups = _SPLIT_SPORT_LEAGUE_GROUPS.get(split_name)
+    if not groups:
+        return False
+    for group_keys in groups:
+        present = [sport_affinities[k] for k in group_keys if k in sport_affinities]
+        if not present:
+            return False
+        if not all(is_hide_affinity_value(v) for v in present):
+            return False
+    return True
+
+
 def is_sport_hidden(
     ctx: Optional[PersonalizationContext],
     *,
@@ -1190,26 +1241,36 @@ def is_sport_hidden(
 ) -> bool:
     """True iff the reader explicitly chose ``Hide`` (``-1.0``) for this sport/category.
 
-    Never fires for anonymous readers, unset sports, or legacy ``0.0`` ("Nah") —
-    only values strictly below ``HIDE_AFFINITY_THRESHOLD`` (``-0.5``) hide cards.
+    Never fires for anonymous readers, unset sports, or legacy ``0.0`` ("Nah").
+    When a card names only a broad sport category with multiple reader leagues
+    (``football``, ``basketball``, ``golf``) — or an unmapped key under those
+    roots — it hides ONLY when every league of that sport is hidden.
     """
     if ctx is None or not ctx.sport_affinities:
         return False
-    if not any(v <= HIDE_AFFINITY_THRESHOLD for v in ctx.sport_affinities.values()):
+    if not any(is_hide_affinity_value(v) for v in ctx.sport_affinities.values()):
         return False
 
-    affinity: Optional[float] = None
     if sport_key:
+        exact = ctx.sport_affinities.get(sport_key)
+        if exact is not None:
+            return is_hide_affinity_value(exact)
+        root = sport_key.split("_")[0].strip().lower()
+        if root in _SPLIT_SPORT_LEAGUE_GROUPS:
+            return _all_split_leagues_hidden(root, ctx.sport_affinities)
         affinity = _lookup_sport_affinity(sport_key, ctx.sport_affinities)
-    if affinity is None and sport_category:
+        return is_hide_affinity_value(affinity)
+
+    if sport_category:
         cat_lower = sport_category.strip().lower()
+        if cat_lower in _SPLIT_SPORT_LEAGUE_GROUPS:
+            return _all_split_leagues_hidden(cat_lower, ctx.sport_affinities)
         if cat_lower in ctx.sport_affinities:
-            affinity = ctx.sport_affinities[cat_lower]
-        else:
-            affinity = _match_sport_affinity(sport_category, ctx.sport_affinities)
-    if affinity is None:
-        return False
-    return affinity <= HIDE_AFFINITY_THRESHOLD
+            return is_hide_affinity_value(ctx.sport_affinities[cat_lower])
+        affinity = _match_sport_affinity(sport_category, ctx.sport_affinities)
+        return is_hide_affinity_value(affinity)
+
+    return False
 
 
 def _item_team_ids(item: dict[str, Any]) -> set[int]:
@@ -1258,7 +1319,7 @@ def filter_hidden_sport_items(
     """Filter Discover candidates whose sport is set to ``Hide``, keeping followed-team and pinned cards."""
     if ctx is None or not ctx.sport_affinities:
         return list(items), 0
-    if not any(v <= HIDE_AFFINITY_THRESHOLD for v in ctx.sport_affinities.values()):
+    if not any(is_hide_affinity_value(v) for v in ctx.sport_affinities.values()):
         return list(items), 0
 
     followed = followed_team_ids_from_ctx(ctx)

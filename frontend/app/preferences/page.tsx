@@ -248,7 +248,7 @@ export default function PreferencesPage() {
           className="w-full flex items-center justify-between text-xs font-medium text-accent-brand hover:underline py-1.5 border-t border-surface-border/60"
         >
           <span>Fine-tune each sport</span>
-          <span>{showFineTune ? "Hide list" : `All ${ALL_CATEGORIES.length} ›`}</span>
+          <span>{showFineTune ? "Close" : `All ${ALL_CATEGORIES.length} ›`}</span>
         </button>
 
         {showFineTune && (

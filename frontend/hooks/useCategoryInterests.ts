@@ -11,6 +11,8 @@ import {
   serializeInterests,
   type Interests,
 } from "@/lib/categoryInterests";
+import { clearFeedRestore } from "@/lib/discover/feedRestore";
+import { clearFirstDeck } from "@/lib/discover/firstDeck";
 import { createPrincipalDebouncer } from "@/lib/principalDebounce";
 
 const SAVE_DEBOUNCE_MS = 2000;
@@ -177,16 +179,27 @@ export function useCategoryInterests() {
       const current = stateRef.current.bucket === bucket ? stateRef.current.interests : {};
       const updated = { ...current, [category]: value };
       publish({ bucket, interests: updated });
+      clearFeedRestore();
+      clearFirstDeck();
 
       if (scope.kind === "principal") {
-        // Debounce server saves to batch rapid thumb clicks. The save is owned
-        // by this principal; if the account changes before it fires, the
-        // `retarget` effect above drops it before it is ever dispatched.
-        debouncerRef.current.schedule(scope.principal, updated, (payload) => {
-          updateSportAffinities(payload).catch((err) => {
+        if (value < 0) {
+          // Explicit Hide saves right away so tapping Discover immediately
+          // after never loses the Hide to an unmount-cancelled debounce.
+          debouncerRef.current.cancel();
+          updateSportAffinities(updated).catch((err) => {
             console.warn("Failed to save interests:", err);
           });
-        });
+        } else {
+          // Debounce server saves to batch rapid thumb clicks. The save is owned
+          // by this principal; if the account changes before it fires, the
+          // `retarget` effect above drops it before it is ever dispatched.
+          debouncerRef.current.schedule(scope.principal, updated, (payload) => {
+            updateSportAffinities(payload).catch((err) => {
+              console.warn("Failed to save interests:", err);
+            });
+          });
+        }
       } else {
         browserStore()?.setItem(bucket, serializeInterests(updated));
       }

@@ -1096,6 +1096,7 @@ def feed_response_cache_key(
     opening_seating: bool = False,
     machinery: bool | str = False,
     fun_admission: bool = False,
+    prefs_rev: Optional[str] = None,
 ) -> str:
     """Build the Redis response-cache key for one ``GET /api/feed`` shape.
 
@@ -1178,6 +1179,10 @@ def feed_response_cache_key(
         # #13097 / Ruling 272: A. Prepended under the `if` so switch-OFF keys
         # stay byte-identical and toggling the switch never reads a stale build.
         parts = f"fun=1|{parts}"
+    if prefs_rev:
+        # #14346: per-user preference revision so tapping Hide/More/Less on
+        # Preferences immediately misses stale cached Discover responses.
+        parts = f"prev={len(prefs_rev)}:{prefs_rev}|{parts}"
     return f"{FEED_RESPONSE_CACHE_PREFIX}:{hashlib.md5(parts.encode()).hexdigest()}"
 
 
@@ -1490,6 +1495,51 @@ async def invalidate_feed_response_cache(reason: str) -> dict[str, Any]:
     except Exception as exc:
         logger.warning("Failed to invalidate feed cache after %s: %s", reason, exc)
         return {"status": "error", "deleted": deleted, "reason": reason}
+
+
+USER_FEED_PREFS_REV_PREFIX = f"{FEED_RESPONSE_CACHE_PREFIX}:user_prefs_rev"
+USER_FEED_PREFS_REV_TTL_SECONDS = 3600
+
+
+async def bump_user_feed_prefs_revision(user_id: Any) -> Optional[str]:
+    """Increment per-user feed preference revision so Hide/interest saves take effect immediately."""
+    if user_id is None:
+        return None
+    try:
+        from app.tasks.redis_state import get_async_redis_client
+
+        redis = get_async_redis_client()
+        key = f"{USER_FEED_PREFS_REV_PREFIX}:{user_id}"
+        try:
+            rev = await redis.incr(key)
+            await redis.expire(key, USER_FEED_PREFS_REV_TTL_SECONDS)
+            return str(rev)
+        finally:
+            await redis.aclose()
+    except Exception as exc:
+        logger.debug("Unable to bump user feed prefs revision for user=%s: %s", user_id, exc)
+        return None
+
+
+async def get_user_feed_prefs_revision(user_id: Any) -> Optional[str]:
+    """Read per-user feed preference revision (None when unset or Redis unavailable)."""
+    if user_id is None:
+        return None
+    try:
+        from app.tasks.redis_state import get_async_redis_client
+
+        redis = get_async_redis_client()
+        key = f"{USER_FEED_PREFS_REV_PREFIX}:{user_id}"
+        try:
+            val = await redis.get(key)
+            if val is None:
+                return None
+            return val.decode() if isinstance(val, bytes) else str(val)
+        finally:
+            await redis.aclose()
+    except Exception as exc:
+        logger.debug("Unable to read user feed prefs revision for user=%s: %s", user_id, exc)
+        return None
 
 
 def build_feed_prewarm_request(*, allow_machinery: bool = False) -> Any:
