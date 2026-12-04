@@ -57,8 +57,14 @@ describe("Decision 625: A — Play unplayed-today dot in DesktopNav and BottomNa
     const desktop = await renderInto(<DesktopNav />);
     const bottom = await renderInto(<BottomNav />);
 
-    expect(desktop.host.querySelector('[data-testid="play-unplayed-dot"]')).not.toBeNull();
-    expect(bottom.host.querySelector('[data-testid="play-unplayed-dot"]')).not.toBeNull();
+    const desktopDot = desktop.host.querySelector('[data-testid="play-unplayed-dot"]') as HTMLElement;
+    const bottomDot = bottom.host.querySelector('[data-testid="play-unplayed-dot"]') as HTMLElement;
+    expect(desktopDot).not.toBeNull();
+    expect(bottomDot).not.toBeNull();
+    expect(desktopDot.className).toContain("bg-accent-danger");
+    expect(desktopDot.className).not.toContain("bg-accent-brand");
+    expect(bottomDot.className).toContain("bg-accent-danger");
+    expect(bottomDot.className).not.toContain("bg-accent-brand");
     // /privacy is not in any tab, so Browse or other tabs must not light up by default.
     expect(desktop.host.querySelector(".bg-accent-brand\\/10")).toBeNull();
 
@@ -74,8 +80,14 @@ describe("Decision 625: A — Play unplayed-today dot in DesktopNav and BottomNa
       });
     });
     expect(hasPlayedTodayGame()).toBe(false);
-    expect(desktop.host.querySelector('[data-testid="play-unplayed-dot"]')).not.toBeNull();
-    expect(bottom.host.querySelector('[data-testid="play-unplayed-dot"]')).not.toBeNull();
+    const inProgressDesktopDot = desktop.host.querySelector('[data-testid="play-unplayed-dot"]') as HTMLElement;
+    const inProgressBottomDot = bottom.host.querySelector('[data-testid="play-unplayed-dot"]') as HTMLElement;
+    expect(inProgressDesktopDot).not.toBeNull();
+    expect(inProgressBottomDot).not.toBeNull();
+    expect(inProgressDesktopDot.className).toContain("bg-accent-danger");
+    expect(inProgressDesktopDot.className).not.toContain("bg-accent-brand");
+    expect(inProgressBottomDot.className).toContain("bg-accent-danger");
+    expect(inProgressBottomDot.className).not.toContain("bg-accent-brand");
 
     // Finishing today's game clears the dot immediately on both navigations.
     await act(async () => {

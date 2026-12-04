@@ -188,7 +188,7 @@ export default function BottomNav() {
                     <span
                       data-testid="play-unplayed-dot"
                       aria-hidden="true"
-                      className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-accent-brand"
+                      className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-accent-danger"
                     />
                   )}
                 </span>

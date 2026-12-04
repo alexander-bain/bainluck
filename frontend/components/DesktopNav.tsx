@@ -108,7 +108,7 @@ export default function DesktopNav() {
               });
             }
           }}
-          className={`inline-flex items-center px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+          className={`relative inline-flex items-center px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
             tab.isActive
               ? "text-accent-brand bg-accent-brand/10"
               : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated"
@@ -119,7 +119,7 @@ export default function DesktopNav() {
             <span
               data-testid="play-unplayed-dot"
               aria-hidden="true"
-              className="ml-1.5 w-1.5 h-1.5 rounded-full bg-accent-brand shrink-0"
+              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-accent-danger pointer-events-none"
             />
           )}
         </Link>
@@ -189,7 +189,7 @@ export default function DesktopNav() {
               });
             }
           }}
-          className={`inline-flex items-center px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+          className={`relative inline-flex items-center px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
             tab.isActive
               ? "text-accent-brand bg-accent-brand/10"
               : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated"
@@ -200,7 +200,7 @@ export default function DesktopNav() {
             <span
               data-testid="play-unplayed-dot"
               aria-hidden="true"
-              className="ml-1.5 w-1.5 h-1.5 rounded-full bg-accent-brand shrink-0"
+              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-accent-danger pointer-events-none"
             />
           )}
         </Link>
