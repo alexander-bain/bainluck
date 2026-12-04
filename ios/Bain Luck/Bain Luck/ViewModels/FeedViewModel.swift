@@ -20,6 +20,31 @@ protocol SportsFeedProviding: Sendable {
     nonisolated func fetchSportsEventBackfill(limit: Int) async throws -> FeedResponse
     /// Grouped futures cards; optional/non-fatal.
     nonisolated func fetchSportsGroupedFeed(limit: Int) async throws -> GroupedFeedResponse
+    /// Per-day Sports tab list loaded only on explicit non-Today tap (#14515).
+    nonisolated func fetchSportsDayFeed(
+        day: String,
+        timezone: String,
+        utcOffsetMinutes: Int,
+        sport: String?
+    ) async throws -> SportsDayFeedResponse
+}
+
+extension SportsFeedProviding {
+    nonisolated func fetchSportsDayFeed(
+        day: String,
+        timezone: String,
+        utcOffsetMinutes: Int,
+        sport: String?
+    ) async throws -> SportsDayFeedResponse {
+        SportsDayFeedResponse(day: day, dayKind: "future", timezone: timezone, items: [])
+    }
+}
+
+/// Per-day load state for non-Today Sports pills (#14515).
+nonisolated enum SportsDayLoadState14515: Sendable {
+    case loading
+    case loaded(SportsDayFeedResponse)
+    case failed(String)
 }
 
 /// One progressive-load milestone for the native Sports tab (L2-207 / #1480).
@@ -64,6 +89,9 @@ final class FeedViewModel: ObservableObject {
     /// sibling deadline. An empty main is not the end of the load while these can
     /// still add cards, so the tab keeps saying it is loading instead of going blank.
     @Published private(set) var siblingsPending = false
+    /// #14515 — on-demand per-day responses keyed by local `YYYY-MM-DD`, fetched
+    /// only when the reader taps Yesterday or a coming day.
+    @Published private(set) var dayFeedStates: [String: SportsDayLoadState14515] = [:]
 
     /// Immutable snapshot of the successful-main generation that FIRST became
     /// renderable this load (L2-211 Item 2 / C73). Stamped once at data-ready and
@@ -114,6 +142,8 @@ final class FeedViewModel: ObservableObject {
     /// order, and a stale in-flight response from a prior load can never clobber a
     /// newer one, blank visible cards, or reorder them.
     private var loadGeneration = 0
+    private var dayLoadGenerations: [String: Int] = [:]
+    private var dayLoadTasks: [String: Task<Void, Never>] = [:]
 
     init(
         client: SportsFeedProviding = APIClient.shared,
@@ -595,8 +625,89 @@ final class FeedViewModel: ObservableObject {
         loadTask?.cancel()
         loadTask = nil
         cancelInFlightSiblings()
+        for key in dayLoadTasks.keys {
+            dayLoadGenerations[key, default: 0] &+= 1
+            dayLoadTasks[key]?.cancel()
+            if case .loading = dayFeedStates[key] {
+                dayFeedStates[key] = nil
+            }
+        }
+        dayLoadTasks.removeAll()
         siblingsPending = false
         stopRefresh()
+    }
+
+    /// Loads one non-Today day (`Yesterday`, `Tomorrow`, ... weekend) on demand
+    /// from `GET /api/feed/sports-day` (#14515). Never runs for Today, and skips
+    /// redundant fetches when already loaded unless `force` is true (e.g. pull-to-refresh).
+    @MainActor
+    func loadSportsDayIfNeeded(
+        _ pill: SportsDayPill14515,
+        calendar: Calendar = .current,
+        force: Bool = false
+    ) async {
+        guard !pill.isToday else { return }
+        let dayKey = pill.dayISO
+        if !force {
+            switch dayFeedStates[dayKey] {
+            case .loaded:
+                if let activeTask = dayLoadTasks[dayKey] {
+                    await activeTask.value
+                }
+                return
+            case .loading:
+                if let activeTask = dayLoadTasks[dayKey] {
+                    await activeTask.value
+                    if case .loaded = dayFeedStates[dayKey] {
+                        return
+                    }
+                }
+                // Stranded or cancelled .loading without an active task falls through to re-fetch.
+            case .failed, nil:
+                break
+            }
+        }
+
+        dayLoadTasks[dayKey]?.cancel()
+        dayLoadGenerations[dayKey, default: 0] &+= 1
+        let generation = dayLoadGenerations[dayKey, default: 0]
+        if case .loaded = dayFeedStates[dayKey] {
+            // Keep existing cards visible during explicit refresh.
+        } else {
+            dayFeedStates[dayKey] = .loading
+        }
+
+        let client = self.client
+        let tzIdentifier = calendar.timeZone.identifier
+        let utcOffsetMinutes = calendar.timeZone.secondsFromGMT() / 60
+
+        let task = Task { [weak self] in
+            do {
+                let response = try await client.fetchSportsDayFeed(
+                    day: dayKey,
+                    timezone: tzIdentifier,
+                    utcOffsetMinutes: utcOffsetMinutes,
+                    sport: nil
+                )
+                guard !Task.isCancelled, let self,
+                      self.dayLoadGenerations[dayKey] == generation else { return }
+                self.dayFeedStates[dayKey] = .loaded(response)
+            } catch {
+                guard !Task.isCancelled, let self,
+                      self.dayLoadGenerations[dayKey] == generation,
+                      !DiscoverViewModel.isCancellation(error) else { return }
+                if case .loaded = self.dayFeedStates[dayKey] {
+                    // Preserve cached day content on background refresh failure.
+                } else {
+                    self.dayFeedStates[dayKey] = .failed(error.localizedDescription)
+                }
+            }
+        }
+        dayLoadTasks[dayKey] = task
+        await task.value
+        if dayLoadGenerations[dayKey] == generation {
+            dayLoadTasks[dayKey] = nil
+        }
     }
 
     // MARK: - Filtered accessors
@@ -760,5 +871,20 @@ extension APIClient: SportsFeedProviding {
 
     nonisolated func fetchSportsGroupedFeed(limit: Int) async throws -> GroupedFeedResponse {
         try await fetchGroupedFeed(limit: limit)
+    }
+
+    nonisolated func fetchSportsDayFeed(
+        day: String,
+        timezone: String,
+        utcOffsetMinutes: Int,
+        sport: String?
+    ) async throws -> SportsDayFeedResponse {
+        try await fetchSportsDayFeed(
+            day: day,
+            timezone: timezone,
+            utcOffsetMinutes: utcOffsetMinutes,
+            sport: sport,
+            cacheTTL: 60
+        )
     }
 }

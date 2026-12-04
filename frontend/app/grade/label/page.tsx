@@ -26,10 +26,13 @@ import {
   markExamplesCompleted,
   normalizeLabelerName,
   readCompletedExamplesMap,
+  type AnswerCheckFeedback,
+  type CheckScoreSummary,
   type LabelChoiceSpec,
   type UnifiedBatchDetailResponse,
   type UnifiedBatchListResponse,
   type UnifiedBatchSummaryOption,
+  type UnifiedLabelAnswerResponse,
   type UnifiedLabelExample,
   type UnifiedLabelSummaryResponse,
 } from "@/lib/ranking/unifiedLabelSession";
@@ -78,6 +81,11 @@ function UnifiedLabelSession() {
   const [itemIdx, setItemIdx] = useState(0);
   const [note, setNote] = useState("");
   const [sessionSaved, setSessionSaved] = useState(0);
+  const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
+  const [dailyStreak, setDailyStreak] = useState<number>(0);
+  const [flaggedResolvedMessage, setFlaggedResolvedMessage] = useState<string | null>(null);
+  const [checkScore, setCheckScore] = useState<CheckScoreSummary | null>(null);
+  const [lastCheckFeedback, setLastCheckFeedback] = useState<AnswerCheckFeedback | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +116,13 @@ function UnifiedLabelSession() {
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
         setBatches(res.batches);
+        setDailyStatusMessage(res.daily_status_message ?? null);
+        if (typeof res.daily_streak === "number") {
+          setDailyStreak(res.daily_streak);
+        }
+        if (res.flagged_resolved_message !== undefined) {
+          setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
+        }
         if (res.batches.length && !res.batches.some((b) => b.batch_id === selectedBatchId)) {
           setSelectedBatchId(res.batches[0].batch_id);
         }
@@ -137,6 +152,12 @@ function UnifiedLabelSession() {
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
         setSummary(res);
+        if (res.check_score) {
+          setCheckScore(res.check_score);
+        }
+        if (typeof res.daily_streak === "number") {
+          setDailyStreak(res.daily_streak);
+        }
       } catch (e: unknown) {
         handleGradeDeckReadError(e, "Could not load batch summary", {
           clearSecret,
@@ -164,6 +185,7 @@ function UnifiedLabelSession() {
       setLoading(true);
       setGrader(cleanName);
       setSessionSaved(0);
+      setLastCheckFeedback(null);
       setNote("");
       try {
         const detail = await adminFetchJSON<UnifiedBatchDetailResponse>(
@@ -172,6 +194,13 @@ function UnifiedLabelSession() {
           labelRequestInit(isAccountLabeler ? null : cleanName),
         );
         setBatchDetail(detail);
+        setCheckScore(detail.check_score ?? null);
+        if (typeof detail.daily_streak === "number") {
+          setDailyStreak(detail.daily_streak);
+        }
+        if (detail.flagged_resolved_message !== undefined) {
+          setFlaggedResolvedMessage(detail.flagged_resolved_message ?? null);
+        }
         setExampleIdx(0);
         setExamplePick(null);
         setItemIdx(0);
@@ -246,6 +275,18 @@ function UnifiedLabelSession() {
           }
           setError(text || `Could not save (${res.status})`);
           return;
+        }
+        const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
+        if (answerPayload?.check_feedback?.is_check && answerPayload.check_feedback.line) {
+          setLastCheckFeedback(answerPayload.check_feedback);
+        } else {
+          setLastCheckFeedback(null);
+        }
+        if (answerPayload?.check_score) {
+          setCheckScore(answerPayload.check_score);
+        }
+        if (typeof answerPayload?.daily_streak === "number") {
+          setDailyStreak(answerPayload.daily_streak);
         }
         setNote("");
         setSessionSaved((s) => s + 1);
@@ -348,6 +389,33 @@ function UnifiedLabelSession() {
                 </span>
               </label>
             </>
+          )}
+
+          {dailyStatusMessage && (
+            <div
+              role="status"
+              className="mt-4 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-xs font-medium text-text-secondary-strong"
+            >
+              {dailyStatusMessage}
+            </div>
+          )}
+
+          {dailyStreak > 0 && (
+            <div className="mt-3 rounded-lg border border-surface-border bg-surface-deep px-3 py-2 text-xs text-text-primary">
+              Daily streak:{" "}
+              <strong className="font-semibold">
+                {dailyStreak} {dailyStreak === 1 ? "day" : "days"} in a row
+              </strong>
+            </div>
+          )}
+
+          {flaggedResolvedMessage && (
+            <div
+              data-testid="flagged-resolved-banner"
+              className="mt-3 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
+            >
+              {flaggedResolvedMessage}
+            </div>
           )}
 
           <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
@@ -538,14 +606,19 @@ function UnifiedLabelSession() {
 
     return (
       <Shell showAdminFooterLinks={showAdminFooterLinks}>
-        <div className="mb-2 flex items-center justify-between text-xs text-text-secondary-strong">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-text-secondary-strong">
           <span>
             {grader} · Card {itemIdx + 1} of {total}
           </span>
-          <span>
-            {isAccountLabeler
-              ? `${sessionSaved} saved`
-              : `${sessionSaved} saved${effectiveExpert ? " · gold" : " · helper"}`}
+          <span className="text-right">
+            {checkScore && checkScore.checks_total > 0
+              ? `Hidden test cards: ${checkScore.checks_correct} of ${checkScore.checks_total} right`
+              : isAccountLabeler
+                ? `${sessionSaved} saved`
+                : `${sessionSaved} saved${effectiveExpert ? " · gold" : " · helper"}`}
+            {dailyStreak > 0
+              ? ` · ${dailyStreak} ${dailyStreak === 1 ? "day" : "days"} in a row`
+              : ""}
           </span>
         </div>
 
@@ -555,6 +628,19 @@ function UnifiedLabelSession() {
             style={{ width: `${progressPct}%` }}
           />
         </div>
+
+        {lastCheckFeedback?.is_check && lastCheckFeedback.line && (
+          <div
+            role="status"
+            className={`mb-3 rounded-lg border px-3 py-2 text-xs font-medium text-text-primary ${
+              lastCheckFeedback.caught
+                ? "border-accent-live bg-accent-live/10"
+                : "border-accent-warning bg-accent-warning/10"
+            }`}
+          >
+            Last card: {lastCheckFeedback.line}
+          </div>
+        )}
 
         <details className="mb-3 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary-strong">
           <summary className="cursor-pointer font-semibold text-text-primary">
@@ -612,8 +698,49 @@ function UnifiedLabelSession() {
             : `All saved, ${grader}.`}
         </h1>
 
+        {lastCheckFeedback?.is_check && lastCheckFeedback.line && (
+          <div
+            role="status"
+            className={`mt-3 rounded-lg border px-3 py-2 text-xs font-medium text-text-primary ${
+              lastCheckFeedback.caught
+                ? "border-accent-live bg-accent-live/10"
+                : "border-accent-warning bg-accent-warning/10"
+            }`}
+          >
+            Last card: {lastCheckFeedback.line}
+          </div>
+        )}
+
+        {flaggedResolvedMessage && (
+          <div
+            data-testid="flagged-resolved-banner"
+            className="mt-3 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
+          >
+            {flaggedResolvedMessage}
+          </div>
+        )}
+
         {summary && (
           <div className="mt-4 space-y-3">
+            {(checkScore && checkScore.checks_total > 0) || dailyStreak > 0 ? (
+              <div className="rounded-lg border border-surface-border bg-surface-deep p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                  Hidden test cards &amp; streak
+                </p>
+                <div className="mt-1 flex flex-wrap gap-3 text-sm font-medium text-text-primary">
+                  {checkScore && checkScore.checks_total > 0 && (
+                    <span>
+                      Hidden test cards: {checkScore.checks_correct} of {checkScore.checks_total} right
+                    </span>
+                  )}
+                  {dailyStreak > 0 && (
+                    <span>
+                      {dailyStreak} {dailyStreak === 1 ? "day" : "days"} in a row
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : null}
             {(() => {
               const checkLines = formatPlainCheckResultLines(summary.check_performance);
               if (checkLines.length === 0) return null;

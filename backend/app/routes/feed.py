@@ -265,6 +265,7 @@ from app.utils.discover_image_policy import (
     dedup_discover_tournament_items,
     sanitize_feed_response_images,
 )
+from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.feed_cache import (
     FEED_LAST_GOOD_MAX_AGE_LIVE_SECONDS,
     FEED_PREWARM_KEY_SCOPE_KEY,
@@ -12038,7 +12039,7 @@ def _score_market_trace(
         sport_category=market.llm_sport_category,
         outcome_team_ids=[o.team_id for o in market.outcomes if o.team_id is not None],
         futures_market_id=market.id,
-        sport_key=market.sport.key if market.sport else None,
+        sport_key=resolved_futures_sport_key(market),
         outcome_names=[o.name for o in market.outcomes if o.name],
     )
     final_score = min(98, int(explanation_score * p_result.multiplier))
@@ -14037,6 +14038,26 @@ async def _score_events(
             from app.utils.proven_duplicates import folded_card_numbers_batch
             from app.utils.unified_game_read import load_unified_game_reads
 
+            _stage_timer = None
+            if timing_records is not None:
+                from contextlib import contextmanager
+
+                @contextmanager
+                def _stage_timer(stage_name: str):
+                    st_started = time.perf_counter()
+                    try:
+                        yield
+                    finally:
+                        timing_records.append(
+                            {
+                                "stage": f"events.ugr.{stage_name}",
+                                "ms": round((time.perf_counter() - st_started) * 1000, 2),
+                                "elapsed_ms": round(
+                                    (time.perf_counter() - _ev_timing_started) * 1000, 2
+                                ),
+                            }
+                        )
+
             _unified_feed = await load_unified_game_reads(
                 db,
                 events,
@@ -14045,6 +14066,7 @@ async def _score_events(
                 include_same_league_external=True,
                 include_odds=True,
                 fold_card_fn=folded_card_numbers_batch,
+                stage_timer_fn=_stage_timer,
                 fault_tolerant_external=True,
                 fault_tolerant_odds=True,
                 now=now,
@@ -15570,7 +15592,7 @@ async def _score_sports_mode_futures(
                 if _comm and _comm < now - timedelta(days=6):
                     continue
             if my_teams_only:
-                _m_sport_key = _m.sport.key if getattr(_m, "sport", None) else None
+                _m_sport_key = _m.sport.key if _m.sport else None
                 if _m_sport_key and _m_sport_key not in MY_STUFF_ALLOWED_SPORT_KEYS:
                     continue
                 if not _m_sport_key and getattr(_m, "llm_sport_category", None):
@@ -16372,10 +16394,11 @@ async def _score_sports_mode_futures(
             market=market,
         )
 
+        _resolved_sport_key = resolved_futures_sport_key(market)
         futures_data = {
             "id": market.id,
             "name": display_name,
-            "sport": market.sport.key if market.sport else None,
+            "sport": _resolved_sport_key,
             "sport_name": market.sport.name if market.sport else None,
             "llm_sport_category": _effective_llm_category,
             "mutually_exclusive": _market_exclusivity(market),
@@ -16526,8 +16549,8 @@ async def _score_sports_mode_futures(
             "outcome_team_ids": [int(tid) for tid in outcome_team_ids_for_p],
             "futures_market_id": int(market.id),
             "sport_key": (
-                str(market.sport.key)
-                if market.sport and market.sport.key is not None
+                str(_resolved_sport_key)
+                if _resolved_sport_key is not None
                 else None
             ),
             "outcome_names": [str(n) for n in outcome_names],
@@ -18415,6 +18438,7 @@ async def _score_futures(
                 highlight_result.reasons.extend(f"quality:{r}" for r in quality.reasons)
 
             # Apply personalization multiplier
+            _resolved_market_sport_key = resolved_futures_sport_key(market)
             outcome_team_ids = [o.team_id for o in market.outcomes if o.team_id is not None]
 
             # my_teams_only: skip futures that don't involve the user's teams
@@ -18572,7 +18596,7 @@ async def _score_futures(
                 sport_category=market.llm_sport_category,
                 outcome_team_ids=outcome_team_ids,
                 futures_market_id=market.id,
-                sport_key=market.sport.key if market.sport else None,
+                sport_key=_resolved_market_sport_key,
                 outcome_names=outcome_names,
                 feature_tokens=list(_pers_feature_tokens)
                 + list(
@@ -18736,7 +18760,7 @@ async def _score_futures(
             futures_data = {
                 "id": market.id,
                 "name": display_name,
-                "sport": market.sport.key if market.sport else None,
+                "sport": _resolved_market_sport_key,
                 "sport_name": market.sport.name if market.sport else None,
                 "llm_sport_category": effective_llm_category,
                 "mutually_exclusive": _market_exclusivity(market),
@@ -21186,7 +21210,34 @@ async def get_sports_day_feed(
         sports_day_ttl_seconds,
     )
 
+    from fastapi.params import Param as _FastAPIParam
+
+    if isinstance(tz, _FastAPIParam):
+        tz = tz.default
+    if isinstance(utc_offset_minutes, _FastAPIParam):
+        utc_offset_minutes = utc_offset_minutes.default
+    if isinstance(tz_offset_minutes, _FastAPIParam):
+        tz_offset_minutes = tz_offset_minutes.default
+    if isinstance(sport, _FastAPIParam):
+        sport = sport.default
+
     started_at = time.perf_counter()
+    timing_records: list[dict[str, float | str]] = []
+    timing_prev = started_at
+
+    def _mark_sd_stage(stage: str) -> None:
+        nonlocal timing_prev
+        timing_prev = _record_feed_timing(timing_records, started_at, timing_prev, stage)
+
+    def _set_sd_stage_headers() -> None:
+        stages = _summarize_feed_stages(timing_records)
+        if stages:
+            top = sorted(
+                stages.items(),
+                key=lambda kv: kv[1] if isinstance(kv[1], (int, float)) else 0.0,
+                reverse=True,
+            )[:10]
+            response.headers["X-Feed-Stages"] = ",".join(f"{s}={ms}" for s, ms in top)[:900]
     if (
         tz is None
         and utc_offset_minutes is not None
@@ -21283,6 +21334,7 @@ async def get_sports_day_feed(
             limit=cap,
         )
         raw_events = list((await db.execute(stmt)).scalars().all())
+        _mark_sd_stage("sports_day.candidate_query")
         truncated = len(raw_events) > cap
         events = raw_events[:cap]
         candidate_count = len(events)
@@ -21304,11 +21356,16 @@ async def get_sports_day_feed(
                 sport_filter=clean_sport,
                 ctx=PersonalizationContext(),
                 sports_mode=True,
+                timing_records=timing_records,
+                timing_started_at=started_at,
                 day_events=events,
             )
+            timing_prev = time.perf_counter()
             if window.day_kind in ("past", "today") and scored_items:
                 await _attach_feed_venue_settlement(db, scored_items, now)
+                _mark_sd_stage("sports_day.settlement")
             scored_items = publish_sports_day_items(scored_items, _publish_feed_item)
+            _mark_sd_stage("sports_day.publish")
 
         if len(scored_items) < candidate_count:
             scored_ids: set[int] = set()
@@ -21361,6 +21418,20 @@ async def get_sports_day_feed(
 
         _set_feed_cache_status(response, "miss")
         _set_feed_timing_header(response, started_at)
+        _set_sd_stage_headers()
+        total_ms = round((time.perf_counter() - started_at) * 1000, 2)
+        if total_ms >= 1000.0:
+            logger.warning(
+                "sports_day_slow_build day=%s day_kind=%s tz=%s candidates=%d returned=%d prewarm=%s total_ms=%s stages=%s",
+                window.day_iso,
+                window.day_kind,
+                window.timezone_label,
+                candidate_count,
+                len(scored_items),
+                force_rebuild,
+                total_ms,
+                _summarize_feed_stages(timing_records),
+            )
         return payload
     except BaseException as exc:
         _rc.finish_build(cache_key, sf_future, exc=exc)

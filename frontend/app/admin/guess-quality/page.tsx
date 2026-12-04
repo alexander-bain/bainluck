@@ -377,7 +377,7 @@ export default function GuessQualityPage() {
                   <th className="py-2 px-2 font-medium">Writer &amp; Second Look</th>
                   <th className="py-2 px-2 font-medium">Your Check</th>
                   <th className="py-2 px-2 font-medium">Finished</th>
-                  <th className="py-2 px-2 font-medium">Tap / ≤10</th>
+                  <th className="py-2 px-2 font-medium">Exact / Within 10</th>
                   <th className="py-2 px-2 font-medium">Card Ratings</th>
                   <th className="py-2 px-2 font-medium">Roast Ratings</th>
                   <th className="py-2 px-2 font-medium">Time / Next Day</th>
@@ -430,7 +430,7 @@ export default function GuessQualityPage() {
 
                         <td className="py-2.5 px-2 tabular-nums">
                           <div className="text-text-primary font-medium">
-                            {pct(row.layer1.plain_restatement_share)} ({row.layer1.our_cards_count} ours)
+                            {pct(row.layer1.plain_restatement_share)} restatement ({row.layer1.our_cards_count} original)
                           </div>
                           <div className="text-[11px] text-text-secondary-strong">
                             2nd look: {row.layer1.second_look_calls} calls · {row.layer1.second_look_refused} refused
@@ -441,8 +441,10 @@ export default function GuessQualityPage() {
                         </td>
 
                         <td className="py-2.5 px-2">
-                          <div className="text-text-secondary-strong">
-                            {row.layer2.judge_score ?? "Pending"}
+                          <div className="text-text-secondary-strong tabular-nums">
+                            {row.layer2.judge_score !== null
+                              ? `${row.layer2.judge_score}/100 judge`
+                              : "Check pending"}
                           </div>
                           <div className="text-[11px] text-text-secondary-strong tabular-nums">
                             {ownerRatingsUnavailable ? "Ratings unavailable" : `${row.layer3.owner_ratings_count} rated by you`}

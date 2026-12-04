@@ -113,13 +113,16 @@ final class GameAlertsPreference13083 {
     ) async -> UNAuthorizationStatus {
         let status = await requestPermission()
         defaults.set(true, forKey: Self.pinPromptHandledKey)
-        setEnabled(Self.isNotificationAuthorized(status))
+        let authorized = Self.isNotificationAuthorized(status)
+        setEnabled(authorized)
+        AnonymousFunnelCounts608A.shared.recordReminderChoice(accepted: authorized)
         return status
     }
 
     /// Records that the reader declined the contextual ask at the pin so we never nag on later pins.
     func declinePinPrompt() {
         defaults.set(true, forKey: Self.pinPromptHandledKey)
+        AnonymousFunnelCounts608A.shared.recordReminderChoice(accepted: false)
         if isEnabled {
             setEnabled(false)
         }

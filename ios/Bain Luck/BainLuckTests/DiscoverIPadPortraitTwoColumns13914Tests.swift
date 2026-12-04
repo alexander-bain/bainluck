@@ -1159,7 +1159,8 @@ final class DiscoverIPadPortraitTwoColumns13914Tests: XCTestCase {
             let (afterImg, afterFrames) = await renderAndMeasure(
                 DiscoverView(
                     macPlace: place,
-                    machineryPreviewLoader: StubMachineryLoader13914(entries: machineryEntries)
+                    machineryPreviewLoader: StubMachineryLoader13914(entries: machineryEntries),
+                    initialMachineryPreviewItems: machineryEntries
                 ),
                 outerSize: size,
                 detailSizeClass: .regular,

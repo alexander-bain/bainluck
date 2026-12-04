@@ -121,7 +121,7 @@ final class AX5CardCutOffs13163To13169Tests: XCTestCase {
                 let img = renderSnapshot(
                     NativeFuturesDiscoverCard(
                         data: data,
-                        feedContext: "Steady at 25%.",
+                        feedContext: "Up 2 points today.",
                         expandedContext: nil,
                         navigationPath: .constant(NavigationPath())
                     ),
