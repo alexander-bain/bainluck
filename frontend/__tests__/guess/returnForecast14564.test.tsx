@@ -360,27 +360,79 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     expect(host.querySelector('[data-testid="return-settlement"]')).toBeNull();
   });
 
-  it("prints no percentage when fewer than 100 players exist on every basis (n = 99)", async () => {
-    const alex = {
-      ...emptyEntry(DAILY_PACK, "Alex", "here"),
-      guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
-      times: [10, 12, 14],
-    };
-    saveGame({
-      packId: DAILY_PACK.id,
-      phase: "results",
-      index: DAILY_PACK.cards.length - 1,
-      turn: 0,
-      here: [alex],
-      link: [],
-    });
-    installFetchMock("first_session", "under_100");
-    await act(async () => {
-      root?.render(<ChanceGame pack={DAILY_PACK} />);
-    });
-    await flushUi(5);
-    expect(host.querySelector('[data-testid="return-forecast-card"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="return-forecast-pct"]')).toBeNull();
-    expect(host.querySelector('[data-testid="return-forecast-basis"]')?.textContent).toBe(TOO_FEW_PLAYERS_LINE);
-  });
+  it.each([
+    {
+      place: "in-play card",
+      screenSelector: '[data-testid="card"]',
+      makeState: () => ({
+        packId: DAILY_PACK.id,
+        phase: "play" as const,
+        index: 0,
+        turn: 0,
+        here: [emptyEntry(DAILY_PACK, "Alex", "here")],
+        link: [],
+      }),
+    },
+    {
+      place: "step-end summary",
+      screenSelector: '[data-testid="step-end"]',
+      makeState: () => {
+        const alex = emptyEntry(DAILY_PACK, "Alex", "here");
+        for (let i = 0; i < DAILY_PACK.perRound; i += 1) {
+          alex.guesses[i] = fullGuess(DAILY_PACK.cards[i]);
+          alex.times[i] = 10;
+        }
+        return {
+          packId: DAILY_PACK.id,
+          phase: "round" as const,
+          index: DAILY_PACK.perRound - 1,
+          turn: 0,
+          here: [alex],
+          link: [],
+        };
+      },
+    },
+    {
+      place: "results",
+      screenSelector: '[data-testid="share"]',
+      makeState: () => ({
+        packId: DAILY_PACK.id,
+        phase: "results" as const,
+        index: DAILY_PACK.cards.length - 1,
+        turn: 0,
+        here: [
+          {
+            ...emptyEntry(DAILY_PACK, "Alex", "here"),
+            guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+            times: [10, 12, 14],
+          },
+        ],
+        link: [],
+      }),
+    },
+  ])(
+    "prints no percentage or bare '%' in $place when fewer than 100 players exist (n = 99)",
+    async ({ makeState, screenSelector }) => {
+      saveGame(makeState());
+      installFetchMock("first_session", "under_100");
+      await act(async () => {
+        root?.render(<ChanceGame pack={DAILY_PACK} />);
+      });
+      await flushUi(5);
+      const carryOnBtn = host.querySelector('[data-testid="carry-on"]') as HTMLButtonElement | null;
+      if (carryOnBtn) {
+        await act(async () => {
+          carryOnBtn.click();
+        });
+        await flushUi(3);
+      }
+      expect(host.querySelector(screenSelector)).not.toBeNull();
+      const card = host.querySelector('[data-testid="return-forecast-card"]');
+      expect(card).not.toBeNull();
+      expect(host.querySelector('[data-testid="return-forecast-pct"]')).toBeNull();
+      expect(card?.textContent ?? "").not.toContain("%");
+      expect(host.querySelector('[data-testid="return-forecast-basis"]')?.textContent).toBe(TOO_FEW_PLAYERS_LINE);
+      expect(host.querySelector('[data-testid="return-self-forecast"]')).not.toBeNull();
+    },
+  );
 });

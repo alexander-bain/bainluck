@@ -14,10 +14,10 @@ Privacy & cost invariants:
 from __future__ import annotations
 
 import copy
-import json
 import logging
 import math
 import re
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
 
@@ -26,29 +26,23 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
-    GuessCardRating,
     GuessCardUserRating,
-    GuessGroupEntry,
     GuessReturnDailyGrade,
     GuessReturnModelRun,
     GuessReturnUserForecast,
     UserPin,
     UserPrediction,
 )
-from app.services.llm_models import estimate_cost_usd, resolve_model
-from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat_detailed
 from app.utils.guess_daily import PT_TZ
 
 logger = logging.getLogger(__name__)
 
 RETURN_FORECAST_TASK_NAME = "guess_return_forecast"
 MAX_RETURN_FORECAST_COST_USD_PER_DAY = 0.50
-RETURN_FORECAST_MAX_OUTPUT_TOKENS = 400
 RETURN_FORECAST_RETENTION_DAYS = 60
 RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD = 20
 RETURN_FORECAST_REAL_MIN_N = 100
 RETURN_FORECAST_OBSERVED_WINDOW_DAYS = 28
-RETURN_FORECAST_MIN_SIGNAL_SIDE = 5
 DEFAULT_PLAIN_RATE_PCT = 25
 TOO_FEW_PLAYERS_LINE = (
     "Too few players so far to say. Come back tomorrow and you are one of the first we count."
@@ -242,24 +236,40 @@ def normalize_observed_bases(raw: Any) -> dict[str, dict[str, Any]]:
 async def compute_observed_return_bases(
     db: AsyncSession,
     *,
-    target_day: date,
+    as_of_day: Optional[date] = None,
+    target_day: Optional[date] = None,
     window_days: int = RETURN_FORECAST_OBSERVED_WINDOW_DAYS,
 ) -> dict[str, dict[str, Any]]:
-    """Aggregate 28-day Door G first-day counts and next-day returns into basis entries."""
+    """Aggregate 28-day Door G first-day counts and completed next-day returns into basis entries.
+
+    On `as_of_day` (the calendar day a route or nightly run executes), only first days whose
+    next day has completely finished are counted:
+    - First-day window: `as_of_day - 29` .. `as_of_day - 2`
+    - Return window:    `as_of_day - 28` .. `as_of_day - 1`
+    """
+    ref_day = as_of_day or target_day
+    if ref_day is None:
+        raise ValueError("as_of_day is required")
     bases = empty_observed_bases()
-    d1_start = target_day - timedelta(days=window_days)
-    d1_end = target_day - timedelta(days=1)
+    d1_end = ref_day - timedelta(days=2)
+    d1_start = d1_end - timedelta(days=window_days - 1)
     if d1_end < d1_start:
         return bases
     ret_start = d1_start + timedelta(days=1)
-    ret_end = target_day
+    ret_end = d1_end + timedelta(days=1)
+
+    execute_fn = getattr(db, "execute", None)
+    if not callable(execute_fn):
+        return bases
+    begin_nested_fn = getattr(db, "begin_nested", None)
 
     d1_totals: dict[str, int] = {}
     ret_totals: dict[str, int] = {}
     try:
-        async with db.begin_nested():
+        ctx = begin_nested_fn() if callable(begin_nested_fn) else nullcontext()
+        async with ctx:
             d1_rows = (
-                await db.execute(
+                await execute_fn(
                     text(
                         "SELECT step, SUM(count) AS total FROM funnel_step_counters "
                         "WHERE door = 'G' AND day_pt >= :d1_start AND day_pt <= :d1_end "
@@ -269,7 +279,7 @@ async def compute_observed_return_bases(
                 )
             ).all()
             ret_rows = (
-                await db.execute(
+                await execute_fn(
                     text(
                         "SELECT step, SUM(count) AS total FROM funnel_step_counters "
                         "WHERE door = 'G' AND day_pt >= :ret_start AND day_pt <= :ret_end "
@@ -401,63 +411,6 @@ def _pt_day_utc_bounds(day_pt: date) -> tuple[datetime, datetime]:
     return start, end
 
 
-def _extract_json_dict(raw: str) -> Optional[dict[str, Any]]:
-    text = str(raw or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
-
-
-def _build_nightly_prompt(
-    *,
-    target_day: date,
-    plain_rate_pct: int,
-    daily_games_7d: int,
-    daily_ratings_7d: int,
-    signal_outcomes_14d: Mapping[str, Any],
-    morning_grades_14d: Sequence[Mapping[str, Any]],
-    funnel_step_totals_14d: Optional[Sequence[Mapping[str, Any]]] = None,
-    observed_bases_28d: Optional[Mapping[str, Any]] = None,
-) -> list[dict[str, str]]:
-    """Build aggregate-only prompt expecting JSON NUMBERS ONLY (all UI prose is ours)."""
-    system_prompt = (
-        "You calibrate next-day first-session return weights for Bain Luck's /guess game from aggregate outcomes.\n"
-        'Return JSON NUMBERS ONLY (no prose strings): '
-        '{"base_pct": int (5..85), '
-        '"deltas": {'
-        '"easy_finished": int (-20..25), '
-        '"all_finished": int (-20..25), '
-        '"self_yes": int (-20..25), '
-        '"self_maybe": int (-20..25), '
-        '"self_no": int (-20..25), '
-        '"ask_challenge": int (-20..25), '
-        '"ask_follow": int (-20..25), '
-        '"ask_reminder": int (-20..25), '
-        '"ask_account": int (-20..25)'
-        "}}."
-    )
-    user_payload: dict[str, Any] = {
-        "target_day": target_day.isoformat(),
-        "plain_rate_pct": int(plain_rate_pct),
-        "daily_games_7d": int(daily_games_7d),
-        "daily_ratings_7d": int(daily_ratings_7d),
-        "signal_outcomes_14d": signal_outcomes_14d,
-        "morning_grades_14d": list(morning_grades_14d),
-    }
-    if funnel_step_totals_14d:
-        user_payload["funnel_step_totals_14d"] = list(funnel_step_totals_14d)
-    if observed_bases_28d:
-        user_payload["observed_bases_28d"] = dict(observed_bases_28d)
-    return [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": json.dumps(user_payload, separators=(",", ":"))},
-    ]
-
-
 async def _upsert_model_run(
     db: AsyncSession,
     *,
@@ -500,105 +453,6 @@ async def _upsert_model_run(
         existing.created_at = created_at
 
 
-async def _gather_14d_training_aggregates(
-    db: AsyncSession, *, target_day: date
-) -> tuple[int, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Aggregate 14-day settled outcome counts, morning grades, and funnel counts (totals only)."""
-    outcomes_start = target_day - timedelta(days=14)
-    settled_rows = (
-        await db.scalars(
-            select(GuessReturnUserForecast).where(
-                GuessReturnUserForecast.day_pt >= outcomes_start,
-                GuessReturnUserForecast.day_pt < target_day,
-                GuessReturnUserForecast.returned_next_day.is_not(None),
-            )
-        )
-    ).all()
-
-    tracked_signals = TRACKED_FORECAST_SIGNALS
-    signal_stats: dict[str, dict[str, dict[str, int]]] = {
-        k: {
-            "with_signal": {"n": 0, "returned": 0},
-            "without_signal": {"n": 0, "returned": 0},
-        }
-        for k in tracked_signals
-    }
-    total_settled = len(settled_rows)
-    total_returned = 0
-    for row in settled_rows:
-        returned = bool(row.returned_next_day)
-        if returned:
-            total_returned += 1
-        sig = row.signals_json if isinstance(row.signals_json, Mapping) else {}
-        asks = row.asks_accepted if isinstance(row.asks_accepted, list) else []
-        for key in tracked_signals:
-            active = bool(sig.get(key))
-            if row.self_forecast in SELF_FORECAST_VALUES and key.startswith("self_"):
-                active = key == f"self_{row.self_forecast}"
-            elif key.startswith("ask_") and key[4:] in asks:
-                active = True
-            bucket = signal_stats[key]["with_signal" if active else "without_signal"]
-            bucket["n"] += 1
-            if returned:
-                bucket["returned"] += 1
-
-    signal_outcomes_14d: dict[str, Any] = {
-        "total_settled": total_settled,
-        "total_returned": total_returned,
-        "signals": {
-            k: v
-            for k, v in signal_stats.items()
-            if v["with_signal"]["n"] >= RETURN_FORECAST_MIN_SIGNAL_SIDE
-            and v["without_signal"]["n"] >= RETURN_FORECAST_MIN_SIGNAL_SIDE
-        },
-    }
-
-    grade_rows = (
-        await db.scalars(
-            select(GuessReturnDailyGrade)
-            .where(
-                GuessReturnDailyGrade.day_pt >= outcomes_start,
-                GuessReturnDailyGrade.day_pt < target_day,
-                GuessReturnDailyGrade.model_brier.is_not(None),
-            )
-            .order_by(GuessReturnDailyGrade.day_pt.desc())
-            .limit(14)
-        )
-    ).all()
-    morning_grades_14d = [
-        {
-            "day": g.day_pt.isoformat(),
-            "n_graded": int(g.n_graded or 0),
-            "plain_rate_pct": int(g.plain_rate_pct or DEFAULT_PLAIN_RATE_PCT),
-            "model_brier": g.model_brier,
-            "plain_brier": g.plain_brier,
-        }
-        for g in grade_rows
-    ]
-
-    funnel_step_totals_14d: list[dict[str, Any]] = []
-    try:
-        async with db.begin_nested():
-            funnel_rows = (
-                await db.execute(
-                    text(
-                        "SELECT door, step, SUM(count) AS total FROM funnel_step_counters "
-                        "WHERE day_pt >= :start_day AND day_pt < :end_day GROUP BY door, step"
-                    ),
-                    {"start_day": outcomes_start, "end_day": target_day},
-                )
-            ).all()
-        funnel_step_totals_14d = [
-            {"door": str(door), "step": str(step), "total": int(total or 0)}
-            for door, step, total in sorted(funnel_rows, key=lambda r: (str(r[0]), str(r[1])))
-            if int(total or 0) > 0
-        ]
-    except (OperationalError, ProgrammingError):
-        pass
-
-    return total_settled, signal_outcomes_14d, morning_grades_14d, funnel_step_totals_14d
-
-
 async def run_nightly_return_forecast(
     db: AsyncSession,
     *,
@@ -607,30 +461,10 @@ async def run_nightly_return_forecast(
     client: Any = None,
     max_cost_usd: float = MAX_RETURN_FORECAST_COST_USD_PER_DAY,
 ) -> dict[str, Any]:
-    """Run at most 1 nightly model call under `max_cost_usd` ($0.50) and store day + signed-in forecasts."""
+    """Record 28-day observed Door G return counts for `target_day` with zero model calls (Call 146)."""
+    del client, max_cost_usd  # Call 146: nightly model call stays off until a reader uses model output.
     now = reference_time if reference_time.tzinfo is not None else reference_time.replace(tzinfo=timezone.utc)
-    cap_usd = min(float(max_cost_usd), MAX_RETURN_FORECAST_COST_USD_PER_DAY)
-    window_start = target_day - timedelta(days=7)
-
-    daily_games_7d = int(
-        await db.scalar(
-            select(func.count(GuessGroupEntry.id)).where(
-                GuessGroupEntry.day_pt >= window_start,
-                GuessGroupEntry.day_pt < target_day,
-                GuessGroupEntry.hidden_at.is_(None),
-            )
-        )
-        or 0
-    )
-    rating_rows = (
-        await db.execute(
-            select(GuessCardRating.card_up, GuessCardRating.card_down).where(
-                GuessCardRating.day_pt >= window_start,
-                GuessCardRating.day_pt < target_day,
-            )
-        )
-    ).all()
-    daily_ratings_7d = sum(int(u or 0) + int(d or 0) for u, d in rating_rows)
+    cutoff_as_of_day = target_day - timedelta(days=1)
 
     latest_grade = await db.scalar(
         select(GuessReturnDailyGrade).order_by(GuessReturnDailyGrade.day_pt.desc()).limit(1)
@@ -641,69 +475,31 @@ async def run_nightly_return_forecast(
         else DEFAULT_PLAIN_RATE_PCT
     )
 
-    total_settled_14d, signal_outcomes_14d, morning_grades_14d, funnel_step_totals_14d = (
-        await _gather_14d_training_aggregates(db, target_day=target_day)
+    outcomes_start = target_day - timedelta(days=14)
+    total_settled_14d = int(
+        await db.scalar(
+            select(func.count(GuessReturnUserForecast.id)).where(
+                GuessReturnUserForecast.day_pt >= outcomes_start,
+                GuessReturnUserForecast.day_pt < target_day,
+                GuessReturnUserForecast.returned_next_day.is_not(None),
+            )
+        )
+        or 0
     )
-    observed_bases_28d = await compute_observed_return_bases(db, target_day=target_day)
 
+    observed_bases_28d = await compute_observed_return_bases(db, as_of_day=cutoff_as_of_day)
     rules = normalize_rules({"observed_bases": observed_bases_28d})
-    model_name = resolve_model(RETURN_FORECAST_TASK_NAME, today=now.date())
+
+    model_name = "counts_only"
     prompt_tokens = 0
     completion_tokens = 0
     cost_usd = 0.0
-    if total_settled_14d == 0:
-        status = "no_outcomes_yet"
-    elif total_settled_14d < RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD:
-        status = "too_few_outcomes"
-    else:
-        status = "fallback_rules"
-
-    if total_settled_14d >= RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD and client is not None:
-        budget = JobBudget(cap_usd)
-        messages = _build_nightly_prompt(
-            target_day=target_day,
-            plain_rate_pct=plain_rate_pct,
-            daily_games_7d=daily_games_7d,
-            daily_ratings_7d=daily_ratings_7d,
-            signal_outcomes_14d=signal_outcomes_14d,
-            morning_grades_14d=morning_grades_14d,
-            funnel_step_totals_14d=funnel_step_totals_14d,
-            observed_bases_28d=observed_bases_28d,
-        )
-        try:
-            chat_res = complete_chat_detailed(
-                "guess_return_forecast",
-                client,
-                messages=messages,
-                max_output_tokens=RETURN_FORECAST_MAX_OUTPUT_TOKENS,
-                temperature=0.2,
-                max_retries=0,
-                job_budget=budget,
-                today=now.date(),
-                response_format={"type": "json_object"},
-            )
-            model_name = str(chat_res.model or model_name)
-            resp = chat_res.response
-            usage = getattr(resp, "usage", None)
-            prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0)
-            completion_tokens = int(getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0)
-            est = chat_res.cost_usd if chat_res.cost_usd is not None else (estimate_cost_usd(model_name, usage) or 0.0)
-            cost_usd = round(float(est), 6)
-            choices = getattr(resp, "choices", None) or []
-            raw_content = getattr(getattr(choices[0], "message", None), "content", "") if choices else ""
-            parsed = _extract_json_dict(raw_content)
-            if parsed is not None:
-                parsed_with_observed = dict(parsed)
-                parsed_with_observed["observed_bases"] = observed_bases_28d
-                rules = normalize_rules(parsed_with_observed)
-                status = "model_ready"
-            else:
-                status = "fallback_parse_error"
-        except LLMCallRefused:
-            status = "budget_refused"
-        except Exception as exc:
-            logger.warning("nightly return forecast fallback for %s: %s", target_day.isoformat(), exc)
-            status = "fallback_error"
+    cap_usd = 0.0
+    has_observed_100 = any(
+        int(entry.get("n", 0) or 0) >= RETURN_FORECAST_REAL_MIN_N
+        for entry in observed_bases_28d.values()
+    )
+    status = "counts_ready" if has_observed_100 else "counts_only_under_100"
 
     await _upsert_model_run(
         db,
@@ -719,8 +515,6 @@ async def run_nightly_return_forecast(
         created_at=now,
     )
 
-    # Call 134: return forecasts are strictly first-session only (written via live first-session activity),
-    # so nightly batch calibrates `GuessReturnModelRun` rules without writing repeat-day user forecasts.
     await db.commit()
     return {
         "terminal": "complete",
@@ -729,10 +523,10 @@ async def run_nightly_return_forecast(
         "status": status,
         "settled_outcomes_14d": total_settled_14d,
         "users_written": 0,
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "estimated_cost_usd": cost_usd,
-        "cap_usd": cap_usd,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "estimated_cost_usd": 0.0,
+        "cap_usd": 0.0,
     }
 
 

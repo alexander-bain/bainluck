@@ -185,6 +185,64 @@ const QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
 const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 
+function ReturnForecastCard({
+  forecast,
+  selfForecast,
+  onChooseSelf,
+  className = PANEL,
+}: {
+  forecast: { pct: number | null; basis: string };
+  selfForecast: ReturnSelfForecast | null;
+  onChooseSelf: (val: ReturnSelfForecast) => void;
+  className?: string;
+}) {
+  return (
+    <section className={className} data-testid="return-forecast-card">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-sm font-black text-text-primary">Chance you&apos;re back tomorrow</span>
+        {forecast.pct !== null && (
+          <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
+            {forecast.pct}%
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
+        {forecast.basis}
+      </p>
+      <div className="mt-3 border-t border-surface-border pt-3" data-testid="return-self-forecast">
+        <div className="text-xs font-black text-text-primary">Back tomorrow?</div>
+        <div className="mt-2 grid grid-cols-3 gap-2">
+          {(
+            [
+              { value: "yes", label: "Yes" },
+              { value: "maybe", label: "Maybe" },
+              { value: "no", label: "No" },
+            ] as const
+          ).map((opt) => {
+            const selected = selfForecast === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => onChooseSelf(opt.value)}
+                data-testid={`return-self-${opt.value}`}
+                className={`min-h-[44px] rounded-2xl border-2 px-2 text-sm font-black active:scale-95 ${
+                  selected
+                    ? "border-text-primary bg-text-primary text-white"
+                    : "border-surface-border bg-surface-card text-text-primary"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 // The chance of winning is an estimate from played-out games, so
 // it never prints a flat 0% or 100% while cards are still to come.
 function percent(value: number): string {
@@ -2059,17 +2117,12 @@ export default function ChanceGame({
             </p>
           )}
           {!isLegacyPack && effectiveReturnStage === "first_session" && (
-            <section className={`${PANEL} mt-2`} data-testid="return-forecast-card">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-sm font-black text-text-primary">Chance you&apos;re back tomorrow</span>
-                <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
-                  {liveReturnForecast.pct}%
-                </span>
-              </div>
-              <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
-                {liveReturnForecast.basis}
-              </p>
-            </section>
+            <ReturnForecastCard
+              forecast={liveReturnForecast}
+              selfForecast={returnSelfForecast}
+              onChooseSelf={chooseReturnSelfForecast}
+              className={`${PANEL} mt-2`}
+            />
           )}
         </div>
       </div>
@@ -2278,17 +2331,11 @@ export default function ChanceGame({
             </details>
           )}
           {!isLegacyPack && effectiveReturnStage === "first_session" && (
-            <section className={PANEL} data-testid="return-forecast-card">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-sm font-black text-text-primary">Chance you&apos;re back tomorrow</span>
-                <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
-                  {liveReturnForecast.pct}%
-                </span>
-              </div>
-              <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
-                {liveReturnForecast.basis}
-              </p>
-            </section>
+            <ReturnForecastCard
+              forecast={liveReturnForecast}
+              selfForecast={returnSelfForecast}
+              onChooseSelf={chooseReturnSelfForecast}
+            />
           )}
         </div>
       </div>
@@ -2467,49 +2514,11 @@ export default function ChanceGame({
         )}
 
         {!isLegacyPack && effectiveReturnStage === "first_session" && (
-          <section className={PANEL} data-testid="return-forecast-card">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-sm font-black text-text-primary">Chance you&apos;re back tomorrow</span>
-              {liveReturnForecast.pct !== null && (
-                <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
-                  {liveReturnForecast.pct}%
-                </span>
-              )}
-            </div>
-            <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
-              {liveReturnForecast.basis}
-            </p>
-            <div className="mt-3 border-t border-surface-border pt-3" data-testid="return-self-forecast">
-              <div className="text-xs font-black text-text-primary">Back tomorrow?</div>
-              <div className="mt-2 grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { value: "yes", label: "Yes" },
-                    { value: "maybe", label: "Maybe" },
-                    { value: "no", label: "No" },
-                  ] as const
-                ).map((opt) => {
-                  const selected = returnSelfForecast === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => chooseReturnSelfForecast(opt.value)}
-                      data-testid={`return-self-${opt.value}`}
-                      className={`min-h-[44px] rounded-2xl border-2 px-2 text-sm font-black active:scale-95 ${
-                        selected
-                          ? "border-text-primary bg-text-primary text-white"
-                          : "border-surface-border bg-surface-card text-text-primary"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
+          <ReturnForecastCard
+            forecast={liveReturnForecast}
+            selfForecast={returnSelfForecast}
+            onChooseSelf={chooseReturnSelfForecast}
+          />
         )}
 
         {!isLegacyPack && effectiveReturnStage === "first_return" && returnSettlementLine && !settledOnHomeThisVisit && (

@@ -1204,7 +1204,7 @@ async def get_guess_admin_eval_summary(
             return_grades_error = "query_failed"
             logger.exception("eval-summary guess_return_forecast query failed: %s", exc)
 
-    observed_bases_admin = await compute_observed_return_bases(db, target_day=today_pt())
+    observed_bases_admin = await compute_observed_return_bases(db, as_of_day=today_pt())
 
     return {
         "authorized": True,
@@ -1288,7 +1288,7 @@ async def get_guess_return_forecast(
             and isinstance(run_row.rules_json.get("observed_bases"), dict)
         )
         if not has_today_observed:
-            rules["observed_bases"] = await compute_observed_return_bases(db, target_day=day)
+            rules["observed_bases"] = await compute_observed_return_bases(db, as_of_day=day)
     except (OperationalError, ProgrammingError):
         return {
             "mode": "session",
@@ -1429,7 +1429,7 @@ async def record_guess_return_activity(
             and isinstance(run_row.rules_json.get("observed_bases"), dict)
         )
         if not has_today_observed:
-            rules["observed_bases"] = await compute_observed_return_bases(db, target_day=day)
+            rules["observed_bases"] = await compute_observed_return_bases(db, as_of_day=day)
 
         if first_row is None:
             if body.stage == "grade_shown" or await _account_played_before_day(db, user_id=uid, day=day):

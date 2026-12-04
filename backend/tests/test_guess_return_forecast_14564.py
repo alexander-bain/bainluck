@@ -39,6 +39,7 @@ from app.utils.guess_return_forecast import (
     RETURN_FORECAST_RETENTION_DAYS,
     TOO_FEW_PLAYERS_LINE,
     build_settlement_line,
+    compute_observed_return_bases,
     compute_session_return_forecast,
     normalize_rules,
     run_morning_return_forecast_grade,
@@ -375,7 +376,7 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
         client=empty_client,
         max_cost_usd=MAX_RETURN_FORECAST_COST_USD_PER_DAY,
     )
-    assert res_empty["status"] == "no_outcomes_yet"
+    assert res_empty["status"] == "counts_only_under_100"
     assert res_empty["estimated_cost_usd"] == 0.0
     assert len(empty_calls) == 0
 
@@ -415,7 +416,7 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
         client=few_client,
         max_cost_usd=MAX_RETURN_FORECAST_COST_USD_PER_DAY,
     )
-    assert res_few["status"] == "too_few_outcomes"
+    assert res_few["status"] == "counts_only_under_100"
     assert res_few["estimated_cost_usd"] == 0.0
     assert len(few_calls) == 0
 
@@ -512,29 +513,20 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
         max_cost_usd=MAX_RETURN_FORECAST_COST_USD_PER_DAY,
     )
     assert res_night["terminal"] == "complete"
-    assert res_night["status"] == "model_ready"
+    assert res_night["status"] == "counts_only_under_100"
     assert res_night["settled_outcomes_14d"] == 20
-    assert res_night["cap_usd"] == 0.50
-    assert res_night["estimated_cost_usd"] <= 0.50
-    assert len(model_calls) == 1
+    assert res_night["cap_usd"] == 0.0
+    assert res_night["estimated_cost_usd"] == 0.0
+    assert res_night["prompt_tokens"] == 0
+    assert res_night["completion_tokens"] == 0
+    assert len(model_calls) == 0  # Call 146: nightly model call stays off
     assert res_night["users_written"] == 0
-
-    sent_blob = json.dumps(model_calls[0]["messages"])
-    sent_payload = json.loads(model_calls[0]["messages"][1]["content"])
-    assert "signal_outcomes_14d" in sent_payload
-    assert "easy_finished" in sent_payload["signal_outcomes_14d"]["signals"]
-    assert "all_finished" in sent_payload["signal_outcomes_14d"]["signals"]
-    assert "self_yes" in sent_payload["deltas"] if "deltas" in sent_payload else True
-    assert "self_yes" in model_calls[0]["messages"][0]["content"]
-    assert "ask_challenge" in model_calls[0]["messages"][0]["content"]
-    assert "secret-alice" not in sent_blob
-    assert "Alice Private" not in sent_blob
-    assert "user_id" not in sent_blob
 
     run_row = db_sess.get(GuessReturnModelRun, day)
     assert run_row is not None
-    assert run_row.rules_json["base_basis"] == "Based on what you played today."
-    assert run_row.rules_json["deltas"]["all_finished"]["reason"] == "Finished all 15 cards."
+    assert run_row.model_name == "counts_only"
+    assert run_row.estimated_cost_usd == 0.0
+    assert "observed_bases" in run_row.rules_json
 
     grade_res = await run_morning_return_forecast_grade(
         async_db,
@@ -558,7 +550,7 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
         is None
     )
 
-    # Cap enforcement: zero-dollar cap refuses LLM call before calling client
+    # Zero-cost task call still executes zero model calls even if a client is supplied
     set_ledger(MemoryBudgetLedger())
     refused_calls: list[dict] = []
     refuse_client = SimpleNamespace(
@@ -571,7 +563,8 @@ async def test_nightly_outcomes_empty_skips_call_and_outcomes_prompt_has_no_pii_
         client=refuse_client,
         max_cost_usd=0.0,
     )
-    assert res_capped["status"] == "budget_refused"
+    assert res_capped["status"] == "counts_only_under_100"
+    assert res_capped["estimated_cost_usd"] == 0.0
     assert len(refused_calls) == 0
 
     db_sess.close()
@@ -603,36 +596,40 @@ async def _post_browser_counts(client: AsyncClient, records: list[tuple[str, str
 
 @pytest.mark.asyncio
 async def test_200_made_up_browsers_all_fifteen_returns_60_pct_and_exact_sentence(monkeypatch):
-    """Fable Done-when test #1: 200 browsers pushed through POST /api/funnel/count produce 60%."""
+    """Fable Done-when test #1: 200 browsers whose next day is over produce 60% via POST /api/funnel/count."""
+    from app.routes import funnel as funnel_route
     from app.routes import guess as guess_route
 
     engine = create_engine("sqlite:///:memory:")
     _create_forecast_tables(engine)
     db_sess = sessionmaker(bind=engine)()
     async_db = _SyncAsyncSession(db_sess)
-    monkeypatch.setattr(guess_route, "today_pt", lambda: date(2026, 12, 4))
 
     app.dependency_overrides[get_db] = lambda: async_db
     app.dependency_overrides[get_db_rw] = lambda: async_db
     app.dependency_overrides[get_optional_user] = lambda: None
     try:
-        events: list[tuple[str, str]] = []
-        # 100 made-up browsers finish all 15 on Dec 3 (60 return Dec 4)
+        day_minus_2: list[tuple[str, str]] = []
+        day_minus_1: list[tuple[str, str]] = []
+        # 100 made-up browsers finish all 15 on Dec 2 (60 return Dec 3); 100 do not finish (15 return Dec 3).
         for idx in range(100):
-            events.append(("2026-12-03", "arrived"))
-            events.append(("2026-12-03", "d1_all_fifteen_finished"))
+            day_minus_2.append(("2026-12-02", "arrived"))
+            day_minus_2.append(("2026-12-02", "d1_all_fifteen_finished"))
             if idx < 60:
-                events.append(("2026-12-04", "opened_next_day"))
-                events.append(("2026-12-04", "back_after_all_fifteen_finished"))
-        # 100 made-up browsers do not finish all 15 on Dec 3 (15 return Dec 4)
+                day_minus_1.append(("2026-12-03", "opened_next_day"))
+                day_minus_1.append(("2026-12-03", "back_after_all_fifteen_finished"))
         for idx in range(100):
-            events.append(("2026-12-03", "arrived"))
+            day_minus_2.append(("2026-12-02", "arrived"))
             if idx < 15:
-                events.append(("2026-12-04", "opened_next_day"))
+                day_minus_1.append(("2026-12-03", "opened_next_day"))
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            await _post_browser_counts(client, events)
+            monkeypatch.setattr(funnel_route, "_today_pt", lambda: date(2026, 12, 2))
+            await _post_browser_counts(client, day_minus_2)
+            monkeypatch.setattr(funnel_route, "_today_pt", lambda: date(2026, 12, 3))
+            await _post_browser_counts(client, day_minus_1)
 
+            monkeypatch.setattr(guess_route, "today_pt", lambda: date(2026, 12, 4))
             r_forecast = await client.get("/api/guess/return-forecast")
             assert r_forecast.status_code == 200
             payload = r_forecast.json()
@@ -654,30 +651,35 @@ async def test_200_made_up_browsers_all_fifteen_returns_60_pct_and_exact_sentenc
 @pytest.mark.asyncio
 async def test_99_players_has_no_number_of_its_own_and_falls_back(monkeypatch):
     """Fable Done-when test #2: 99 players on a basis prints no percentage for that basis."""
+    from app.routes import funnel as funnel_route
     from app.routes import guess as guess_route
 
     engine = create_engine("sqlite:///:memory:")
     _create_forecast_tables(engine)
     db_sess = sessionmaker(bind=engine)()
     async_db = _SyncAsyncSession(db_sess)
-    monkeypatch.setattr(guess_route, "today_pt", lambda: date(2026, 12, 4))
 
     app.dependency_overrides[get_db] = lambda: async_db
     app.dependency_overrides[get_db_rw] = lambda: async_db
     app.dependency_overrides[get_optional_user] = lambda: None
     try:
-        events: list[tuple[str, str]] = []
+        day_minus_2: list[tuple[str, str]] = []
+        day_minus_1: list[tuple[str, str]] = []
         for idx in range(99):
-            events.append(("2026-12-03", "arrived"))
-            events.append(("2026-12-03", "d1_all_fifteen_finished"))
+            day_minus_2.append(("2026-12-02", "arrived"))
+            day_minus_2.append(("2026-12-02", "d1_all_fifteen_finished"))
             if idx < 40:
-                events.append(("2026-12-04", "opened_next_day"))
+                day_minus_1.append(("2026-12-03", "opened_next_day"))
             if idx < 60:
-                events.append(("2026-12-04", "back_after_all_fifteen_finished"))
+                day_minus_1.append(("2026-12-03", "back_after_all_fifteen_finished"))
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            await _post_browser_counts(client, events)
+            monkeypatch.setattr(funnel_route, "_today_pt", lambda: date(2026, 12, 2))
+            await _post_browser_counts(client, day_minus_2)
+            monkeypatch.setattr(funnel_route, "_today_pt", lambda: date(2026, 12, 3))
+            await _post_browser_counts(client, day_minus_1)
 
+            monkeypatch.setattr(guess_route, "today_pt", lambda: date(2026, 12, 4))
             r_under = await client.get("/api/guess/return-forecast")
             assert r_under.status_code == 200
             d_under = r_under.json()
@@ -687,18 +689,82 @@ async def test_99_players_has_no_number_of_its_own_and_falls_back(monkeypatch):
             assert eval_under["pct"] is None
             assert eval_under["basis"] == TOO_FEW_PLAYERS_LINE
 
-            # Adding 1 plain arrival reaches 100 overall while all_finished stays at 99 -> falls back to plain.
+            # Adding 1 plain arrival on Dec 2 reaches 100 overall while all_finished stays at 99 -> falls back to plain.
+            monkeypatch.setattr(funnel_route, "_today_pt", lambda: date(2026, 12, 2))
             r_one = await client.post(
                 "/api/funnel/count",
-                json={"day_pt": "2026-12-03", "door": "G", "step": "arrived", "campaign": "none", "app_version": "web", "count": 1},
+                json={"day_pt": "2026-12-02", "door": "G", "step": "arrived", "campaign": "none", "app_version": "web", "count": 1},
             )
             assert r_one.status_code == 202
+            monkeypatch.setattr(guess_route, "today_pt", lambda: date(2026, 12, 4))
             r_plain_only = await client.get("/api/guess/return-forecast")
             d_plain = r_plain_only.json()
             eval_plain_fallback = compute_session_return_forecast(d_plain["rules"], {"all_finished": True})
             assert eval_plain_fallback["basis_key"] == "plain"
             assert eval_plain_fallback["pct"] == 40
             assert eval_plain_fallback["basis"] == "Of 100 players on their first day, 40 came back the next day."
+    finally:
+        app.dependency_overrides.clear()
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_today_and_yesterday_first_day_players_excluded_from_observed_counts(monkeypatch):
+    """Fable review #2: 100 first-day players today and 100 yesterday appear in neither count."""
+    from app.routes import funnel as funnel_route
+    from app.routes import guess as guess_route
+
+    engine = create_engine("sqlite:///:memory:")
+    _create_forecast_tables(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+
+    app.dependency_overrides[get_db] = lambda: async_db
+    app.dependency_overrides[get_db_rw] = lambda: async_db
+    app.dependency_overrides[get_optional_user] = lambda: None
+    try:
+        yesterday_events: list[tuple[str, str]] = []
+        today_events: list[tuple[str, str]] = []
+        for idx in range(100):
+            yesterday_events.append(("2026-12-03", "arrived"))
+            yesterday_events.append(("2026-12-03", "d1_all_fifteen_finished"))
+            today_events.append(("2026-12-04", "arrived"))
+            today_events.append(("2026-12-04", "d1_all_fifteen_finished"))
+            if idx < 60:
+                today_events.append(("2026-12-04", "opened_next_day"))
+                today_events.append(("2026-12-04", "back_after_all_fifteen_finished"))
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            monkeypatch.setattr(funnel_route, "_today_pt", lambda: date(2026, 12, 3))
+            await _post_browser_counts(client, yesterday_events)
+            monkeypatch.setattr(funnel_route, "_today_pt", lambda: date(2026, 12, 4))
+            await _post_browser_counts(client, today_events)
+
+            observed = await compute_observed_return_bases(async_db, as_of_day=date(2026, 12, 4))
+            assert observed["plain"]["n"] == 0
+            assert observed["plain"]["returned"] == 0
+            assert observed["all_finished"]["n"] == 0
+            assert observed["all_finished"]["returned"] == 0
+
+            monkeypatch.setattr(guess_route, "today_pt", lambda: date(2026, 12, 4))
+            r_live = await client.get("/api/guess/return-forecast")
+            assert r_live.status_code == 200
+            d_live = r_live.json()
+            assert d_live["base_pct"] is None
+            assert d_live["basis"] == TOO_FEW_PLAYERS_LINE
+
+            # Nightly job running evening of Dec 4 for Dec 5 uses the same cutoff: neither day counts.
+            res_night = await run_nightly_return_forecast(
+                async_db,
+                target_day=date(2026, 12, 5),
+                reference_time=datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc),
+            )
+            assert res_night["status"] == "counts_only_under_100"
+            night_run = db_sess.get(GuessReturnModelRun, date(2026, 12, 5))
+            assert night_run is not None
+            assert night_run.rules_json["observed_bases"]["plain"]["n"] == 0
+            assert night_run.rules_json["observed_bases"]["all_finished"]["n"] == 0
     finally:
         app.dependency_overrides.clear()
         db_sess.close()
