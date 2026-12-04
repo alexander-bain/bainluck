@@ -7,6 +7,8 @@ import SwiftUI
 struct DailyGameView12619: View {
     @ObservedObject var vm: DailyGameViewModel12619
     let isSignedIn: Bool
+    let playerName: String?
+    let groupCode: String?
     let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async -> Bool)?
 
@@ -18,11 +20,15 @@ struct DailyGameView12619: View {
     init(
         vm: DailyGameViewModel12619,
         isSignedIn: Bool = false,
+        playerName: String? = nil,
+        groupCode: String? = nil,
         onRequestSignIn: (() async -> Bool)? = nil,
         onRequestReminder: (() async -> Bool)? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
+        self.playerName = playerName
+        self.groupCode = groupCode
         self.onRequestSignIn = onRequestSignIn
         self.onRequestReminder = onRequestReminder
     }
@@ -896,7 +902,10 @@ struct DailyGameView12619: View {
     private var challengeAskCard: some View {
         let shareText = DailyGameCopy12619.challengeShareText(
             score: vm.totalPoints,
-            maxScore: vm.maxPossiblePoints
+            maxScore: vm.maxPossiblePoints,
+            playerName: playerName,
+            day: vm.edition?.day ?? vm.pack?.id,
+            groupCode: groupCode
         )
         return VStack(alignment: .leading, spacing: 10) {
             Text(DailyGameCopy12619.challengeHeading(score: vm.totalPoints))

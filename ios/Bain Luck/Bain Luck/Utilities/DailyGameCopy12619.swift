@@ -162,8 +162,21 @@ enum DailyGameCopy12619 {
     static let challengeBody = "Send today's 15-card run to a friend and see how their picks compare."
     static let challengeShareCTA = "Send challenge"
 
-    static func challengeShareText(score: Int, maxScore: Int) -> String {
-        "I scored \(score) / \(maxScore) on today's Bain Luck. Think you can beat it?"
+    static func challengeShareText(
+        score: Int,
+        maxScore: Int,
+        playerName: String? = nil,
+        day: String? = nil,
+        groupCode: String? = nil
+    ) -> String {
+        let url = DailyGameChallengeLink639A.buildURL(
+            score: score,
+            maxScore: maxScore,
+            playerName: playerName,
+            day: day,
+            groupCode: groupCode
+        )
+        return "I scored \(score) / \(maxScore) on today's Bain Luck. Think you can beat it?\n\(url.absoluteString)"
     }
 
     static let followBridgeHeading = "Follow what you picked"
