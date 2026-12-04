@@ -1070,6 +1070,25 @@ actor APIClient {
         return try await fetch("/api/futures/grouped-feed", query: q, cacheTTL: 60)
     }
 
+    /// Fetches one local calendar day's Sports tab feed on demand (#14515 / Ruling 584: B & 593).
+    func fetchSportsDayFeed(
+        day: String,
+        timezone: String,
+        utcOffsetMinutes: Int,
+        sport: String? = nil,
+        cacheTTL: TimeInterval? = 60
+    ) async throws -> SportsDayFeedResponse {
+        var q: [String: String] = [
+            "day": day,
+            "tz": timezone,
+            "tz_offset_minutes": "\(utcOffsetMinutes)",
+        ]
+        if let sport, !sport.isEmpty {
+            q["sport"] = sport
+        }
+        return try await fetch("/api/feed/sports-day", query: q, cacheTTL: cacheTTL)
+    }
+
     // MARK: - Event Detail
 
     /// Fetches a game or event detail page by backend event ID.

@@ -7,6 +7,7 @@ nonisolated enum SportsBandKind401B: Sendable {
     case live
     case upcoming
     case justHappened
+    case dayBiggestFirst
 }
 
 /// One league's sub-group inside a Sports tab band (`401: B`).
@@ -199,6 +200,12 @@ enum SportsLeagueBands401B {
                     return false
                 case (nil, nil):
                     break
+                }
+            case .dayBiggestFirst:
+                let lhsScore = lhs.baseScore ?? Double(lhs.score)
+                let rhsScore = rhs.baseScore ?? Double(rhs.score)
+                if lhsScore != rhsScore {
+                    return lhsScore > rhsScore
                 }
             }
             return a.offset < b.offset
