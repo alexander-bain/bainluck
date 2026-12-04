@@ -854,13 +854,15 @@ def test_taste_harm_guards_zero_ellipsis_chronological_matrix_and_natural_headli
     assert propose_container_page_for_family("Regional Nuclear Tests", harm_mkts, now=REF_NOW)["refusal_reason"] == "refused_scout_taste_or_harm_guard"
 
     taste_mkts = [
-        _bin(99351 + i, f"Apex Celebrity arrested or admits to another affair before {m} 2027", 20 + i * 10, category="culture", series="KXTASTE", res_days=30 + i * 20)
+        _bin(99351 + i, f"Apex Celebrity hospitalized with terminal illness before {m} 2027", 20 + i * 10, category="culture", series="KXTASTE", res_days=30 + i * 20)
         for i, m in enumerate(["Feb", "Mar", "Apr", "May", "Jun", "Jul"])
     ]
     assert propose_container_page_for_family("Apex Celebrity", taste_mkts, now=REF_NOW)["refusal_reason"] == "refused_scout_taste_or_harm_guard"
 
     from app.utils.discover_fun_tags import check_fun_taste_guard
-    assert check_fun_taste_guard("Person admits to another affair with a woman by Dec 31")[0] is False
+    assert check_fun_taste_guard("Actor hospitalized with terminal illness by Dec 31")[0] is False
+    assert check_fun_taste_guard("Public figure dies before Dec 31")[0] is False
+    assert check_fun_taste_guard("Person admits to another affair with a woman by Dec 31")[0] is True
     assert check_fun_taste_guard("Foreign affairs ministry summit held by Dec 31")[0] is True
 
     # 2. Dated rows in scoreboard_grid sort chronologically and keep explicit year (2026 / '26 before 2027)
