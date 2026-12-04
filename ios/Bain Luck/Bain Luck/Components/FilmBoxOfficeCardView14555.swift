@@ -61,15 +61,21 @@ struct FilmBoxOfficeCardView14555: View {
                 filmSwitcherRow
             }
 
-            // Stack all films so the tallest film sets the intrinsic height; switching pills never jumps layout.
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(films.enumerated()), id: \.element.id) { index, film in
-                    let isActive = index == activeIndex
-                    filmBody(for: film)
-                        .opacity(isActive ? 1 : 0)
-                        .allowsHitTesting(isActive)
-                        .accessibilityHidden(!isActive)
+            if showsChromeCard {
+                // Stack all films so standalone Way B pill switching keeps one fixed height.
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(films.enumerated()), id: \.element.id) { index, film in
+                        let isActive = index == activeIndex
+                        filmBody(for: film)
+                            .opacity(isActive ? 1 : 0)
+                            .allowsHitTesting(isActive)
+                            .accessibilityHidden(!isActive)
+                    }
                 }
+            } else if films.indices.contains(activeIndex) {
+                // Size tightly to the active film inside DiscoverRoundupCardView so
+                // a taller sibling film never creates a blank band above the footer.
+                filmBody(for: films[activeIndex])
             }
 
             if showsChromeCard {
