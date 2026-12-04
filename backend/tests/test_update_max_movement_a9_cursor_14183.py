@@ -290,3 +290,108 @@ def test_a9_sql_uses_cursor_walk_and_preserves_datagolf_exclusion():
     assert "len(raw_stats) != 3" not in src
     assert "fm_cand.id % :unbank_slices" not in src
     assert "AND fm_cand.source IS DISTINCT FROM 'datagolf'" in src
+
+
+def test_a9_page_cap_is_2000_and_fast_walk_runs_past_100_pages_until_deadline(
+    monkeypatch, caplog
+):
+    import app.tasks.base as base_mod
+    import app.tasks.futures_movers_warm as warm_mod
+    import app.tasks.redis_state as redis_state_mod
+
+    assert tasks_mod.MOVEMENT_UNBANK_MAX_PAGES == 2_000
+
+    pages_walked = 0
+    cursor_pos = 1_000
+    events: list[str] = []
+
+    class _FastWalkSession:
+        async def execute(self, stmt, params=None):
+            nonlocal pages_walked, cursor_pos
+            sql = " ".join(str(stmt).split())
+            bound = dict(params or {})
+            if sql.startswith("SELECT set_config("):
+                return SimpleNamespace(
+                    rowcount=0,
+                    scalars=lambda: SimpleNamespace(all=lambda: []),
+                    scalar_one=lambda: 0,
+                )
+            if sql.startswith("SELECT current_setting("):
+                return SimpleNamespace(scalar_one=lambda: "30min")
+            if "transaction_timestamp()" in sql:
+                return SimpleNamespace(
+                    scalar_one=lambda: datetime(2026, 10, 15, 18, 0, tzinfo=timezone.utc)
+                )
+            if sql.startswith("/* movement prepare:"):
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+            if "WHERE id > :unbank_cursor" in sql:
+                pages_walked += 1
+                page_size = bound["unbank_page_size"]
+                cursor_pos = bound["unbank_cursor"] + page_size
+                stats = [page_size, cursor_pos, 0]
+                return SimpleNamespace(
+                    rowcount=0,
+                    scalars=lambda s=stats: SimpleNamespace(all=lambda: s),
+                    all=lambda: [],
+                )
+            return SimpleNamespace(
+                rowcount=1,
+                scalars=lambda: SimpleNamespace(all=lambda: []),
+                all=lambda: [],
+            )
+
+        async def commit(self):
+            events.append("COMMIT")
+
+        async def rollback(self):
+            events.append("ROLLBACK")
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _FastWalkSession()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    saved: list[int] = []
+    monkeypatch.setattr(base_mod, "get_task_session", lambda: _Ctx())
+
+    async def _warm(_session):
+        return {"terminal": "complete"}
+
+    monkeypatch.setattr(warm_mod, "warm_futures_movers", _warm)
+    for fn in (
+        "touch_worker_liveness",
+        "record_task_started",
+        "record_task_label",
+        "record_task_success",
+        "record_task_incomplete",
+        "record_task_failure",
+    ):
+        monkeypatch.setattr(redis_state_mod, fn, lambda *a, **k: None)
+    monkeypatch.setattr(tasks_mod, "_load_unbank_cursor", lambda: 1_000)
+    monkeypatch.setattr(
+        tasks_mod, "_save_unbank_cursor", lambda c: (saved.append(c), True)[1]
+    )
+
+    # Run 120 fast pages (~0.012s/page), then enter the <3s headroom window.
+    def _fast_clock():
+        if pages_walked < 120:
+            return pages_walked * 0.012
+        return float(tasks_mod.MOVEMENT_TAIL_DEADLINE_SECONDS - 2)
+
+    monkeypatch.setattr(tasks_mod, "_movement_run_clock", _fast_clock)
+
+    caplog.set_level(logging.INFO, logger=tasks_mod.logger.name)
+    caplog.clear()
+    result = tasks_mod.update_max_movement.run(heavy=False)
+
+    assert result["terminal"] == "complete", result
+    assert "A9" not in result["retire_deferred"], result
+    assert pages_walked == 120
+    expected_cursor = 1_000 + 120 * tasks_mod.MOVEMENT_UNBANK_PAGE_SIZE
+    assert saved == [expected_cursor]
+    assert "ROLLBACK" not in events
+    walk_logs = [r.message for r in caplog.records if "A9 unbank walk" in r.message]
+    assert len(walk_logs) == 1
+    assert f"pages=120 ids=60000 cleared=0 cursor=1000->{expected_cursor} wrapped=False" in walk_logs[0]
