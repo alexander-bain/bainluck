@@ -55,17 +55,16 @@ _LLM_LEAGUE_TO_SPORT_KEY: dict[str, str] = {
 
 _RE_NBA = re.compile(r"\bNBA\b", re.I)
 _RE_WNBA = re.compile(r"\bWNBA\b", re.I)
-_RE_WNCAAB = re.compile(
-    r"\b(?:WNCAAB|NCAAW|NCAA\s+Women['’]?s\s+Basketball|Women['’]?s\s+(?:College\s+Basketball|March\s+Madness))\b",
+_RE_WNCAAB_EXPLICIT = re.compile(r"\b(?:WNCAAB|NCAAW)\b", re.I)
+_RE_COLLEGE_BASKETBALL_PHRASE = re.compile(
+    r"\b(?:NCAAB|College\s+Basketball|NCAA\s+(?:(?:Men|Women)['’]?s\s+)?Basketball|March\s+Madness)\b",
     re.I,
 )
-_RE_NCAAB = re.compile(
-    r"\b(?:NCAAB|NCAA\s+Men['’]?s\s+Basketball|Men['’]?s\s+College\s+Basketball|(?<!Women['’]s\s)(?<!Women’s\s)(?:College\s+Basketball|March\s+Madness))\b",
-    re.I,
-)
+_RE_WOMENS_MARKER = re.compile(r"(?:\bwomen(?:['’]?s)?\b|\(\s*W\s*\))", re.I)
+_RE_MENS_MARKER = re.compile(r"(?:\bmen(?:['’]?s)?\b|\(\s*M\s*\))", re.I)
 _RE_NFL = re.compile(r"\b(?:NFL|Super\s+Bowl)\b", re.I)
 _RE_NCAAF = re.compile(
-    r"\b(?:NCAAF|CFB|College\s+Football|CFP|Heisman)\b",
+    r"\b(?:NCAAF|CFB|NCAA\s+Football|College\s+Football|CFP|Heisman)\b",
     re.I,
 )
 _RE_AMBIGUOUS_COLLEGE = re.compile(r"\b(?:NCAA|college)\b", re.I)
@@ -89,10 +88,15 @@ def _title_league_signals(name: Optional[str]) -> tuple[set[str], bool]:
         matched.add("basketball_nba")
     if _RE_WNBA.search(text):
         matched.add("basketball_wnba")
-    if _RE_WNCAAB.search(text):
+    has_wncaab_explicit = bool(_RE_WNCAAB_EXPLICIT.search(text))
+    has_college_hoops = bool(_RE_COLLEGE_BASKETBALL_PHRASE.search(text))
+    has_womens = bool(_RE_WOMENS_MARKER.search(text))
+    has_mens = bool(_RE_MENS_MARKER.search(text))
+    if has_wncaab_explicit or (has_college_hoops and has_womens):
         matched.add("basketball_wncaab")
-    elif _RE_NCAAB.search(text):
-        matched.add("basketball_ncaab")
+    if has_college_hoops and (not has_womens or has_mens):
+        if re.search(r"\bNCAAB\b", text, re.I) or not has_womens or has_mens:
+            matched.add("basketball_ncaab")
     if _RE_NFL.search(text):
         matched.add("americanfootball_nfl")
     if _RE_NCAAF.search(text):

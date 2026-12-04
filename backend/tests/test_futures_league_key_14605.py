@@ -90,6 +90,27 @@ class TestFuturesLeagueKeyResolution:
         assert (
             resolve_futures_league_sport_key(
                 llm_sport_category="basketball",
+                name="College Basketball (W): Undefeated Regular Season",
+            )
+            == "basketball_wncaab"
+        )
+        assert (
+            resolve_futures_league_sport_key(
+                llm_sport_category="basketball",
+                name="Women's 2027 College Basketball Champion",
+            )
+            == "basketball_wncaab"
+        )
+        assert (
+            resolve_futures_league_sport_key(
+                llm_sport_category="football",
+                name="NCAA Football: 2027 National Champion",
+            )
+            == "americanfootball_ncaaf"
+        )
+        assert (
+            resolve_futures_league_sport_key(
+                llm_sport_category="basketball",
                 name="WNBA Championship 2027",
             )
             == "basketball_wnba"
@@ -199,3 +220,45 @@ class TestFuturesLeagueKeyResolution:
             "americanfootball_nfl",
             "basketball_nba",
         ]
+
+    async def test_my_teams_only_keeps_followed_womens_college_basketball_market(self):
+        from datetime import datetime, timezone
+        from unittest.mock import AsyncMock, patch
+
+        from app.routes.feed import _score_futures
+        from app.utils.personalization import PersonalizationContext
+        from tests.test_feed_score_futures_resilience import _Market, _Outcome, _mock_db
+
+        m = _Market(9914605)
+        m.name = "NCAA Women's Basketball National Champion 2027"
+        m.category = "championship"
+        m.llm_sport_category = "basketball"
+        m.sport = None
+        m.sport_id = None
+        o1 = _Outcome(99146051, "UConn Huskies", 0.35, change=0.05, opening=0.30)
+        o1.team_id = 777
+        o2 = _Outcome(99146052, "South Carolina Gamecocks", 0.30, change=-0.02, opening=0.32)
+        o2.team_id = 778
+        m.outcomes = [o1, o2]
+
+        with (
+            patch(
+                "app.routes.feed._external_curator_recall_market_ids",
+                new=AsyncMock(return_value=[]),
+            ),
+            patch(
+                "app.tasks.redis_state.get_async_redis_client",
+                side_effect=Exception("no redis in test"),
+            ),
+        ):
+            items = await _score_futures(
+                _mock_db([m]),
+                datetime.now(timezone.utc),
+                None,
+                PersonalizationContext(team_relations={777: {"follow"}}),
+                my_teams_only=True,
+            )
+
+        assert len(items) == 1
+        assert items[0]["data"]["id"] == 9914605
+        assert items[0]["data"]["sport"] == "basketball_wncaab"

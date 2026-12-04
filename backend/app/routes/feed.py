@@ -15549,7 +15549,7 @@ async def _score_sports_mode_futures(
                 if _comm and _comm < now - timedelta(days=6):
                     continue
             if my_teams_only:
-                _m_sport_key = resolved_futures_sport_key(_m)
+                _m_sport_key = _m.sport.key if _m.sport else None
                 if _m_sport_key and _m_sport_key not in MY_STUFF_ALLOWED_SPORT_KEYS:
                     continue
                 if not _m_sport_key and getattr(_m, "llm_sport_category", None):
@@ -15887,7 +15887,7 @@ async def _score_sports_mode_futures(
 
         # --- my_teams_only filtering ---
         if my_teams_only:
-            market_sport_key = resolved_futures_sport_key(market)
+            market_sport_key = market.sport.key if market.sport else None
             if market_sport_key and market_sport_key not in MY_STUFF_ALLOWED_SPORT_KEYS:
                 continue
             if not market_sport_key and market.llm_sport_category:
@@ -18400,7 +18400,7 @@ async def _score_futures(
 
             # my_teams_only: skip futures that don't involve the user's teams
             if my_teams_only:
-                market_sport_key = _resolved_market_sport_key
+                market_sport_key = market.sport.key if market.sport else None
                 _market_category = market.llm_sport_category or (
                     _personalization_category_from_sport_key(market_sport_key)
                 )
