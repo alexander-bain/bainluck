@@ -32175,59 +32175,13 @@ _related_futures_cache: dict[int, tuple[float, str, str, dict]] = {}
 _RELATED_FUTURES_LIVE_TTL = 60
 _RELATED_FUTURES_MAX_SIZE = 10
 
-_RELATED_FUTURES_BUILD_BUDGET_S = 3.5
-_RELATED_FUTURES_FINISHED_DISCOVERY_WAIT_S = 1.0
-_RELATED_FUTURES_LIVE_DISCOVERY_WAIT_S = 2.5
-_RELATED_FUTURES_DISCOVERY_TIMEOUT_MS = 900
-_RELATED_FUTURES_DISCOVERY_FALLBACK_TIMEOUT_MS = 600
-_RELATED_FUTURES_SERIES_TIMEOUT_MS = 500
-_RELATED_FUTURES_OUTCOMES_TIMEOUT_MS = 900
-_RELATED_FUTURES_BOOKMAKER_TIMEOUT_MS = 500
-_RELATED_FUTURES_WITHHELD_TIMEOUT_MS = 800
-_RELATED_FUTURES_AUX_TIMEOUT_MS = 500
-_RELATED_FUTURES_SLOW_WARN_MS = 2000.0
-_RELATED_FUTURES_CPU_YIELD_EVERY = 32
 
-
-def _rf_is_postgres_session(db: Any) -> bool:
-    if not isinstance(db, AsyncSession):
-        return False
-    try:
-        bind = db.get_bind()
-        dialect_name = getattr(getattr(bind, "dialect", None), "name", None)
-    except Exception:
-        return False
-    return dialect_name == "postgresql"
-
-
-def _rf_remaining_ms(deadline: float | None, cap_ms: int, floor_ms: int = 100) -> int:
-    if deadline is None:
-        return cap_ms
-    rem_ms = int((deadline - time.monotonic()) * 1000)
-    return max(floor_ms, min(cap_ms, rem_ms))
+_SEASON_DISCOVERY_LEASE_WAIT_SECONDS = 1.5
+_RELATED_FUTURES_YIELD_EVERY = 25
 
 
 def _is_canonical_rf_fn(fn: Any, expected_module: str) -> bool:
     return getattr(fn, "__module__", None) == expected_module
-
-
-async def _rf_execute_bounded(db: Any, stmt: Any, timeout_ms: int, params: dict | None = None):
-    """Execute ``stmt`` inside a Postgres SAVEPOINT with ``SET LOCAL statement_timeout``."""
-    if _rf_is_postgres_session(db):
-        async with db.begin_nested():
-            await db.execute(
-                text(f"SET LOCAL statement_timeout = '{int(max(1, timeout_ms))}'")
-            )
-            return (
-                await db.execute(stmt, params)
-                if params is not None
-                else await db.execute(stmt)
-            )
-    return (
-        await db.execute(stmt, params)
-        if params is not None
-        else await db.execute(stmt)
-    )
 
 
 def _strip_related_futures_american_odds(payload: Any) -> Any:
@@ -32300,8 +32254,7 @@ async def get_related_futures(
     if cached is not None:
         return _strip_related_futures_american_odds(cached)
 
-    # L2 — the shared slot, and its mirror. Offload sync Redis I/O so a slow
-    # cache socket never stalls the event loop past the 5s worker ping (#14540).
+    # L2 — the shared slot, and its mirror.
     body, state = await asyncio.to_thread(rfc.read, event_id)
     if state == "live" and body is not None:
         _strip_related_futures_american_odds(body)
@@ -32435,24 +32388,7 @@ async def _publish_related_futures(
 
     from app.utils import related_futures_cache as rfc
 
-    watermark = None
-    try:
-        if _rf_is_postgres_session(db):
-            async with db.begin_nested():
-                await db.execute(
-                    text(f"SET LOCAL statement_timeout = '{_RELATED_FUTURES_AUX_TIMEOUT_MS}'")
-                )
-                watermark = await rfc.compute_watermark(db, list(market_ids or []))
-        else:
-            watermark = await rfc.compute_watermark(db, list(market_ids or []))
-    except Exception as exc:
-        if not _is_query_timeout(exc):
-            raise
-        logger.warning(
-            "related-futures %s: watermark query timed out; publishing without watermark",
-            event_id,
-        )
-        watermark = None
+    watermark = await rfc.compute_watermark(db, list(market_ids or []))
     # 🔴 ENCODE BEFORE STORING, AND SERVE WHAT WAS STORED — LAT-P121's rule,
     # and this payload needs it more than its sibling did. The tier's codec is
     # `json.dumps(payload, default=str)`, so any value that is not natively JSON
@@ -32465,10 +32401,10 @@ async def _publish_related_futures(
     # dict. Without it the first reader gets one shape and every subsequent
     # reader another, and `write_payload` swallows its own failures so a
     # genuinely unencodable value would disable this cache SILENTLY.
-    stamped = rfc.stamp(
-        response, source_status=source_status, lifecycle_watermark=watermark
+    enveloped = await asyncio.to_thread(
+        jsonable_encoder,
+        rfc.stamp(response, source_status=source_status, lifecycle_watermark=watermark),
     )
-    enveloped = await asyncio.to_thread(jsonable_encoder, stamped)
     enveloped = await rfc.attach_scheduled_commence_time(
         db, event_id, response, source_status, enveloped
     )
@@ -32862,11 +32798,7 @@ def _can_batch_related_futures_withheld(league_futures_mod: Any, page_fn: Any) -
 
 
 async def _related_futures_withheld_ids(
-    db: AsyncSession,
-    market_ids,
-    *,
-    live_play: bool = False,
-    deadline: float | None = None,
+    db: AsyncSession, market_ids, *, live_play: bool = False
 ) -> set[int]:
     """The outcome ids each market's OWN page refuses to price (#9008).
 
@@ -32886,11 +32818,6 @@ async def _related_futures_withheld_ids(
     fold, the empty-book pairing, the fleet stamp). So the boards are loaded
     here, with their outcomes, in one query.
 
-    When unpatched, uses the batched `withheld_price_outcome_ids_for_markets`
-    plus a single `_fleet_newest_observation` call (#14540) so N boards on a
-    team with many open markets evaluate in O(1) SQL queries instead of N*2.
-    Expunges loaded boards and outcomes before returning to keep worker memory flat.
-
     Fails open for each market, loudly (gotcha #42, and the direction search's
     `_search_withheld_price_outcome_ids` gives): a board that raises keeps its
     prices, and the other boards are still refused.
@@ -32901,154 +32828,91 @@ async def _related_futures_withheld_ids(
     (`print_is_unanchored_during_live_play`). "ATL wins 2-0 52%" in the Bottom
     10th with Atlanta 18% to win the game it needed was that print.
     """
-    from app.routes import league_futures as _league_futures_mod
-    from app.routes.league_futures import _page_withheld_outcome_ids
+    import app.routes.league_futures as _league_futures_mod
+    from app.routes.league_futures import _board_has_a_verdict, _page_withheld_outcome_ids
     from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
     from app.utils.futures_unsupported_price import (
         print_is_unanchored_during_live_play,
     )
-    from app.utils.market_staleness import stale_observation_keys
+    from app.utils.market_staleness import (
+        board_touched_at,
+        stale_observation_keys,
+        unobserved_board_keys,
+    )
 
     ids = sorted({int(m) for m in market_ids if m is not None})
     if not ids:
         return set()
-    try:
-        boards = (
-            await _rf_execute_bounded(
-                db,
-                select(FuturesMarket)
-                .options(selectinload(FuturesMarket.outcomes))
-                .where(FuturesMarket.id.in_(ids)),
-                _rf_remaining_ms(deadline, _RELATED_FUTURES_WITHHELD_TIMEOUT_MS),
-            )
-        ).scalars().all()
-    except Exception as exc:
-        if _is_query_timeout(exc):
-            logger.warning(
-                "related futures: withheld board query timed out for %d markets; "
-                "serving prices unrefused",
-                len(ids),
-            )
-            return set()
-        raise
-
+    boards = (
+        await db.execute(
+            select(FuturesMarket)
+            .options(selectinload(FuturesMarket.outcomes))
+            .where(FuturesMarket.id.in_(ids))
+        )
+    ).scalars().all()
     if not boards:
         return set()
 
-    withheld: set[int] = set()
-    try:
-        if _can_batch_related_futures_withheld(
-            _league_futures_mod, _page_withheld_outcome_ids
-        ):
-            by_market: dict[int, set[int]] = {}
-            fleet_newest = None
-            try:
-                if _rf_is_postgres_session(db):
-                    async with db.begin_nested():
-                        await db.execute(
-                            text(
-                                f"SET LOCAL statement_timeout = '{_rf_remaining_ms(deadline, _RELATED_FUTURES_WITHHELD_TIMEOUT_MS)}'"
-                            )
-                        )
-                        by_market = await withheld_price_outcome_ids_for_markets(
-                            db, boards
-                        )
-                        fleet_newest = await _fleet_newest_observation(
-                            db, boards[0], *boards[1:]
-                        )
-                else:
-                    by_market = await withheld_price_outcome_ids_for_markets(
-                        db, boards
-                    )
-                    fleet_newest = await _fleet_newest_observation(
-                        db, boards[0], *boards[1:]
-                    )
-            except Exception as exc:
-                if _is_query_timeout(exc):
-                    logger.warning(
-                        "related futures: batched price refusal timed out for %d markets; "
-                        "serving DB-backed checks unrefused",
-                        len(boards),
-                    )
-                else:
-                    logger.warning(
-                        "related futures: batched price refusal failed for %d markets; "
-                        "serving DB-backed checks unrefused",
-                        len(boards),
-                        exc_info=True,
-                    )
-
-            for idx, board in enumerate(boards):
-                if idx and idx % 16 == 0:
-                    await asyncio.sleep(0)
-                try:
-                    withheld |= set(by_market.get(board.id, ()))
-                    outcomes = getattr(board, "outcomes", None) or ()
-                    observations = [
-                        (o.id, getattr(o, "last_updated", None)) for o in outcomes
-                    ]
-                    status = getattr(board, "status", None)
-                    if status == "open":
-                        withheld |= stale_observation_keys(observations)
-                    if status in ("open", "resolved"):
-                        withheld |= unobserved_board_keys(
-                            observations,
-                            board_touched_at=board_touched_at(board),
-                            fleet_newest_observation=fleet_newest,
-                            board_has_a_verdict=_board_has_a_verdict(outcomes),
-                        )
-                    if live_play:
-                        withheld |= {
-                            o.id
-                            for o in outcomes
-                            if print_is_unanchored_during_live_play(
-                                board.source,
-                                o.resolution_source,
-                                o.current_probability,
-                                o.current_yes_bid,
-                                o.current_yes_ask,
-                            )
-                        }
-                except Exception:  # noqa: BLE001 - one board never un-refuses the rest
-                    logger.warning(
-                        "related futures: could not evaluate the price refusal for market %s; "
-                        "serving its prices unrefused",
-                        getattr(board, "id", None),
-                        exc_info=True,
-                    )
-        else:
-            for idx, board in enumerate(boards):
-                if idx and idx % 16 == 0:
-                    await asyncio.sleep(0)
-                try:
-                    withheld |= await _page_withheld_outcome_ids(db, board)
-                    if live_play:
-                        withheld |= {
-                            o.id
-                            for o in board.outcomes
-                            if print_is_unanchored_during_live_play(
-                                board.source,
-                                o.resolution_source,
-                                o.current_probability,
-                                o.current_yes_bid,
-                                o.current_yes_ask,
-                            )
-                        }
-                except Exception:  # noqa: BLE001 - one board never un-refuses the rest
-                    logger.warning(
-                        "related futures: could not evaluate the price refusal for market %s; "
-                        "serving its prices unrefused",
-                        getattr(board, "id", None),
-                        exc_info=True,
-                    )
-    finally:
-        board_outcomes = [
-            o
-            for board in boards
+    def _live_play_ids(board) -> set[int]:
+        if not live_play:
+            return set()
+        return {
+            o.id
             for o in (getattr(board, "outcomes", None) or ())
-        ]
-        _expunge_orm_rows(db, board_outcomes)
-        _expunge_orm_rows(db, boards)
+            if print_is_unanchored_during_live_play(
+                board.source,
+                o.resolution_source,
+                o.current_probability,
+                o.current_yes_bid,
+                o.current_yes_ask,
+            )
+        }
+
+    withheld: set[int] = set()
+    batched_ok = False
+    if _can_batch_related_futures_withheld(_league_futures_mod, _page_withheld_outcome_ids):
+        try:
+            by_market = await withheld_price_outcome_ids_for_markets(db, boards)
+            fleet_newest = (
+                await _fleet_newest_observation(db, boards[0], *boards[1:])
+                if any(getattr(b, "status", None) in ("open", "resolved") for b in boards)
+                else None
+            )
+            for idx, board in enumerate(boards):
+                if idx and idx % _RELATED_FUTURES_YIELD_EVERY == 0:
+                    await asyncio.sleep(0)
+                withheld |= set(by_market.get(board.id, ()))
+                outcomes = getattr(board, "outcomes", None) or ()
+                observations = [(o.id, getattr(o, "last_updated", None)) for o in outcomes]
+                status = getattr(board, "status", None)
+                if status == "open":
+                    withheld |= stale_observation_keys(observations)
+                if status in ("open", "resolved"):
+                    withheld |= unobserved_board_keys(
+                        observations,
+                        board_touched_at=board_touched_at(board),
+                        fleet_newest_observation=fleet_newest,
+                        board_has_a_verdict=_board_has_a_verdict(outcomes),
+                    )
+                withheld |= _live_play_ids(board)
+            batched_ok = True
+        except Exception:  # noqa: BLE001 — fall back to per-board isolation so one bad board never affects the rest
+            withheld.clear()
+
+    if not batched_ok:
+        for idx, board in enumerate(boards):
+            if idx and idx % _RELATED_FUTURES_YIELD_EVERY == 0:
+                await asyncio.sleep(0)
+            try:
+                withheld |= await _page_withheld_outcome_ids(db, board)
+                withheld |= _live_play_ids(board)
+            except Exception:  # noqa: BLE001 - one board never un-refuses the rest
+                logger.warning(
+                "related futures: could not evaluate the price refusal for market %s; "
+                "serving its prices unrefused",
+                getattr(board, "id", None),
+                exc_info=True,
+            )
     return withheld
 
 
@@ -33080,25 +32944,13 @@ async def _build_related_futures(
         compute_playoff_stage,
     )
 
-    build_started = time.monotonic()
-    deadline = build_started + _RELATED_FUTURES_BUILD_BUDGET_S
-    stage_ms: dict[str, float] = {}
-    discovery_degraded = False
-
-    def _mark_stage(name: str, started_at: float) -> None:
-        stage_ms[name] = round((time.monotonic() - started_at) * 1000.0, 1)
-
     # 1. Load event with sport
-    _t0 = time.monotonic()
-    result = await _rf_execute_bounded(
-        db,
+    result = await db.execute(
         select(Event)
         .options(selectinload(Event.sport))
-        .where(Event.id == event_id),
-        _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+        .where(Event.id == event_id)
     )
     event = result.scalar_one_or_none()
-    _mark_stage("event", _t0)
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
 
@@ -33144,16 +32996,12 @@ async def _build_related_futures(
     # Find compatible sport IDs (for markets that have sport_id populated)
     if is_womens or is_mens_specific:
         # Narrow to exact sport key
-        prefix_result = await _rf_execute_bounded(
-            db,
-            select(Sport.id).where(Sport.key == event_sport_key),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+        prefix_result = await db.execute(
+            select(Sport.id).where(Sport.key == event_sport_key)
         )
     else:
-        prefix_result = await _rf_execute_bounded(
-            db,
-            select(Sport.id).where(Sport.key.like(f"{sport_prefix}%")),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+        prefix_result = await db.execute(
+            select(Sport.id).where(Sport.key.like(f"{sport_prefix}%"))
         )
     compatible_sport_ids = [row.id for row in prefix_result.all()]
 
@@ -33271,31 +33119,15 @@ async def _build_related_futures(
         if event_is_finished
         else or_(FuturesMarket.status == "open", FuturesMarket.status.is_(None))
     )
-    open_or_null_status = or_(
-        FuturesMarket.status == "open",
-        FuturesMarket.status.is_(None),
-    )
-    # On finished games, resolved/closed rows span ~95% of futures_markets (1.7M+ rows);
-    # pairing them with unindexable external_id LIKE/ILIKE arms forced a 19-61s cold
-    # Parallel Seq Scan under en_US.UTF-8 (#14540). Keep all sport_filters arms for
-    # open/NULL rows, and restrict resolved/closed rows to indexed sport_id matches.
-    season_status_sport_filter = (
-        or_(
-            and_(open_or_null_status, or_(*sport_filters)),
-            and_(
-                FuturesMarket.status.in_(("resolved", "closed")),
-                FuturesMarket.sport_id.in_(compatible_sport_ids),
-            ),
-        )
-        if (event_is_finished and compatible_sport_ids)
-        else and_(rf_status_filter, or_(*sport_filters))
-    )
     # Tier-aware market discovery:
     # Pass 1: Season-long markets (tiers 1-4: championship, conference, awards, division)
     #         These are relevant to any event in the sport. Relatively small set.
     # Pass 2: Game-specific props (tier 5) — only for THIS event via event_id FK.
     #         Avoids loading props from every other game in the sport.
-    base_season_filters = [season_status_sport_filter]
+    base_season_filters = [
+        rf_status_filter,
+        or_(*sport_filters),
+    ]
     # #5798: the five arms above are OR'd, and the two that ARE narrowed to this
     # exact league constrain nothing because the two wide ones re-admit the same
     # rows — so an NFL future reaches a college game's pool and
@@ -33319,10 +33151,8 @@ async def _build_related_futures(
     _competition_scope = admission_condition(event_sport_key)
     _competition_filters = [] if _competition_scope is None else [_competition_scope]
     base_season_filters.extend(_competition_filters)
-    recency_cutoff = (
-        datetime.now(timezone.utc) - timedelta(days=90) if event_is_finished else None
-    )
-    if recency_cutoff is not None:
+    if event_is_finished:
+        recency_cutoff = datetime.now(timezone.utc) - timedelta(days=90)
         base_season_filters.append(FuturesMarket.updated_at >= recency_cutoff)
 
     # Load season markets across all tiers in one query with per-tier limits.
@@ -33347,11 +33177,8 @@ async def _build_related_futures(
 
     from app.utils import season_market_discovery as _smd
 
-    _t_disc = time.monotonic()
     season_market_ids = (
-        None
-        if debug
-        else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)
+        None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)
     )
     # #2316: only a genuine MISS may wait for a peer's build. A slot rejected
     # by the competition-scope re-check below must rebuild here, because the
@@ -33360,12 +33187,10 @@ async def _build_related_futures(
     if _competition_scope is not None and season_market_ids:
         # A cache populated before adoption of this rule must not bypass it.
         # Rebuild a contaminated pool so wrong rows cannot consume its cap.
-        _scope_result = await _rf_execute_bounded(
-            db,
+        _scope_result = await db.execute(
             select(FuturesMarket.id).where(
                 FuturesMarket.id.in_(season_market_ids), _competition_scope
-            ),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+            )
         )
         if {row.id for row in _scope_result.all()} != set(season_market_ids):
             season_market_ids = None
@@ -33375,17 +33200,14 @@ async def _build_related_futures(
     # rationale and the fail-open rule are in `utils/season_market_discovery.py`.
     _build_lease = None
     if season_market_ids is None and _discovery_missed and not debug:
-        _disc_wait_s = (
-            _RELATED_FUTURES_FINISHED_DISCOVERY_WAIT_S
-            if event_is_finished
-            else _RELATED_FUTURES_LIVE_DISCOVERY_WAIT_S
-        )
         season_market_ids, _build_lease = await _smd.claim_or_await(
-            event_sport_key, event_is_finished, max_wait_seconds=_disc_wait_s
+            event_sport_key,
+            event_is_finished,
+            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
         )
     if season_market_ids is None:
         try:
-            _tier_stmt = (
+            _tier_query = await db.execute(
                 select(FuturesMarket.id, FuturesMarket.market_tier)
                 .where(
                     *base_season_filters,
@@ -33394,53 +33216,7 @@ async def _build_related_futures(
                 .order_by(FuturesMarket.market_tier, FuturesMarket.id)
                 .limit(400)
             )
-            try:
-                _tier_query = await _rf_execute_bounded(
-                    db,
-                    _tier_stmt,
-                    _rf_remaining_ms(deadline, _RELATED_FUTURES_DISCOVERY_TIMEOUT_MS),
-                )
-                _tier_rows = _tier_query.all()
-            except Exception as _disc_exc:
-                if not _is_query_timeout(_disc_exc):
-                    raise
-                discovery_degraded = True
-                logger.warning(
-                    "related-futures %s: season discovery timed out for %s (finished=%s); "
-                    "falling back to open-only season query",
-                    event_id,
-                    event_sport_key,
-                    event_is_finished,
-                )
-                if event_is_finished:
-                    _fallback_filters = [
-                        open_or_null_status,
-                        or_(*sport_filters),
-                        FuturesMarket.market_tier.in_([1, 2, 3, 4]),
-                    ]
-                    if _league_exclusion is not None:
-                        _fallback_filters.append(_league_exclusion)
-                    _fallback_filters.extend(_competition_filters)
-                    if recency_cutoff is not None:
-                        _fallback_filters.append(FuturesMarket.updated_at >= recency_cutoff)
-                    try:
-                        _fb_query = await _rf_execute_bounded(
-                            db,
-                            select(FuturesMarket.id, FuturesMarket.market_tier)
-                            .where(*_fallback_filters)
-                            .order_by(FuturesMarket.market_tier, FuturesMarket.id)
-                            .limit(400),
-                            _rf_remaining_ms(
-                                deadline, _RELATED_FUTURES_DISCOVERY_FALLBACK_TIMEOUT_MS
-                            ),
-                        )
-                        _tier_rows = _fb_query.all()
-                    except Exception as _fb_exc:
-                        if not _is_query_timeout(_fb_exc):
-                            raise
-                        _tier_rows = []
-                else:
-                    _tier_rows = []
+            _tier_rows = _tier_query.all()
             _tier_counts: dict[int, int] = {}
             season_market_ids = []
             for row in _tier_rows:
@@ -33448,23 +33224,19 @@ async def _build_related_futures(
                 _tier_counts[tier] = _tier_counts.get(tier, 0) + 1
                 if _tier_counts[tier] <= SEASON_TIER_CAP:
                     season_market_ids.append(row.id)
-            if not debug and not discovery_degraded:
+            if not debug:
                 await asyncio.to_thread(
                     _smd.write, event_sport_key, event_is_finished, season_market_ids
                 )
         finally:
-            if _build_lease is not None:
-                await asyncio.to_thread(_smd.release_build, _build_lease)
-    _mark_stage("discovery", _t_disc)
+            await asyncio.to_thread(_smd.release_build, _build_lease)
 
     # Debug: tier breakdown of season markets
     if debug and season_market_ids:
-        tier_result = await _rf_execute_bounded(
-            db,
+        tier_result = await db.execute(
             select(FuturesMarket.market_tier, func.count())
             .where(FuturesMarket.id.in_(season_market_ids))
-            .group_by(FuturesMarket.market_tier),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+            .group_by(FuturesMarket.market_tier)
         )
         tier_breakdown = {tier: count for tier, count in tier_result.all()}
         # Also check if known division IDs are in the set
@@ -33479,7 +33251,6 @@ async def _build_related_futures(
     # Game props (tier 5): only load markets linked to THIS specific event
     # Strict sport check — don't allow NULL sport_id through (catches cross-sport
     # contamination where hockey markets were incorrectly linked to baseball events)
-    _t_gp = time.monotonic()
     game_prop_filters = [
         rf_status_filter,
         FuturesMarket.event_id == event_id,
@@ -33496,19 +33267,10 @@ async def _build_related_futures(
                 ),
             )
         )
-    game_prop_ids: list[int] = []
-    try:
-        game_prop_result = await _rf_execute_bounded(
-            db,
-            select(FuturesMarket.id).where(*game_prop_filters),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
-        )
-        game_prop_ids = [row.id for row in game_prop_result.all()]
-    except Exception as _gp_exc:
-        if not _is_query_timeout(_gp_exc):
-            raise
-        logger.warning("related-futures %s: game_prop query timed out; skipping", event_id)
-    _mark_stage("game_props", _t_gp)
+    game_prop_result = await db.execute(
+        select(FuturesMarket.id).where(*game_prop_filters)
+    )
+    game_prop_ids = [row.id for row in game_prop_result.all()]
 
     # Pass 3: Series-level markets (tier 5, not linked to events)
     # During playoffs, Kalshi has rich series-level markets (Series Winner,
@@ -33517,7 +33279,6 @@ async def _build_related_futures(
     # These markets are tier 5 (not loaded in season passes) and have no
     # event_id (not loaded in game prop pass). Find them by matching BOTH
     # team names in the market name + series-related ticker prefixes.
-    _t_ser = time.monotonic()
     series_market_ids: list[int] = []
     if event.home_team_name and event.away_team_name:
         _series_home_patterns = _team_name_patterns(event.home_team_name)
@@ -33550,30 +33311,19 @@ async def _build_related_futures(
             ]
             _series_detection = _series_ticker_conditions + _series_name_conditions
             if _series_detection:
-                _series_filters = [
-                    season_status_sport_filter,
-                    or_(*_series_detection),
-                    or_(*_series_home_ilike),
-                    or_(*_series_away_ilike),
-                    *_competition_filters,
-                ]
-                if recency_cutoff is not None:
-                    _series_filters.append(FuturesMarket.updated_at >= recency_cutoff)
-                try:
-                    series_result = await _rf_execute_bounded(
-                        db,
-                        select(FuturesMarket.id).where(*_series_filters).limit(50),
-                        _rf_remaining_ms(deadline, _RELATED_FUTURES_SERIES_TIMEOUT_MS),
+                series_result = await db.execute(
+                    select(FuturesMarket.id)
+                    .where(
+                        rf_status_filter,
+                        or_(*sport_filters),
+                        or_(*_series_detection),
+                        or_(*_series_home_ilike),
+                        or_(*_series_away_ilike),
+                        *_competition_filters,
                     )
-                    series_market_ids = [row.id for row in series_result.all()]
-                except Exception as _ser_exc:
-                    if not _is_query_timeout(_ser_exc):
-                        raise
-                    logger.warning(
-                        "related-futures %s: series lookup timed out; serving without series",
-                        event_id,
-                    )
-    _mark_stage("series", _t_ser)
+                    .limit(50)
+                )
+                series_market_ids = [row.id for row in series_result.all()]
 
     sport_market_ids = season_market_ids + game_prop_ids
     # Series markets are returned as a separate top-level array, not mixed
@@ -33588,8 +33338,7 @@ async def _build_related_futures(
     if gender_market_name_filter and sport_market_ids and _competition_scope is None:
         if gender_market_name_filter == "women":
             # Women's event: only keep markets with women-related keywords
-            gender_q = await _rf_execute_bounded(
-                db,
+            gender_q = await db.execute(
                 select(FuturesMarket.id).where(
                     FuturesMarket.id.in_(sport_market_ids),
                     or_(
@@ -33599,8 +33348,7 @@ async def _build_related_futures(
                         FuturesMarket.external_id.like("basketball_wnba%"),
                         FuturesMarket.external_id.like("basketball_wncaab%"),
                     ),
-                ),
-                _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+                )
             )
             women_ids = {r.id for r in gender_q.all()}
             if women_ids:
@@ -33608,8 +33356,7 @@ async def _build_related_futures(
             # If no women-specific markets found, keep all (better than empty)
         elif gender_market_name_filter == "exclude_women":
             # Men's event: exclude markets with women-related keywords
-            gender_q = await _rf_execute_bounded(
-                db,
+            gender_q = await db.execute(
                 select(FuturesMarket.id).where(
                     FuturesMarket.id.in_(sport_market_ids),
                     ~FuturesMarket.name.ilike("%women%"),
@@ -33617,8 +33364,7 @@ async def _build_related_futures(
                     ~FuturesMarket.name.ilike("%WNCAA%"),
                     ~FuturesMarket.external_id.like("basketball_wnba%"),
                     ~FuturesMarket.external_id.like("basketball_wncaab%"),
-                ),
-                _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+                )
             )
             mens_ids = [r.id for r in gender_q.all()]
             if mens_ids:
@@ -33645,10 +33391,8 @@ async def _build_related_futures(
         team_filters = [Team.name == team_name]
         if event.sport_id:
             team_filters.append(Team.sport_id == event.sport_id)
-        team_result = await _rf_execute_bounded(
-            db,
-            select(Team.id, Team.alternate_names, Team.roster_players).where(*team_filters),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+        team_result = await db.execute(
+            select(Team.id, Team.alternate_names, Team.roster_players).where(*team_filters)
         )
         team_row = team_result.first()
         if team_row:
@@ -33690,11 +33434,9 @@ async def _build_related_futures(
     # Supplement player_metadata with ALL rosters in this sport for award headshots.
     # Award outcomes (MVP, DPOY) reference players from any team, not just the event's two.
     if event.sport_id and len(player_metadata) < 500:
-        all_rosters_result = await _rf_execute_bounded(
-            db,
+        all_rosters_result = await db.execute(
             select(Team.roster_players)
-            .where(Team.sport_id == event.sport_id, Team.roster_players.isnot(None)),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+            .where(Team.sport_id == event.sport_id, Team.roster_players.isnot(None))
         )
         for row in all_rosters_result.all():
             roster = row.roster_players
@@ -33753,32 +33495,17 @@ async def _build_related_futures(
         return empty, event.status or "", [], False
 
     # 5. Query matching outcomes with their markets
-    _t_out = time.monotonic()
-    outcomes: list = []
-    try:
-        outcomes_result = await _rf_execute_bounded(
-            db,
-            select(FuturesOutcome)
-            .options(selectinload(FuturesOutcome.market))
-            .where(
-                FuturesOutcome.market_id.in_(sport_market_ids),
-                or_(*match_conditions),
-            ),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_OUTCOMES_TIMEOUT_MS),
+    outcomes_result = await db.execute(
+        select(FuturesOutcome)
+        .options(selectinload(FuturesOutcome.market))
+        .where(
+            FuturesOutcome.market_id.in_(sport_market_ids),
+            or_(*match_conditions),
         )
-        outcomes = outcomes_result.scalars().all()
-    except Exception as _out_exc:
-        if not _is_query_timeout(_out_exc):
-            raise
-        discovery_degraded = True
-        logger.warning(
-            "related-futures %s: outcomes query timed out (%d sport markets); serving degraded empty rail",
-            event_id,
-            len(sport_market_ids),
-        )
-    _mark_stage("outcomes", _t_out)
+    )
+    outcomes = outcomes_result.scalars().all()
 
-    if not outcomes and not series_market_ids:
+    if not outcomes:
         return empty, event.status or "", [], False
 
     # 6. Classify each outcome as home or away
@@ -33931,6 +33658,31 @@ async def _build_related_futures(
         # No team match or no timing confirmation — exclude
         return False
 
+    def _outcome_passes_pre_team_filters(outcome) -> bool:
+        market = outcome.market
+        if _settled_before_the_game(market, event.commence_time):
+            return False
+        if market.external_id:
+            ticker_sport_key = _get_sport_key_from_ticker(market.external_id)
+            if ticker_sport_key and ticker_sport_key.split("_")[0] != sport_prefix:
+                return False
+        if is_wrong_sport_leak(market.name or "", outcome.name, event_sport_key):
+            return False
+        if _is_game_specific_market(market):
+            is_stat_prop = bool(_GAME_STAT_PROP_RE.search(market.name or ""))
+            if event_is_finished:
+                if not is_stat_prop or not event.box_score_data or event.box_score_data.get("error"):
+                    return False
+                if not _game_market_matches_event(market):
+                    return False
+            elif not _game_market_matches_event(market):
+                return False
+        return True
+
+    # 7. Count bookmakers per outcome for liquidity scoring (skip discarded props/wrong-sport rows)
+    outcome_ids = [o.id for o in outcomes if _outcome_passes_pre_team_filters(o)]
+    bookmaker_counts = await _count_bookmakers_per_outcome(db, outcome_ids)
+
     # ── #8052 — IN A TWO-CLUB CITY THE TICKER DECIDES WHOSE PAGE A ROW IS ON ─
     #
     # `_team_name_patterns("Los Angeles Dodgers")` emits a bare "Los Angeles",
@@ -34025,8 +33777,7 @@ async def _build_related_futures(
         nonlocal family_rows_memo
         if family_rows_memo is None:
             family_rows_memo = (
-                await _rf_execute_bounded(
-                    db,
+                await db.execute(
                     select(
                         Team.id,
                         Team.sport_id,
@@ -34043,8 +33794,7 @@ async def _build_related_futures(
                             Team.sport_id == event.sport_id,
                             Sport.key.like(f"{sport_prefix}%"),
                         )
-                    ),
-                    _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+                    )
                 )
             ).all()
         return family_rows_memo
@@ -34120,10 +33870,9 @@ async def _build_related_futures(
     # Replayed over 150 production payloads (6,060 rows): 19 refused, the 18
     # Liga Portugal rows and `Cal Poly` on the Commanders through `Spread:
     # Eastern Washington (-5.5)`; 0 other rows move.
-    _t_cls = time.monotonic()
     field_of_clubs_market_ids: set = set()
     for _foc_idx, outcome in enumerate(outcomes):
-        if _foc_idx and _foc_idx % 64 == 0:
+        if _foc_idx and _foc_idx % _RELATED_FUTURES_YIELD_EVERY == 0:
             await asyncio.sleep(0)
         if outcome.market_id in field_of_clubs_market_ids:
             continue
@@ -34136,50 +33885,16 @@ async def _build_related_futures(
         ):
             field_of_clubs_market_ids.add(outcome.market_id)
 
-    surviving_candidates: list[tuple[str, Any, Any, bool, bool, bool]] = []
-    for _cls_idx, outcome in enumerate(outcomes):
-        if _cls_idx and _cls_idx % _RELATED_FUTURES_CPU_YIELD_EVERY == 0:
+    for _out_idx, outcome in enumerate(outcomes):
+        if _out_idx and _out_idx % _RELATED_FUTURES_YIELD_EVERY == 0:
             await asyncio.sleep(0)
         if outcome.id in seen_ids:
             continue
         seen_ids.add(outcome.id)
 
         market = outcome.market
-
-        # #9042 — last season's settled market is not this game's season context.
-        if _settled_before_the_game(market, event.commence_time):
+        if not _outcome_passes_pre_team_filters(outcome):
             continue
-
-        # ── Ticker-based sport validation ──
-        # Reject markets whose Kalshi game ticker indicates a different sport
-        # family than the event. Catches LLM miscategorization (e.g., NHL game
-        # markets with llm_sport_category='basketball').
-        if market.external_id:
-            ticker_sport_key = _get_sport_key_from_ticker(market.external_id)
-            if ticker_sport_key:
-                ticker_prefix = ticker_sport_key.split("_")[0]
-                if ticker_prefix != sport_prefix:
-                    continue
-
-        # ── Wrong-sport leak detection ──
-        # Catches NCAA "Boston College" and NHL "Boston Bruins" leaking into NBA
-        if is_wrong_sport_leak(market.name or "", outcome.name, event_sport_key):
-            continue
-
-        # ── Filter game-specific markets ──
-        # For finished events: show stat props IF we have box score data,
-        # but hide matchup markets (moneylines, spreads — meaningless post-game).
-        # For live/scheduled: only show game-specific markets that match THIS event.
-        if _is_game_specific_market(market):
-            is_stat_prop = bool(_GAME_STAT_PROP_RE.search(market.name or ""))
-            if event_is_finished:
-                # Only allow stat props through when we have box score data
-                if not is_stat_prop or not event.box_score_data or event.box_score_data.get("error"):
-                    continue
-                if not _game_market_matches_event(market):
-                    continue
-            elif not _game_market_matches_event(market):
-                continue
 
         # Classify: the ticker first where it speaks (#8052), then team_id
         # (reliable for player outcomes), then name matching.
@@ -34305,55 +34020,6 @@ async def _build_related_futures(
 
         # If matches both teams, prefer home (rare edge case)
         side = "home" if is_home else "away"
-        surviving_candidates.append(
-            (side, outcome, market, claimed_by_a_club, is_home, is_away)
-        )
-    _mark_stage("classify", _t_cls)
-
-    # 7. Count bookmakers per outcome ONLY for surviving outcomes (#14540)
-    # so discarded finished-game props/matchups never touch the 51 GB snapshot table.
-    _t_bm = time.monotonic()
-    surviving_outcome_ids = [item[1].id for item in surviving_candidates]
-    bookmaker_counts: dict[int, int] = {}
-    if surviving_outcome_ids:
-        try:
-            if _is_canonical_rf_fn(_count_bookmakers_per_outcome, "app.routes.events"):
-                if _rf_is_postgres_session(db):
-                    async with db.begin_nested():
-                        await db.execute(
-                            text(
-                                f"SET LOCAL statement_timeout = '{_rf_remaining_ms(deadline, _RELATED_FUTURES_BOOKMAKER_TIMEOUT_MS)}'"
-                            )
-                        )
-                        bookmaker_counts = await _count_bookmakers_per_outcome(
-                            db, surviving_outcome_ids
-                        )
-                else:
-                    bookmaker_counts = await _count_bookmakers_per_outcome(
-                        db, surviving_outcome_ids
-                    )
-            else:
-                bookmaker_counts = await _count_bookmakers_per_outcome(
-                    db, surviving_outcome_ids
-                )
-        except Exception as _bm_exc:
-            if _is_query_timeout(_bm_exc):
-                logger.warning(
-                    "related-futures %s: bookmaker count timed out (%d outcomes); "
-                    "defaulting bookmaker_count=1",
-                    event_id,
-                    len(surviving_outcome_ids),
-                )
-                bookmaker_counts = {}
-            else:
-                raise
-    _mark_stage("bookmakers", _t_bm)
-
-    for _fmt_idx, (side, outcome, market, claimed_by_a_club, is_home, is_away) in enumerate(
-        surviving_candidates
-    ):
-        if _fmt_idx and _fmt_idx % 64 == 0:
-            await asyncio.sleep(0)
 
         # Compute days to resolution
         days_to_resolution = None
@@ -34458,11 +34124,9 @@ async def _build_related_futures(
     # the cross-source merge: the merge keeps the entry with the most bookmakers,
     # so a refused Kalshi leg could otherwise beat a priced Polymarket copy of the
     # same answer, and `relevance_score` above was scored off the refused number.
-    _t_wh = time.monotonic()
     rail_withheld = await _related_futures_withheld_ids(
-        db, row_markets.keys(), live_play=event.status == "live", deadline=deadline
+        db, row_markets.keys(), live_play=event.status == "live"
     )
-    _mark_stage("withheld", _t_wh)
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
         away_futures = [f for f in away_futures if f["outcome_id"] not in rail_withheld]
@@ -34522,13 +34186,8 @@ async def _build_related_futures(
         list(home_futures) + list(away_futures)
     )
 
-    _t_merge = time.monotonic()
-    if len(home_futures) + len(away_futures) > 50:
-        home_futures = await asyncio.to_thread(dedup_by_merge_group, home_futures)
-        away_futures = await asyncio.to_thread(dedup_by_merge_group, away_futures)
-    else:
-        home_futures = dedup_by_merge_group(home_futures)
-        away_futures = dedup_by_merge_group(away_futures)
+    home_futures = dedup_by_merge_group(home_futures)
+    away_futures = dedup_by_merge_group(away_futures)
 
     # #1986 — the pass above keys multi-outcome groups on
     # (merge_group, outcome_name), so two sources that name the same entity
@@ -34564,17 +34223,8 @@ async def _build_related_futures(
     if event.sport_id and needs_roster:
         await _load_team_roster()
 
-    if len(home_futures) + len(away_futures) > 50:
-        home_futures = await asyncio.to_thread(
-            merge_relabel_collisions, home_futures, team_index
-        )
-        away_futures = await asyncio.to_thread(
-            merge_relabel_collisions, away_futures, team_index
-        )
-    else:
-        home_futures = merge_relabel_collisions(home_futures, team_index)
-        away_futures = merge_relabel_collisions(away_futures, team_index)
-    _mark_stage("merge", _t_merge)
+    home_futures = merge_relabel_collisions(home_futures, team_index)
+    away_futures = merge_relabel_collisions(away_futures, team_index)
 
     # ── #3721, THE SECOND DOOR — a slice is not shown as the field ──────────
     #
@@ -34614,12 +34264,10 @@ async def _build_related_futures(
     stored_leg_counts: dict = {}
     judgeable_market_ids = _judgeable_field_market_ids(row_markets)
     if judgeable_market_ids:
-        stored_counts_result = await _rf_execute_bounded(
-            db,
+        stored_counts_result = await db.execute(
             select(FuturesOutcome.market_id, func.count())
             .where(FuturesOutcome.market_id.in_(judgeable_market_ids))
-            .group_by(FuturesOutcome.market_id),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+            .group_by(FuturesOutcome.market_id)
         )
         stored_leg_counts = {mid: n for mid, n in stored_counts_result.all()}
 
@@ -34641,23 +34289,19 @@ async def _build_related_futures(
         row_markets, event_id
     )
     if redundant_parent_ids:
-        group_markets_result = await _rf_execute_bounded(
-            db,
+        group_markets_result = await db.execute(
             select(
                 FuturesMarket.id,
                 FuturesMarket.group_id,
                 FuturesMarket.market_type,
                 FuturesMarket.external_id,
-            ).where(FuturesMarket.group_id.in_(sorted(redundant_parent_groups))),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+            ).where(FuturesMarket.group_id.in_(sorted(redundant_parent_groups)))
         )
         group_markets = group_markets_result.all()
-        parent_legs_result = await _rf_execute_bounded(
-            db,
+        parent_legs_result = await db.execute(
             select(FuturesOutcome.market_id, FuturesOutcome.external_id).where(
                 FuturesOutcome.market_id.in_(sorted(redundant_parent_ids))
-            ),
-            _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+            )
         )
         parent_legs: dict = {}
         for leg in parent_legs_result.all():
@@ -34701,13 +34345,11 @@ async def _build_related_futures(
         try:
             from app.models.models import LineMovementAnalysis
             # Check cache
-            cache_result = await _rf_execute_bounded(
-                db,
+            cache_result = await db.execute(
                 select(LineMovementAnalysis).where(
                     LineMovementAnalysis.event_id == event_id,
                     LineMovementAnalysis.analysis_type == "related_futures",
-                ),
-                _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+                )
             )
             cached = cache_result.scalar_one_or_none()
 
@@ -34732,71 +34374,34 @@ async def _build_related_futures(
         box_score_players = event.box_score_data.get("players")
 
     # Enrich with league context (B2) — provides merged multi-source
-    # championship probabilities for the Playoff Path card.
-    # For finished games (#14540), never trigger a 25s cold playoff grid rebuild
-    # inline when Redis cache is empty; live games remain budget-bounded.
-    _t_ctx = time.monotonic()
+    # championship probabilities for the Playoff Path card
     league_ctx = None
     try:
-        from app.services.league_context import (
-            enrich_event_with_cached_context,
-            enrich_event_with_context,
-        )
-
-        if not _is_canonical_rf_fn(
-            enrich_event_with_context, "app.services.league_context"
-        ):
-            league_ctx = await enrich_event_with_context(event, db)
-        else:
-            league_ctx = await asyncio.to_thread(
-                enrich_event_with_cached_context, event, event_sport_key
-            )
-            if league_ctx is None and not event_is_finished:
-                _ctx_budget = deadline - time.monotonic()
-                if _ctx_budget > 0.3:
-                    league_ctx = await asyncio.wait_for(
-                        enrich_event_with_context(event, db),
-                        timeout=min(1.5, _ctx_budget),
-                    )
+        from app.services.league_context import enrich_event_with_context
+        league_ctx = await enrich_event_with_context(event, db)
     except Exception:
         pass
-    _mark_stage("context", _t_ctx)
 
     # ── Load series markets as a dedicated top-level array ─────────────
     # Series markets (Win Series, Series Exact Score, Series Total Games)
     # belong to the matchup between BOTH teams, not one side. Loading them
     # separately avoids the home/away classification problems (Yes/No outcomes,
     # both-teams-match ambiguity) that caused them to be dropped or misplaced.
-    _t_ser_load = time.monotonic()
     _series_question_matrix = None  # #10238 S0 — set by S1 below when built
     _series_context = None
     formatted_series: list[dict] = []
-    series_outcomes: list = []
     if series_market_ids:
-        try:
-            series_outcomes_result = await _rf_execute_bounded(
-                db,
-                select(FuturesOutcome)
-                .options(selectinload(FuturesOutcome.market))
-                .where(FuturesOutcome.market_id.in_(series_market_ids))
-                .order_by(FuturesOutcome.market_id, FuturesOutcome.current_probability.desc()),
-                _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
-            )
-            series_outcomes = series_outcomes_result.scalars().all()
-        except Exception as _ser_out_exc:
-            if not _is_query_timeout(_ser_out_exc):
-                raise
-            logger.warning(
-                "related-futures %s: series outcomes timed out (%d markets); serving without series",
-                event_id,
-                len(series_market_ids),
-            )
-            series_outcomes = []
-    if series_outcomes:
+        series_outcomes_result = await db.execute(
+            select(FuturesOutcome)
+            .options(selectinload(FuturesOutcome.market))
+            .where(FuturesOutcome.market_id.in_(series_market_ids))
+            .order_by(FuturesOutcome.market_id, FuturesOutcome.current_probability.desc())
+        )
+        series_outcomes = series_outcomes_result.scalars().all()
         # #9008 — the series card is a whole board, so a refused leg stays on it,
         # named, with its price keys present and null (the clients test `!== null`).
         series_withheld = await _related_futures_withheld_ids(
-            db, series_market_ids, live_play=event.status == "live", deadline=deadline
+            db, series_market_ids, live_play=event.status == "live"
         )
         # Imported here, not at the top: `league_futures` imports this module.
         from app.routes.league_futures import _field_has_a_winner, _outcome_is_settled
@@ -34975,8 +34580,7 @@ async def _build_related_futures(
                 and series_outcomes
             ):
                 _snap_window_start = event.commence_time - timedelta(hours=6)
-                _snap_res = await _rf_execute_bounded(
-                    db,
+                _snap_res = await db.execute(
                     select(FuturesOddsSnapshot)
                     .distinct(FuturesOddsSnapshot.outcome_id)
                     .where(
@@ -34989,8 +34593,7 @@ async def _build_related_futures(
                     .order_by(
                         FuturesOddsSnapshot.outcome_id.asc(),
                         FuturesOddsSnapshot.captured_at.desc(),
-                    ),
-                    _rf_remaining_ms(deadline, _RELATED_FUTURES_AUX_TIMEOUT_MS),
+                    )
                 )
                 for _snap in (
                     _snap_res.scalars().all()
@@ -35038,24 +34641,6 @@ async def _build_related_futures(
                 event.id, exc,
             )
             _series_context = None
-    _mark_stage("series_load", _t_ser_load)
-
-    _expunge_orm_rows(db, outcomes)
-    if series_outcomes:
-        _expunge_orm_rows(db, series_outcomes)
-    _expunge_orm_rows(db, list(row_markets.values()))
-
-    total_ms = round((time.monotonic() - build_started) * 1000.0, 1)
-    stage_ms["total_ms"] = total_ms
-    if total_ms >= _RELATED_FUTURES_SLOW_WARN_MS:
-        logger.warning(
-            "related-futures %s (finished=%s degraded=%s): slow build %.1fms stages=%s",
-            event_id,
-            event_is_finished,
-            discovery_degraded,
-            total_ms,
-            stage_ms,
-        )
 
     resp = {
         "event_id": event_id,
@@ -35084,21 +34669,12 @@ async def _build_related_futures(
             "llm_category": llm_category,
             "home_patterns": home_team_patterns,
             "away_patterns": away_team_patterns,
-            "stage_ms": stage_ms,
         }
 
     # Caching is the caller's job now (`_publish_related_futures`), so that a
     # build reached through the stale-refresh path publishes through exactly the
     # same writer as one reached through a request. Two writers for one tier is
     # LAT-P001's defect and it is not being rebuilt here.
-    if discovery_degraded:
-        return (
-            resp,
-            event.status or "",
-            season_market_ids + game_prop_ids + series_market_ids,
-            False,
-        )
-
     return (
         resp,
         event.status or "",

@@ -59,7 +59,7 @@ MUTANTS: list[tuple[str, pathlib.Path, str, str, str]] = [
         ROUTE,
         "never consult the cache — the pre-ship defect, 1,061 ms per event page",
         """    season_market_ids = (
-        None if debug else _smd.read(event_sport_key, event_is_finished)
+        None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)
     )""",
         """    season_market_ids = None""",
     ),
@@ -68,56 +68,68 @@ MUTANTS: list[tuple[str, pathlib.Path, str, str, str]] = [
         ROUTE,
         "never publish — every reader is the first reader, forever",
         """            if not debug:
-                _smd.write(event_sport_key, event_is_finished, season_market_ids)""",
+                await asyncio.to_thread(
+                    _smd.write, event_sport_key, event_is_finished, season_market_ids
+                )""",
         """            pass""",
     ),
     (
         "M3",
         ROUTE,
         "let debug read the cache — a debug request stops seeing uncached truth",
-        """        None if debug else _smd.read(event_sport_key, event_is_finished)""",
-        """        _smd.read(event_sport_key, event_is_finished)""",
+        """        None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)""",
+        """        await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)""",
     ),
     (
         "M4",
         ROUTE,
         "let debug publish — the debug reader's build becomes everyone's answer",
         """            if not debug:
-                _smd.write""",
+                await asyncio.to_thread(
+                    _smd.write,""",
         """            if True:
-                _smd.write""",
+                await asyncio.to_thread(
+                    _smd.write,""",
     ),
     (
         "M5",
         ROUTE,
         "cache the RAW rows, not the tier-capped list — an extra market reaches the page",
         """            if not debug:
-                _smd.write(event_sport_key, event_is_finished, season_market_ids)""",
+                await asyncio.to_thread(
+                    _smd.write, event_sport_key, event_is_finished, season_market_ids
+                )""",
         """            if not debug:
-                _smd.write(
-                    event_sport_key, event_is_finished, [r.id for r in _tier_rows]
+                await asyncio.to_thread(
+                    _smd.write, event_sport_key, event_is_finished, [r.id for r in _tier_rows]
                 )""",
     ),
     (
         "M6",
         ROUTE,
         "key on the sport PREFIX — baseball_milb serves baseball_mlb's markets",
-        """        None if debug else _smd.read(event_sport_key, event_is_finished)""",
-        """        None if debug else _smd.read(sport_prefix, event_is_finished)""",
+        """        None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)""",
+        """        None if debug else await asyncio.to_thread(_smd.read, sport_prefix, event_is_finished)""",
     ),
     (
         "M7",
         ROUTE,
         "drop finishedness from the read — a finished event serves the live answer",
-        """        None if debug else _smd.read(event_sport_key, event_is_finished)""",
-        """        None if debug else _smd.read(event_sport_key, False)""",
+        """        None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)""",
+        """        None if debug else await asyncio.to_thread(_smd.read, event_sport_key, False)""",
     ),
     (
         "M8",
         ROUTE,
         "drop finishedness from the write — the two shapes overwrite each other",
-        """            _smd.write(event_sport_key, event_is_finished, season_market_ids)""",
-        """            _smd.write(event_sport_key, False, season_market_ids)""",
+        """            if not debug:
+                await asyncio.to_thread(
+                    _smd.write, event_sport_key, event_is_finished, season_market_ids
+                )""",
+        """            if not debug:
+                await asyncio.to_thread(
+                    _smd.write, event_sport_key, False, season_market_ids
+                )""",
     ),
     (
         "M9",

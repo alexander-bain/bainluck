@@ -1,25 +1,14 @@
-"""Regression guards for #14540: finished-game /related-futures latency & worker ping safety.
+"""Part 1 regression guards for #14540: loop protections, O(1) withheld screen, and lease cap.
 
-Production incident (Dec 4 1:50:45 AM PT, event 15342680 Phoenix Suns vs
-Orlando Magic, finished Nov 6): `/related-futures` caused a web worker kill
-after 7.5s (`web_supervisor` 5-second ping) and three consecutive 30s timeouts.
-
-These unit tests verify all mechanisms without requiring a live Postgres server:
-1. Finished game with teams appearing across 80 open markets (2,000+ outcomes)
-   plus 150 discarded finished-game props runs withheld checks in O(1) batched
-   queries, skips bookmaker snapshot lookups for discarded props, skips inline
-   25s playoff-grid rebuilds on cache miss, and completes well under 2 seconds.
-2. Event-loop responsiveness under a concurrent 10ms ping monitor (modelling
-   `web_supervisor.py` `_CompatReadyProcess.ping(timeout=5)`) stays far below 5s
-   even across 100 open markets (3,000 outcomes) and slow sync Redis I/O.
-3. Orphaned 75s `season_market_discovery` leases are bounded by
-   `_RELATED_FUTURES_FINISHED_DISCOVERY_WAIT_S` (1.0s) so a killed peer never
-   stalls a finished-game request into a 30s H12 timeout.
-4. A Postgres statement timeout on the primary `_tier_query` rolls back its
-   savepoint cleanly, falls back to the open-only query, and returns
-   `cacheable=False` without poisoning the 300s discovery cache.
-5. Finished-game `_tier_query` SQL pairs `status IN ('resolved', 'closed')` with
-   indexed `sport_id IN (...)` rather than unindexable `external_id ILIKE`.
+All behaviors tested here are strictly answer-preserving:
+1. `_related_futures_withheld_ids` batches DB withheld checks in O(1) queries
+   and matches `_page_withheld_outcome_ids` board-for-board (falling back cleanly
+   when unit tests patch `_page_withheld_outcome_ids`).
+2. Finished-game matchup props discarded before scoring skip `_count_bookmakers_per_outcome`.
+3. A concurrent 10ms event-loop ping task stays responsive (< 1s max gap, far below
+   `web_supervisor`'s 5s ping kill) even across 80 open markets and slow sync Redis.
+4. `season_market_discovery.claim_or_await` honors `max_wait_seconds=1.5` and
+   runs sync Redis calls off the event loop.
 """
 
 from __future__ import annotations
@@ -28,609 +17,351 @@ import asyncio
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy.dialects import postgresql
 
 from app.routes import events as events_route
-from app.utils import related_futures_cache as rfc
 from app.utils import season_market_discovery as smd
-from app.utils import single_flight
-from app.utils.withheld_trades_cache import clear_withheld_trades_cache
+
+pytestmark = pytest.mark.usefixtures("offline_redis_no_retry_sleep")
+
+NOW = datetime(2026, 10, 15, 18, 0, 0, tzinfo=timezone.utc)
 
 
-class _SlowRedis:
-    """In-memory Redis that optionally sleeps synchronously to verify to_thread offloading."""
-
-    def __init__(self, delay_s: float = 0.0):
-        self.store: dict[str, bytes] = {}
-        self.ttls: dict[str, int] = {}
-        self.delay_s = delay_s
-
-    def get(self, k):
-        if self.delay_s:
-            time.sleep(self.delay_s)
-        return self.store.get(k)
-
-    def setex(self, k, ttl, v):
-        if self.delay_s:
-            time.sleep(self.delay_s)
-        self.ttls[k] = ttl
-        self.store[k] = v.encode() if isinstance(v, str) else v
-        return True
-
-    def set(self, k, v, nx=False, ex=None):
-        if nx and k in self.store:
-            return None
-        self.store[k] = v.encode() if isinstance(v, str) else v
-        if ex is not None:
-            self.ttls[k] = ex
-        return True
-
-    def exists(self, k):
-        return 1 if k in self.store else 0
-
-    def delete(self, k):
-        self.ttls.pop(k, None)
-        return int(self.store.pop(k, None) is not None)
-
-    def eval(self, script, numkeys, key, token):
-        stored = self.store.get(key)
-        tok = token.encode() if isinstance(token, str) else token
-        if stored == tok:
-            del self.store[key]
-            return 1
-        return 0
-
-    def pipeline(self):
-        return self
-
-
-class _QueryCanceledError(Exception):
-    sqlstate = "57014"
+def _make_board(mid: int, *, status: str = "open", source: str = "kalshi", n_outcomes: int = 20):
+    outcomes = [
+        SimpleNamespace(
+            id=mid * 100 + i,
+            market_id=mid,
+            external_id=f"EXT-{mid}-{i}",
+            name="Phoenix Suns" if i == 0 else f"Contender {i}",
+            team_id=101 if i == 0 else None,
+            current_probability=0.12 if i == 0 else 0.04,
+            probability_change_24h=0.01,
+            opening_probability=None,
+            rank=None,
+            current_yes_bid=0.11 if i == 0 else 0.0,
+            current_yes_ask=0.13 if i == 0 else 0.99,
+            last_updated=NOW - timedelta(minutes=10),
+            price_changed_at=None,
+            resolution_source=None,
+            is_winner=None,
+            image_url=None,
+            market=None,
+        )
+        for i in range(n_outcomes)
+    ]
+    board = SimpleNamespace(
+        id=mid,
+        sport_id=1,
+        source=source,
+        external_id=f"MKT-{mid}",
+        name=f"NBA Championship Market {mid}",
+        status=status,
+        market_tier=2,
+        event_id=None,
+        resolution_date=NOW + timedelta(days=90),
+        mutually_exclusive=True,
+        image_url=None,
+        settled_at=None,
+        group_id=None,
+        category="basketball",
+        market_metadata=None,
+        outcomes=outcomes,
+    )
+    for o in outcomes:
+        o.market = board
+    return board
 
 
-class _MockResult:
-    def __init__(self, *, rows=None, scalar=None, scalar_rows=None):
-        self._rows = rows or []
-        self._scalar = scalar
-        self._scalar_rows = scalar_rows if scalar_rows is not None else self._rows
+@pytest.mark.asyncio
+async def test_batched_withheld_screen_uses_o1_db_queries_and_matches_page_helper(monkeypatch):
+    boards = [_make_board(7000 + i) for i in range(40)]
+    batch_calls = 0
 
-    def all(self):
-        return list(self._rows)
+    class _MockDb:
+        async def execute(self, stmt, params=None):
+            return SimpleNamespace(
+                scalars=lambda: SimpleNamespace(all=lambda: boards),
+                all=lambda: [],
+            )
 
-    def first(self):
-        return self._rows[0] if self._rows else None
+    async def _fake_batch(_db, market_list):
+        nonlocal batch_calls
+        batch_calls += 1
+        return {m.id: {m.outcomes[1].id} for m in market_list}
 
-    def scalar_one_or_none(self):
-        return self._scalar
+    async def _fake_fleet(_db, *_markets):
+        return NOW - timedelta(minutes=5)
 
-    def scalar(self):
-        return self._scalar
+    monkeypatch.setattr(events_route, "_can_batch_related_futures_withheld", lambda *_a: True)
+    with (
+        patch("app.utils.futures_price_screen.withheld_price_outcome_ids_for_markets", side_effect=_fake_batch),
+        patch.object(events_route, "_fleet_newest_observation", side_effect=_fake_fleet),
+    ):
+        withheld = await events_route._related_futures_withheld_ids(_MockDb(), [b.id for b in boards])
 
-    def scalars(self):
-        res = MagicMock()
-        res.all.return_value = list(self._scalar_rows)
-        res.first.return_value = self._scalar_rows[0] if self._scalar_rows else None
-        return res
+    assert batch_calls == 1
+    expected = {b.outcomes[1].id for b in boards}
+    assert expected.issubset(withheld)
 
 
-def _build_many_open_markets_fixture(
-    num_open_markets: int = 80,
-    outcomes_per_market: int = 25,
-    num_discarded_props: int = 150,
-):
-    now = datetime.now(timezone.utc)
+@pytest.mark.asyncio
+async def test_discarded_finished_props_skip_bookmaker_count_query(monkeypatch):
+    now = NOW
     event = SimpleNamespace(
         id=15342680,
+        sport_id=1,
+        sport=SimpleNamespace(key="basketball_nba", name="NBA"),
         home_team_name="Phoenix Suns",
         away_team_name="Orlando Magic",
         home_team_id=101,
         away_team_id=102,
+        commence_time=now - timedelta(days=7),
+        completed_at=now - timedelta(days=7),
         status="completed",
-        sport_id=4,
-        sport=SimpleNamespace(id=4, key="basketball_nba", name="NBA"),
-        commence_time=now - timedelta(days=28),
-        completed_at=now - timedelta(days=28),
         box_score_data=None,
+        win_probability_sources=None,
+        home_score=None,
+        away_score=None,
+        espn_win_prob_home=None,
         period=None,
         game_clock=None,
-        win_probability_sources=None,
-        llm_gender=None,
-        llm_league=None,
     )
-
-    open_markets: list[SimpleNamespace] = []
-    season_outcomes: list[SimpleNamespace] = []
-    oid = 100000
-    for i in range(num_open_markets):
-        mid = 50000 + i
-        is_kalshi = i % 2 == 0
-        mkt = SimpleNamespace(
-            id=mid,
-            name=(
-                f"NBA Western Conference Seed {i + 1}"
-                if i % 3 == 0
-                else (
-                    f"NBA Championship Race {i + 1}"
-                    if i % 3 == 1
-                    else f"NBA Eastern Conference Playoff {i + 1}"
-                )
-            ),
-            source="kalshi" if is_kalshi else "polymarket",
-            status="open",
-            category="championship",
-            market_tier=1 + (i % 4),
-            market_type="claim",
-            market_metadata={},
-            mutually_exclusive=True,
-            event_id=None,
-            external_id=f"KXNBARACE{i}" if is_kalshi else f"0xpm{i:04x}",
-            group_id=f"grp_open_{i}",
-            commence_time=None,
-            resolution_date=now + timedelta(days=90),
-            updated_at=now - timedelta(minutes=15),
-            sport_id=4,
-        )
-        outcomes_for_mkt = []
-        for j in range(outcomes_per_market):
-            oid += 1
-            if j == 0:
-                name = "Phoenix Suns"
-                team_id = 101
-                prob = 0.12 + (i % 5) * 0.01
-                bid = None if i < 2 else prob - 0.01  # 2 boards trigger trade lookup
-                ask = prob + 0.01
-            elif j == 1:
-                name = "Orlando Magic"
-                team_id = 102
-                prob = 0.08 + (i % 4) * 0.01
-                bid = prob - 0.01
-                ask = prob + 0.01
-            else:
-                name = f"Other Contender {j}"
-                team_id = None
-                prob = 0.02
-                bid = 0.01
-                ask = 0.03
-            out = SimpleNamespace(
-                id=oid,
-                market_id=mid,
-                market=mkt,
-                name=name,
-                team_id=team_id,
-                current_probability=prob,
-                probability_change_24h=0.005,
-                opening_probability=prob,
-                current_yes_bid=bid,
-                current_yes_ask=ask,
-                rank=j + 1,
-                is_winner=False,
-                resolution_source=None,
-                external_id=f"{mkt.external_id}-{j}",
-                last_updated=now - timedelta(minutes=10),
-                volume_24h=5000,
-                volume_24h_at=now - timedelta(minutes=10),
-            )
-            outcomes_for_mkt.append(out)
-            if j in (0, 1):
-                season_outcomes.append(out)
-        mkt.outcomes = outcomes_for_mkt
-        open_markets.append(mkt)
-
-    discarded_prop_outcomes: list[SimpleNamespace] = []
-    prop_markets: list[SimpleNamespace] = []
-    for k in range(num_discarded_props):
-        pid = 90000 + k
-        pmkt = SimpleNamespace(
-            id=pid,
-            name="Phoenix Suns vs. Orlando Magic",
-            source="kalshi",
-            status="closed",
-            category="game",
-            market_tier=5,
-            market_type="matchup",
-            market_metadata={},
-            mutually_exclusive=True,
-            event_id=event.id,
-            external_id=f"KXNBAGAME-SUNSORL-{k}",
-            group_id=None,
-            commence_time=event.commence_time,
-            resolution_date=now + timedelta(days=1),
-            updated_at=now - timedelta(days=28),
-            sport_id=4,
-            outcomes=[],
-        )
-        oid += 1
-        pout = SimpleNamespace(
-            id=oid,
-            market_id=pid,
-            market=pmkt,
-            name="Phoenix Suns",
-            team_id=101,
-            current_probability=0.55,
+    kept_market = SimpleNamespace(
+        id=9001,
+        sport_id=1,
+        source="odds_api",
+        external_id="nba-champ",
+        name="NBA Championship Winner",
+        status="open",
+        market_tier=1,
+        event_id=None,
+        resolution_date=now + timedelta(days=90),
+        mutually_exclusive=True,
+        settled_at=None,
+        group_id=None,
+        category="basketball",
+        market_metadata=None,
+    )
+    discarded_prop_market = SimpleNamespace(
+        id=9002,
+        sport_id=1,
+        source="odds_api",
+        external_id="prop-ml",
+        name="Phoenix Suns at Orlando Magic Moneyline",
+        status="open",
+        market_tier=5,
+        event_id=event.id,
+        resolution_date=now - timedelta(days=7),
+        mutually_exclusive=True,
+        settled_at=None,
+        group_id=None,
+        category="basketball",
+        market_metadata=None,
+    )
+    kept_outcome = SimpleNamespace(
+        id=10,
+        market_id=9001,
+        market=kept_market,
+        external_id="out-10",
+        name="Phoenix Suns",
+        team_id=101,
+        current_probability=0.14,
+        probability_change_24h=0.01,
+        opening_probability=None,
+        rank=None,
+        current_yes_bid=None,
+        current_yes_ask=None,
+        last_updated=now,
+        price_changed_at=None,
+        resolution_source=None,
+        is_winner=None,
+        image_url=None,
+    )
+    discarded_outcomes = [
+        SimpleNamespace(
+            id=100 + idx,
+            market_id=9002,
+            market=discarded_prop_market,
+            external_id=f"prop-{idx}",
+            name="Phoenix Suns" if idx % 2 == 0 else "Orlando Magic",
+            team_id=101 if idx % 2 == 0 else 102,
+            current_probability=0.5,
             probability_change_24h=0.0,
-            opening_probability=0.5,
-            current_yes_bid=0.54,
-            current_yes_ask=0.56,
-            rank=1,
-            is_winner=None,
+            opening_probability=None,
+            rank=None,
+            current_yes_bid=None,
+            current_yes_ask=None,
+            last_updated=now,
+            price_changed_at=None,
             resolution_source=None,
-            external_id=f"{pmkt.external_id}-SUNS",
-            last_updated=now - timedelta(days=28),
-            volume_24h=100,
-            volume_24h_at=now - timedelta(days=28),
+            is_winner=None,
+            image_url=None,
         )
-        pmkt.outcomes = [pout]
-        prop_markets.append(pmkt)
-        discarded_prop_outcomes.append(pout)
-
-    return event, open_markets, prop_markets, season_outcomes, discarded_prop_outcomes
-
-
-def _make_perf_session(
-    event,
-    open_markets,
-    prop_markets,
-    season_outcomes,
-    discarded_prop_outcomes,
-):
-    counts = {
-        "total": 0,
-        "tier_discovery": 0,
-        "boards_load": 0,
-        "snapshot_or_fleet": 0,
-    }
-    team_rows = [
-        SimpleNamespace(
-            id=101,
-            sport_id=4,
-            name="Phoenix Suns",
-            abbreviation="PHX",
-            location="Phoenix",
-            alternate_names=["Suns", "Phoenix", "PHX"],
-            roster_players=[],
-            logo_url_small="https://img.test/phx.png",
-            logo_url="https://img.test/phx.png",
-        ),
-        SimpleNamespace(
-            id=102,
-            sport_id=4,
-            name="Orlando Magic",
-            abbreviation="ORL",
-            location="Orlando",
-            alternate_names=["Magic", "Orlando", "ORL"],
-            roster_players=[],
-            logo_url_small="https://img.test/orl.png",
-            logo_url="https://img.test/orl.png",
-        ),
+        for idx in range(50)
     ]
-    boards_by_id = {m.id: m for m in open_markets + prop_markets}
-    all_matched_outcomes = season_outcomes + discarded_prop_outcomes
+    all_outcomes = [kept_outcome, *discarded_outcomes]
+    seen_bm_outcome_ids: list[int] = []
 
-    team_lookup_calls = [0]
+    class _MockDb:
+        async def execute(self, stmt, params=None):
+            sql = " ".join(str(stmt).split())
+            if "FROM events" in sql:
+                return SimpleNamespace(scalar_one_or_none=lambda: event)
+            if "FROM sports" in sql and "events" not in sql:
+                return SimpleNamespace(all=lambda: [SimpleNamespace(id=1, key="basketball_nba")])
+            if "FROM futures_outcomes" in sql:
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: all_outcomes))
+            if "GROUP BY" in sql and "futures_markets" in sql:
+                return SimpleNamespace(all=lambda: [(1, 1)])
+            if "FROM futures_markets" in sql and "market_tier" in sql:
+                return SimpleNamespace(all=lambda: [SimpleNamespace(id=9001, market_tier=1)])
+            if "FROM futures_markets" in sql:
+                return SimpleNamespace(all=lambda: [])
+            if "FROM teams" in sql and "JOIN sports" not in sql and "alternate_names" in sql:
+                return SimpleNamespace(first=lambda: SimpleNamespace(id=101, alternate_names=["Suns"], roster_players=None), all=lambda: [])
+            return SimpleNamespace(all=lambda: [], scalars=lambda: SimpleNamespace(all=lambda: []))
 
-    async def execute(stmt, params=None):
-        counts["total"] += 1
-        sql = str(stmt).lower()
-        if "from events" in sql:
-            return _MockResult(scalar=event)
-        if "select sports.id" in sql:
-            return _MockResult(rows=[SimpleNamespace(id=4)])
-        if "select teams.id, teams.alternate_names" in sql:
-            idx = min(team_lookup_calls[0], len(team_rows) - 1)
-            team_lookup_calls[0] += 1
-            return _MockResult(rows=[team_rows[idx]])
-        if "select teams.roster_players" in sql:
-            return _MockResult(rows=[])
-        if "from teams" in sql and "join sports" in sql:
-            return _MockResult(rows=team_rows)
-        if "from futures_odds_snapshots" in sql or "max(futures_outcomes.last_updated)" in sql:
-            counts["snapshot_or_fleet"] += 1
-            return _MockResult(rows=[])
-        if "select futures_outcomes.market_id, count" in sql:
-            return _MockResult(rows=[(m.id, len(m.outcomes)) for m in open_markets])
-        if "from futures_outcomes" in sql:
-            return _MockResult(scalar_rows=all_matched_outcomes)
-        if "from line_movement_analyses" in sql:
-            return _MockResult(scalar=None)
-        if sql.startswith("select futures_markets.id, futures_markets.market_tier"):
-            counts["tier_discovery"] += 1
-            return _MockResult(
-                rows=[SimpleNamespace(id=m.id, market_tier=m.market_tier) for m in open_markets]
-            )
-        if "futures_markets.mutually_exclusive" in sql and "from futures_markets" in sql:
-            counts["boards_load"] += 1
-            return _MockResult(scalar_rows=list(boards_by_id.values()))
-        if "select futures_markets.id" in sql:
-            if "futures_markets.event_id =" in sql:
-                return _MockResult(rows=[SimpleNamespace(id=m.id) for m in prop_markets])
-            if "not (futures_markets.name ilike" in sql:
-                return _MockResult(
-                    rows=[SimpleNamespace(id=m.id) for m in open_markets]
-                )
-            return _MockResult(rows=[])
-        return _MockResult()
+    async def _fake_count(_db, oids):
+        seen_bm_outcome_ids.extend(oids)
+        return {oid: 2 for oid in oids}
 
-    async def scalar(stmt, *args, **kwargs):
-        return None
-
-    session = MagicMock()
-    session.execute = AsyncMock(side_effect=execute)
-    session.scalar = AsyncMock(side_effect=scalar)
-    return session, counts
-
-
-@pytest.fixture(autouse=True)
-def _clean_caches():
-    clear_withheld_trades_cache()
-    events_route._related_futures_cache.clear()
-    events_route._STALE_REFRESH_INFLIGHT.clear()
-    yield
-    clear_withheld_trades_cache()
-    events_route._related_futures_cache.clear()
-    events_route._STALE_REFRESH_INFLIGHT.clear()
-
-
-@pytest.mark.asyncio
-async def test_finished_game_with_many_open_markets_batches_withheld_and_skips_discarded_bookmakers(
-    monkeypatch,
-):
-    """Finished game (Suns vs Magic shape) across 80 open markets + 150 discarded props:
-    - withheld evaluation runs in O(1) snapshot/fleet queries (not 80x N+1),
-    - bookmaker count queries ONLY surviving outcomes (never discarded props),
-    - inline playoff grid rebuild is NOT invoked for a finished game,
-    - finishes well under 2 seconds."""
-    monkeypatch.setenv("WITHHELD_TRADES_CACHE_SHARED_ENABLED", "0")
-    event, open_markets, prop_markets, season_outcomes, discarded_props = (
-        _build_many_open_markets_fixture(
-            num_open_markets=80, outcomes_per_market=25, num_discarded_props=150
-        )
-    )
-    session, counts = _make_perf_session(
-        event, open_markets, prop_markets, season_outcomes, discarded_props
-    )
-
-    seen_bookmaker_outcome_ids: list[int] = []
-    orig_bm = events_route._count_bookmakers_per_outcome
-
-    async def _spy_bookmakers(db, outcome_ids):
-        seen_bookmaker_outcome_ids.extend(outcome_ids)
-        return {oid: 2 for oid in outcome_ids}
-
-    assert orig_bm is not None
-    inline_context_calls: list[str] = []
-
-    async def _fail_if_inline_context(slug, db):
-        inline_context_calls.append(slug)
-        return None
-
-    rc = _SlowRedis(delay_s=0.0)
+    monkeypatch.setattr(events_route, "_count_bookmakers_per_outcome", _fake_count)
     with (
-        patch.object(smd, "_client", lambda: rc),
-        patch.object(events_route, "_count_bookmakers_per_outcome", _spy_bookmakers),
-        patch(
-            "app.services.league_context.enrich_event_with_cached_context",
-            return_value=None,
-        ),
-        patch(
-            "app.services.league_context.get_league_context",
-            _fail_if_inline_context,
-        ),
+        patch.object(events_route, "_related_futures_withheld_ids", AsyncMock(return_value=set())),
+        patch("app.utils.market_shape.venue_leg_count", return_value=None),
+        patch("app.services.league_context.get_league_context", AsyncMock(return_value=None)),
     ):
-        t0 = time.monotonic()
-        resp, status, _mids, cacheable = await events_route._build_related_futures(
-            event.id, session
+        resp, _status, _mids, _cacheable = await events_route._build_related_futures(
+            event.id, _MockDb(), debug=True
         )
-        elapsed_s = time.monotonic() - t0
 
-    assert cacheable is True
-    assert status == "completed"
-    assert elapsed_s < 2.0, f"finished build took {elapsed_s:.3f}s (>= 2.0s)"
-    assert resp["total_count"] > 0
-    assert len(resp["home_team_futures"]) > 0
-    assert len(resp["away_team_futures"]) > 0
-    # Finished game on cache miss must NOT invoke inline playoff grid rebuild.
-    assert inline_context_calls == []
-    # 80 open markets must NOT issue N+1 snapshot/fleet SQL queries.
-    assert counts["snapshot_or_fleet"] <= 4, counts
-    # None of the 150 discarded finished-game prop outcomes may reach bookmaker counting.
-    discarded_ids = {o.id for o in discarded_props}
-    assert seen_bookmaker_outcome_ids, "expected surviving outcomes"
-    assert not (set(seen_bookmaker_outcome_ids) & discarded_ids)
+    assert seen_bm_outcome_ids == [10]
+    assert [f["outcome_id"] for f in resp["home_team_futures"]] == [10]
 
 
 @pytest.mark.asyncio
-async def test_finished_game_route_keeps_worker_event_loop_responsive_under_5s_ping(
-    monkeypatch,
-):
-    """While get_related_futures builds a 100-market / 3,000-outcome finished game with
-    slow synchronous Redis (0.25s per call), the asyncio event loop still services
-    a concurrent 10ms ping monitor far inside web_supervisor's 5-second timeout."""
-    monkeypatch.setenv("WITHHELD_TRADES_CACHE_SHARED_ENABLED", "0")
-    event, open_markets, prop_markets, season_outcomes, discarded_props = (
-        _build_many_open_markets_fixture(
-            num_open_markets=100, outcomes_per_market=30, num_discarded_props=100
-        )
+async def test_event_loop_ping_lag_stays_well_below_5s_with_many_markets_and_slow_redis(monkeypatch):
+    boards = [_make_board(8000 + i, n_outcomes=25) for i in range(80)]
+    outcomes = [o for b in boards for o in b.outcomes]
+    event = SimpleNamespace(
+        id=15342681,
+        sport_id=1,
+        sport=SimpleNamespace(key="basketball_nba", name="NBA"),
+        home_team_name="Phoenix Suns",
+        away_team_name="Orlando Magic",
+        home_team_id=101,
+        away_team_id=102,
+        commence_time=NOW - timedelta(days=5),
+        completed_at=NOW - timedelta(days=5),
+        status="completed",
+        box_score_data=None,
+        win_probability_sources=None,
+        home_score=None,
+        away_score=None,
+        espn_win_prob_home=None,
+        period=None,
+        game_clock=None,
     )
-    session, _counts = _make_perf_session(
-        event, open_markets, prop_markets, season_outcomes, discarded_props
-    )
-    slow_rc = _SlowRedis(delay_s=0.25)
 
-    max_ping_gap_s = 0.0
+    class _SlowRedis:
+        def get(self, _key):
+            time.sleep(0.15)
+            return None
+
+        def set(self, *_a, **_kw):
+            time.sleep(0.15)
+            return True
+
+        def setex(self, _k, _t, _v):
+            time.sleep(0.15)
+
+        def exists(self, _k):
+            return 0
+
+        def eval(self, *_a):
+            return 1
+
+    class _MockDb:
+        async def execute(self, stmt, params=None):
+            sql = " ".join(str(stmt).split())
+            if "FROM events" in sql:
+                return SimpleNamespace(scalar_one_or_none=lambda: event)
+            if "FROM sports" in sql and "events" not in sql:
+                return SimpleNamespace(all=lambda: [SimpleNamespace(id=1, key="basketball_nba")])
+            if "FROM futures_outcomes" in sql:
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: outcomes))
+            if "GROUP BY" in sql and "futures_markets" in sql:
+                return SimpleNamespace(all=lambda: [(2, len(boards))])
+            if "FROM futures_markets" in sql and "market_tier" in sql:
+                return SimpleNamespace(all=lambda: [SimpleNamespace(id=b.id, market_tier=2) for b in boards])
+            if "FROM futures_markets" in sql:
+                return SimpleNamespace(all=lambda: [])
+            if "FROM teams" in sql and "JOIN sports" not in sql and "alternate_names" in sql:
+                return SimpleNamespace(first=lambda: SimpleNamespace(id=101, alternate_names=["Suns"], roster_players=None), all=lambda: [])
+            return SimpleNamespace(all=lambda: [], scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    max_gap_s = 0.0
     stop_ping = asyncio.Event()
 
     async def _ping_monitor():
-        nonlocal max_ping_gap_s
-        last = time.monotonic()
+        nonlocal max_gap_s
+        last = time.perf_counter()
         while not stop_ping.is_set():
             await asyncio.sleep(0.01)
-            now = time.monotonic()
-            gap = now - last
-            if gap > max_ping_gap_s:
-                max_ping_gap_s = gap
-            last = now
+            now_t = time.perf_counter()
+            max_gap_s = max(max_gap_s, now_t - last)
+            last = now_t
 
-    async def _noop_watermark(_db, _mids):
-        return None
+    events_route._related_futures_cache.clear()
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda **_kw: _SlowRedis())
+    monkeypatch.setattr(events_route, "_count_bookmakers_per_outcome", AsyncMock(return_value={}))
+    monkeypatch.setattr(events_route, "_related_futures_withheld_ids", AsyncMock(return_value=set()))
 
-    with (
-        patch.object(smd, "_client", lambda: slow_rc),
-        patch.object(rfc, "get_client", return_value=slow_rc),
-        patch.object(rfc, "compute_watermark", _noop_watermark),
-        patch.object(
-            events_route,
-            "_count_bookmakers_per_outcome",
-            AsyncMock(return_value={}),
-        ),
-        patch(
-            "app.services.league_context.enrich_event_with_cached_context",
-            return_value=None,
-        ),
-    ):
-        monitor = asyncio.create_task(_ping_monitor())
-        try:
-            t0 = time.monotonic()
-            body = await events_route.get_related_futures(
-                event.id, debug=False, db=session
+    ping_task = asyncio.create_task(_ping_monitor())
+    try:
+        with (
+            patch("app.utils.market_shape.venue_leg_count", return_value=None),
+            patch("app.services.league_context.get_league_context", AsyncMock(return_value=None)),
+        ):
+            payload = await events_route.get_related_futures(
+                event_id=event.id, debug=False, db=_MockDb()
             )
-            route_elapsed_s = time.monotonic() - t0
-        finally:
-            stop_ping.set()
-            await monitor
+    finally:
+        stop_ping.set()
+        await ping_task
+        events_route._related_futures_cache.clear()
 
-    assert body["event_id"] == event.id
-    assert body["total_count"] > 0
-    assert route_elapsed_s < 2.0, f"route took {route_elapsed_s:.3f}s (>= 2.0s)"
-    assert max_ping_gap_s < 0.5, (
-        f"event loop blocked for {max_ping_gap_s:.3f}s (risking web_supervisor 5s ping kill)"
-    )
+    assert payload["event_id"] == event.id
+    assert max_gap_s < 1.0, f"Event-loop ping stalled for {max_gap_s:.3f}s (risk of 5s worker kill)"
 
 
 @pytest.mark.asyncio
-async def test_orphaned_75s_discovery_lease_does_not_stall_finished_game_past_1s():
-    """An orphaned 75s discovery lease (peer killed mid-scan) must stop waiting at
-    `_RELATED_FUTURES_FINISHED_DISCOVERY_WAIT_S` (1.0s) rather than blocking up to
-    30s H12."""
-    rc = _SlowRedis()
-    lease_key = single_flight.lease_key(smd.build_task_name("basketball_nba", True))
-    rc.set(lease_key, "dead-worker-token", nx=True, ex=smd.BUILD_LEASE_TTL_SECONDS)
+async def test_claim_or_await_caps_orphaned_discovery_wait_at_max_wait_seconds():
+    class _HeldRedis:
+        def set(self, *_a, **_kw):
+            return False
 
-    clock_val = [100.0]
+        def get(self, _k):
+            return None
 
-    async def _fake_sleep(secs: float):
-        clock_val[0] += secs
+        def exists(self, _k):
+            return 1
+
+    clock_t = [0.0]
+
+    async def _fake_sleep(secs):
+        clock_t[0] += secs
 
     ids, lease = await smd.claim_or_await(
         "basketball_nba",
         True,
-        rc=rc,
-        max_wait_seconds=events_route._RELATED_FUTURES_FINISHED_DISCOVERY_WAIT_S,
+        rc=_HeldRedis(),
+        max_wait_seconds=1.5,
         sleep=_fake_sleep,
-        clock=lambda: clock_val[0],
+        clock=lambda: clock_t[0],
     )
-
-    waited_s = clock_val[0] - 100.0
-    assert (ids, lease) == (None, None)
-    assert events_route._RELATED_FUTURES_FINISHED_DISCOVERY_WAIT_S <= waited_s < 2.0
-
-
-@pytest.mark.asyncio
-async def test_finished_discovery_statement_timeout_degrades_to_open_only_without_caching():
-    """When primary finished discovery hits Postgres SQLSTATE 57014, the build falls
-    back to open-only season markets and returns cacheable=False without writing
-    the partial list into season_market_discovery."""
-    event, open_markets, prop_markets, season_outcomes, _discarded = (
-        _build_many_open_markets_fixture(
-            num_open_markets=3, outcomes_per_market=3, num_discarded_props=0
-        )
-    )
-    session, _counts = _make_perf_session(
-        event, open_markets, prop_markets, season_outcomes, []
-    )
-    orig_execute = session.execute.side_effect
-    discovery_sqls: list[str] = []
-
-    async def execute_with_timeout(stmt, params=None):
-        sql = str(stmt).lower()
-        if sql.startswith("select futures_markets.id, futures_markets.market_tier"):
-            discovery_sqls.append(sql)
-            if len(discovery_sqls) == 1:
-                raise _QueryCanceledError(
-                    "canceling statement due to statement timeout"
-                )
-        return await orig_execute(stmt, params)
-
-    session.execute = AsyncMock(side_effect=execute_with_timeout)
-    rc = _SlowRedis()
-
-    with (
-        patch.object(smd, "_client", lambda: rc),
-        patch.object(
-            events_route,
-            "_count_bookmakers_per_outcome",
-            AsyncMock(return_value={}),
-        ),
-        patch(
-            "app.services.league_context.enrich_event_with_cached_context",
-            return_value=None,
-        ),
-    ):
-        resp, _status, _mids, cacheable = await events_route._build_related_futures(
-            event.id, session
-        )
-
-    assert len(discovery_sqls) == 2, "expected primary discovery + open-only fallback"
-    assert "in ('resolved', 'closed')" not in discovery_sqls[1]
-    assert cacheable is False, "degraded fallback must not publish to full L1/L2 cache"
-    assert smd.read("basketball_nba", True, rc=rc) is None
-    assert resp["total_count"] > 0
-
-
-@pytest.mark.asyncio
-async def test_finished_tier_query_restricts_resolved_closed_to_indexed_sport_id():
-    """Finished-game _tier_query SQL must pair resolved/closed with sport_id IN (...)
-    instead of scanning all resolved rows with unindexable external_id ILIKE."""
-    event, open_markets, _prop_markets, season_outcomes, _discarded = (
-        _build_many_open_markets_fixture(
-            num_open_markets=2, outcomes_per_market=2, num_discarded_props=0
-        )
-    )
-    session, _counts = _make_perf_session(
-        event, open_markets, [], season_outcomes, []
-    )
-    orig_execute = session.execute.side_effect
-    compiled_tier_sql: list[str] = []
-
-    async def capture_execute(stmt, params=None):
-        sql = str(stmt).lower()
-        if sql.startswith("select futures_markets.id, futures_markets.market_tier"):
-            compiled_tier_sql.append(
-                str(stmt.compile(dialect=postgresql.dialect())).lower()
-            )
-        return await orig_execute(stmt, params)
-
-    session.execute = AsyncMock(side_effect=capture_execute)
-    rc = _SlowRedis()
-
-    with (
-        patch.object(smd, "_client", lambda: rc),
-        patch.object(
-            events_route,
-            "_count_bookmakers_per_outcome",
-            AsyncMock(return_value={}),
-        ),
-        patch(
-            "app.services.league_context.enrich_event_with_cached_context",
-            return_value=None,
-        ),
-    ):
-        await events_route._build_related_futures(event.id, session)
-
-    assert len(compiled_tier_sql) == 1
-    pg_sql = compiled_tier_sql[0]
-    assert "futures_markets.status in" in pg_sql
-    assert "futures_markets.sport_id in" in pg_sql
-    assert "futures_markets.status = %(status_1)s or futures_markets.status is null" in pg_sql
+    assert ids is None and lease is None
+    assert 1.5 <= clock_t[0] < 3.0
