@@ -388,3 +388,68 @@ def test_indexed_closure_matches_reference_matcher_on_multihop_and_prefix_import
     assert "tests.test_via_test_chain" in idx_affected
     assert "tests.test_unrelated" not in idx_affected
     assert elapsed < 0.5, f"closure regressed to {elapsed:.3f}s"
+
+
+def test_hub_fanout_and_forced_full_keep_db_groups_when_any_changed_file_hits_pg(tmp_path):
+    """#14681: early full_pr fallback must never drop run_db_groups for a PG-tested module."""
+    root = _plant_repo(tmp_path)
+    (root / "backend" / "app" / "services" / "no_pg_service.py").write_text("Z = 3\n", encoding="utf-8")
+    (root / "backend" / "app" / "routes" / "no_pg_route.py").write_text(
+        "from app.services import no_pg_service\n", encoding="utf-8"
+    )
+    (root / "backend" / "app" / "routes" / "hub_route.py").write_text("HUB = 1\n", encoding="utf-8")
+    for idx in range(pr_impact.MAX_APP_FANOUT + 5):
+        (root / "backend" / "app" / "services" / f"caller_{idx}.py").write_text(
+            "from app.routes import hub_route\n", encoding="utf-8"
+        )
+    pg_dir = root / "backend" / "tests" / "integration"
+    pg_dir.mkdir(parents=True)
+    (pg_dir / "test_widget_pg.py").write_text(
+        "import pytest\npytestmark = pytest.mark.integration\nfrom app.routes import alpha_routes\n",
+        encoding="utf-8",
+    )
+
+    clean_out = pr_impact.analyze_pr_impact(root, ["backend/app/services/no_pg_service.py"], scope="full")
+    assert clean_out["run_db_groups"] is False
+
+    hub_with_pg = pr_impact.analyze_pr_impact(
+        root,
+        ["backend/app/routes/hub_route.py", "backend/app/services/widget_alpha.py"],
+        scope="full",
+    )
+    assert hub_with_pg["pr_mode"] == "full_pr"
+    assert hub_with_pg["run_db_groups"] is True
+
+    forced_with_pg = pr_impact.analyze_pr_impact(
+        root,
+        [".github/workflows/ci.yml", "backend/app/services/widget_alpha.py"],
+        scope="full",
+    )
+    assert forced_with_pg["pr_mode"] == "full_pr"
+    assert forced_with_pg["run_db_groups"] is True
+
+
+def test_real_repo_venue_poll_and_14551_set_trigger_db_groups_while_non_pg_does_not():
+    """#14681 both-sides guard on the real repository graph."""
+    poll_only = pr_impact.analyze_pr_impact(
+        REPO_ROOT, ["backend/app/tasks/venue_poll_30s.py"], scope="full"
+    )
+    assert poll_only["run_db_groups"] is True
+
+    multi_14551 = pr_impact.analyze_pr_impact(
+        REPO_ROOT,
+        [
+            "backend/app/routes/events.py",
+            "backend/app/tasks/venue_poll_30s.py",
+            "backend/tests/integration/test_futures_price_refresh_writes_pg.py",
+            "frontend/components/DuringPlayerPropsMatrix.tsx",
+        ],
+        scope="full",
+    )
+    assert multi_14551["pr_mode"] == "full_pr"
+    assert multi_14551["run_db_groups"] is True
+
+    non_pg_only = pr_impact.analyze_pr_impact(
+        REPO_ROOT, ["backend/app/services/pexels_service.py"], scope="full"
+    )
+    assert non_pg_only["run_db_groups"] is False
