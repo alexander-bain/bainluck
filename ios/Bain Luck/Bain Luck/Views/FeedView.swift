@@ -22,6 +22,8 @@ struct FeedView: View {
     @State private var hasLeftSportsTab14338 = false
     @State private var leftToBackground14338 = false
     @State private var pendingExplicitRebuild14338 = false
+    @State private var selectedDayID: String
+    @State private var dayExpansionTick14515 = 0
     @Environment(\.followManager295A) private var followManager
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
@@ -34,49 +36,67 @@ struct FeedView: View {
 
     private let expansionStore14338: SportsLeagueExpansionStore14338
     private let sportAffinitiesOverride14338: [String: Double]?
+    private let dayRowNowOverride14515: Date?
+    private let dayRowCalendarOverride14515: Calendar?
 
-    /// #11288 / #14338 — the view model and per-league tap store are injectable
-    /// so hosted tests can drive every state deterministically. The app passes nothing.
+    /// #11288 / #14338 / #14515 — the view model, per-league tap store, and day
+    /// overrides are injectable so hosted tests can drive every state
+    /// deterministically. The app passes nothing.
     init(
         viewModel: @autoclosure @escaping () -> FeedViewModel = FeedViewModel(),
         leagueExpansionDefaults: UserDefaults = .standard,
-        sportAffinitiesOverride: [String: Double]? = nil
+        sportAffinitiesOverride: [String: Double]? = nil,
+        initialSelectedDayID: String? = nil,
+        dayRowNowOverride: Date? = nil,
+        dayRowCalendarOverride: Calendar? = nil
     ) {
         _vm = StateObject(wrappedValue: viewModel())
         self.expansionStore14338 = SportsLeagueExpansionStore14338(defaults: leagueExpansionDefaults)
         self.sportAffinitiesOverride14338 = sportAffinitiesOverride
+        self.dayRowNowOverride14515 = dayRowNowOverride
+        self.dayRowCalendarOverride14515 = dayRowCalendarOverride
+        let resolvedCal = dayRowCalendarOverride ?? .current
+        let resolvedNow = dayRowNowOverride ?? Date()
+        _selectedDayID = State(
+            initialValue: initialSelectedDayID ?? SportsDayRow14515.todayID(now: resolvedNow, calendar: resolvedCal)
+        )
     }
 
     var body: some View {
+        let selectedDay = selectedDayPill14515
         NavigationStack(path: $path) {
             Group {
-                let state = tabState
-                switch state {
-                case .loading:
-                    SkeletonFeedView(caption: "Loading games…")
-                case .failed(let error):
-                    VStack(spacing: 16) {
-                        Spacer()
-                        Image(systemName: "wifi.exclamationmark")
-                            .font(.system(size: 48))
-                            .foregroundStyle(.secondary.opacity(0.5))
-                        Text("Couldn't Load Feed")
-                            .font(.title3)
-                            .fontWeight(.semibold)
-                        Text(error)
-                            .font(.subheadline)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .multilineTextAlignment(.center)
-                        Button("Try Again") {
-                            Task { await vm.startLoad() }
+                if !selectedDay.isToday {
+                    feedList(.content)
+                } else {
+                    let state = tabState
+                    switch state {
+                    case .loading:
+                        SkeletonFeedView(caption: "Loading games…")
+                    case .failed(let error):
+                        VStack(spacing: 16) {
+                            Spacer()
+                            Image(systemName: "wifi.exclamationmark")
+                                .font(.system(size: 48))
+                                .foregroundStyle(.secondary.opacity(0.5))
+                            Text("Couldn't Load Feed")
+                                .font(.title3)
+                                .fontWeight(.semibold)
+                            Text(error)
+                                .font(.subheadline)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .multilineTextAlignment(.center)
+                            Button("Try Again") {
+                                Task { await vm.startLoad() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Spacer()
                         }
-                        .buttonStyle(.borderedProminent)
-                        Spacer()
+                        .padding(.horizontal, 40)
+                        .noteReviewPromptTrouble12304()
+                    case .content, .nothingInCategory, .nothingToShow:
+                        feedList(state)
                     }
-                    .padding(.horizontal, 40)
-                    .noteReviewPromptTrouble12304()
-                case .content, .nothingInCategory, .nothingToShow:
-                    feedList(state)
                 }
             }
             .navigationTitle("Bain Luck")
@@ -154,6 +174,11 @@ struct FeedView: View {
                 ScreenTimingSession.armScreen(surface: ScreenTimingSurface.sports)
             }
             await vm.startLoad()
+        }
+        .task(id: selectedDayID) {
+            let pill = selectedDayPill14515
+            guard !pill.isToday else { return }
+            await vm.loadSportsDayIfNeeded(pill, calendar: dayRowCalendar14515)
         }
         .onChange(of: vm.loading) { _, loading in
             guard !loading, vm.items.isEmpty else { return }
@@ -294,128 +319,145 @@ struct FeedView: View {
                 }
             }
 
-            // League & category chips — navigate to league grids or category pages
+            // Day row (Yesterday .. weekend) above league & category chips (#14515)
             Section {
-                SportFilterChips(selectedCategory: $selectedCategory, items: vm.items) { route in
-                    path.append(route)
+                VStack(spacing: 4) {
+                    SportsDayPickerRow14515(
+                        pills: dayPills14515,
+                        selectedDayID: $selectedDayID
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+                    SportFilterChips(selectedCategory: $selectedCategory, items: chipItemsForCurrentDay14515) { route in
+                        path.append(route)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             }
 
-            if case .nothingToShow(let refreshFailed) = state {
-                Section {
-                    VStack(spacing: 12) {
-                        Text(refreshFailed ? "Couldn't load games" : "No games to show right now")
-                            .font(.headline)
-                            .multilineTextAlignment(.center)
-                        Button("Retry") {
-                            performExplicitReload14338()
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
-                    .listRowBackground(Color.clear)
-                    .noteReviewPromptTrouble12304(when: refreshFailed)
-                }
-            } else if case .nothingInCategory(let stillLoading) = state {
-                Section {
-                    if stillLoading {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Loading games…")
-                                .font(.subheadline)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .accessibilityElement(children: .combine)
-                    } else {
+            if !selectedDayPill14515.isToday {
+                nonTodayDaySections14515(day: selectedDayPill14515)
+            } else {
+                if case .nothingToShow(let refreshFailed) = state {
+                    Section {
                         VStack(spacing: 12) {
-                            Text("Nothing to show for \(categoryName) right now")
+                            Text(refreshFailed ? "Couldn't load games" : "No games to show right now")
                                 .font(.headline)
                                 .multilineTextAlignment(.center)
-                            Button("Show All") { selectedCategory = "all" }
-                                .buttonStyle(.bordered)
+                            Button("Retry") {
+                                performExplicitReload14338()
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 24)
+                        .listRowBackground(Color.clear)
+                        .noteReviewPromptTrouble12304(when: refreshFailed)
                     }
+                } else if case .nothingInCategory(let stillLoading) = state {
+                    Section {
+                        if stillLoading {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("Loading games…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .accessibilityElement(children: .combine)
+                        } else {
+                            VStack(spacing: 12) {
+                                Text("Nothing to show for \(categoryName) right now")
+                                    .font(.headline)
+                                    .multilineTextAlignment(.center)
+                                Button("Show All") { selectedCategory = "all" }
+                                    .buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
                 }
-                .listRowBackground(Color.clear)
-            }
 
-            if !pinnedItems.isEmpty {
-                feedSection(title: "Pinned", systemImage: "bookmark.fill", imageColor: .orange, items: pinnedItems)
-            }
+                if !pinnedItems.isEmpty {
+                    feedSection(title: "Pinned", systemImage: "bookmark.fill", imageColor: .orange, items: pinnedItems)
+                }
 
-            let live = vm.filteredLiveNow(for: selectedCategory)
-            let up = vm.filteredUpcoming(for: selectedCategory)
-            let happened = vm.filteredJustHappened(for: selectedCategory)
-            let freshLiveGroups = SportsLeagueBands401B.grouped(live, band: .live)
-            let freshUpGroups = SportsLeagueBands401B.grouped(up, band: .upcoming)
-            let freshHappenedGroups = SportsLeagueBands401B.grouped(happened, band: .justHappened)
-            let liveGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedLiveGroups : freshLiveGroups
-            let upGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedUpcomingGroups : freshUpGroups
-            let happenedGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedJustHappenedGroups : freshHappenedGroups
-            let liveCount = liveGroups.reduce(0) { $0 + $1.items.count }
-            let upCount = upGroups.reduce(0) { $0 + $1.items.count }
-            let happenedCount = happenedGroups.reduce(0) { $0 + $1.items.count }
-            let allGroups = liveGroups + upGroups + happenedGroups
-            let openStateByLeague = resolvedLeagueOpenState14338(allGroups: allGroups)
-            let shelfLimit = sizeClass == .regular ? nil : SportsFuturesShelf13013.maxCompactShelfCards
-            let freshShelfCards = vm.filteredFuturesShelfCards(for: selectedCategory, limit: shelfLimit)
-            let freshShelfLeads = vm.futuresShelfLeads(for: selectedCategory)
-            let shelfCards = tabStability14338.hasLockedShelf ? tabStability14338.lockedShelfCards : freshShelfCards
-            let shelfLeads = tabStability14338.hasLockedShelf ? tabStability14338.lockedShelfLeads : freshShelfLeads
+                let live = vm.filteredLiveNow(for: selectedCategory)
+                let up = vm.filteredUpcoming(for: selectedCategory)
+                let happened = vm.filteredJustHappened(for: selectedCategory)
+                let freshLiveGroups = SportsLeagueBands401B.grouped(live, band: .live)
+                let freshUpGroups = SportsLeagueBands401B.grouped(up, band: .upcoming)
+                let freshHappenedGroups = SportsLeagueBands401B.grouped(happened, band: .justHappened)
+                let liveGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedLiveGroups : freshLiveGroups
+                let upGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedUpcomingGroups : freshUpGroups
+                let happenedGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedJustHappenedGroups : freshHappenedGroups
+                let liveCount = liveGroups.reduce(0) { $0 + $1.items.count }
+                let upCount = upGroups.reduce(0) { $0 + $1.items.count }
+                let happenedCount = happenedGroups.reduce(0) { $0 + $1.items.count }
+                let allGroups = liveGroups + upGroups + happenedGroups
+                let openStateByLeague = resolvedLeagueOpenState14338(allGroups: allGroups)
+                let shelfLimit = sizeClass == .regular ? nil : SportsFuturesShelf13013.maxCompactShelfCards
+                let freshShelfCards = vm.filteredFuturesShelfCards(for: selectedCategory, limit: shelfLimit)
+                let freshShelfLeads = vm.futuresShelfLeads(for: selectedCategory)
+                let shelfCards = tabStability14338.hasLockedShelf ? tabStability14338.lockedShelfCards : freshShelfCards
+                let shelfLeads = tabStability14338.hasLockedShelf ? tabStability14338.lockedShelfLeads : freshShelfLeads
 
-            if shelfLeads, !shelfCards.isEmpty {
-                futuresShelfSection(cards: shelfCards)
-            }
+                if shelfLeads, !shelfCards.isEmpty {
+                    futuresShelfSection(cards: shelfCards)
+                }
 
-            if !liveGroups.isEmpty {
-                // live/048 + 401:B + #14338 — open leagues first (big-leagues order), then closed 1-line rows.
-                bandedSections(
-                    band: .live,
-                    groups: liveGroups,
-                    allGroupsForLock: allGroups,
-                    openStateByLeague: openStateByLeague,
-                    title: EventState.liveSectionTitle(hasSuspended: vm.filteredLiveNowHasSuspended(for: selectedCategory)),
-                    systemImage: "circle.fill",
-                    imageColor: .red,
-                    totalCount: liveCount
-                )
-            }
+                if !liveGroups.isEmpty {
+                    // live/048 + 401:B + #14338 — open leagues first (big-leagues order), then closed 1-line rows.
+                    bandedSections(
+                        band: .live,
+                        groups: liveGroups,
+                        allGroupsForLock: allGroups,
+                        openStateByLeague: openStateByLeague,
+                        title: EventState.liveSectionTitle(hasSuspended: vm.filteredLiveNowHasSuspended(for: selectedCategory)),
+                        systemImage: "circle.fill",
+                        imageColor: .red,
+                        totalCount: liveCount
+                    )
+                }
 
-            if !upGroups.isEmpty {
-                bandedSections(
-                    band: .upcoming,
-                    groups: upGroups,
-                    allGroupsForLock: allGroups,
-                    openStateByLeague: openStateByLeague,
-                    title: "Upcoming",
-                    systemImage: "calendar",
-                    imageColor: .blue,
-                    totalCount: upCount
-                )
-            }
+                if !upGroups.isEmpty {
+                    bandedSections(
+                        band: .upcoming,
+                        groups: upGroups,
+                        allGroupsForLock: allGroups,
+                        openStateByLeague: openStateByLeague,
+                        title: "Upcoming",
+                        systemImage: "calendar",
+                        imageColor: .blue,
+                        totalCount: upCount
+                    )
+                }
 
-            if !happenedGroups.isEmpty {
-                bandedSections(
-                    band: .justHappened,
-                    groups: happenedGroups,
-                    allGroupsForLock: allGroups,
-                    openStateByLeague: openStateByLeague,
-                    title: "Just Happened",
-                    systemImage: "clock.arrow.circlepath",
-                    imageColor: .secondary,
-                    totalCount: happenedCount
-                )
-            }
+                if !happenedGroups.isEmpty {
+                    bandedSections(
+                        band: .justHappened,
+                        groups: happenedGroups,
+                        allGroupsForLock: allGroups,
+                        openStateByLeague: openStateByLeague,
+                        title: "Just Happened",
+                        systemImage: "clock.arrow.circlepath",
+                        imageColor: .secondary,
+                        totalCount: happenedCount
+                    )
+                }
 
-            if !shelfLeads, !shelfCards.isEmpty {
-                futuresShelfSection(cards: shelfCards)
+                // #14515 (`584: B` #5 + `593`): futures shelf leaves the bottom on game nights;
+                // only leading shelf on a quiet day stays. Today ends cleanly with closing line + Search row.
+                if case .content = state {
+                    dayFooterSection14515(
+                        pill: selectedDayPill14515,
+                        count: liveCount + upCount + happenedCount
+                    )
+                }
             }
         }
         #if os(iOS)
@@ -423,16 +465,21 @@ struct FeedView: View {
         .contentMargins(.top, 4, for: .scrollContent)
         #endif
         .refreshable {
-            pendingExplicitRebuild14338 = true
-            vm.viewDidStart()
-            await vm.startLoad()
-            if vm.refreshFailed {
-                pendingExplicitRebuild14338 = false
-            } else if pendingExplicitRebuild14338 || vm.mainAnswered {
-                pendingExplicitRebuild14338 = false
-                syncPinnedSnapshot()
-                tabStability14338.resetForExplicitReload()
-                reconcileTabStability14338()
+            let day = selectedDayPill14515
+            if !day.isToday {
+                await vm.loadSportsDayIfNeeded(day, calendar: dayRowCalendar14515, force: true)
+            } else {
+                pendingExplicitRebuild14338 = true
+                vm.viewDidStart()
+                await vm.startLoad()
+                if vm.refreshFailed {
+                    pendingExplicitRebuild14338 = false
+                } else if pendingExplicitRebuild14338 || vm.mainAnswered {
+                    pendingExplicitRebuild14338 = false
+                    syncPinnedSnapshot()
+                    tabStability14338.resetForExplicitReload()
+                    reconcileTabStability14338()
+                }
             }
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -521,10 +568,170 @@ struct FeedView: View {
     }
 
     private func toggleLeague14338(_ leagueKey: String, allGroups _: [SportsLeagueGroup401B]) {
+        if !selectedDayPill14515.isToday {
+            let normalized = SportsLeagueVisibility14338.normalizedKey(leagueKey)
+            let currentOpen: Bool
+            if case .loaded(let response) = vm.dayFeedStates[selectedDayPill14515.dayISO] {
+                let dayItems = SportsDayRow14515.filteredDayItems(response.items, categoryID: selectedCategory)
+                let dayGroups = SportsDayRow14515.leagueGroups(items: dayItems)
+                let openState = SportsLeagueVisibility14338.resolvedOpenState(
+                    allGroupsAcrossBands: dayGroups,
+                    followedSubjects: followManager.subjects,
+                    pinnedEventIDs: pinManager.pinnedEventIDs,
+                    sportAffinities: effectiveAffinities14338,
+                    userOverrides: expansionStore14338.loadOverrides()
+                )
+                currentOpen = openState[normalized] ?? false
+            } else {
+                currentOpen = false
+            }
+            expansionStore14338.setExpanded(!currentOpen, forLeagueKey: normalized)
+            dayExpansionTick14515 &+= 1
+            return
+        }
         if !tabStability14338.hasLockedSession {
             reconcileTabStability14338()
         }
         tabStability14338.toggleLeague(leagueKey, store: expansionStore14338)
+    }
+
+    // MARK: - Day Row Helpers (#14515)
+
+    private var dayRowCalendar14515: Calendar {
+        dayRowCalendarOverride14515 ?? .current
+    }
+
+    private var dayRowNow14515: Date {
+        dayRowNowOverride14515 ?? Date()
+    }
+
+    private var dayPills14515: [SportsDayPill14515] {
+        SportsDayRow14515.pills(now: dayRowNow14515, calendar: dayRowCalendar14515)
+    }
+
+    private var selectedDayPill14515: SportsDayPill14515 {
+        dayPills14515.first(where: { $0.id == selectedDayID })
+            ?? dayPills14515.first(where: \.isToday)
+            ?? SportsDayPill14515(
+                id: selectedDayID,
+                dayISO: selectedDayID,
+                shortLabel: "Today",
+                accessibilityLabel: "Today",
+                closingDayName: "Today",
+                kind: .today
+            )
+    }
+
+    private var chipItemsForCurrentDay14515: [FeedItem] {
+        let day = selectedDayPill14515
+        guard !day.isToday else { return vm.items }
+        if case .loaded(let response) = vm.dayFeedStates[day.dayISO] {
+            return response.items
+        }
+        return vm.items
+    }
+
+    @ViewBuilder
+    private func nonTodayDaySections14515(day: SportsDayPill14515) -> some View {
+        let _ = dayExpansionTick14515
+        switch vm.dayFeedStates[day.dayISO] {
+        case .loading, nil:
+            Section {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Loading games…")
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+
+        case .failed(let errorMessage):
+            Section {
+                VStack(spacing: 12) {
+                    Text(errorMessage.isEmpty ? "Couldn't load games" : errorMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .multilineTextAlignment(.center)
+                    Button("Retry") {
+                        Task { await vm.loadSportsDayIfNeeded(day, calendar: dayRowCalendar14515, force: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+
+        case .loaded(let response):
+            let dayItems = SportsDayRow14515.filteredDayItems(response.items, categoryID: selectedCategory)
+            let dayGroups = SportsDayRow14515.leagueGroups(items: dayItems)
+            let openStateByLeague = SportsLeagueVisibility14338.resolvedOpenState(
+                allGroupsAcrossBands: dayGroups,
+                followedSubjects: followManager.subjects,
+                pinnedEventIDs: pinManager.pinnedEventIDs,
+                sportAffinities: effectiveAffinities14338,
+                userOverrides: expansionStore14338.loadOverrides()
+            )
+            let bandTitle = day.kind == .past ? "Finals" : day.closingDayName
+            let bandIcon = day.kind == .past ? "clock.arrow.circlepath" : "calendar"
+            let bandColor: Color = day.kind == .past ? .secondary : .blue
+
+            if !dayGroups.isEmpty {
+                bandedSections(
+                    band: .dayBiggestFirst,
+                    groups: dayGroups,
+                    allGroupsForLock: dayGroups,
+                    openStateByLeague: openStateByLeague,
+                    title: bandTitle,
+                    systemImage: bandIcon,
+                    imageColor: bandColor,
+                    totalCount: dayItems.count
+                )
+            }
+
+            dayFooterSection14515(pill: day, count: dayItems.count)
+        }
+    }
+
+    @ViewBuilder
+    private func dayFooterSection14515(pill: SportsDayPill14515, count: Int) -> some View {
+        Section {
+            Text(SportsDayRow14515.closingLine(for: pill, count: count))
+                .font(.footnote)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 6, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("sports.dayClosingLine")
+
+            Button {
+                navCoordinator.selectedTab = .search
+                navCoordinator.requestSearchFocus()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.blue)
+                    Text(SportsDayRow14515.searchRowTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("sports.daySearchRow")
+        }
     }
 
     private var categoryName: String {

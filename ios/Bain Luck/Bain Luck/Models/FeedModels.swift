@@ -181,6 +181,59 @@ nonisolated struct FeedResponse: Decodable, Sendable {
     }
 }
 
+/// Per-day Sports tab feed response served by `GET /api/feed/sports-day` (#14515).
+nonisolated struct SportsDayFeedResponse: Decodable, Sendable {
+    let day: String
+    let dayKind: String
+    let timezone: String
+    let windowStartUtc: String?
+    let windowEndUtc: String?
+    let total: Int
+    let items: [FeedItem]
+
+    init(
+        day: String,
+        dayKind: String,
+        timezone: String = "UTC",
+        windowStartUtc: String? = nil,
+        windowEndUtc: String? = nil,
+        total: Int? = nil,
+        items: [FeedItem]
+    ) {
+        self.day = day
+        self.dayKind = dayKind
+        self.timezone = timezone
+        self.windowStartUtc = windowStartUtc
+        self.windowEndUtc = windowEndUtc
+        self.total = total ?? items.count
+        self.items = items
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        day = (try? c.decodeIfPresent(String.self, forKey: .day)) ?? ""
+        dayKind = (try? c.decodeIfPresent(String.self, forKey: .dayKind)) ?? "future"
+        timezone = (try? c.decodeIfPresent(String.self, forKey: .timezone)) ?? "UTC"
+        windowStartUtc = try? c.decodeIfPresent(String.self, forKey: .windowStartUtc)
+        windowEndUtc = try? c.decodeIfPresent(String.self, forKey: .windowEndUtc)
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        var itemsContainer = try c.nestedUnkeyedContainer(forKey: .items)
+        var decoded: [FeedItem] = []
+        while !itemsContainer.isAtEnd {
+            if let item = try? itemsContainer.decode(FeedItem.self) {
+                decoded.append(item)
+            } else {
+                _ = try? itemsContainer.decode(SkipOne.self)
+            }
+        }
+        items = decoded
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case day, dayKind, timezone, windowStartUtc, windowEndUtc, total, items
+    }
+}
+
 // MARK: - Discover Interaction Capture
 
 /// Batched request body for sending Discover feed interaction events.
