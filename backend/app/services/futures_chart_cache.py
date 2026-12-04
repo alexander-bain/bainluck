@@ -4109,18 +4109,21 @@ async def select_futures_chart_cache_candidates(
         try:
             from app.models.models import UserPin
 
-            pin_rows = (
-                await db.execute(
-                    select(UserPin.target_id)
-                    .join(FuturesMarket, FuturesMarket.id == UserPin.target_id)
-                    .where(
-                        UserPin.pin_type == "future",
-                        FuturesMarket.status == open_status,
-                    )
+            pin_stmt = (
+                select(UserPin.target_id)
+                .join(FuturesMarket, FuturesMarket.id == UserPin.target_id)
+                .where(
+                    UserPin.pin_type == "future",
+                    FuturesMarket.status == open_status,
                 )
-            ).all()
+            )
+            if hasattr(db, "begin_nested"):
+                async with db.begin_nested():
+                    pin_rows = (await db.execute(pin_stmt)).all()
+            else:
+                pin_rows = (await db.execute(pin_stmt)).all()
             extra_ids.update(int(r[0]) for r in pin_rows if r and r[0] is not None)
-        except Exception:  # noqa: BLE001 — optional in slim SQLite test fixtures
+        except Exception:  # noqa: BLE001 — optional in slim test fixtures without user_pins
             pass
 
         if extra_ids:
