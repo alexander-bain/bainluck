@@ -1557,6 +1557,374 @@ def heroku_release_commit(app: str, token: str) -> str | None:
     return (_heroku_get(f"apps/{app}/slugs/{slug_id}", token) or {}).get("commit")
 
 
+_CRON_DOW_NAMES = {
+    "sun": 0,
+    "mon": 1,
+    "tue": 2,
+    "wed": 3,
+    "thu": 4,
+    "fri": 5,
+    "sat": 6,
+}
+
+
+def _extract_schedule_spec(node) -> dict | None:
+    """Extract a static schedule spec from a beat entry's `"schedule"` AST node."""
+    import ast
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        secs = float(node.value)
+        return {"kind": "interval", "seconds": secs} if secs > 0 else None
+
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    func_name = (
+        func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else None)
+    )
+    if func_name == "timedelta" and not node.args:
+        unit_mult = {
+            "weeks": 7 * 86400.0,
+            "days": 86400.0,
+            "hours": 3600.0,
+            "minutes": 60.0,
+            "seconds": 1.0,
+        }
+        total = 0.0
+        for kw in node.keywords:
+            if (
+                kw.arg in unit_mult
+                and isinstance(kw.value, ast.Constant)
+                and isinstance(kw.value.value, (int, float))
+                and not isinstance(kw.value.value, bool)
+            ):
+                total += float(kw.value.value) * unit_mult[kw.arg]
+            else:
+                return None
+        return {"kind": "interval", "seconds": total} if total > 0 else None
+
+    if func_name == "crontab":
+        fields = {
+            "minute": "*",
+            "hour": "*",
+            "day_of_week": "*",
+            "day_of_month": "*",
+            "month_of_year": "*",
+        }
+        pos_order = ("minute", "hour", "day_of_week", "day_of_month", "month_of_year")
+        if len(node.args) > len(pos_order):
+            return None
+        for idx, arg in enumerate(node.args):
+            if not isinstance(arg, ast.Constant) or not isinstance(arg.value, (int, str)) or isinstance(arg.value, bool):
+                return None
+            fields[pos_order[idx]] = str(arg.value)
+        for kw in node.keywords:
+            if kw.arg not in fields:
+                continue
+            if not isinstance(kw.value, ast.Constant) or not isinstance(kw.value.value, (int, str)) or isinstance(kw.value.value, bool):
+                return None
+            fields[kw.arg] = str(kw.value.value)
+        return {"kind": "crontab", **fields}
+    return None
+
+
+def beat_schedule_entries(source: str) -> dict[str, tuple[str, dict | None]] | None:
+    """Parse ``beat_schedule`` into ``{entry_name: (ast_dump, schedule_spec)}`` or ``None``."""
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Dict):
+            continue
+        if not any(
+            (isinstance(t, ast.Attribute) and t.attr == BEAT_SCHEDULE_ATTR)
+            or (isinstance(t, ast.Name) and t.id == BEAT_SCHEDULE_ATTR)
+            for t in node.targets
+        ):
+            continue
+        out: dict[str, tuple[str, dict | None]] = {}
+        for k, v in zip(node.value.keys, node.value.values):
+            if not isinstance(k, ast.Constant) or not isinstance(k.value, str):
+                continue
+            spec = None
+            if isinstance(v, ast.Dict):
+                for fk, fv in zip(v.keys, v.values):
+                    if isinstance(fk, ast.Constant) and fk.value == "schedule":
+                        spec = _extract_schedule_spec(fv)
+                        break
+            out[k.value] = (ast.dump(v), spec)
+        return out
+    return None
+
+
+def _parse_cron_field(
+    expr: str,
+    min_val: int,
+    max_val: int,
+    *,
+    names: dict[str, int] | None = None,
+    wrap_seven: bool = False,
+) -> set[int] | None:
+    values: set[int] = set()
+    raw = str(expr).strip()
+    if not raw:
+        return None
+
+    def _parse_atom(token: str) -> int | None:
+        t = token.strip().lower()
+        if names and t in names:
+            return names[t]
+        try:
+            v = int(t)
+        except ValueError:
+            return None
+        if wrap_seven and v == 7:
+            return 0
+        if v < min_val or v > max_val:
+            return None
+        return v
+
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            return None
+        step = 1
+        if "/" in part:
+            base, step_s = part.split("/", 1)
+            try:
+                step = int(step_s.strip())
+            except ValueError:
+                return None
+            if step <= 0:
+                return None
+        else:
+            base = part
+        if base == "*":
+            lo, hi = min_val, max_val
+        elif "-" in base:
+            lo_s, hi_s = base.split("-", 1)
+            lo = _parse_atom(lo_s)
+            hi = _parse_atom(hi_s)
+            if lo is None or hi is None or lo > hi:
+                return None
+        else:
+            val = _parse_atom(base)
+            if val is None:
+                return None
+            if step == 1:
+                values.add(val)
+                continue
+            lo, hi = val, max_val
+        values.update(range(lo, hi + 1, step))
+    return values or None
+
+
+def next_due_utc(spec: dict | None, now: datetime) -> datetime | None:
+    """Compute the next UTC fire time strictly after ``now`` for a static schedule spec."""
+    if spec is None:
+        return None
+    now_utc = (now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now).astimezone(timezone.utc)
+    kind = spec.get("kind")
+    if kind == "interval":
+        secs = float(spec.get("seconds") or 0)
+        return now_utc + timedelta(seconds=secs) if secs > 0 else None
+    if kind != "crontab":
+        return None
+
+    mins = _parse_cron_field(spec.get("minute", "*"), 0, 59)
+    hours = _parse_cron_field(spec.get("hour", "*"), 0, 23)
+    doms = _parse_cron_field(spec.get("day_of_month", "*"), 1, 31)
+    months = _parse_cron_field(spec.get("month_of_year", "*"), 1, 12)
+    dows = _parse_cron_field(spec.get("day_of_week", "*"), 0, 6, names=_CRON_DOW_NAMES, wrap_seven=True)
+    if None in (mins, hours, doms, months, dows):
+        return None
+
+    dom_star = str(spec.get("day_of_month", "*")).strip() == "*"
+    dow_star = str(spec.get("day_of_week", "*")).strip() == "*"
+    sorted_hours = sorted(hours)
+    sorted_mins = sorted(mins)
+
+    start_min = now_utc.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    day_cursor = start_min.replace(hour=0, minute=0)
+    for _ in range(366):
+        # Celery crontab uses Sunday=0..Saturday=6; Python weekday() is Monday=0..Sunday=6.
+        cron_dow = (day_cursor.weekday() + 1) % 7
+        if day_cursor.month in months:
+            if dom_star and dow_star:
+                day_ok = True
+            elif dom_star:
+                day_ok = cron_dow in dows
+            elif dow_star:
+                day_ok = day_cursor.day in doms
+            else:
+                day_ok = (day_cursor.day in doms) or (cron_dow in dows)
+            if day_ok:
+                for hr in sorted_hours:
+                    if day_cursor.date() == start_min.date() and hr < start_min.hour:
+                        continue
+                    for mn in sorted_mins:
+                        cand = day_cursor.replace(hour=hr, minute=mn)
+                        if cand >= start_min:
+                            return cand
+        day_cursor += timedelta(days=1)
+    return None
+
+
+def changed_beat_entries(
+    old_source: str | None,
+    new_source: str | None,
+    now: datetime | None = None,
+) -> list[dict] | None:
+    """Return added or changed ``beat_schedule`` entries with their next due time."""
+    if old_source is None or new_source is None:
+        return None
+    old_entries = beat_schedule_entries(old_source)
+    new_entries = beat_schedule_entries(new_source)
+    if old_entries is None or new_entries is None:
+        return None
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    changed: list[dict] = []
+    for name, (new_dump, new_spec) in new_entries.items():
+        if name not in old_entries:
+            changed.append(
+                {"name": name, "kind": "added", "next_due_utc": next_due_utc(new_spec, now_utc)}
+            )
+        elif old_entries[name][0] != new_dump:
+            changed.append(
+                {"name": name, "kind": "changed", "next_due_utc": next_due_utc(new_spec, now_utc)}
+            )
+    return changed
+
+
+def oldest_schedule_change_age_min(
+    heavy_live: str,
+    main_live: str,
+    now: datetime | None = None,
+    repo: str = ".",
+) -> float | None:
+    """Minutes since the oldest uncarried ``beat_schedule`` change landed on main."""
+    if not (_is_sha(heavy_live) and _is_sha(main_live)):
+        return None
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    try:
+        heavy_src = _git(repo, "show", f"{heavy_live}:{HEAVY_TASKS_SOURCE}")
+        main_src = _git(repo, "show", f"{main_live}:{HEAVY_TASKS_SOURCE}")
+        current = changed_beat_entries(heavy_src, main_src, now_utc)
+        if not current:
+            return None
+        pending_names = {entry["name"] for entry in current}
+        log_out = _git(
+            repo,
+            "log",
+            "--format=%H %ct",
+            "--reverse",
+            f"{heavy_live}..{main_live}",
+            "--",
+            HEAVY_TASKS_SOURCE,
+        )
+    except Exception:
+        return None
+
+    for line in log_out.splitlines():
+        parts = line.strip().split()
+        if len(parts) != 2:
+            continue
+        sha, ts_s = parts
+        try:
+            commit_src = _git(repo, "show", f"{sha}:{HEAVY_TASKS_SOURCE}")
+            commit_entries = changed_beat_entries(heavy_src, commit_src, now_utc) or []
+            if any(e["name"] in pending_names for e in commit_entries):
+                return max(0.0, (now_utc.timestamp() - float(ts_s)) / 60.0)
+        except Exception:
+            continue
+    return None
+
+
+def next_sync_window_utc(
+    now: datetime,
+    *,
+    heavy_release_age_min: int | None = None,
+    floor_exempt: bool | None = None,
+    heavy_releases_24h: int | None = None,
+) -> datetime:
+    """Earliest UTC instant the heavy sync could next push when a run HOLDS now."""
+    now_utc = (now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now).astimezone(timezone.utc)
+    opens, _closes = window_bounds()
+    exempt, _ = floor_exemption(floor_exempt, heavy_releases_24h)
+    blocked_until = now_utc + timedelta(minutes=1)
+    if not exempt:
+        if heavy_release_age_min is not None and heavy_release_age_min < min_cycle_interval_min():
+            blocked_until = max(
+                blocked_until,
+                now_utc + timedelta(minutes=min_cycle_interval_min() - heavy_release_age_min),
+            )
+        elif heavy_releases_24h is not None and heavy_releases_24h >= DAILY_CYCLE_CAP:
+            # Cap clears only as old 24h releases roll off; next hourly check is at least one band out.
+            blocked_until = max(blocked_until, now_utc + timedelta(minutes=60))
+    if inside_window(now_utc):
+        # Already inside a band and held (e.g. busy worker / floor / cap): next opportunity is next band.
+        blocked_until = max(blocked_until, now_utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1))
+
+    candidate = blocked_until.replace(minute=opens, second=0, microsecond=0)
+    if candidate < blocked_until:
+        candidate += timedelta(hours=1)
+    return candidate
+
+
+def _format_due_pair(due_utc: datetime | None) -> str:
+    if due_utc is None:
+        return "next due unknown"
+    from zoneinfo import ZoneInfo
+
+    pt = due_utc.astimezone(ZoneInfo("America/Los_Angeles"))
+    pt_abbr = pt.tzname() or "PT"
+    hour_12 = pt.strftime("%I").lstrip("0") or "12"
+    return f"next due {due_utc.strftime('%H:%M')} UTC ({hour_12}:{pt.strftime('%M %p')} {pt_abbr})"
+
+
+def schedule_hold_notice(
+    *,
+    heavy_live: str,
+    main_live: str,
+    changed_entries: list[dict] | None,
+    schedule_change_age_min: float | None,
+    hold_reason: str,
+    now: datetime | None = None,
+    next_sync_earliest_utc: datetime | None = None,
+    hold_age_threshold_min: int = 60,
+) -> str | None:
+    """Return one-line `#14274` hold notice if a pending schedule entry exceeds 60m or misses its first due time."""
+    if not changed_entries:
+        return None
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    overdue = schedule_change_age_min is not None and schedule_change_age_min >= hold_age_threshold_min
+    due_cutoff = next_sync_earliest_utc if next_sync_earliest_utc is not None else (now_utc + timedelta(minutes=65))
+    imminent = [
+        entry
+        for entry in changed_entries
+        if entry.get("next_due_utc") is not None
+        and entry["next_due_utc"] > now_utc
+        and entry["next_due_utc"] <= due_cutoff
+    ]
+    if not overdue and not imminent:
+        return None
+
+    highlighted = imminent if imminent else changed_entries
+    parts = [f"`{entry['name']}` ({_format_due_pair(entry.get('next_due_utc'))})" for entry in highlighted[:3]]
+    if len(highlighted) > 3:
+        parts.append(f"+{len(highlighted) - 3} more")
+    age_note = f"uncarried ~{int(schedule_change_age_min)}m" if schedule_change_age_min is not None else "uncarried"
+    marker = f"<!-- heavy-schedule-hold:{heavy_live[:10]}:{main_live[:10]} -->"
+    return (
+        f"Speed · **Heavy app sync HOLD (#14549):** scheduler on `{heavy_live[:10]}` "
+        f"(main `{main_live[:10]}`, {age_note}) does not carry {', '.join(parts)}; "
+        f"hold reason: {hold_reason}. {marker}"
+    )
+
+
 def _age_arg(value: str | None) -> int | None:
     """Minutes, or ``None`` for "the workflow could not read it".
 
@@ -1727,6 +2095,16 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--expect", required=True, help="the sha that was just pushed (40 hex)")
     v.add_argument("--attempts", type=int, default=10)
     v.add_argument("--delay-s", type=float, default=6.0)
+    s = sub.add_parser(
+        "schedule-hold-notice",
+        help="print one-line #14549 hold alert when heavy sync holds an uncarried beat entry >= 60m or before due time",
+    )
+    s.add_argument("--from", dest="from_sha", required=True, help="heavy's live sha (40 hex)")
+    s.add_argument("--to", dest="to_sha", required=True, help="main's live sha (40 hex)")
+    s.add_argument("--hold-reason", required=True, help="why the sync held")
+    s.add_argument("--heavy-release-age-min", default="")
+    s.add_argument("--floor-exempt", default="")
+    s.add_argument("--heavy-releases-24h", default="")
 
     try:
         args = parser.parse_args(argv)
@@ -1912,6 +2290,38 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"{decision.verdict}: {decision.reason}")
         return decision.code
+
+    if args.command == "schedule-hold-notice":
+        if not (_is_sha(args.from_sha) and _is_sha(args.to_sha)):
+            return 0
+        now_utc = datetime.now(timezone.utc)
+        try:
+            heavy_src = _git(".", "show", f"{args.from_sha}:{HEAVY_TASKS_SOURCE}")
+            main_src = _git(".", "show", f"{args.to_sha}:{HEAVY_TASKS_SOURCE}")
+        except Exception:
+            return 0
+        entries = changed_beat_entries(heavy_src, main_src, now_utc)
+        if not entries:
+            return 0
+        age_min = oldest_schedule_change_age_min(args.from_sha, args.to_sha, now_utc)
+        next_win = next_sync_window_utc(
+            now_utc,
+            heavy_release_age_min=_age_arg(args.heavy_release_age_min),
+            floor_exempt=_bool_arg(args.floor_exempt),
+            heavy_releases_24h=_age_arg(args.heavy_releases_24h),
+        )
+        notice = schedule_hold_notice(
+            heavy_live=args.from_sha,
+            main_live=args.to_sha,
+            changed_entries=entries,
+            schedule_change_age_min=age_min,
+            hold_reason=args.hold_reason,
+            now=now_utc,
+            next_sync_earliest_utc=next_win,
+        )
+        if notice:
+            print(notice)
+        return 0
 
     decision = decide(
         main_live=args.main_live,
