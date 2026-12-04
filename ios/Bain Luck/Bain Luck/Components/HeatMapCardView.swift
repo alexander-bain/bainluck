@@ -95,18 +95,22 @@ struct HeatMapCardView: View {
                 Text(categoryLabel)
                     .font(.system(size: 10, weight: .heavy))
                     .tracking(0.5)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                 Spacer()
                 if let resolvesText {
                     Text(resolvesText)
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                 }
             }
             .padding(.bottom, 3)
 
             // Market name
-            let useStackedRungs = dynamicTypeSize.isAccessibilitySize || isNarrowTwoColumn
+            let useStackedRungs = heatMapShouldStackRungs(
+                labels: cells.map(\.label),
+                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+                isNarrowTwoColumn: isNarrowTwoColumn
+            )
             Text(data.name)
                 .font(dynamicTypeSize.isAccessibilitySize ? .headline : .system(size: 15, weight: .semibold))
                 .lineLimit(useStackedRungs ? nil : 3)
@@ -114,9 +118,8 @@ struct HeatMapCardView: View {
                 .padding(.bottom, 16)
 
             if useStackedRungs {
-                // At accessibility text sizes, stack each threshold rung on its own
-                // full-width row so 4–5 numeric thresholds ("1430+"…"1460+") never
-                // squeeze into 60pt columns and truncate to identical "14…".
+                // At accessibility text sizes, narrow 2-column grids, or when labels are too
+                // long/similar for 60pt tiles (#14561), stack each rung on its own full-width row.
                 VStack(spacing: 6) {
                     ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
                         accessibilityCellRow(cell)
@@ -130,16 +133,15 @@ struct HeatMapCardView: View {
                     }
                 }
 
-                // Threshold labels — readable size, wrap to 2 lines instead of
-                // truncating, and respect Dynamic Type (#902-follow-up).
+                // Threshold labels — readable size, wrap cleanly without clipping (#902/#14561).
                 HStack(alignment: .top, spacing: 3) {
                     ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
                         Text(cell.label)
                             .font(.system(size: labelFontSize, weight: .medium, design: .monospaced))
-                            .foregroundStyle(DS.textSecondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
-                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                             .minimumScaleFactor(0.85)
                     }
                 }
@@ -156,7 +158,7 @@ struct HeatMapCardView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("More likely than not:")
                                 .font(.system(size: 12))
-                                .foregroundStyle(DS.textSecondary)
+                                .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(threshold)
                                 .font(.system(size: 13, weight: .bold, design: .monospaced))
@@ -166,14 +168,14 @@ struct HeatMapCardView: View {
                     } else {
                         Text("All below 50%")
                             .font(.system(size: 12))
-                            .foregroundStyle(DS.textSecondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     HStack(spacing: 6) {
                         if overflowCount > 0 {
                             Text("+\(overflowCount) more")
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(DS.textMuted)
+                                .foregroundStyle(DS.textSecondaryReadable)
                         }
                         SignalBarsView(tier: data.confidenceTier)
                         if let mark = data.discoverPriceAgeMark(
@@ -218,19 +220,19 @@ struct HeatMapCardView: View {
                         // the axis; `heatMapBetterThanEvenRung` says which.
                         Text("More likely than not:")
                             .font(.system(size: 12))
-                            .foregroundStyle(DS.textSecondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                         Text(threshold)
                             .font(.system(size: 13, weight: .bold, design: .monospaced))
                             .foregroundStyle(DS.emerald)
                     } else {
                         Text("All below 50%")
                             .font(.system(size: 12))
-                            .foregroundStyle(DS.textSecondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     if overflowCount > 0 {
                         Text("+\(overflowCount) more")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(DS.textMuted)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     Spacer()
                     // #490: confidence signal (1-3 bars) — renders nothing when absent.
@@ -321,11 +323,11 @@ struct HeatMapCardView: View {
             probability: cell.probability,
             renderedPercent: nil
         )
-        let color: Color = cell.probability >= 0.50 ? .white : (cell.probability >= 0.30 ? .primary : .secondary)
+        let color: Color = cell.probability >= 0.50 ? .white : DS.textPrimary
         HStack(spacing: 8) {
             Text(cell.label)
                 .font(.caption.monospaced())
-                .foregroundStyle(DS.textSecondary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
@@ -353,11 +355,10 @@ struct HeatMapCardView: View {
         return emerald.opacity(0.11)
     }
 
-    /// White text for high probabilities (>=50%), dark for low.
+    /// White text for high probabilities (>=50%), primary ink below so low-chance cells stay legible (#14561).
     private func cellTextColor(_ probability: Double) -> Color {
         if probability >= 0.50 { return .white }
-        if probability >= 0.30 { return DS.textPrimary }
-        return DS.textMuted
+        return DS.textPrimary
     }
 
     // MARK: - Label formatting
@@ -369,6 +370,21 @@ struct HeatMapCardView: View {
             .replacingOccurrences(of: " or more", with: "+")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
+}
+
+/// #14561 — switch from 5 narrow (~60pt) horizontal tiles to full-width rows whenever
+/// tile labels are too long to fit without wrapping/clipping or share a leading prefix
+/// that would truncate identically (e.g. "Half-point or larger cut" vs "Half-point or larger increase").
+nonisolated func heatMapShouldStackRungs(
+    labels: [String],
+    isAccessibilitySize: Bool,
+    isNarrowTwoColumn: Bool
+) -> Bool {
+    if isAccessibilitySize || isNarrowTwoColumn { return true }
+    if labels.contains(where: { $0.count > 12 }) { return true }
+    let normalized = labels.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    let prefixes = normalized.map { String($0.prefix(8)).lowercased() }
+    return Set(prefixes).count < normalized.count
 }
 
 // MARK: - Date-ladder rung resolution & sorting
