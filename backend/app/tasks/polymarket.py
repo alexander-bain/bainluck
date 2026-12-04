@@ -1016,6 +1016,7 @@ def resolve_event_category(
     """
     from app.utils.futures_categorization import (
         categorize_by_rules,
+        correct_rate_decision_category,
         detect_league as _detect_league,
         detect_table_tennis_group,
         infer_sport_from_league as _infer,
@@ -1086,6 +1087,10 @@ def resolve_event_category(
         subject = misfiled_subject(title, llm_sport_category)
         if subject:
             return subject, subject, "subject"
+
+        rate_cat = correct_rate_decision_category(title, llm_sport_category)
+        if rate_cat and rate_cat != llm_sport_category:
+            return rate_cat, rate_cat, "rate_decision"
 
     return category, llm_sport_category, "tag"
 
