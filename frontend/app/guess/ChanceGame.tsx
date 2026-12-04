@@ -1529,8 +1529,11 @@ export default function ChanceGame({
     setGame((g) => ({ ...g, here: g.here.map((p, i) => (i === 0 ? { ...p, fun: p.fun === which ? 0 : which } : p)) }));
   }, []);
 
-  const hashPart = people.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
-    ? `#${encodeGroup(pack, people)}`
+  const shareablePeople = people.filter(
+    (p) => p.from === "house" || p.name.trim().toLowerCase() !== "you",
+  );
+  const hashPart = shareablePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
+    ? `#${encodeGroup(pack, shareablePeople)}`
     : "";
   const url =
     typeof window === "undefined"
@@ -1634,7 +1637,9 @@ export default function ChanceGame({
           {saved && (
             <div className={PANEL} data-testid="saved-game">
               <div className="text-sm font-black text-text-primary">
-                A game for {joinNames(saved.here.map((p) => p.name))} is waiting on this phone.
+                {saved.here.length === 1 && saved.here[0].name.trim().toLowerCase() === "you"
+                  ? "Your game is waiting on this phone."
+                  : `A game for ${joinNames(saved.here.map((p) => p.name))} is waiting on this phone.`}
               </div>
               <div className="mt-3 flex gap-2">
                 <button type="button" className={PRIMARY} onClick={carryOn} data-testid="carry-on">
@@ -2179,42 +2184,6 @@ export default function ChanceGame({
             </button>
           </section>
         )}
-        {isUnnamedSolo && (
-          <section className={PANEL} data-testid="unnamed-board-save">
-            <div className="text-sm font-black text-text-primary">Save your score to {dayPossessive} board</div>
-            <p className="mt-1 text-sm text-text-secondary">
-              Add a name or nickname to put your score on the board.
-            </p>
-            <div className="mt-3 flex gap-2">
-              <input
-                value={boardNameDraft}
-                onChange={(e) => setBoardNameDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") saveUnnamedToBoard();
-                }}
-                maxLength={12}
-                autoComplete="given-name"
-                placeholder="Your name"
-                data-testid="board-name-input"
-                className="min-h-[44px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
-              />
-              <button
-                type="button"
-                onClick={saveUnnamedToBoard}
-                disabled={!cleanDraftName(boardNameDraft) || cleanDraftName(boardNameDraft).toLowerCase() === "you"}
-                data-testid="board-save-button"
-                className="min-h-[44px] rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
-              >
-                Save
-              </button>
-            </div>
-            {boardNameDraft.trim().length > 0 && !isAllowedNicknameChars(boardNameDraft) && (
-              <p className="mt-1 text-xs font-semibold text-accent-danger">
-                Letters, numbers, spaces, periods, apostrophes, and hyphens only.
-              </p>
-            )}
-          </section>
-        )}
         {!isLegacyPack && saveStatus === "saving" && (
           <p className={`${PANEL} text-sm text-text-secondary`} data-testid="save-status">
             Saving your finished game to the group board…
@@ -2318,8 +2287,45 @@ export default function ChanceGame({
           <p className="mt-1 text-sm text-text-secondary">
             {isLegacyPack
               ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
-              : `Whoever opens this link plays ${dayPossessive} cards against this group board and lands on the same standings when finished.`}
+              : isUnnamedSolo
+                ? `Whoever opens this link plays ${dayPossessive} cards.`
+                : `Whoever opens this link plays ${dayPossessive} cards against this group board and lands on the same standings when finished.`}
           </p>
+          {isUnnamedSolo && (
+            <div className="mt-3 rounded-2xl border border-surface-border bg-surface-elevated p-3" data-testid="unnamed-board-save">
+              <p className="text-sm font-bold text-text-primary">
+                Add your name and whoever opens the link plays against your score.
+              </p>
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={boardNameDraft}
+                  onChange={(e) => setBoardNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveUnnamedToBoard();
+                  }}
+                  maxLength={12}
+                  autoComplete="given-name"
+                  placeholder="Your name"
+                  data-testid="board-name-input"
+                  className="min-h-[44px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
+                />
+                <button
+                  type="button"
+                  onClick={saveUnnamedToBoard}
+                  disabled={!cleanDraftName(boardNameDraft) || cleanDraftName(boardNameDraft).toLowerCase() === "you"}
+                  data-testid="board-save-button"
+                  className="min-h-[44px] rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
+                >
+                  Save
+                </button>
+              </div>
+              {boardNameDraft.trim().length > 0 && !isAllowedNicknameChars(boardNameDraft) && (
+                <p className="mt-1 text-xs font-semibold text-accent-danger">
+                  Letters, numbers, spaces, periods, apostrophes, and hyphens only.
+                </p>
+              )}
+            </div>
+          )}
           <SharePanel
             message={message}
             canShare={canShare}
@@ -2427,7 +2433,7 @@ export default function ChanceGame({
         )}
 
         <section className={PANEL} data-testid="topic-wins">
-          <div className="text-sm font-black text-text-primary">{solo ? "Where you were sharpest" : "Who won what"}</div>
+          <div className="text-sm font-black text-text-primary">{solo ? "Where you did best." : "Who won what"}</div>
           <ul className="mt-2 space-y-1.5">
             {wins
               .slice()

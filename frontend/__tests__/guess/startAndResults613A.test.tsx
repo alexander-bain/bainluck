@@ -69,7 +69,12 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     jest.useFakeTimers({ now: new Date("2026-12-04T20:00:00Z") });
     localStorage.clear();
     boardPosts.length = 0;
+    window.history.replaceState({}, "", "/guess");
     window.scrollTo = jest.fn();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: jest.fn(async () => {}) },
+    });
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -235,18 +240,36 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     // No board POST fired for unnamed "You".
     expect(boardPosts.filter((p) => p.url.includes("/board") || p.url.includes("/group"))).toHaveLength(0);
 
-    // Winner grammar never prints "You wins."
-    const winnerText = host.querySelector('[data-testid="winner"]')?.textContent ?? "";
-    expect(winnerText).not.toContain("You wins");
-
-    // Share section sits above both fun-vote and daily-check-in.
+    // Winner leads the screen (Share, with unnamed-board-save inside it, follows winner and sits above surveys).
+    const winnerEl = host.querySelector('[data-testid="winner"]') as HTMLElement;
     const shareEl = host.querySelector('[data-testid="share"]') as HTMLElement;
+    const unnamedSaveEl = host.querySelector('[data-testid="unnamed-board-save"]') as HTMLElement;
     const funVoteEl = host.querySelector('[data-testid="fun-vote"]') as HTMLElement;
     const checkInEl = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
+    expect(winnerEl.textContent ?? "").not.toContain("You wins");
+    expect(shareEl.contains(unnamedSaveEl)).toBe(true);
+    expect(Boolean(winnerEl.compareDocumentPosition(shareEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(shareEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(shareEl.compareDocumentPosition(checkInEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
-    // Enter a nickname in unnamed-board-save and save -> remembers name & posts to board.
+    // Call 136 copy & banned-word cleanup.
+    expect(shareEl.textContent).toContain("Whoever opens this link plays today's cards.");
+    expect(shareEl.textContent).toContain("Add your name and whoever opens the link plays against your score.");
+    expect(host.textContent).toContain("Where you did best.");
+    expect(host.textContent).not.toContain("Where you were sharpest");
+
+    // Plain /guess link before naming: no #g=, no "You" sender, and Copy works without a name.
+    const shareTextarea = host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement;
+    expect(shareTextarea.value).toMatch(/\/guess\b/);
+    expect(shareTextarea.value).not.toContain("#g=");
+    expect(shareTextarea.value).not.toMatch(/\bYou\b/);
+    const copyBtn = host.querySelector('[data-testid="share-panel-copy"]') as HTMLButtonElement;
+    await act(async () => {
+      copyBtn.click();
+    });
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(shareTextarea.value);
+
+    // Enter a nickname in unnamed-board-save inside Share and save -> remembers name, posts to board, updates link & subtitle.
     const boardInput = host.querySelector('[data-testid="board-name-input"]') as HTMLInputElement;
     const boardSaveBtn = host.querySelector('[data-testid="board-save-button"]') as HTMLButtonElement;
     expect(boardSaveBtn.disabled).toBe(true);
@@ -263,5 +286,184 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     expect(loadLastPlayerName()).toBe("Sam");
     expect(boardPosts.some((p) => p.url.includes("/api/guess/"))).toBe(true);
     expect(host.querySelector('[data-testid="unnamed-board-save"]')).toBeNull();
+    expect(shareEl.textContent).toContain("against this group board");
+    expect((host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement).value).toContain("?group=");
+  });
+
+  it("unnamed finisher link opened in a second browser never prints You as sender on start, cards, or standings", async () => {
+    const base = emptyEntry(DAILY_PACK, "You", "here");
+    const finished = {
+      ...base,
+      guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      times: DAILY_PACK.steps.map(() => 3),
+    };
+    saveGame({
+      packId: DAILY_PACK.id,
+      phase: "results",
+      index: DAILY_PACK.cards.length - 1,
+      turn: 0,
+      here: [finished],
+      link: [],
+    });
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi();
+
+    const shareValue = (host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement).value;
+    const urlMatch = shareValue.match(/https?:\/\/\S+/);
+    expect(urlMatch).not.toBeNull();
+    const sentUrl = new URL(urlMatch![0]);
+    expect(sentUrl.pathname).toBe("/guess");
+    expect(sentUrl.search).toBe("");
+    expect(sentUrl.hash).toBe("");
+
+    // Open that exact sent URL in a second browser (fresh storage + fresh root).
+    await act(async () => {
+      root?.unmount();
+    });
+    localStorage.clear();
+    window.history.replaceState({}, "", `${sentUrl.pathname}${sentUrl.search}${sentUrl.hash}`);
+    root = createRoot(host);
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi();
+
+    // Start screen: no earlier sender named "You".
+    expect(host.querySelector('[data-testid="earlier-players"]')).toBeNull();
+    expect(host.textContent).not.toContain("You has already played");
+
+    // Second player plays as Pat through all cards -> never sees "You" as a sender on cards or standings.
+    const nameInput = host.querySelector('[data-testid="name-input"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(nameInput, "Pat");
+    });
+    const addBtn = host.querySelector('[data-testid="add-player"]') as HTMLButtonElement | null;
+    if (addBtn) {
+      await act(async () => {
+        addBtn.click();
+      });
+    }
+    const startBtn = host.querySelector('[data-testid="start-button"]') as HTMLButtonElement;
+    await act(async () => {
+      startBtn.click();
+    });
+    await flushUi();
+
+    for (let i = 0; i < DAILY_PACK.cards.length; i += 1) {
+      const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+      if (tapZero) {
+        await act(async () => {
+          tapZero.click();
+        });
+      }
+      const lockBtn = host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement;
+      await act(async () => {
+        lockBtn.click();
+      });
+      await flushUi();
+
+      const revealEl = host.querySelector('[data-testid="reveal"]') as HTMLElement;
+      expect(revealEl).not.toBeNull();
+      const revealWithoutPlayerVerdict = (revealEl.textContent ?? "").replace(/\bYou got it\.?/g, "");
+      expect(revealWithoutPlayerVerdict).not.toMatch(/\bYou\b/);
+
+      const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+      if (nextBtn) {
+        await act(async () => {
+          nextBtn.click();
+        });
+        await flushUi();
+      }
+      const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
+      if (roundBtn) {
+        await act(async () => {
+          roundBtn.click();
+        });
+        await flushUi();
+      }
+    }
+
+    const resultsEl = host.querySelector('[data-testid="results"]') as HTMLElement;
+    expect(resultsEl).not.toBeNull();
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).not.toMatch(/\bYou\b/);
+    const standingsText = host.querySelector('[data-testid="public-board"]')?.textContent ?? "";
+    expect(standingsText).not.toMatch(/\bYou\b/);
+  });
+
+  it("shows 'Your game is waiting on this phone.' instead of 'A game for You' for an unnamed saved game", async () => {
+    const base = emptyEntry(DAILY_PACK, "You", "here");
+    saveGame({
+      packId: DAILY_PACK.id,
+      phase: "play",
+      index: 1,
+      turn: 0,
+      here: [
+        {
+          ...base,
+          guesses: [fullGuess(DAILY_PACK.cards[0]), ...Array(DAILY_PACK.cards.length - 1).fill(null)],
+        },
+      ],
+      link: [],
+    });
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi();
+
+    const savedBanner = host.querySelector('[data-testid="saved-game"]') as HTMLElement;
+    expect(savedBanner).not.toBeNull();
+    expect(savedBanner.textContent).toContain("Your game is waiting on this phone.");
+    expect(savedBanner.textContent).not.toContain("A game for You");
+  });
+
+  it("releases analytics consent banner on mount when landing on /guess with a finished game already saved", async () => {
+    let bannerVisible = false;
+    const stopBanner = startConsentBannerScheduler({
+      getConsent: () => null,
+      subscribe: () => () => {},
+      setVisible: (v) => {
+        bannerVisible = v;
+      },
+      deferUntilEngaged: isGuessLandingPath("/guess"),
+      subscribeEngagement: (onEngage) => {
+        const handler = () => {
+          window.removeEventListener(GUESS_FIRST_RESULT_EVENT, handler);
+          onEngage();
+        };
+        window.addEventListener(GUESS_FIRST_RESULT_EVENT, handler);
+        return () => window.removeEventListener(GUESS_FIRST_RESULT_EVENT, handler);
+      },
+    });
+
+    const base = emptyEntry(DAILY_PACK, "You", "here");
+    saveGame({
+      packId: DAILY_PACK.id,
+      phase: "results",
+      index: DAILY_PACK.cards.length - 1,
+      turn: 0,
+      here: [
+        {
+          ...base,
+          guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+          times: DAILY_PACK.steps.map(() => 3),
+        },
+      ],
+      link: [],
+    });
+
+    expect(bannerVisible).toBe(false);
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
+    expect(bannerVisible).toBe(true);
+    stopBanner();
   });
 });
