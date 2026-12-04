@@ -27,5 +27,8 @@ describe("#14562 Item 3 flagged list & resolved banner", () => {
     expect(resultsPageSrc).toContain("helpers_agreed");
     expect(resultsPageSrc).toContain("agreed");
     expect(resultsPageSrc).toContain("status_label");
+    // Copied indicator only fires after navigator.clipboard.writeText resolves.
+    expect(resultsPageSrc).toContain("if (typeof navigator === \"undefined\" || !navigator.clipboard?.writeText)");
+    expect(resultsPageSrc).toContain("await navigator.clipboard.writeText(dayList.issue_markdown);\n      setCopiedDay(dayList.day);");
   });
 });

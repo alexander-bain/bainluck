@@ -606,11 +606,11 @@ function UnifiedLabelSession() {
 
     return (
       <Shell showAdminFooterLinks={showAdminFooterLinks}>
-        <div className="mb-2 flex items-center justify-between text-xs text-text-secondary-strong">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-text-secondary-strong">
           <span>
             {grader} · Card {itemIdx + 1} of {total}
           </span>
-          <span>
+          <span className="text-right">
             {checkScore && checkScore.checks_total > 0
               ? `Hidden test cards: ${checkScore.checks_correct} of ${checkScore.checks_total} right`
               : isAccountLabeler
@@ -638,7 +638,7 @@ function UnifiedLabelSession() {
                 : "border-accent-warning bg-accent-warning/10"
             }`}
           >
-            {lastCheckFeedback.line}
+            Last card: {lastCheckFeedback.line}
           </div>
         )}
 
@@ -707,7 +707,7 @@ function UnifiedLabelSession() {
                 : "border-accent-warning bg-accent-warning/10"
             }`}
           >
-            {lastCheckFeedback.line}
+            Last card: {lastCheckFeedback.line}
           </div>
         )}
 

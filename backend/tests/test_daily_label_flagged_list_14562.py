@@ -161,29 +161,131 @@ def test_build_daily_flagged_list_and_resolved_banner_pure():
     md = worklist["issue_markdown"]
     assert "Wrong matchup details" in md
     assert "Headline number missing %" in md
-    assert "Casey Rivera" in md
+    # Display names and emails belong to the owner page only, never GitHub issue markdown.
+    assert "Casey Rivera" not in md
     assert "helper2@example.com" not in md
+    assert "Jordan Lee" not in md
     assert "Planted check note" not in md
+    assert "Note (Drop · Helper 1): Wrong matchup details" in md
+    assert "Note (Fix · Helper 1): Headline number missing %" in md
+    assert "Note (Fix · Helper 2): Check wording" in md
+    # Owner API notes still keep Casey Rivera for internal owner review.
+    assert by_key[c5001["item_key"]]["notes"][0]["display_name"] == "Casey Rivera"
 
+    # Left Discover alone never counts as fixed/changed; only wording/shape changes count.
     resolved_501 = count_helper_resolved_flags(
         {mon_day: [g for g in decoded_mon if g["grader"] == "user:501"]},
         {mon_day: mon_slate},
         tue_slate,
         latest_day=tue_day,
     )
-    assert resolved_501["resolved_count"] == 2
+    assert resolved_501["resolved_count"] == 1
     assert resolved_501["fixed_count"] == 1
     assert resolved_501["removed_count"] == 1
-    assert resolved_501["banner_message"] == "2 cards you flagged were fixed"
+    assert resolved_501["banner_message"] == "1 card you flagged was changed this week"
 
+    # Only flagged c5004 (identical on Tuesday) -> 0 fixed.
     resolved_502 = count_helper_resolved_flags(
         {mon_day: [g for g in decoded_mon if g["grader"] == "user:502"]},
         {mon_day: mon_slate},
         tue_slate,
         latest_day=tue_day,
     )
-    assert resolved_502["resolved_count"] == 1
-    assert resolved_502["banner_message"] == "1 card you flagged was fixed"
+    assert resolved_502["resolved_count"] == 0
+    assert resolved_502["banner_message"] is None
+
+
+def test_number_move_and_left_discover_do_not_count_as_fixed():
+    mon_day = "2025-03-10"
+    tue_day = "2025-03-11"
+    c_num = _make_rich_cand(10, cat="politics")
+    c_left = _make_rich_cand(11, cat="sports")
+    c_plural_a = _make_rich_cand(12, cat="economics")
+    c_plural_b = _make_rich_cand(13, cat="weather")
+
+    mon_slate = {
+        "surface": "discover",
+        "slate_id": f"slate-{mon_day}",
+        "captured_at": datetime(2025, 3, 10, 15, 0, tzinfo=timezone.utc),
+        "served_order": [c["item_key"] for c in (c_num, c_left, c_plural_a, c_plural_b)],
+        "candidates": [c_num, c_left, c_plural_a, c_plural_b],
+    }
+
+    # c_num only moved probability (62% -> 64%) and resolution date: must stay Still on Discover.
+    c_num_moved = _make_rich_cand(10, cat="politics")
+    c_num_moved["card"]["headline"] = c_num_moved["card"]["headline"].replace("62", "64")
+    c_num_moved["card"]["data"]["resolution_date"] = "2025-07-15"
+    c_num_moved["card"]["data"]["top_outcomes"][0]["probability"] = 0.64
+    c_num_moved["card"]["data"]["top_outcomes"][0]["rendered_percent"] = 64
+    c_num_moved["card"]["data"]["top_outcomes"][1]["probability"] = 0.36
+    c_num_moved["card"]["data"]["top_outcomes"][1]["rendered_percent"] = 36
+
+    tue_only_move_slate = {
+        "surface": "discover",
+        "slate_id": f"slate-{tue_day}",
+        "captured_at": datetime(2025, 3, 11, 15, 0, tzinfo=timezone.utc),
+        "served_order": [c_num_moved["item_key"]],
+        "candidates": [c_num_moved],
+    }
+
+    decoded_only_move_and_left = [
+        {"grader": "user:701", "expert": False, "item_key": c_num["item_key"], "grade": "fix", "note": "Check odds"},
+        {"grader": "user:701", "expert": False, "item_key": c_left["item_key"], "grade": "drop", "note": "Settled game"},
+    ]
+    wl_move = build_daily_flagged_list(
+        mon_day,
+        decoded_only_move_and_left,
+        mon_slate,
+        tue_only_move_slate,
+        latest_day=tue_day,
+        user_labels={"user:701": "Sam Taylor"},
+    )
+    wl_by_key = {row["item_key"]: row for row in wl_move["items"]}
+    assert wl_by_key[c_num["item_key"]]["status"] == "still_live"
+    assert wl_by_key[c_num["item_key"]]["status_label"] == "Still on Discover"
+    assert wl_by_key[c_left["item_key"]]["status"] == "left_discover"
+    assert "Sam Taylor" not in wl_move["issue_markdown"]
+    assert "Helper 1" in wl_move["issue_markdown"]
+
+    res_none = count_helper_resolved_flags(
+        {mon_day: decoded_only_move_and_left},
+        {mon_day: mon_slate},
+        tue_only_move_slate,
+        latest_day=tue_day,
+    )
+    assert res_none["fixed_count"] == 0
+    assert res_none["removed_count"] == 1
+    assert res_none["resolved_count"] == 0
+    assert res_none["banner_message"] is None
+
+    # Plural wording: two real cards with wording/shape edits -> "2 cards you flagged were changed this week".
+    c_plural_a_edit = _make_rich_cand(12, cat="economics")
+    c_plural_a_edit["title"] = "Edited clean title A"
+    c_plural_a_edit["card"]["data"]["name"] = "Edited clean title A"
+    c_plural_b_edit = _make_rich_cand(13, cat="weather")
+    c_plural_b_edit["title"] = "Edited clean title B"
+    c_plural_b_edit["card"]["data"]["name"] = "Edited clean title B"
+    tue_two_edits = {
+        "surface": "discover",
+        "slate_id": f"slate-{tue_day}",
+        "captured_at": datetime(2025, 3, 11, 15, 0, tzinfo=timezone.utc),
+        "served_order": [c_plural_a_edit["item_key"], c_plural_b_edit["item_key"]],
+        "candidates": [c_plural_a_edit, c_plural_b_edit],
+    }
+    res_two = count_helper_resolved_flags(
+        {
+            mon_day: [
+                {"grader": "user:701", "expert": False, "item_key": c_plural_a["item_key"], "grade": "fix", "note": ""},
+                {"grader": "user:701", "expert": False, "item_key": c_plural_b["item_key"], "grade": "fix", "note": ""},
+            ]
+        },
+        {mon_day: mon_slate},
+        tue_two_edits,
+        latest_day=tue_day,
+    )
+    assert res_two["resolved_count"] == 2
+    assert res_two["fixed_count"] == 2
+    assert res_two["banner_message"] == "2 cards you flagged were changed this week"
 
 
 @pytest.mark.asyncio
@@ -291,15 +393,15 @@ async def test_monday_flagged_cards_on_tuesday_list_and_helper_banner_http(monke
                 headers={"Authorization": "Bearer tok-helper"},
             )
             assert r_batches_tue.status_code == 200
-            assert r_batches_tue.json()["flagged_resolved_count"] == 2
-            assert r_batches_tue.json()["flagged_resolved_message"] == "2 cards you flagged were fixed"
+            assert r_batches_tue.json()["flagged_resolved_count"] == 1
+            assert r_batches_tue.json()["flagged_resolved_message"] == "1 card you flagged was changed this week"
 
             r_batch_tue = await client.get(
                 f"/api/admin/ranking/label/batch/label-triage-daily-{tue_day}",
                 headers={"Authorization": "Bearer tok-helper"},
             )
             assert r_batch_tue.status_code == 200
-            assert r_batch_tue.json()["flagged_resolved_message"] == "2 cards you flagged were fixed"
+            assert r_batch_tue.json()["flagged_resolved_message"] == "1 card you flagged was changed this week"
 
             r_flagged = await client.get(
                 f"/api/admin/ranking/label/flagged?day={mon_day}",
@@ -316,6 +418,8 @@ async def test_monday_flagged_cards_on_tuesday_list_and_helper_banner_http(monke
             assert "Duplicate matchup card" in selected["issue_markdown"]
             assert "Needs % sign in headline" in selected["issue_markdown"]
             assert helper_a.email not in selected["issue_markdown"]
+            if helper_a.display_name:
+                assert helper_a.display_name not in selected["issue_markdown"]
 
             r_results = await client.get(
                 "/api/admin/ranking/label/results",
@@ -324,6 +428,96 @@ async def test_monday_flagged_cards_on_tuesday_list_and_helper_banner_http(monke
             assert r_results.status_code == 200
             assert len(r_results.json()["flagged_lists"]) == 1
             assert r_results.json()["flagged_lists"][0]["day"] == mon_day
+    finally:
+        app.dependency_overrides.clear()
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_helper_banner_and_owner_flagged_lookbacks_are_bounded(monkeypatch):
+    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    # Current day = 2025-03-30.
+    # - 10 days old (2025-03-20): outside 7-day helper banner window, inside 14-day owner window.
+    # - 20 days old (2025-03-10): outside both windows (unless explicitly requested via ?day=).
+    old_20_day = "2025-03-10"
+    mid_10_day = "2025-03-20"
+    rec_3_day = "2025-03-27"
+    today_day = "2025-03-30"
+    _freeze_clock(monkeypatch, datetime(2025, 3, 30, 18, 0, tzinfo=timezone.utc))
+
+    c_old = _make_rich_cand(31, cat="sports")
+    c_mid = _make_rich_cand(32, cat="politics")
+    c_rec = _make_rich_cand(33, cat="economics")
+    c_rec_edited = _make_rich_cand(33, cat="economics")
+    c_rec_edited["title"] = "Recent card clarified title"
+    c_rec_edited["card"]["data"]["name"] = "Recent card clarified title"
+
+    sync_db.add_all([
+        _seed_slate(old_20_day, [c_old]),
+        _seed_slate(mid_10_day, [c_mid]),
+        _seed_slate(rec_3_day, [c_rec]),
+        _seed_slate(today_day, [c_rec_edited]),
+        RankingGrade(
+            slate_id=f"label-triage-daily-{old_20_day}",
+            surface="label_triage",
+            grader=f"user:{helper_a.id}",
+            expert=False,
+            position=1,
+            item_key=c_old["item_key"],
+            grade="interesting",
+            note="Old fix note",
+        ),
+        RankingGrade(
+            slate_id=f"label-triage-daily-{mid_10_day}",
+            surface="label_triage",
+            grader=f"user:{helper_a.id}",
+            expert=False,
+            position=1,
+            item_key=c_mid["item_key"],
+            grade="interesting",
+            note="10-day fix note",
+        ),
+        RankingGrade(
+            slate_id=f"label-triage-daily-{rec_3_day}",
+            surface="label_triage",
+            grader=f"user:{helper_a.id}",
+            expert=False,
+            position=1,
+            item_key=c_rec["item_key"],
+            grade="interesting",
+            note="Recent fix note",
+        ),
+    ])
+    sync_db.execute(
+        text("UPDATE users SET label_allowed_categories = :cats WHERE id = :uid"),
+        {"cats": None, "uid": helper_a.id},
+    )
+    sync_db.commit()
+
+    _install_auth_and_db(
+        monkeypatch, sync_db, {"tok-owner": owner, "tok-helper": helper_a}
+    )
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # Helper banner counts only the 3-day-old changed card (10-day and 20-day excluded by 7-day bound).
+            r_batches = await client.get(
+                "/api/admin/ranking/label/batches",
+                headers={"Authorization": "Bearer tok-helper"},
+            )
+            assert r_batches.status_code == 200
+            assert r_batches.json()["flagged_resolved_count"] == 1
+            assert r_batches.json()["flagged_resolved_message"] == "1 card you flagged was changed this week"
+
+            # Owner default flagged list bounds to 14 days (excludes 2025-03-10, includes 2025-03-20 & 2025-03-27).
+            r_flagged_default = await client.get(
+                "/api/admin/ranking/label/flagged",
+                headers={"Authorization": "Bearer tok-owner"},
+            )
+            assert r_flagged_default.status_code == 200
+            days = [row["day"] for row in r_flagged_default.json()["flagged_lists"]]
+            assert days == [rec_3_day, mid_10_day]
+            assert old_20_day not in days
     finally:
         app.dependency_overrides.clear()
         sync_db.close()

@@ -30,7 +30,7 @@ and ``ranking_grades``; the writes go only there.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -3901,11 +3901,27 @@ async def _load_user_display_labels(
     return user_labels
 
 
+HELPER_FLAGGED_LOOKBACK_DAYS = 7
+OWNER_FLAGGED_LOOKBACK_DAYS = 14
+
+
+def _daily_triage_batch_ids_window(anchor_day: str, days: int) -> list[str]:
+    anchor = date.fromisoformat(anchor_day)
+    return [
+        daily_triage_batch_id((anchor - timedelta(days=offset)).isoformat())
+        for offset in range(max(0, days) + 1)
+    ]
+
+
+def _daily_cutoff_day_str(anchor_day: str, days: int) -> str:
+    return (date.fromisoformat(anchor_day) - timedelta(days=max(0, days))).isoformat()
+
+
 async def _helper_flagged_resolution_summary(
     db: AsyncSession,
     clean_grader: str,
 ) -> dict[str, Any]:
-    """Count real cards flagged Drop/Fix by ``clean_grader`` that left Discover or changed."""
+    """Count real cards flagged Drop/Fix by ``clean_grader`` whose wording/shape changed in the last 7 days."""
     empty = {
         "resolved_count": 0,
         "fixed_count": 0,
@@ -3914,11 +3930,17 @@ async def _helper_flagged_resolution_summary(
     }
     if not clean_grader:
         return empty
+    today_day = today_daily_date_str()
+    recent_batch_ids = _daily_triage_batch_ids_window(
+        today_day, HELPER_FLAGGED_LOOKBACK_DAYS
+    )
+    cutoff_day = _daily_cutoff_day_str(today_day, HELPER_FLAGGED_LOOKBACK_DAYS)
     triage_rows = (
         await db.execute(
             select(RankingGrade).where(
                 RankingGrade.surface == SURFACE_LABEL_TRIAGE,
                 RankingGrade.grader == clean_grader,
+                RankingGrade.slate_id.in_(recent_batch_ids),
             )
         )
     ).scalars().all()
@@ -3929,12 +3951,11 @@ async def _helper_flagged_resolution_summary(
     by_day: dict[str, list[dict[str, Any]]] = {}
     for entry in decoded:
         day_str = parse_daily_triage_date(str(entry.get("slate_id") or ""))
-        if day_str is not None:
+        if day_str is not None and day_str >= cutoff_day:
             by_day.setdefault(day_str, []).append(entry)
     if not by_day:
         return empty
 
-    today_day = today_daily_date_str()
     latest_slate, _ = await _load_discover_slate_for_day(
         db, today_day, allow_fallback_within_48h=True, enforce_freshness=False
     )
@@ -3944,6 +3965,11 @@ async def _helper_flagged_resolution_summary(
 
     slates_by_day: dict[str, dict[str, Any] | None] = {}
     for day_str in sorted(by_day.keys()):
+        if latest_day and day_str > latest_day:
+            continue
+        if day_str == latest_day:
+            slates_by_day[day_str] = latest_slate
+            continue
         slate, _ = await _load_discover_slate_for_day(
             db, day_str, allow_fallback_within_48h=False, enforce_freshness=False
         )
@@ -3968,12 +3994,15 @@ async def _build_daily_flagged_lists(
     daily_specs: dict[str, dict[str, Any]],
     *,
     user_labels: dict[str, str],
+    max_days: int = OWNER_FLAGGED_LOOKBACK_DAYS,
+    target_day: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Build owner Drop & Fix lists across all daily batches, newest day first."""
+    """Build owner Drop & Fix lists across recent daily batches, newest day first."""
     if not daily_decoded:
         return []
 
     today_day = today_daily_date_str()
+    cutoff_day = _daily_cutoff_day_str(today_day, max_days)
     latest_slate, _ = await _load_discover_slate_for_day(
         db, today_day, allow_fallback_within_48h=True, enforce_freshness=False
     )
@@ -3982,7 +4011,12 @@ async def _build_daily_flagged_lists(
     dated_batches: list[tuple[str, str]] = []
     for bid in daily_decoded:
         day_str = parse_daily_triage_date(bid)
-        if day_str is not None:
+        if day_str is None:
+            continue
+        if target_day is not None:
+            if day_str == target_day:
+                dated_batches.append((day_str, bid))
+        elif day_str >= cutoff_day:
             dated_batches.append((day_str, bid))
     dated_batches.sort(key=lambda item: item[0], reverse=True)
 
@@ -4026,9 +4060,19 @@ async def get_unified_label_flagged_list(
     from app.routes.admin_utils import require_owner_account
 
     require_owner_account(request)
+    clean_day = str(day or "").strip() or None
+    today_day = today_daily_date_str()
+    allowed_batch_ids = (
+        [daily_triage_batch_id(clean_day)]
+        if clean_day is not None
+        else _daily_triage_batch_ids_window(today_day, OWNER_FLAGGED_LOOKBACK_DAYS)
+    )
     rows = (
         await db.execute(
-            select(RankingGrade).where(RankingGrade.surface == SURFACE_LABEL_TRIAGE)
+            select(RankingGrade).where(
+                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                RankingGrade.slate_id.in_(allowed_batch_ids),
+            )
         )
     ).scalars().all()
     daily_decoded, daily_specs = await _build_daily_owner_result_specs(db, rows)
@@ -4038,8 +4082,8 @@ async def get_unified_label_flagged_list(
         daily_decoded,
         daily_specs,
         user_labels=user_labels,
+        target_day=clean_day,
     )
-    clean_day = str(day or "").strip() or None
     selected = None
     if clean_day is not None:
         selected = next((fl for fl in flagged_lists if fl["day"] == clean_day), None)

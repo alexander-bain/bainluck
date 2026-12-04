@@ -163,9 +163,11 @@ function OwnerLabelResultsView() {
 
   const copyIssueText = useCallback(async (dayList: DailyFlaggedList) => {
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(dayList.issue_markdown);
+      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+        setCopiedDay(null);
+        return;
       }
+      await navigator.clipboard.writeText(dayList.issue_markdown);
       setCopiedDay(dayList.day);
     } catch {
       setCopiedDay(null);

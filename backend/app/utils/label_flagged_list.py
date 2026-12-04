@@ -8,10 +8,13 @@ were updated or removed on the latest Discover slate.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Iterable, Mapping
 
 from app.utils.daily_label_set import feed_candidate_to_triage_card
+
+_NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?\s*%?")
 
 _ANSWER_ALIASES: dict[str, str] = {
     "drop": "drop",
@@ -104,29 +107,26 @@ def _card_from_slate_candidate(cand: Mapping[str, Any] | None) -> dict[str, Any]
     }
 
 
+def _strip_numbers(text: Any) -> str:
+    """Mask numeric/percentage tokens so normal price movement does not look like a fix."""
+    return " ".join(_NUMBER_RE.sub("<N>", str(text or "")).split())
+
+
 def _card_snapshot(card: Mapping[str, Any] | None) -> tuple[Any, ...]:
     if not isinstance(card, Mapping):
         return ()
-    rows: list[tuple[str, Any, str]] = []
+    row_labels: list[str] = []
     for row in card.get("preview_rows") or ():
         if isinstance(row, Mapping):
-            rows.append(
-                (
-                    str(row.get("label") or ""),
-                    row.get("percent"),
-                    str(row.get("display_value") or ""),
-                )
-            )
+            row_labels.append(" ".join(str(row.get("label") or "").split()))
     return (
-        str(card.get("title") or ""),
-        str(card.get("headline") or ""),
+        " ".join(str(card.get("title") or "").split()),
+        _strip_numbers(card.get("headline")),
         str(card.get("category") or ""),
-        str(card.get("date_line") or ""),
         str(card.get("source") or ""),
         str(card.get("layout") or ""),
-        str(card.get("probability_text") or ""),
-        str(card.get("footer_note") or ""),
-        tuple(rows),
+        " ".join(str(card.get("footer_note") or "").split()),
+        tuple(row_labels),
     )
 
 
@@ -247,6 +247,7 @@ def build_daily_flagged_list(
                 {
                     "answer": "Drop" if answer == "drop" else "Fix",
                     "display_name": _safe_helper_label(labels_by_grader.get(grader), grader),
+                    "_helper_key": who,
                     "note": note,
                 }
             )
@@ -299,6 +300,23 @@ def build_daily_flagged_list(
         )
 
     items.sort(key=lambda row: (-row["flag_count"], -row["drop_count"], row["item_key"]))
+    helper_aliases: dict[str, str] = {}
+    for row in items:
+        clean_notes: list[dict[str, Any]] = []
+        for n in row.get("notes") or ():
+            helper_key = str(n.get("_helper_key") or "")
+            if helper_key not in helper_aliases:
+                helper_aliases[helper_key] = f"Helper {len(helper_aliases) + 1}"
+            clean_notes.append(
+                {
+                    "answer": n["answer"],
+                    "display_name": n["display_name"],
+                    "helper_label": helper_aliases[helper_key],
+                    "note": n["note"],
+                }
+            )
+        row["notes"] = clean_notes
+
     issue_title = f"Helper-flagged cards — {day_str} ({len(items)} {_plural_cards(len(items))})"
     issue_markdown = format_daily_flagged_issue_markdown(day_str, items)
     return {
@@ -314,11 +332,16 @@ def format_daily_flagged_issue_markdown(
     day_str: str,
     items: Iterable[Mapping[str, Any]],
 ) -> str:
-    """Format one day's helper Drop & Fix rows into markdown for GitHub issues."""
+    """Format one day's helper Drop & Fix rows into markdown for GitHub issues.
+
+    Helper display names are never emitted into GitHub markdown — anonymous labels
+    (``Helper 1``, ``Helper 2``, ...) are used instead.
+    """
     item_list = list(items)
     if not item_list:
         return f"### Helper-flagged Discover cards — {day_str}\n\nNo real cards flagged Drop or Fix."
 
+    helper_aliases: dict[str, str] = {}
     lines = [
         f"### Helper-flagged Discover cards — {day_str} ({len(item_list)} {_plural_cards(len(item_list))})",
         "",
@@ -353,9 +376,15 @@ def format_daily_flagged_issue_markdown(
         headline = str(item.get("headline") or "").strip()
         if headline:
             lines.append(f"   - Headline: {headline}")
-        for n in item.get("notes") or ():
+        for note_idx, n in enumerate(item.get("notes") or (), start=1):
+            helper_label = str(n.get("helper_label") or "").strip()
+            if not helper_label:
+                raw_key = str(n.get("grader") or n.get("display_name") or f"row-{idx}-{note_idx}")
+                helper_label = helper_aliases.setdefault(
+                    raw_key, f"Helper {len(helper_aliases) + 1}"
+                )
             lines.append(
-                f"   - Note ({n.get('answer', 'Flag')} · {n.get('display_name', 'Helper')}): {n.get('note', '')}"
+                f"   - Note ({n.get('answer', 'Flag')} · {helper_label}): {n.get('note', '')}"
             )
     return "\n".join(lines)
 
@@ -425,13 +454,13 @@ def count_helper_resolved_flags(
         elif status == "left_discover":
             removed_count += 1
 
-    resolved_count = fixed_count + removed_count
-    if resolved_count <= 0:
+    resolved_count = fixed_count
+    if fixed_count <= 0:
         banner_message = None
-    elif resolved_count == 1:
-        banner_message = "1 card you flagged was fixed"
+    elif fixed_count == 1:
+        banner_message = "1 card you flagged was changed this week"
     else:
-        banner_message = f"{resolved_count} cards you flagged were fixed"
+        banner_message = f"{fixed_count} cards you flagged were changed this week"
 
     return {
         "resolved_count": resolved_count,
