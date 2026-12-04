@@ -24,6 +24,7 @@ type Timeline = {
 type IssueReading = {
   lastComment?: number;
   historyPage?: number;
+  nextIssue?: number;
   posts: Partial<Record<NamedBuilder, LanePost>>;
   reading?: WaitLampReading;
   attemptedAt: number;
@@ -42,8 +43,24 @@ function comments(timeline: Timeline) {
   });
 }
 
+function rolloverIssue(recent: ReturnType<typeof comments>, issue: number) {
+  const move = /^\*{0,2}THIS THREAD IS FULL\b[^\r\n]{0,200}\bLanes post on #([1-9]\d*) from now on\. Every rule that names #([1-9]\d*) now means #\1\b/i;
+  for (const comment of [...recent].reverse()) {
+    if (comment.author_association !== "OWNER" || !comment.body) continue;
+    const match = move.exec(comment.body);
+    const target = Number(match?.[1]);
+    if (Number(match?.[2]) === issue && Number.isSafeInteger(target) && target > issue) return target;
+  }
+}
+
 export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.now) {
   const issues = new Map<number, IssueReading>();
+
+  function issueState(issue: number) {
+    const state: IssueReading = issues.get(issue) ?? { posts: {}, attemptedAt: -Infinity };
+    issues.set(issue, state);
+    return state;
+  }
 
   async function refresh(issue: number, state: IssueReading) {
     const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
@@ -73,6 +90,14 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
     const tailPage = hasOlder ? Math.max(1, Math.ceil((front.totalCount - front.edges.length) / EXPANDED_PAGE_SIZE)) : 0;
     const posts = { ...state.posts };
     addLanePosts(posts, recent);
+    const nextIssue = rolloverIssue(recent, issue);
+    if (nextIssue) {
+      const next = issueState(nextIssue);
+      next.posts = { ...posts, ...next.posts };
+      if (next.reading) next.reading = { ...next.reading, lamps: lampsFromPosts(next.posts) };
+      state.nextIssue = nextIssue;
+      return (await read(nextIssue)) ?? state.reading;
+    }
     const anchor = state.lastComment ?? 0;
     let gap = anchor > 0 && hasOlder && !recent.some(comment => comment.id <= anchor);
     let history = state.historyPage ?? tailPage;
@@ -104,10 +129,10 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
     return state.reading;
   }
 
-  return async function read(issue: number | undefined) {
+  async function read(issue: number | undefined): Promise<WaitLampReading | undefined> {
     if (!issue || !Number.isSafeInteger(issue) || issue < 1) return;
-    const state: IssueReading = issues.get(issue) ?? { posts: {}, attemptedAt: -Infinity };
-    issues.set(issue, state);
+    const state = issueState(issue);
+    if (state.nextIssue) return (await read(state.nextIssue)) ?? state.reading;
     if (state.pending) return state.pending;
     if (now() - state.attemptedAt < READ_INTERVAL_MS) return state.reading;
     state.attemptedAt = now();
@@ -115,7 +140,8 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
       state.pending = undefined;
     });
     return state.pending;
-  };
+  }
+  return read;
 }
 
 export const readWaitLamps = createWaitLampReader();

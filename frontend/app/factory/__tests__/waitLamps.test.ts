@@ -24,7 +24,7 @@ function post(body: string, offset = 0) {
 type FixtureComment = typeof ownerPost;
 
 function issueView(recent: FixtureComment[], options: {
-  front?: FixtureComment[]; total?: number; older?: boolean;
+  front?: FixtureComment[]; total?: number; older?: boolean; issue?: number;
 } = {}) {
   const front = options.front ?? recent;
   const timeline = (comments: FixtureComment[], previous: boolean, next: boolean) => ({
@@ -39,7 +39,7 @@ function issueView(recent: FixtureComment[], options: {
   });
   return Response.json({
     payload: { issueViewerRoute: { data: { repository: { issue: {
-      number: nowIssue,
+      number: options.issue ?? nowIssue,
       timelineItems: timeline(front, false, Boolean(options.older)),
       backTimelineItems: timeline(recent, Boolean(options.older), false),
     } } } } },
@@ -132,4 +132,34 @@ test("fills a gap in the newest comments before keeping a lamp on", async () => 
   clock += 60_000;
   expect((await read(nowIssue))?.lamps).toEqual({});
   expect(fetcher.mock.calls[2][0]).toContain("timeline_page=1");
+});
+
+test("follows the owner's NOW rollover and keeps a wait until the builder posts again", async () => {
+  const rollover = post("**THIS THREAD IS FULL (2,500 comments). Nobody can comment here any more. Lanes post on #14725 from now on. Every rule that names #14274 now means #14725.**", 120);
+  let clock = Date.parse(rollover.created_at);
+  const ordinary = post("Builder B · The review is ready.", 130);
+  const nextIssue = 14725;
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(issueView([ownerPost, rollover]))
+    .mockResolvedValueOnce(issueView([], { issue: nextIssue }))
+    .mockResolvedValueOnce(issueView([ordinary], { issue: nextIssue }));
+  const read = createWaitLampReader(fetcher, () => clock);
+
+  expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
+  clock += 60_000;
+  expect((await read(nowIssue))?.lamps).toEqual({});
+  expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname.split("/").at(-1)))
+    .toEqual(["14274", "14725", "14725"]);
+});
+
+test("a copied rollover cannot redirect the lamp reader", async () => {
+  const fakeMove = {
+    ...post("**THIS THREAD IS FULL. Lanes post on #14725 from now on. Every rule that names #14274 now means #14725.**"),
+    author_association: "COLLABORATOR",
+  };
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(issueView([ownerPost, fakeMove]));
+  const read = createWaitLampReader(fetcher, () => Date.parse(fakeMove.created_at));
+  expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });
