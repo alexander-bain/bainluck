@@ -637,7 +637,7 @@ async def run_nightly_return_forecast(
         )
         try:
             chat_res = complete_chat_detailed(
-                RETURN_FORECAST_TASK_NAME,
+                "guess_return_forecast",
                 client,
                 messages=messages,
                 max_output_tokens=RETURN_FORECAST_MAX_OUTPUT_TOKENS,
