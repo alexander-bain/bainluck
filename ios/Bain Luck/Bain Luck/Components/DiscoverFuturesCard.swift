@@ -327,6 +327,14 @@ struct NativeFuturesDiscoverCard: View {
                 Spacer(minLength: 16)
 
                 if let leader {
+                    let isResolved = data.status == "resolved"
+                    let heroParts = leaderPercentParts
+                    let heroNumber = MarketChanceLabel14518.heroPercentNumber(
+                        probability: leader.probability,
+                        renderedPercent: renderedPercents.first ?? nil,
+                        isResolved: isResolved,
+                        activeFallback: "\(heroParts.marker ?? "")\(heroParts.digits)"
+                    )
                     HStack(alignment: .bottom, spacing: 10) {
                         // #1772: the hero numeral and the name below it used
                         // to use DIFFERENT metrics — 52pt frozen over a
@@ -341,19 +349,33 @@ struct NativeFuturesDiscoverCard: View {
                         // `monospacedDigit()` run it kept proportional
                         // metrics against black-weight numerals, so it was
                         // the first glyph to lose width under compression.
-                        HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            let heroParts = leaderPercentParts
-                            Text("\(heroParts.marker ?? "")\(heroParts.digits)")
-                                .font(.system(size: heroNumeralSize, weight: .black).monospacedDigit())
-                            Text("%")
-                                .font(.system(size: heroNumeralSize, weight: .black))
+                        // #14518 (592: A): follow active hero percents with "chance"
+                        // on the same baseline.
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                Text(heroNumber)
+                                    .font(.system(size: heroNumeralSize, weight: .black).monospacedDigit())
+                                Text("%")
+                                    .font(.system(size: heroNumeralSize, weight: .black))
+                            }
+                            if !isResolved {
+                                Text(MarketChanceLabel14518.unitWord)
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.white.opacity(0.92))
+                            }
                         }
-                            .minimumScaleFactor(0.76)
-                            .lineLimit(1)
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(spokenProbabilityText("\(leaderPercentParts.marker ?? "")\(leaderPercentParts.digits)%"))
+                        .minimumScaleFactor(0.72)
+                        .lineLimit(1)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(
+                            MarketChanceLabel14518.heroAccessibilityLabel(
+                                probability: leader.probability,
+                                renderedPercent: renderedPercents.first ?? nil,
+                                isResolved: isResolved
+                            )
+                        )
 
                         MovementBadge(movement: leader.movement)
                             .padding(.bottom, 8)
