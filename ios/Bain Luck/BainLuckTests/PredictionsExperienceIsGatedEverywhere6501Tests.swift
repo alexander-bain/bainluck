@@ -44,12 +44,12 @@ final class PredictionsExperienceIsGatedEverywhere6501Tests: XCTestCase {
 
     // MARK: - Reading the two views
 
-    private func source(_ view: String) throws -> String {
+    private func source(_ view: String, folder: String = "Views") throws -> String {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // BainLuckTests
             .deletingLastPathComponent()   // Bain Luck (project dir)
             .appendingPathComponent("Bain Luck")
-            .appendingPathComponent("Views")
+            .appendingPathComponent(folder)
             .appendingPathComponent(view)
         return try Self.stripped(String(contentsOf: url, encoding: .utf8))
     }
@@ -207,7 +207,7 @@ final class PredictionsExperienceIsGatedEverywhere6501Tests: XCTestCase {
     /// `MakeBainLuckYoursCard14536.swift` may advertise hidden prediction perks ungated.
     func testTheSignedOutWallDoesNotSellTheHiddenExperience() throws {
         let myStuff = try source("MyStuffView.swift")
-        let card = try source("MakeBainLuckYoursCard14536.swift")
+        let card = try source("MakeBainLuckYoursCard14536.swift", folder: "Components")
         for perk in ["\"Predictionstreaks\"", "\"Predictionhistory\"", "\"Yourgamerecord,kept.\""] {
             XCTAssertEqual(
                 ungated(perk, in: myStuff), 0,
@@ -223,7 +223,7 @@ final class PredictionsExperienceIsGatedEverywhere6501Tests: XCTestCase {
     /// The predictions bullet on the pitch card must still be REACHABLE — flipping
     /// `predictionsExperienceEnabled` back on restores `"Your game record, kept."`.
     func testThePerksSurviveBehindTheFlagRatherThanBeingDeleted() throws {
-        let card = try source("MakeBainLuckYoursCard14536.swift")
+        let card = try source("MakeBainLuckYoursCard14536.swift", folder: "Components")
         XCTAssertTrue(
             card.contains("\"Yourgamerecord,kept.\""),
             """
@@ -256,7 +256,7 @@ final class PredictionsExperienceIsGatedEverywhere6501Tests: XCTestCase {
     /// In production builds (`predictionsExperienceEnabled == false`), the signed-out
     /// pitch bullets exclude `"Your game record, kept."` while keeping the #14536 headline.
     func testTheHeadlineTracksTheFlagInBothDirections() throws {
-        let card = try source("MakeBainLuckYoursCard14536.swift")
+        let card = try source("MakeBainLuckYoursCard14536.swift", folder: "Components")
         XCTAssertTrue(
             card.contains("ifReleaseSurfaces.predictionsExperienceEnabled{"),
             "MakeBainLuckYoursCard14536 must gate the predictions bullet behind ReleaseSurfaces.predictionsExperienceEnabled"
