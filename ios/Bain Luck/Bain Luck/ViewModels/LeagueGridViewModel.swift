@@ -53,17 +53,26 @@ final class LeagueGridViewModel: ObservableObject {
 
     private let isPreloadedForTest: Bool
     private let clock: () -> Date
+    private let useSharedCache: Bool
+    private let gridFetch: @Sendable (String) async throws -> ChampionshipGridResponse
+    private let leagueMarketsFetch: @Sendable (String) async throws -> LeagueMarketsResponse
 
     init(
         slug: String,
         preloadedGrid: ChampionshipGridResponse? = nil,
         preloadedMarkets: LeagueMarketsResponse? = nil,
-        clock: @escaping () -> Date = Date.init
+        clock: @escaping () -> Date = Date.init,
+        useSharedCache: Bool = true,
+        gridFetch: (@Sendable (_ slug: String) async throws -> ChampionshipGridResponse)? = nil,
+        leagueMarketsFetch: (@Sendable (_ sportKey: String) async throws -> LeagueMarketsResponse)? = nil
     ) {
         self.slug = slug
         self.grid = preloadedGrid
         self.leagueMarkets = preloadedMarkets
         self.clock = clock
+        self.useSharedCache = useSharedCache
+        self.gridFetch = gridFetch ?? { try await APIClient.shared.fetchChampionshipGrid(slug: $0) }
+        self.leagueMarketsFetch = leagueMarketsFetch ?? { try await APIClient.shared.fetchLeagueMarkets(sportKey: $0) }
         self.isPreloadedForTest = (preloadedGrid != nil || preloadedMarkets != nil)
         if isPreloadedForTest {
             self.loading = false
@@ -130,15 +139,17 @@ final class LeagueGridViewModel: ObservableObject {
         guard !isPreloadedForTest else { return }
 
         let sportKey = leagueGridSlugToSportKey[slug] ?? slug
-        if grid == nil, let cached = Self.cache[slug] {
-            grid = cached.grid
+        let cachedGrid = useSharedCache ? Self.cache[slug] : nil
+        let cachedMarkets = useSharedCache ? Self.marketsCache[sportKey] : nil
+        if grid == nil, let cachedGrid {
+            grid = cachedGrid.grid
         }
-        if leagueMarkets == nil, let cachedM = Self.marketsCache[sportKey] {
-            leagueMarkets = cachedM.markets
+        if leagueMarkets == nil, let cachedMarkets {
+            leagueMarkets = cachedMarkets.markets
         }
 
-        let gridFresh = Self.cache[slug].map { Date().timeIntervalSince($0.date) < 60 } ?? false
-        let marketsFresh = Self.marketsCache[sportKey].map { Date().timeIntervalSince($0.date) < 60 } ?? false
+        let gridFresh = cachedGrid.map { Date().timeIntervalSince($0.date) < 60 } ?? false
+        let marketsFresh = cachedMarkets.map { Date().timeIntervalSince($0.date) < 60 } ?? false
         if gridFresh && marketsFresh {
             loading = false
             loadingMarkets = false
@@ -152,58 +163,71 @@ final class LeagueGridViewModel: ObservableObject {
             loadingMarkets = (leagueMarkets == nil)
         }
 
-        // #13001: publish whichever endpoint returns first instead of holding
-        // `/api/playoffs/{slug}` (0.4s) hostage to `/api/leagues/{sport_key}` (2.8-5.7s).
-        await withTaskGroup(of: Void.self) { group in
-            if !gridFresh {
-                group.addTask { @MainActor [weak self] in
-                    guard let self else { return }
-                    await self.loadGrid()
+        // #14341: keep `loading = true` until both `grid` and `leagueMarkets`
+        // settle, then publish atomically so late games never shove the
+        // championship ladder down post-draw or flash a "Loading games…" row.
+        let fetchGridFn = gridFetch
+        let fetchMarketsFn = leagueMarketsFetch
+        let currentSlug = slug
+
+        async let gridOutcome: Result<ChampionshipGridResponse, Error>? = gridFresh
+            ? nil
+            : await {
+                do {
+                    return .success(try await fetchGridFn(currentSlug))
+                } catch {
+                    return .failure(error)
                 }
-            } else {
-                loading = false
-            }
-            if !marketsFresh {
-                group.addTask { @MainActor [weak self] in
-                    guard let self else { return }
-                    await self.loadLeagueMarkets()
+            }()
+        async let marketsOutcome: Result<LeagueMarketsResponse, Error>? = marketsFresh
+            ? nil
+            : await {
+                do {
+                    return .success(try await fetchMarketsFn(sportKey))
+                } catch {
+                    return .failure(error)
                 }
+            }()
+
+        let (resolvedGrid, resolvedMarkets) = await (gridOutcome, marketsOutcome)
+
+        var nextGrid = grid
+        var nextGridError: Error?
+        switch resolvedGrid {
+        case .success(let freshGrid):
+            nextGrid = freshGrid
+            if useSharedCache {
+                Self.cache[slug] = (freshGrid, Date())
             }
+        case .failure(let err):
+            nextGridError = err
+            logger.error("Grid load failed for \(self.slug): \(err)")
+        case nil:
+            break
+        }
+
+        var nextMarkets = leagueMarkets
+        switch resolvedMarkets {
+        case .success(let freshMarkets):
+            nextMarkets = freshMarkets
+            if useSharedCache {
+                Self.marketsCache[sportKey] = (freshMarkets, Date())
+            }
+            logger.info("League markets for \(self.slug): \(freshMarkets.totalMarkets) total, \(freshMarkets.allGames.count) games")
+        case .failure(let err):
+            logger.debug("League markets not available for \(self.slug): \(err)")
+        case nil:
+            break
+        }
+
+        grid = nextGrid
+        leagueMarkets = nextMarkets
+        if nextGrid != nil {
+            error = nil
+        } else if nextGrid == nil && nextMarkets == nil, let nextGridError {
+            error = nextGridError.localizedDescription
         }
         loading = false
         loadingMarkets = false
-    }
-
-    @MainActor
-    private func loadGrid() async {
-        do {
-            let freshGrid = try await APIClient.shared.fetchChampionshipGrid(slug: slug)
-            grid = freshGrid
-            Self.cache[slug] = (freshGrid, Date())
-            error = nil
-            loading = false
-        } catch {
-            if grid == nil && leagueMarkets == nil {
-                self.error = error.localizedDescription
-            }
-            loading = false
-            logger.error("Grid load failed for \(self.slug): \(error)")
-        }
-    }
-
-    @MainActor
-    private func loadLeagueMarkets() async {
-        let sportKey = leagueGridSlugToSportKey[slug] ?? slug
-        do {
-            let fresh = try await APIClient.shared.fetchLeagueMarkets(sportKey: sportKey)
-            leagueMarkets = fresh
-            Self.marketsCache[sportKey] = (fresh, Date())
-            loading = false
-            loadingMarkets = false
-            logger.info("League markets for \(self.slug): \(fresh.totalMarkets) total, \(fresh.allGames.count) games")
-        } catch {
-            loadingMarkets = false
-            logger.debug("League markets not available for \(self.slug): \(error)")
-        }
     }
 }

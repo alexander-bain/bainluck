@@ -506,7 +506,7 @@ def redis_double(monkeypatch):
     import app.tasks.redis_state as redis_state
 
     def install(client):
-        monkeypatch.setattr(redis_state, "get_redis_client", lambda: client)
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda *_a, **_kw: client)
         return client
 
     return install

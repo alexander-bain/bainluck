@@ -104,24 +104,26 @@ export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId,
   // #13644 — Record "not for me" directly against the set (`item_type="bundle"`,
   // `item_id=resolvedSetId`) so both feed suppression and the scout (385: A) can read it.
   const handleDismissSet = () => {
-    if (feedbackAttempt && !feedbackAttempt()) return;
-    const setAnalytics: DiscoverItemAnalytics = {
-      ...analytics,
-      content_type: "bundle",
-      item_id: resolvedSetId,
-      item_name: question,
-      market_type: SHAPE_UNSHAPED,
-    };
-    trackEvent("feed_card_action", {
-      action: "dismiss",
-      ...setAnalytics,
-      story_key: storyKey ?? resolvedSetId,
-      member_count: items.length,
-      position: positionIndex,
-      surface: "discover",
-    });
-    recordDiscoverInteraction(analytics.category, "dismiss");
-    sendDiscoverInteraction(setAnalytics, "dismiss", positionIndex, "bundle");
+    const mayRecord = feedbackAttempt ? feedbackAttempt("dismiss") : true;
+    if (mayRecord) {
+      const setAnalytics: DiscoverItemAnalytics = {
+        ...analytics,
+        content_type: "bundle",
+        item_id: resolvedSetId,
+        item_name: question,
+        market_type: SHAPE_UNSHAPED,
+      };
+      trackEvent("feed_card_action", {
+        action: "dismiss",
+        ...setAnalytics,
+        story_key: storyKey ?? resolvedSetId,
+        member_count: items.length,
+        position: positionIndex,
+        surface: "discover",
+      });
+      recordDiscoverInteraction(analytics.category, "dismiss");
+      sendDiscoverInteraction(setAnalytics, "dismiss", positionIndex, "bundle");
+    }
     onDismiss?.();
   };
 
@@ -130,7 +132,7 @@ export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId,
       <ActionBar
         liked={liked}
         setLiked={(next) => {
-          if (feedbackAttempt && !feedbackAttempt()) return;
+          if (feedbackAttempt && !feedbackAttempt("like")) return;
           setLiked(next);
           track(next ? "like" : "like_undo");
         }}

@@ -104,7 +104,8 @@ import {
   saveDailyCheckInState,
   type DailyCheckInState,
 } from "@/lib/guess/dailyCheckIn";
-import { clearGame, loadGame, saveGame, type Phase, type SavedGame } from "@/lib/guess/storage";
+import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
+import { clearGame, loadGame, loadLastPlayerName, saveGame, saveLastPlayerName, type Phase, type SavedGame } from "@/lib/guess/storage";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
 
@@ -811,6 +812,7 @@ export default function ChanceGame({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflictName, setConflictName] = useState("");
   const [conflictOldName, setConflictOldName] = useState("");
+  const [boardNameDraft, setBoardNameDraft] = useState("");
   const [publicBoard, setPublicBoard] = useState<PublicBoardResponse | null>(null);
   const [publicBoardLoading, setPublicBoardLoading] = useState(false);
   const [publicBoardError, setPublicBoardError] = useState<string | null>(null);
@@ -830,6 +832,7 @@ export default function ChanceGame({
   const autoSubmittedRef = useRef<string | null>(null);
   const resultsBoardTrackedRef = useRef(false);
   const justFinishedRef = useRef(false);
+  const resultAnnouncedRef = useRef(false);
   const groupCodeRef = useRef<string | null>(initialGroupCode);
   groupCodeRef.current = groupCode;
 
@@ -945,8 +948,24 @@ export default function ChanceGame({
     if (initialGroupCode && !isLegacyPack) {
       void loadBoard(initialGroupCode);
     }
+    const rememberedName = loadLastPlayerName();
+    if (rememberedName) {
+      setNameDraft((prev) => prev || rememberedName);
+    }
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
   }, [pack, initialGroupCode, isLegacyPack, loadBoard]);
+
+  useEffect(() => {
+    if (
+      !resultAnnouncedRef.current &&
+      (game.phase === "reveal" || game.phase === "round" || game.phase === "results")
+    ) {
+      resultAnnouncedRef.current = true;
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event(GUESS_FIRST_RESULT_EVENT));
+      }
+    }
+  }, [game.phase]);
 
   useEffect(() => {
     if (game.phase !== "home") {
@@ -1057,12 +1076,17 @@ export default function ChanceGame({
 
   const start = useCallback(() => {
     const pending = cleanDraftName(nameDraft);
+    if (!isLegacyPack && nameDraft.trim().length > 0 && !pending) return;
     const taken = new Set(
-      [...names, ...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME].map((n) => n.toLowerCase()),
+      [...names, ...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME, "you"].map((n) => n.toLowerCase()),
     );
-    const all = pending && names.length < MAX_HERE ? [...names, uniqueName(pending, taken)] : names;
-    if (all.length === 0) return;
+    const named = pending && names.length < MAX_HERE ? [...names, uniqueName(pending, taken)] : names;
+    const all = named.length > 0 ? named : ["You"];
+    if (named.length > 0 && named[0].toLowerCase() !== "you") {
+      saveLastPlayerName(named[0]);
+    }
     setNameDraft("");
+    setBoardNameDraft("");
     savedKeysRef.current.clear();
     autoSubmittedRef.current = null;
     setShowStartBoard(false);
@@ -1427,8 +1451,10 @@ export default function ChanceGame({
     }
   }, [isLegacyPack, pendingJoinBoard, groupCode, storedEntries, game.here]);
 
+  const isUnnamedSolo = !isLegacyPack && game.here.length === 1 && game.here[0]?.name === "You";
+
   useEffect(() => {
-    if (isLegacyPack || game.phase !== "results" || pendingJoinBoard) return;
+    if (isLegacyPack || game.phase !== "results" || pendingJoinBoard || isUnnamedSolo) return;
     if (groupCode && joinedGroups.includes(groupCode)) return;
     let code = groupCode;
     if (!code) {
@@ -1446,7 +1472,28 @@ export default function ChanceGame({
     if (autoSubmittedRef.current === key) return;
     autoSubmittedRef.current = key;
     void submitFinishedPlayers(code, game.here);
-  }, [isLegacyPack, game.phase, game.here, groupCode, joinedGroups, pendingJoinBoard, pack.id, submitFinishedPlayers]);
+  }, [isLegacyPack, game.phase, game.here, groupCode, joinedGroups, pendingJoinBoard, isUnnamedSolo, pack.id, submitFinishedPlayers]);
+
+  const saveUnnamedToBoard = useCallback(() => {
+    const nextName = cleanDraftName(boardNameDraft);
+    if (!nextName || nextName.toLowerCase() === "you") return;
+    const taken = new Set(
+      [...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME, "you"].map((n) =>
+        n.toLowerCase(),
+      ),
+    );
+    const safeName = taken.has(nextName.toLowerCase()) ? uniqueName(nextName, taken) : nextName;
+    saveLastPlayerName(safeName);
+    autoSubmittedRef.current = null;
+    setPendingJoinBoard(false);
+    setSaveStatus("idle");
+    setSaveError(null);
+    setBoardNameDraft("");
+    setGame((g) => ({
+      ...g,
+      here: g.here.map((p, i) => (i === 0 ? { ...p, name: safeName } : p)),
+    }));
+  }, [boardNameDraft, cleanDraftName, storedEntries, game.link]);
 
   const renameConflictAndSave = useCallback(() => {
     const nextName = cleanDraftName(conflictName);
@@ -1457,6 +1504,7 @@ export default function ChanceGame({
       ),
     );
     const safeName = taken.has(nextName.toLowerCase()) ? uniqueName(nextName, taken) : nextName;
+    saveLastPlayerName(safeName);
     autoSubmittedRef.current = null;
     setPendingJoinBoard(false);
     setSaveStatus("idle");
@@ -1481,8 +1529,11 @@ export default function ChanceGame({
     setGame((g) => ({ ...g, here: g.here.map((p, i) => (i === 0 ? { ...p, fun: p.fun === which ? 0 : which } : p)) }));
   }, []);
 
-  const hashPart = people.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
-    ? `#${encodeGroup(pack, people)}`
+  const shareablePeople = people.filter(
+    (p) => p.from === "house" || p.name.trim().toLowerCase() !== "you",
+  );
+  const hashPart = shareablePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
+    ? `#${encodeGroup(pack, shareablePeople)}`
     : "";
   const url =
     typeof window === "undefined"
@@ -1586,7 +1637,9 @@ export default function ChanceGame({
           {saved && (
             <div className={PANEL} data-testid="saved-game">
               <div className="text-sm font-black text-text-primary">
-                A game for {joinNames(saved.here.map((p) => p.name))} is waiting on this phone.
+                {saved.here.length === 1 && saved.here[0].name.trim().toLowerCase() === "you"
+                  ? "Your game is waiting on this phone."
+                  : `A game for ${joinNames(saved.here.map((p) => p.name))} is waiting on this phone.`}
               </div>
               <div className="mt-3 flex gap-2">
                 <button type="button" className={PRIMARY} onClick={carryOn} data-testid="carry-on">
@@ -1641,7 +1694,7 @@ export default function ChanceGame({
             <p className="mt-2 text-sm text-text-secondary" data-testid="name-board-notice">
               {isLegacyPack
                 ? "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
-                : `One name to play alone. Add more to pass one phone around. Your name and score stay on ${dayPossessive} public board. A nickname is fine.`}
+                : `No name needed. Add one to be on ${dayPossessive} public board, or add several to pass one phone around. A nickname is fine.`}
             </p>
             {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
               <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
@@ -1652,7 +1705,7 @@ export default function ChanceGame({
               type="button"
               className={`${PRIMARY} mt-3`}
               onClick={start}
-              disabled={names.length === 0 && !cleanDraftName(nameDraft)}
+              disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
               data-testid="start-button"
             >
               Start
@@ -2112,7 +2165,7 @@ export default function ChanceGame({
             }}
           />
         )}
-        {!isLegacyPack && pendingJoinBoard && groupCode && (
+        {!isLegacyPack && pendingJoinBoard && groupCode && !isUnnamedSolo && (
           <section className={PANEL} data-testid="add-my-game-panel">
             <div className="text-sm font-black text-text-primary">
               You already finished this day&apos;s cards as {joinNames(game.here.map((p) => p.name))}.
@@ -2177,7 +2230,9 @@ export default function ChanceGame({
                 <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
                   {winners.length === 1 && winners[0] === COIN_NAME
                     ? "The Coin wins. Ouch."
-                    : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+                    : winners.length === 1 && winners[0] === "You"
+                      ? "You win."
+                      : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
                 </h2>
               </>
             )}
@@ -2226,6 +2281,66 @@ export default function ChanceGame({
             onUnhide={(entryId) => void handleUnhideEntry(entryId)}
           />
         )}
+
+        <section className={PANEL} data-testid="share">
+          <div className="text-sm font-black text-text-primary">{solo ? "You set the bar. Send it." : "Send it on."}</div>
+          <p className="mt-1 text-sm text-text-secondary">
+            {isLegacyPack
+              ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
+              : isUnnamedSolo
+                ? `Whoever opens this link plays ${dayPossessive} cards.`
+                : `Whoever opens this link plays ${dayPossessive} cards against this group board and lands on the same standings when finished.`}
+          </p>
+          {isUnnamedSolo && (
+            <div className="mt-3 rounded-2xl border border-surface-border bg-surface-elevated p-3" data-testid="unnamed-board-save">
+              <p className="text-sm font-bold text-text-primary">
+                Add your name and whoever opens the link plays against your score.
+              </p>
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={boardNameDraft}
+                  onChange={(e) => setBoardNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveUnnamedToBoard();
+                  }}
+                  maxLength={12}
+                  autoComplete="given-name"
+                  placeholder="Your name"
+                  data-testid="board-name-input"
+                  className="min-h-[44px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
+                />
+                <button
+                  type="button"
+                  onClick={saveUnnamedToBoard}
+                  disabled={!cleanDraftName(boardNameDraft) || cleanDraftName(boardNameDraft).toLowerCase() === "you"}
+                  data-testid="board-save-button"
+                  className="min-h-[44px] rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
+                >
+                  Save
+                </button>
+              </div>
+              {boardNameDraft.trim().length > 0 && !isAllowedNicknameChars(boardNameDraft) && (
+                <p className="mt-1 text-xs font-semibold text-accent-danger">
+                  Letters, numbers, spaces, periods, apostrophes, and hyphens only.
+                </p>
+              )}
+            </div>
+          )}
+          <SharePanel
+            message={message}
+            canShare={canShare}
+            testId="share-panel"
+            onShared={(method) =>
+              trackGuessLinkShare({
+                guess_day: pack.id,
+                share_method: method,
+                share_surface: "results",
+                has_group: Boolean(groupCode),
+                is_legacy_pack: isLegacyPack,
+              })
+            }
+          />
+        </section>
 
         <section className={PANEL} data-testid="fun-vote">
           <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>
@@ -2298,29 +2413,6 @@ export default function ChanceGame({
           </section>
         )}
 
-        <section className={PANEL} data-testid="share">
-          <div className="text-sm font-black text-text-primary">{solo ? "You set the bar. Send it." : "Send it on."}</div>
-          <p className="mt-1 text-sm text-text-secondary">
-            {isLegacyPack
-              ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
-              : `Whoever opens this link plays ${dayPossessive} cards against this group board and lands on the same standings when finished.`}
-          </p>
-          <SharePanel
-            message={message}
-            canShare={canShare}
-            testId="share-panel"
-            onShared={(method) =>
-              trackGuessLinkShare({
-                guess_day: pack.id,
-                share_method: method,
-                share_surface: "results",
-                has_group: Boolean(groupCode),
-                is_legacy_pack: isLegacyPack,
-              })
-            }
-          />
-        </section>
-
         {!solo && (
           <section className={PANEL} data-testid="step-wins">
             <div className="text-sm font-black text-text-primary">Who won each step</div>
@@ -2341,7 +2433,7 @@ export default function ChanceGame({
         )}
 
         <section className={PANEL} data-testid="topic-wins">
-          <div className="text-sm font-black text-text-primary">{solo ? "Where you were sharpest" : "Who won what"}</div>
+          <div className="text-sm font-black text-text-primary">{solo ? "Where you did best" : "Who won what"}</div>
           <ul className="mt-2 space-y-1.5">
             {wins
               .slice()

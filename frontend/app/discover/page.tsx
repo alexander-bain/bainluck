@@ -72,7 +72,13 @@ import { spaceBySport } from "@/lib/discover/spacedOrder";
 import { feedItemHasRenderableContent, collectSuppressedEnvelopes, feedItemCanBeGuessed } from "@/components/discover/utils";
 import FirstRunOrientation from "@/components/discover/FirstRunOrientation";
 import SignInToPersonalizeInvite from "@/components/discover/SignInToPersonalizeInvite";
-import { DiscoverFeedbackAttemptContext, decideDiscoverFeedbackAttempt, resolveDiscoverLearning } from "@/lib/discoverFeedbackGate";
+import {
+  DiscoverFeedbackAttemptContext,
+  decideDiscoverDismissAttempt,
+  decideDiscoverFeedbackAttempt,
+  resolveDiscoverLearning,
+  type DiscoverFeedbackKind,
+} from "@/lib/discoverFeedbackGate";
 import {
   areGamesUnlocked,
   isFirstRunAnonymous,
@@ -533,8 +539,17 @@ export default function DiscoverPage() {
   const learningAuthRef = useRef({ uid: user?.uid ?? null, getToken });
   learningAuthRef.current = { uid: user?.uid ?? null, getToken };
   const [signInInviteOpen, setSignInInviteOpen] = useState(false);
+  const dismissInviteOfferedRef = useRef(false);
   const closeSignInInvite = useCallback(() => setSignInInviteOpen(false), []);
-  const handleFeedbackAttempt = useCallback((): boolean => {
+  const handleFeedbackAttempt = useCallback((kind: DiscoverFeedbackKind = "like"): boolean => {
+    if (kind === "dismiss") {
+      const decision = decideDiscoverDismissAttempt(learningStateRef.current, dismissInviteOfferedRef.current);
+      if (decision.invite) {
+        dismissInviteOfferedRef.current = true;
+        setSignInInviteOpen(true);
+      }
+      return decision.proceedFeedback;
+    }
     const decision = decideDiscoverFeedbackAttempt(learningStateRef.current);
     if (decision.invite) setSignInInviteOpen(true);
     return decision.proceed;
@@ -562,6 +577,7 @@ export default function DiscoverPage() {
   const sharedAnonEligibleRef = useRef(true);
 
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [sessionDismissed, setSessionDismissed] = useState<Set<string>>(new Set());
   const [dismissedOwner, setDismissedOwner] = useState<string | null>(null);
   const dismissedOwnerRef = useRef(dismissedOwner);
   dismissedOwnerRef.current = dismissedOwner;
@@ -1722,8 +1738,14 @@ export default function DiscoverPage() {
   }, []);
 
   const handleDismiss = useCallback((itemIdOrIds: string | string[]) => {
-    // #9643 — the card already asked `handleFeedbackAttempt`; this is the page's
-    // own write, so it checks again rather than trusting every caller to.
+    // 612 / Call 133: hold while auth restores; signed-out dismiss hides for this
+    // visit on-device only (never saves to localStorage or server); signed-in learns.
+    if (learningStateRef.current === "hold") return;
+    const ids = Array.isArray(itemIdOrIds) ? itemIdOrIds : [itemIdOrIds];
+    if (learningStateRef.current === "invite") {
+      setSessionDismissed((prev) => new Set([...prev, ...ids]));
+      return;
+    }
     if (learningStateRef.current !== "learn") return;
     // L2-242 — a dismiss is seen/dismiss evidence: never share the warm feed on
     // a later request this mount (the durable dismiss set also proves this on
@@ -1733,7 +1755,6 @@ export default function DiscoverPage() {
     // any subsequent card open, so this reflects the FINAL action, not "a
     // dismiss happened at some point".
     lastActionWasDismissRef.current = true;
-    const ids = Array.isArray(itemIdOrIds) ? itemIdOrIds : [itemIdOrIds];
     // Persist this reader's exact dismissals across refreshes.
     const uid = learningAuthRef.current.uid;
     const reuseDismissals = dismissedOwnerRef.current === uid;
@@ -1809,7 +1830,12 @@ export default function DiscoverPage() {
     const renderable = unique.filter((item) => feedItemHasRenderableContent(item));
     const fresh = renderable.filter((item) => !isStale(item));
     const currentUid = learningState === "learn" ? user?.uid : null;
-    const activeDismissed = currentUid && dismissedOwner === currentUid ? dismissed : new Set<string>();
+    const activeDismissed =
+      currentUid && dismissedOwner === currentUid
+        ? dismissed
+        : learningState === "invite"
+          ? sessionDismissed
+          : new Set<string>();
     const dismissFiltered = fresh.filter((item) => !activeDismissed.has(getItemId(item)));
     const filtered = dismissFiltered.length >= MIN_ITEMS_AFTER_LOCAL_DISMISS
       || fresh.length < MIN_ITEMS_AFTER_LOCAL_DISMISS
@@ -1860,7 +1886,7 @@ export default function DiscoverPage() {
       }
     }
     return orderList(cooldownSafe, collections);
-  }, [page1Items, allItems, dismissed, dismissedOwner, interactionProfile, orderingProfile, learningState, user?.uid, editionEnabled, editionDeck]);
+  }, [page1Items, allItems, dismissed, sessionDismissed, dismissedOwner, interactionProfile, orderingProfile, learningState, user?.uid, editionEnabled, editionDeck]);
 
   // #5105 — how many processed items are opening: the list above puts every
   // opening item (a group or a collection keeps its section) ahead of every

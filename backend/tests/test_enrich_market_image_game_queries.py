@@ -16,13 +16,13 @@ import contextlib
 import pytest
 
 from app.tasks import enrich_markets
-from app.tasks.enrich_markets import _GAME_SPORT_QUERIES, _image_query_candidates
+from app.tasks.enrich_markets import _SPORT_VENUE_EQUIPMENT_QUERIES, _image_query_candidates
 
 
 class TestAGameAsksForItsSport:
     def test_the_filed_specimen_asks_for_american_football_not_lions(self):
         assert _image_query_candidates("Packers vs. Lions", "football") == [
-            "american football game"
+            _SPORT_VENUE_EQUIPMENT_QUERIES["football"][0]
         ], "this is the #10326 specimen, which came back a lioness"
 
     @pytest.mark.parametrize(
@@ -48,7 +48,7 @@ class TestAGameAsksForItsSport:
         # its `event_id` is what says it belongs to a game.
         assert _image_query_candidates(
             "Lions to win by 7+", "football", linked_to_game=True
-        ) == ["american football game"]
+        ) == ["american football stadium field"]
 
     @pytest.mark.parametrize(
         "category, name",
@@ -66,27 +66,28 @@ class TestAGameAsksForItsSport:
     )
     def test_every_listed_sport_asks_its_own_measured_phrase(self, category, name):
         assert _image_query_candidates(name, category) == [
-            _GAME_SPORT_QUERIES[category]
+            _SPORT_VENUE_EQUIPMENT_QUERIES[category][0]
         ]
 
     def test_the_category_token_is_matched_case_and_space_insensitively(self):
         assert _image_query_candidates("Packers vs. Lions", " Football ") == [
-            "american football game"
+            _SPORT_VENUE_EQUIPMENT_QUERIES["football"][0]
         ]
 
 
 class TestEverythingElseIsUnchanged:
-    """The sport query takes over ONLY for a game in a listed sport."""
+    """#14624: all listed sports (games & futures) use venue/equipment; non-sports keep #4962."""
 
-    def test_an_unlinked_sports_future_keeps_the_4962_queries(self):
+    def test_an_unlinked_sports_future_asks_place_or_equipment_not_people(self):
         assert _image_query_candidates("Presidents Cup Winner", "golf") == [
-            "Presidents Cup golf",
-            "Presidents Cup",
+            "golf course green"
         ]
         assert _image_query_candidates("Super Bowl Champion", "football") == [
-            "Super Bowl Champion football",
-            "Super Bowl Champion",
+            "american football stadium field"
         ]
+        assert _image_query_candidates(
+            "2027 Women's Australian Open Winner", "tennis"
+        ) == ["tennis court ball"]
 
     def test_a_non_sport_head_to_head_keeps_the_name_query(self):
         # Politics "A vs. B" is not a game; its names are the subject.
@@ -104,11 +105,10 @@ class TestEverythingElseIsUnchanged:
             "Packers vs. Lions", None, linked_to_game=True
         ) == ["Packers Lions"]
 
-    def test_a_word_containing_v_is_not_a_separator(self):
-        # "Vikings" / "Ravens" start or contain v; only a standalone token splits.
-        assert _image_query_candidates("Vikings Super Bowl odds", "football") == [
-            "Vikings Super Bowl odds football",
-            "Vikings Super Bowl odds",
+    def test_a_non_sport_word_containing_v_keeps_4962_queries(self):
+        assert _image_query_candidates("Virginia Senate odds", "politics") == [
+            "Virginia Senate odds politics",
+            "Virginia Senate odds",
         ]
 
 
@@ -159,7 +159,8 @@ def asked(monkeypatch):
 
         monkeypatch.setattr(enrich_markets, "get_task_session", _session)
 
-        async def _fetch(query):
+        async def _fetch(query, *, market_id=None, exclude_people=False):
+            _ = (market_id, exclude_people)
             queries.append(query)
             return None
 
@@ -175,7 +176,8 @@ async def test_the_pass_reads_event_id_as_the_game_signal(asked):
 
     await enrich_markets.enrich_market_images(limit=10)
 
-    assert queries == ["american football game"]
+    assert len(queries) == 1
+    assert queries[0] in _SPORT_VENUE_EQUIPMENT_QUERIES["football"]
 
 
 @pytest.mark.asyncio
@@ -187,7 +189,8 @@ async def test_a_game_that_finds_nothing_falls_back_to_no_picture_not_the_team_n
 
     stats = await enrich_markets.enrich_market_images(limit=10)
 
-    assert queries == ["american football game"]
+    assert len(queries) == 1
+    assert queries[0] in _SPORT_VENUE_EQUIPMENT_QUERIES["football"]
     assert stats["requests"] == 1 and stats["found"] == 0
 
 

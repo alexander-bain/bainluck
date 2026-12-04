@@ -775,6 +775,7 @@ final class FeedViewModel: ObservableObject {
         return SportsFuturesShelf13013.shelfLeads(
             live: filteredLiveNow(for: categoryID),
             upcoming: filteredUpcoming(for: categoryID),
+            finished: filteredJustHappened(for: categoryID),
             now: now
         )
     }

@@ -3812,6 +3812,43 @@ struct EventDetailView: View {
 
     // MARK: - League Page Link
 
+    /// Call 135 (#14633): show the league Championship Grid link only for playoff
+    /// games, never for regular-season matchups (including `stakes:playoff_race`).
+    nonisolated enum ChampionshipGridLinkPolicy14633 {
+        private static let playoffEventTags: Set<String> = [
+            "importance:playoff",
+            "importance:championship",
+            "importance:finals",
+            "importance:postseason",
+        ]
+
+        private static let playoffImportanceValues: Set<String> = [
+            "playoff",
+            "playoffs",
+            "championship",
+            "finals",
+            "postseason",
+        ]
+
+        static func showsChampionshipGridLink(for event: EventDetail) -> Bool {
+            if let tags = event.eventTags,
+               tags.contains(where: { playoffEventTags.contains($0.lowercased()) }) {
+                return true
+            }
+            if let importance = event.metadata?.importance?.lowercased(),
+               playoffImportanceValues.contains(importance) {
+                return true
+            }
+            return event.seriesBestOf != nil
+                || event.bestOf != nil
+                || event.homeSeriesWins != nil
+                || event.awaySeriesWins != nil
+                || event.espn?.seriesBestOf != nil
+                || event.espn?.seriesHomeWins != nil
+                || event.espn?.seriesAwayWins != nil
+        }
+    }
+
     private static let sportKeyToLeague: [String: (slug: String, label: String)] = [
         "basketball_nba": ("nba", "NBA"),
         "americanfootball_nfl": ("nfl", "NFL"),
@@ -3826,7 +3863,9 @@ struct EventDetailView: View {
 
     @ViewBuilder
     private func leaguePageLink(_ event: EventDetail) -> some View {
-        if let sport = event.sport, let league = Self.sportKeyToLeague[sport] {
+        if ChampionshipGridLinkPolicy14633.showsChampionshipGridLink(for: event),
+           let sport = event.sport,
+           let league = Self.sportKeyToLeague[sport] {
             NavigationLink(value: Route.leagueGrid(slug: league.slug)) {
                 HStack {
                     HStack(spacing: 6) {

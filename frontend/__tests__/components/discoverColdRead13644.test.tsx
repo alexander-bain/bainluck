@@ -62,7 +62,9 @@ import AboutPage189 from "@/components/story/AboutPage189";
 import PictureCreditsPage from "@/app/picture-credits/page";
 import {
   DiscoverFeedbackAttemptContext,
+  decideDiscoverDismissAttempt,
   decideDiscoverFeedbackAttempt,
+  type DiscoverFeedbackKind,
 } from "@/lib/discoverFeedbackGate";
 
 describe("#13644 — Discover cold-read cleanup", () => {
@@ -245,11 +247,20 @@ describe("#13644 — Discover cold-read cleanup", () => {
       source: "bundle",
     });
 
-    // Guest reader (#9643) is invited instead of writing a bundle dismissal
+    // Guest reader (Call 133 / #13644) hides bundle for the visit only, queues nothing to send, and invites once per visit
     di.dropPendingDiscoverInteractions();
     di.setDiscoverLearningGate(() => false);
     let invites = 0;
-    const guestAttempt = () => {
+    let dismissInviteOffered = false;
+    const guestAttempt = (kind: DiscoverFeedbackKind = "like") => {
+      if (kind === "dismiss") {
+        const decision = decideDiscoverDismissAttempt("invite", dismissInviteOffered);
+        if (decision.invite) {
+          dismissInviteOffered = true;
+          invites += 1;
+        }
+        return decision.proceedFeedback;
+      }
       const decision = decideDiscoverFeedbackAttempt("invite");
       if (decision.invite) invites += 1;
       return decision.proceed;
@@ -267,7 +278,13 @@ describe("#13644 — Discover cold-read cleanup", () => {
     );
     capturedBarProps.onDismiss!();
     expect(invites).toBe(1);
-    expect(guestDismiss).not.toHaveBeenCalled();
+    expect(guestDismiss).toHaveBeenCalledTimes(1);
+    expect(di.peekPendingDiscoverInteractions()).toEqual([]);
+
+    // Second dismiss hides the bundle for the visit with no second invite in one visit
+    capturedBarProps.onDismiss!();
+    expect(invites).toBe(1);
+    expect(guestDismiss).toHaveBeenCalledTimes(2);
     expect(di.peekPendingDiscoverInteractions()).toEqual([]);
   });
 });
