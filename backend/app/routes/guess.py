@@ -398,6 +398,20 @@ async def _claim_rate_vote_slot(
     return True
 
 
+async def _release_rate_vote_slot(
+    bucket: str, day_pt_val: date, card_id: str, target: str
+) -> None:
+    """Release a claimed 24h guest vote slot when the DB write fails."""
+    dedup_key = f"guess_rl:rate_once:{day_pt_val.isoformat()}:{bucket}:{card_id}:{target}"
+    _MEM_BUCKETS.pop(dedup_key, None)
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is not None:
+        try:
+            await asyncio.wait_for(redis_cli.delete(dedup_key), timeout=1.0)
+        except Exception:
+            pass
+
+
 async def _increment_aggregate_card_rating(
     db: AsyncSession,
     *,
@@ -506,6 +520,7 @@ async def rate_guess_card(
         )
 
     now_utc = datetime.now(timezone.utc)
+    guest_slot_claimed = False
     if current_user is not None:
         user_id = int(current_user.id)
         existing_id = await db.scalar(
@@ -544,24 +559,34 @@ async def rate_guess_card(
                 "target": payload.target,
                 "vote": payload.vote,
             }
-    elif not await _claim_rate_vote_slot(reader_bucket, payload.day, clean_cid, payload.target):
-        return {
-            "status": "already_recorded",
-            "day": payload.day.isoformat(),
-            "card_id": clean_cid,
-            "target": payload.target,
-            "vote": payload.vote,
-        }
+    else:
+        if not await _claim_rate_vote_slot(reader_bucket, payload.day, clean_cid, payload.target):
+            return {
+                "status": "already_recorded",
+                "day": payload.day.isoformat(),
+                "card_id": clean_cid,
+                "target": payload.target,
+                "vote": payload.vote,
+            }
+        guest_slot_claimed = True
 
-    await _increment_aggregate_card_rating(
-        db,
-        day_pt_val=payload.day,
-        card_id=clean_cid,
-        target=payload.target,
-        vote=payload.vote,
-        now_utc=now_utc,
-    )
-    await db.commit()
+    try:
+        await _increment_aggregate_card_rating(
+            db,
+            day_pt_val=payload.day,
+            card_id=clean_cid,
+            target=payload.target,
+            vote=payload.vote,
+            now_utc=now_utc,
+        )
+        await db.commit()
+    except Exception:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        if guest_slot_claimed:
+            await _release_rate_vote_slot(reader_bucket, payload.day, clean_cid, payload.target)
+        raise
 
     return {
         "status": "recorded",
@@ -901,6 +926,20 @@ async def list_hidden_guess_entries(
     }
 
 
+def _is_missing_table_error(exc: Exception) -> bool:
+    orig = getattr(exc, "orig", exc)
+    pgcode = str(getattr(orig, "pgcode", "") or getattr(exc, "pgcode", "") or "")
+    if pgcode == "42P01":
+        return True
+    msg = f"{orig} {exc}".lower()
+    return (
+        "no such table" in msg
+        or "does not exist" in msg
+        or "undefinedtable" in msg
+        or "undefined table" in msg
+    )
+
+
 @router.get(
     "/admin/eval-summary",
     dependencies=[Depends(admin_account_identity)],
@@ -950,6 +989,8 @@ async def get_guess_admin_eval_summary(
         )
     ).all()
 
+    ratings_available = True
+    ratings_error: Optional[str] = None
     try:
         rating_rows = (
             await db.scalars(
@@ -959,14 +1000,24 @@ async def get_guess_admin_eval_summary(
                 )
             )
         ).all()
-    except (OperationalError, ProgrammingError):
-        # Allow callers (including rolling-deploy reads & isolated tests) before migration finishes.
+    except (OperationalError, ProgrammingError) as exc:
+        # Allow callers (including rolling-deploy reads & isolated tests) before migration finishes,
+        # while reporting unavailability explicitly instead of masquerading as zeros.
         rollback_fn = getattr(db, "rollback", None)
         if callable(rollback_fn):
             await rollback_fn()
         rating_rows = ()
+        ratings_available = False
+        if _is_missing_table_error(exc):
+            ratings_error = "table_missing"
+            logger.warning("eval-summary guess_card_ratings unavailable (table_missing): %s", exc)
+        else:
+            ratings_error = "query_failed"
+            logger.exception("eval-summary guess_card_ratings query failed: %s", exc)
 
     signed_in_level_counts = {"owner": 0, "helper": 0, "other": 0}
+    signed_in_ratings_available = True
+    signed_in_ratings_error: Optional[str] = None
     try:
         user_rating_rows = (
             await db.scalars(
@@ -1004,11 +1055,20 @@ async def get_guess_admin_eval_summary(
                 signed_in_level_counts["helper"] += 1
             else:
                 signed_in_level_counts["other"] += 1
-    except (OperationalError, ProgrammingError):
+    except (OperationalError, ProgrammingError) as exc:
         rollback_fn = getattr(db, "rollback", None)
         if callable(rollback_fn):
             await rollback_fn()
         signed_in_level_counts = {"owner": 0, "helper": 0, "other": 0}
+        signed_in_ratings_available = False
+        if _is_missing_table_error(exc):
+            signed_in_ratings_error = "table_missing"
+            logger.warning(
+                "eval-summary guess_card_user_ratings unavailable (table_missing): %s", exc
+            )
+        else:
+            signed_in_ratings_error = "query_failed"
+            logger.exception("eval-summary guess_card_user_ratings query failed: %s", exc)
 
     summary = summarize_guess_eval_window(
         editions_by_day,
@@ -1021,5 +1081,9 @@ async def get_guess_admin_eval_summary(
     return {
         "authorized": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "ratings_available": ratings_available,
+        "ratings_error": ratings_error,
+        "signed_in_ratings_available": signed_in_ratings_available,
+        "signed_in_ratings_error": signed_in_ratings_error,
         **summary,
     }

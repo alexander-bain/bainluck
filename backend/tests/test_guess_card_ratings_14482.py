@@ -291,3 +291,132 @@ async def test_post_guess_rate_two_table_attribution_and_eval_summary_account_le
         app.dependency_overrides.clear()
         db_sess.close()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_eval_summary_reports_missing_ratings_tables_explicitly(caplog):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            User.__table__,
+            GuessDailyEdition.__table__,
+            GuessGroupEntry.__table__,
+        ],
+    )
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    day = date(2025, 11, 15)
+    db_sess.add(
+        GuessDailyEdition(
+            day_pt=day,
+            edition_code="DEC006",
+            frozen_at=datetime(2025, 11, 15, 16, 0, tzinfo=timezone.utc),
+            pack_json={
+                "id": day.isoformat(),
+                "code": "DEC006",
+                "cards": [{"id": "w_e_tap1", "kind": "side", "topic": "Sports", "answer": 72}],
+            },
+            source_snapshot=[],
+        )
+    )
+    db_sess.commit()
+
+    async def _override():
+        yield async_db
+
+    app.dependency_overrides[get_db] = _override
+    app.dependency_overrides[guess_routes.admin_account_identity] = lambda: 364
+    try:
+        with (
+            patch.dict("os.environ", {"ADMIN_SECRET": "test-secret-14504"}),
+            patch("app.routes.guess._admin_user_ids", return_value={364}),
+            patch("app.routes.guess._admin_user_emails", return_value=set()),
+            caplog.at_level("WARNING", logger="app.routes.guess"),
+        ):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                res = await client.get(
+                    "/api/guess/admin/eval-summary?days=1&end_day=2025-11-15",
+                    headers={"Authorization": "Bearer test-secret-14504"},
+                )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ratings_available"] is False
+        assert body["ratings_error"] == "table_missing"
+        assert body["signed_in_ratings_available"] is False
+        assert body["signed_in_ratings_error"] == "table_missing"
+        assert any("table_missing" in rec.getMessage() for rec in caplog.records)
+    finally:
+        app.dependency_overrides.clear()
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_guest_rate_releases_dedupe_slot_on_db_write_failure(monkeypatch):
+    engine, db_sess, async_db = _setup_db()
+    day = date(2025, 11, 15)
+    db_sess.add(
+        GuessDailyEdition(
+            day_pt=day,
+            edition_code="DEC006",
+            frozen_at=datetime(2025, 11, 15, 16, 0, tzinfo=timezone.utc),
+            pack_json={
+                "id": day.isoformat(),
+                "code": "DEC006",
+                "cards": [{"id": "w_e_tap1", "kind": "side", "topic": "Sports", "answer": 72}],
+            },
+            source_snapshot=[],
+        )
+    )
+    db_sess.commit()
+
+    async def _override():
+        yield async_db
+
+    orig_increment = guess_routes._increment_aggregate_card_rating
+    calls = {"n": 0}
+
+    async def _flaky_increment(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transient db write error")
+        return await orig_increment(*args, **kwargs)
+
+    monkeypatch.setattr(guess_routes, "_increment_aggregate_card_rating", _flaky_increment)
+    app.dependency_overrides[get_db_rw] = _override
+    app.dependency_overrides[auth_deps.get_optional_user] = lambda: None
+    try:
+        with patch("app.routes.guess._router_peer_ip", return_value="198.51.100.77"):
+            async with AsyncClient(
+                transport=ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test",
+            ) as client:
+                r_fail = await client.post(
+                    "/api/guess/rate",
+                    json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
+                )
+                assert r_fail.status_code == 500
+
+                # Because the DB write failed, the 24h guest slot was released so retry succeeds:
+                r_retry = await client.post(
+                    "/api/guess/rate",
+                    json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
+                )
+                assert r_retry.status_code == 200
+                assert r_retry.json()["status"] == "recorded"
+
+                # A subsequent tap from the same guest now deduplicates normally:
+                r_dup = await client.post(
+                    "/api/guess/rate",
+                    json={"day": "2025-11-15", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
+                )
+                assert r_dup.status_code == 200
+                assert r_dup.json()["status"] == "already_recorded"
+
+        row = db_sess.scalar(select(GuessCardRating).where(GuessCardRating.day_pt == day))
+        assert row is not None and row.card_up == 1 and row.card_down == 0
+    finally:
+        app.dependency_overrides.clear()
+        db_sess.close()
+        engine.dispose()
