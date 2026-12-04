@@ -971,7 +971,7 @@ function StepFollow({
       {searching && <p className="text-xs text-text-secondary mt-3">Searching...</p>}
 
       {!searching && searchError && (
-        <p className="text-xs text-text-secondary mt-3" data-testid="follow-search-error">
+        <p className="text-sm text-text-primary mt-3" data-testid="follow-search-error">
           Couldn&apos;t load suggestions.
         </p>
       )}
@@ -1080,7 +1080,7 @@ function StepAlmaMaters({
       {searching && <p className="text-xs text-text-secondary mt-3">Searching...</p>}
 
       {!searching && searchError && (
-        <p className="text-xs text-text-secondary mt-3" data-testid="school-search-error">
+        <p className="text-sm text-text-primary mt-3" data-testid="school-search-error">
           Couldn&apos;t load suggestions.
         </p>
       )}
@@ -1259,7 +1259,7 @@ function StepRivals({
       {searching && <p className="text-xs text-text-secondary mt-3">Searching...</p>}
 
       {!searching && searchError && (
-        <p className="text-xs text-text-secondary mt-3" data-testid="rival-search-error">
+        <p className="text-sm text-text-primary mt-3" data-testid="rival-search-error">
           Couldn&apos;t load suggestions.
         </p>
       )}
