@@ -33,6 +33,7 @@ nonisolated struct FeedRoundupRow: Decodable, Equatable, Sendable {
     let observedAt: String?
     let sourceMark: SourceMark?
     let settledOut: Bool?
+    let boxOfficeCard: ServedBoxOfficeCard14555?
 
     private enum CodingKeys: String, CodingKey {
         case marketId
@@ -78,6 +79,8 @@ nonisolated struct FeedRoundupRow: Decodable, Equatable, Sendable {
         case sourceMarkSnake = "source_mark"
         case settledOut
         case settledOutSnake = "settled_out"
+        case boxOfficeCard
+        case boxOfficeCardSnake = "box_office_card"
     }
 
     init(
@@ -103,7 +106,8 @@ nonisolated struct FeedRoundupRow: Decodable, Equatable, Sendable {
         secondaryBarLabel: String? = nil,
         observedAt: String? = nil,
         sourceMark: SourceMark? = nil,
-        settledOut: Bool? = nil
+        settledOut: Bool? = nil,
+        boxOfficeCard: ServedBoxOfficeCard14555? = nil
     ) {
         self.marketId = marketId
         self.eventId = eventId
@@ -128,6 +132,7 @@ nonisolated struct FeedRoundupRow: Decodable, Equatable, Sendable {
         self.observedAt = observedAt
         self.sourceMark = sourceMark
         self.settledOut = settledOut
+        self.boxOfficeCard = boxOfficeCard
     }
 
     init(from decoder: Decoder) throws {
@@ -175,6 +180,8 @@ nonisolated struct FeedRoundupRow: Decodable, Equatable, Sendable {
             ?? (try? c.decodeIfPresent(SourceMark.self, forKey: .sourceMarkSnake))
         settledOut = (try? c.decodeIfPresent(Bool.self, forKey: .settledOut))
             ?? (try? c.decodeIfPresent(Bool.self, forKey: .settledOutSnake))
+        boxOfficeCard = (try? c.decodeIfPresent(ServedBoxOfficeCard14555.self, forKey: .boxOfficeCard))
+            ?? (try? c.decodeIfPresent(ServedBoxOfficeCard14555.self, forKey: .boxOfficeCardSnake))
     }
 }
 
@@ -370,6 +377,7 @@ nonisolated struct DiscoverRoundupCardModel: Equatable, Sendable {
     let rows: [DiscoverRoundupRowModel]
     let cadence: SourceAge.Cadence
     let cardMarkObservedAt: String?
+    var boxOfficeFilms14555: [FilmBoxOfficeCardData14555] = []
 
     var hasAnySourceMark: Bool {
         rows.contains { $0.sourceMark?.draws == true }
@@ -625,6 +633,11 @@ nonisolated struct DiscoverRoundupCardModel: Equatable, Sendable {
             )
         }
         let builtRows = builtPricedRows + builtUnpricedRows
+        let categoryTag = nonEmpty(contract.tag) ?? "ENTERTAINMENT"
+        let boxOfficeFilms = validated.enumerated().compactMap { idx, item -> FilmBoxOfficeCardData14555? in
+            guard let served = item.row.boxOfficeCard else { return nil }
+            return FilmBoxOfficeCard14555.fromServed(served, categoryTag: categoryTag, paletteIndex: idx)
+        }
 
         return DiscoverRoundupCardModel(
             kicker: kicker,
@@ -637,7 +650,8 @@ nonisolated struct DiscoverRoundupCardModel: Equatable, Sendable {
             presentation: isStrip ? .strip : .rows,
             rows: builtRows,
             cadence: cardCadence,
-            cardMarkObservedAt: allOld ? SourceAge.oldestStamp(stamps) : nil
+            cardMarkObservedAt: allOld ? SourceAge.oldestStamp(stamps) : nil,
+            boxOfficeFilms14555: boxOfficeFilms
         )
     }
 
