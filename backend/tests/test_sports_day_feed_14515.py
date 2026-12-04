@@ -710,9 +710,10 @@ async def test_sports_day_cold_300_candidates_under_budget_and_compact(monkeypat
 
 @pytest.mark.asyncio
 async def test_prewarm_sports_day_upcoming_skips_warm_and_builds_cold(monkeypatch):
+    import importlib
     from contextlib import asynccontextmanager
 
-    from app.tasks import precompute_category_pages as pcp
+    pcp = importlib.import_module("app.tasks.precompute_category_pages")
     from app.utils.sports_day_feed import (
         SPORTS_DAY_PREWARM_DAY_OFFSETS,
         SPORTS_DAY_PREWARM_SCOPE_KEY,
