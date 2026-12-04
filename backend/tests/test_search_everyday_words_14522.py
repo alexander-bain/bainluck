@@ -790,7 +790,7 @@ class TestLebronDecidedOneTickStability14522:
         assert pos_950 == 1
         assert [m.id for m in ranked_950[:5]] == [28143258, 60473179, 172, 69998023, 68875744]
 
-    def test_lebron_deeply_decided_at_970_or_990_still_leads_single_game_props(self):
+    def test_lebron_strong_band_at_960_and_970_stays_top_4_while_foregone_990_yields_all(self):
         expanded = _expand("lebron")
         ranked_960 = events_route._rerank_search_futures(
             self._lebron_pool(0.960),
@@ -810,10 +810,85 @@ class TestLebronDecidedOneTickStability14522:
         ids_960 = [m.id for m in ranked_960]
         ids_970 = [m.id for m in ranked_970]
         ids_990 = [m.id for m in ranked_990]
+        ranked_990_no_sport = events_route._rerank_search_futures(
+            self._lebron_pool(0.990),
+            expanded,
+            resolved_sport_category=None,
+        )
+        ids_990_no_sport = [m.id for m in ranked_990_no_sport]
         assert ids_960.index(60473179) == 3
         assert ids_970.index(60473179) == 3
         assert ids_970.index(60473179) < ids_970.index(74181133) < ids_970.index(74181193)
-        assert ids_990.index(60473179) < ids_990.index(74181133) < ids_990.index(74181193)
+        # Band 3 foregone (99%) yields behind all 4 open sport-aligned name matches,
+        # and without sport-demotion yields behind all 7 open name matches (including props).
+        assert ids_990.index(60473179) == 4
+        assert ids_990.index(68875744) < ids_990.index(60473179)
+        assert ids_990_no_sport.index(74181193) < ids_990_no_sport.index(60473179)
+        assert ids_990_no_sport.index(60473179) == 7
+
+    def test_foregone_non_game_yields_behind_open_game_market_8726(self):
+        foregone_season = _market(
+            82001,
+            "Season Winner",
+            tier=2,
+            volume=500_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.99, None), ("No", 0.01, None)],
+        )
+        open_event = _market(
+            82002,
+            "Game Roster / Event Market",
+            tier=2,
+            volume=100_000.0,
+            cat="basketball",
+            event_id=9901,
+            outcomes=[("Yes", 0.55, None), ("No", 0.45, None)],
+        )
+        out = events_route._decided_boards_last([foregone_season, open_event])
+        assert [m.id for m in out] == [82002, 82001]
+
+    def test_borderline_band_yields_at_most_one_open_regardless_of_event_id(self):
+        borderline = _market(
+            83001,
+            "Borderline Market",
+            tier=2,
+            volume=500_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.955, None), ("No", 0.045, None)],
+        )
+        open_ev_1 = _market(
+            83002,
+            "Open Event 1",
+            tier=2,
+            volume=200_000.0,
+            cat="basketball",
+            event_id=9901,
+            outcomes=[("Yes", 0.60, None), ("No", 0.40, None)],
+        )
+        open_ev_2 = _market(
+            83003,
+            "Open Event 2",
+            tier=2,
+            volume=150_000.0,
+            cat="basketball",
+            event_id=9901,
+            outcomes=[("Yes", 0.55, None), ("No", 0.45, None)],
+        )
+        open_non = _market(
+            83004,
+            "Open Non-Event",
+            tier=2,
+            volume=100_000.0,
+            cat="basketball",
+            event_id=None,
+            outcomes=[("Yes", 0.50, None), ("No", 0.50, None)],
+        )
+        out = events_route._decided_boards_last(
+            [borderline, open_ev_1, open_ev_2, open_non]
+        )
+        assert [m.id for m in out] == [83002, 83001, 83003, 83004]
 
     def test_prop_only_query_keeps_contested_before_decided(self):
         expanded = _expand("lebron assists")
@@ -963,16 +1038,15 @@ class TestDecidedBoardsLastProperties14522:
                 )
                 assert new_open_before <= old_open_before
 
-    def test_property_c_foregone_markets_end_exactly_where_old_rule_put_them(self):
+    def test_property_c_foregone_markets_end_behind_all_open_on_any_mixed_list(self):
         rng = random.Random(14522 + 2)
         for trial in range(300):
             n = rng.randint(2, 15)
-            shared_event_id = rng.choice([None, 9901])
             markets = [
                 self._rand_market(
                     trial * 100 + i,
                     rng.choice([0, 3]),
-                    shared_event_id,
+                    rng.choice([None, 9901]),
                 )
                 for i in range(n)
             ]
@@ -980,14 +1054,66 @@ class TestDecidedBoardsLastProperties14522:
             new_ids = [m.id for m in events_route._decided_boards_last(list(markets))]
             assert new_ids == old_ids
 
-        # Mixed event_id with all-game-prop foregone decideds also matches old order identically.
+        # On arbitrary full-band mixed lists (bands 0/1/2/3, mixed event_id),
+        # every foregone market (band 3) still trails all open markets and
+        # preserves incoming order among foregone markets.
         for trial in range(300, 600):
             n = rng.randint(2, 15)
-            markets = []
-            for i in range(n):
-                b = rng.choice([0, 3])
-                eid = 9901 if b == 3 else rng.choice([None, 9901])
-                markets.append(self._rand_market(trial * 100 + i, b, eid))
-            old_ids = [m.id for m in _old_decided_boards_last(list(markets))]
-            new_ids = [m.id for m in events_route._decided_boards_last(list(markets))]
-            assert new_ids == old_ids
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 0, 1, 2, 3]),
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            out = events_route._decided_boards_last(list(markets))
+            total_open = sum(
+                1 for m in markets if events_route._search_board_decided_band(m) == 0
+            )
+            in_foregone = [
+                m.id for m in markets if events_route._search_board_decided_band(m) == 3
+            ]
+            out_foregone = [
+                m.id for m in out if events_route._search_board_decided_band(m) == 3
+            ]
+            assert out_foregone == in_foregone
+            for m in markets:
+                if events_route._search_board_decided_band(m) != 3:
+                    continue
+                open_before_out = sum(
+                    1
+                    for x in out[: out.index(m)]
+                    if events_route._search_board_decided_band(x) == 0
+                )
+                assert open_before_out == total_open
+
+    def test_property_d_decided_market_never_yields_past_its_band_cap(self):
+        rng = random.Random(14522 + 3)
+        for trial in range(600):
+            n = rng.randint(2, 15)
+            markets = [
+                self._rand_market(
+                    trial * 100 + i,
+                    rng.choice([0, 0, 1, 2, 3]),
+                    rng.choice([None, 9901]),
+                )
+                for i in range(n)
+            ]
+            out = events_route._decided_boards_last(list(markets))
+            for idx, m in enumerate(markets):
+                band = events_route._search_board_decided_band(m)
+                if band not in (1, 2):
+                    continue
+                cap = events_route._DECIDED_BAND_YIELD_CAP[band]
+                assert cap is not None
+                trailing_open_ids = {
+                    x.id
+                    for x in markets[idx + 1 :]
+                    if events_route._search_board_decided_band(x) == 0
+                }
+                passed_trailing = sum(
+                    1 for x in out[: out.index(m)] if x.id in trailing_open_ids
+                )
+                assert passed_trailing <= cap
+                assert passed_trailing == min(cap, len(trailing_open_ids))

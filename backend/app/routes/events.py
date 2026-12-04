@@ -4099,7 +4099,7 @@ def _demote_narrower_scope(name_matches: list, low: list[tuple[str, str]]) -> li
 #: #8726 / #14522: three graduated decided bands replace a single hard cliff at
 #: 95%. Every leg at/beyond 95% (<=5%) moves softly at first (yielding at most
 #: 1 open board), strongly leaning (96%/4%) yields at most 3 open boards,
-#: and foregone (98%/2%) yields behind all open non-game boards.
+#: and foregone (98%/2%) yields behind all open boards.
 _SEARCH_DECIDED_HIGH = 0.95
 _SEARCH_DECIDED_LOW = 0.05
 _SEARCH_DECIDED_STRONG_HIGH = 0.96
@@ -4141,50 +4141,38 @@ def _search_board_is_decided(market) -> bool:
 
 
 def _decided_boards_last(markets: list) -> list:
-    """#8726 / #14522: narrowed graduated decided yield.
+    """#8726 / #14522: plain graduated decided bands (1 / 3 / all).
 
-    - Contested markets (`band == 0`) keep their exact incoming relative order
-      regardless of `event_id` (game-night lines never fall behind season markets).
+    - Contested markets (`band == 0`) keep their exact incoming relative order.
     - Borderline/strong/foregone decided markets (`band` 1/2/3) yield at most
-      1 / 3 / all trailing open markets. A decided market with no game
-      (`event_id is None`) counts only open markets with no game when giving way,
-      so a decided person market (`LeBron James Next Team`) never falls behind
-      that player's trailing single-game props.
+      1 / 3 / all trailing open markets. Foregone markets (`band == 3`) yield
+      behind every open market, matching the original #8726 tail rule.
     """
-    if len(markets) < 2:
+    n = len(markets)
+    if n < 2:
         return markets
     bands = [_search_board_decided_band(m) for m in markets]
     if all(b == 0 for b in bands) or all(b > 0 for b in bands):
         return markets
 
-    open_slot: dict[int, int] = {}
-    slot_counter = 0
-    for idx, b in enumerate(bands):
-        if b == 0:
-            open_slot[idx] = slot_counter
-            slot_counter += 1
+    open_after = [0] * n
+    trailing_open = 0
+    for idx in range(n - 1, -1, -1):
+        open_after[idx] = trailing_open
+        if bands[idx] == 0:
+            trailing_open += 1
 
     open_before = 0
     keyed = []
-    n = len(markets)
     for idx, (m, band) in enumerate(zip(markets, bands)):
         if band == 0:
-            keyed.append((open_slot[idx], 0, idx, m))
+            keyed.append((open_before, 0, idx, m))
             open_before += 1
-            continue
-        is_non_game = getattr(m, "event_id", None) is None
-        if is_non_game:
-            eligible = [
-                j
-                for j in range(idx + 1, n)
-                if bands[j] == 0 and getattr(markets[j], "event_id", None) is None
-            ]
         else:
-            eligible = [j for j in range(idx + 1, n) if bands[j] == 0]
-        cap = _DECIDED_BAND_YIELD_CAP[band]
-        yield_cnt = len(eligible) if cap is None else min(cap, len(eligible))
-        slot = (open_before - 1) if yield_cnt == 0 else open_slot[eligible[yield_cnt - 1]]
-        keyed.append((slot, 1, idx, m))
+            cap = _DECIDED_BAND_YIELD_CAP[band]
+            yield_cnt = open_after[idx] if cap is None else min(cap, open_after[idx])
+            slot = open_before + yield_cnt - 1
+            keyed.append((slot, 1, idx, m))
 
     keyed.sort(key=lambda t: (t[0], t[1], t[2]))
     return [m for _, _, _, m in keyed]
