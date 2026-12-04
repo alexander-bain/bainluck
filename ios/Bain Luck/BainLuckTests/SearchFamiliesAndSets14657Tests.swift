@@ -243,6 +243,54 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
         return try dec.decode(SearchResponse.self, from: Data(json.utf8))
     }
 
+    private func sampleThreeMemberResponse() throws -> SearchResponse {
+        let json = """
+        {
+          "query": "nfl awards",
+          "results": [],
+          "futures": [],
+          "futures_families": [
+            {
+              "family_key": "nfl:awards",
+              "label": "NFL Awards",
+              "headline": {
+                "id": 6201,
+                "name": "NFL MVP Winner?",
+                "sport_name": "NFL",
+                "status": "open",
+                "top_outcomes": [{ "id": 62011, "name": "Josh Allen", "probability": 0.62, "rank": 1 }],
+                "outcome_count": 10
+              },
+              "members": [
+                {
+                  "id": 6202,
+                  "name": "Defensive Player of the Year?",
+                  "sport_name": "NFL",
+                  "status": "open",
+                  "top_outcomes": [{ "id": 62021, "name": "Pat Surtain II", "probability": 0.44, "rank": 1 }],
+                  "outcome_count": 8
+                },
+                {
+                  "id": 6203,
+                  "name": "Offensive Rookie of the Year?",
+                  "sport_name": "NFL",
+                  "status": "open",
+                  "top_outcomes": [{ "id": 62031, "name": "Jayden Daniels", "probability": 0.71, "rank": 1 }],
+                  "outcome_count": 6
+                }
+              ],
+              "more_count": 0,
+              "member_count": 3
+            }
+          ],
+          "collections": []
+        }
+        """
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        return try dec.decode(SearchResponse.self, from: Data(json.utf8))
+    }
+
     // MARK: - Tests
 
     func testNonSportsPublishedSetAdmittedWhileFinishedAndBadSportsRefused() throws {
@@ -310,7 +358,7 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
         XCTAssertNil(SearchCollectionRows.editionLabel(for: entries[0]))
     }
 
-    func testSearchCollapsesFamilyIntoSingleRowAndOpensMembersDetail() async throws {
+    func testSearchRendersFamilyCardsAndDetailWithStandardMarketRows() async throws {
         let response = try sampleSearchResponse()
         let vm = SearchViewModel(searchFetch: { _, _ in response })
         vm.query = "next team"
@@ -319,12 +367,55 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
         let place = MacReadingPlace<SearchViewModel>()
         _ = place.models(orMake: { vm })
 
+        var capturedSearchView: SearchView?
         for (size, tag, h) in [
             (DynamicTypeSize.large, "default", CGFloat(844)),
-            (DynamicTypeSize.accessibility5, "largest", CGFloat(920)),
+            (DynamicTypeSize.accessibility5, "largest", CGFloat(2250)),
         ] {
             let view = SearchView(
                 macPlace: place,
+                discoveryService: EmptyDiscoveryService14657(),
+                previewSets: [],
+                publicSetsService: nil,
+                preloadedTrendingSearches: [],
+                trendingFetch: { TrendingSearchesResponse(trending: []) }
+            )
+            capturedSearchView = view
+            let ocr = try renderAndRecognize(
+                view,
+                dynamicTypeSize: size,
+                height: h,
+                renderFileName: "14657-search-card-4plus-\(tag)-390.png"
+            )
+            let normalizedOCR = ocr.replacingOccurrences(of: "- ", with: "")
+            XCTAssertTrue(ocr.contains("Collections"), "Missing Collections header [\(tag)]: \(ocr)")
+            XCTAssertTrue(normalizedOCR.contains("Celebrity Couple Engagements"), "Missing published set card [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("Next Team"), "Missing family header [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("7 markets"), "Missing family count [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("Kansas") && ocr.contains("City") && ocr.contains("41%"), "Missing row 1 leader/pct [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("Buffalo") && ocr.contains("34%"), "Missing row 2 leader/pct [\(tag)]: \(ocr)")
+            XCTAssertTrue(normalizedOCR.contains("Pitts") && normalizedOCR.contains("burgh") && ocr.contains("48%"), "Missing row 3 leader/pct [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("New") && ocr.contains("England") && ocr.contains("39%"), "Missing row 4 leader/pct [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("See all 7"), "Missing See all 7 footer [\(tag)]: \(ocr)")
+            XCTAssertFalse(ocr.contains("Tee Higgins"), "Members 5+ must stay behind See all [\(tag)]: \(ocr)")
+            XCTAssertFalse(ocr.contains("Cooper Kupp"), "Members 5+ must stay behind See all [\(tag)]: \(ocr)")
+        }
+
+        // 3-member family renders all 3 standard rows with NO "See all" footer.
+        let threeResponse = try sampleThreeMemberResponse()
+        let threeVM = SearchViewModel(searchFetch: { _, _ in threeResponse })
+        threeVM.query = "nfl awards"
+        await threeVM.search()
+
+        let threePlace = MacReadingPlace<SearchViewModel>()
+        _ = threePlace.models(orMake: { threeVM })
+
+        for (size, tag, h) in [
+            (DynamicTypeSize.large, "default", CGFloat(844)),
+            (DynamicTypeSize.accessibility5, "largest", CGFloat(1300)),
+        ] {
+            let view = SearchView(
+                macPlace: threePlace,
                 discoveryService: EmptyDiscoveryService14657(),
                 previewSets: [],
                 publicSetsService: nil,
@@ -335,34 +426,24 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
                 view,
                 dynamicTypeSize: size,
                 height: h,
-                renderFileName: "14657-search-collapsed-\(tag)-390.png"
+                renderFileName: "14657-search-card-3members-\(tag)-390.png"
             )
-            let normalizedOCR = ocr.replacingOccurrences(of: "- ", with: "")
-            XCTAssertTrue(ocr.contains("Collections"), "Missing Collections header [\(tag)]: \(ocr)")
-            XCTAssertTrue(normalizedOCR.contains("Celebrity Couple Engagements"), "Missing published set card [\(tag)]: \(ocr)")
-            XCTAssertTrue(ocr.contains("Next Team"), "Missing collapsed family label [\(tag)]: \(ocr)")
-            XCTAssertTrue(ocr.contains("7 markets"), "Missing family count [\(tag)]: \(ocr)")
-            XCTAssertFalse(ocr.contains("Stefon Diggs"), "Family member rows must be collapsed on Search [\(tag)]: \(ocr)")
-            XCTAssertFalse(ocr.contains("Cooper Kupp"), "Family member rows must be collapsed on Search [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("NFL Awards"), "Missing 3-member family header [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("3 markets"), "Missing 3-member count [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("Josh") && ocr.contains("Allen") && ocr.contains("62%"), "Missing MVP leader/pct [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("Pat") && ocr.contains("Surtain") && ocr.contains("44%"), "Missing DPOY leader/pct [\(tag)]: \(ocr)")
+            XCTAssertTrue(ocr.contains("Jayden") && ocr.contains("Daniels") && ocr.contains("71%"), "Missing OROY leader/pct [\(tag)]: \(ocr)")
+            XCTAssertFalse(ocr.contains("See all"), "3-member family must have no See all footer [\(tag)]: \(ocr)")
         }
 
+        // Detail list uses Search's standard market row (leader + bold percent).
         let family = try XCTUnwrap(response.futuresFamilies?.first)
+        let searchViewForDetail = try XCTUnwrap(capturedSearchView)
         for (size, tag, h) in [
             (DynamicTypeSize.large, "default", CGFloat(844)),
-            (DynamicTypeSize.accessibility5, "largest", CGFloat(1900)),
+            (DynamicTypeSize.accessibility5, "largest", CGFloat(2800)),
         ] {
-            let detailView = SearchFuturesFamilyDetailView14657(family: family) { market, isHeadline in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(market.name)
-                        .font(.subheadline)
-                        .fontWeight(isHeadline ? .semibold : .regular)
-                    if let top = market.topOutcomes?.first, let prob = top.probability {
-                        Text("\(top.name) \(Int((prob * 100).rounded()))%")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
+            let detailView = searchViewForDetail.searchFamilyDetailView14657(for: family)
             let detailOCR = try renderAndRecognize(
                 detailView,
                 dynamicTypeSize: size,
@@ -370,9 +451,9 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
                 wrapInNavigationStack: true,
                 renderFileName: "14657-family-detail-\(tag)-390.png"
             )
-            XCTAssertTrue(detailOCR.contains("Tyreek Hill"), "Missing headline member in detail [\(tag)]: \(detailOCR)")
-            XCTAssertTrue(detailOCR.contains("Stefon Diggs"), "Missing member row in detail [\(tag)]: \(detailOCR)")
-            XCTAssertTrue(detailOCR.contains("Deebo Samuel"), "Missing last member row in detail [\(tag)]: \(detailOCR)")
+            XCTAssertTrue(detailOCR.contains("Tyreek Hill") && detailOCR.contains("41%"), "Missing headline row/pct in detail [\(tag)]: \(detailOCR)")
+            XCTAssertTrue(detailOCR.contains("Stefon Diggs") && detailOCR.contains("39%"), "Missing member row/pct in detail [\(tag)]: \(detailOCR)")
+            XCTAssertTrue(detailOCR.contains("Deebo Samuel") && detailOCR.contains("46%"), "Missing last member row/pct in detail [\(tag)]: \(detailOCR)")
         }
     }
 }
