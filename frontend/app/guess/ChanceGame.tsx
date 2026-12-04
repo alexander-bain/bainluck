@@ -466,6 +466,7 @@ function PublicBoardPanel({
   error,
   myEntryIds,
   primaryEntryId,
+  herePlayerCount,
   onPageChange,
   onRetry,
   adminModeration,
@@ -477,6 +478,7 @@ function PublicBoardPanel({
   error: string | null;
   myEntryIds: Set<number>;
   primaryEntryId: number | null;
+  herePlayerCount: number;
   onPageChange: (nextPage: number) => void;
   onRetry: () => void;
   adminModeration?: BoardAdminModerationProps;
@@ -488,6 +490,30 @@ function PublicBoardPanel({
   const readyBoard =
     board && typeof board.total_count === "number" && Array.isArray(board.entries) ? board : null;
   const confirmHere = adminModeration?.confirmTarget?.board === "public" ? adminModeration.confirmTarget : null;
+  const multiHere = herePlayerCount > 1 || myEntryIds.size > 1;
+  const myRankedEntries = useMemo(() => {
+    if (!readyBoard) return [];
+    const seen = new Map<number, (typeof readyBoard.entries)[number]>();
+    for (const entry of readyBoard.entries) {
+      if (myEntryIds.has(entry.entry_id)) {
+        seen.set(entry.entry_id, entry);
+      }
+    }
+    if (readyBoard.me && !seen.has(readyBoard.me.entry_id)) {
+      seen.set(readyBoard.me.entry_id, readyBoard.me);
+    }
+    return Array.from(seen.values()).sort((a, b) => a.rank - b.rank || a.nickname.localeCompare(b.nickname));
+  }, [readyBoard, myEntryIds]);
+  const placeSummary = useMemo(() => {
+    if (!readyBoard) return null;
+    if (multiHere && myRankedEntries.length > 0) {
+      return `${myRankedEntries.map((e) => `${e.nickname} finished ${formatOrdinal(e.rank)}`).join(", ")} of ${readyBoard.total_count}.`;
+    }
+    if (readyBoard.me) {
+      return `You finished ${formatOrdinal(readyBoard.me.rank)} of ${readyBoard.total_count}.`;
+    }
+    return null;
+  }, [readyBoard, multiHere, myRankedEntries]);
   return (
     <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 space-y-2.5" data-testid="public-board">
       <div className="flex items-baseline justify-between gap-2">
@@ -509,12 +535,12 @@ function PublicBoardPanel({
         />
       )}
 
-      {readyBoard?.me && (
+      {placeSummary && (
         <p
           className="rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2 text-sm font-black text-text-primary"
           data-testid="public-board-place"
         >
-          You finished {formatOrdinal(readyBoard.me.rank)} of {readyBoard.total_count}.
+          {placeSummary}
         </p>
       )}
 
@@ -577,9 +603,9 @@ function PublicBoardPanel({
                         {isMine && (
                           <span
                             className="shrink-0 rounded-full bg-text-primary px-2 py-0.5 text-xs font-black uppercase tracking-wide text-white"
-                            data-testid={isPrimary ? "public-board-you-badge" : undefined}
+                            data-testid={multiHere ? "public-board-here-badge" : isPrimary ? "public-board-you-badge" : undefined}
                           >
-                            {isPrimary ? "You" : "Here"}
+                            {multiHere || !isPrimary ? "Here" : "You"}
                           </span>
                         )}
                       </span>
@@ -1282,13 +1308,13 @@ export default function ChanceGame({
 
   const primaryEntryId = useMemo(() => {
     const first = game.here[0]?.name.trim().toLowerCase();
-    return first ? (savedEntryIds[first] ?? null) : null;
+    return first ? (savedEntryIds[first] ?? game.here[0]?.entryId ?? null) : null;
   }, [game.here, savedEntryIds]);
 
   const myEntryIds = useMemo(() => {
     const ids = new Set<number>();
     for (const p of game.here) {
-      const id = savedEntryIds[p.name.trim().toLowerCase()];
+      const id = savedEntryIds[p.name.trim().toLowerCase()] ?? p.entryId;
       if (typeof id === "number" && id > 0) ids.add(id);
     }
     return ids;
@@ -1667,6 +1693,7 @@ export default function ChanceGame({
                     error={publicBoardError}
                     myEntryIds={EMPTY_ENTRY_IDS}
                     primaryEntryId={null}
+                    herePlayerCount={0}
                     onPageChange={(nextPage) => setPublicPage(nextPage)}
                     onRetry={() => setPublicRefreshTick((t) => t + 1)}
                     adminModeration={boardAdminModeration}
@@ -2011,6 +2038,15 @@ export default function ChanceGame({
   const byStep = stepWins(pack, people);
   const solo = people.length === 1;
   const me = game.here[0];
+  const localMaxPoints = Math.max(0, ...game.here.map((p) => totalPoints(pack, p)));
+  const boardLeaderAhead =
+    !isLegacyPack &&
+    Boolean(
+      publicBoard &&
+        ((Array.isArray(publicBoard.entries) &&
+          publicBoard.entries.some((entry) => !myEntryIds.has(entry.entry_id) && entry.points >= localMaxPoints)) ||
+          (solo && Boolean(publicBoard.me && publicBoard.me.rank > 1))),
+    );
 
   const charted = final.slice(0, CHART_LINES).map((s) => s.entry);
   const colorOf = (entry: PlayerEntry) => {
@@ -2131,25 +2167,31 @@ export default function ChanceGame({
             )}
           </section>
         )}
-        <div className="text-center">
-          <div className="text-5xl" aria-hidden="true">
-            {winners.includes(COIN_NAME) ? "🪙" : "🏆"}
+        {(!boardLeaderAhead || (solo && me)) && (
+          <div className="text-center">
+            {!boardLeaderAhead && (
+              <>
+                <div className="text-5xl" aria-hidden="true">
+                  {winners.includes(COIN_NAME) ? "🪙" : "🏆"}
+                </div>
+                <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
+                  {winners.length === 1 && winners[0] === COIN_NAME
+                    ? "The Coin wins. Ouch."
+                    : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+                </h2>
+              </>
+            )}
+            {solo && me && (
+              <p className="mt-1 text-base text-text-secondary">
+                {totalPoints(pack, me) > coinPoints
+                  ? `You beat a coin flip by ${totalPoints(pack, me) - coinPoints}.`
+                  : totalPoints(pack, me) < coinPoints
+                    ? `A coin flip beat you by ${coinPoints - totalPoints(pack, me)}. It happens to the best.`
+                    : "You tied a coin flip."}
+              </p>
+            )}
           </div>
-          <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
-            {winners.length === 1 && winners[0] === COIN_NAME
-              ? "The Coin wins. Ouch."
-              : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
-          </h2>
-          {solo && me && (
-            <p className="mt-1 text-base text-text-secondary">
-              {totalPoints(pack, me) > coinPoints
-                ? `You beat a coin flip by ${totalPoints(pack, me) - coinPoints}.`
-                : totalPoints(pack, me) < coinPoints
-                  ? `A coin flip beat you by ${coinPoints - totalPoints(pack, me)}. It happens to the best.`
-                  : "You tied a coin flip."}
-            </p>
-          )}
-        </div>
+        )}
 
         <StepTable
           pack={pack}
@@ -2167,6 +2209,7 @@ export default function ChanceGame({
             error={publicBoardError}
             myEntryIds={myEntryIds}
             primaryEntryId={primaryEntryId}
+            herePlayerCount={game.here.length}
             onPageChange={(nextPage) => setPublicPage(nextPage)}
             onRetry={() => setPublicRefreshTick((t) => t + 1)}
             adminModeration={boardAdminModeration}
