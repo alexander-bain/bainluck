@@ -331,6 +331,94 @@ final class GamePageRulings492to494Tests: XCTestCase {
         }
     }
 
+    private func ocrTokenRect(in image: UIImage, token: String, minY: CGFloat) throws -> CGRect? {
+        guard let cg = image.cgImage else { return nil }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]
+        request.usesLanguageCorrection = false
+        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+        try handler.perform([request])
+        let size = image.size
+        for obs in request.results ?? [] {
+            guard let top = obs.topCandidates(1).first else { continue }
+            guard let range = top.string.range(of: #"(?:^|\s)"# + NSRegularExpression.escapedPattern(for: token) + #"(?:\s|$)"#, options: .regularExpression),
+                  let tokenRange = top.string.range(of: token, range: range),
+                  let boxObs = try? top.boundingBox(for: tokenRange) else {
+                continue
+            }
+            let bb = boxObs.boundingBox
+            let rect = CGRect(
+                x: bb.minX * size.width,
+                y: (1.0 - bb.maxY) * size.height,
+                width: bb.width * size.width,
+                height: bb.height * size.height
+            )
+            guard rect.minY > minY else { continue }
+            // When Vision merges "24 63.0%" onto one observation, boundingBox(for:) reports the
+            // taller 63.0% line height. Trim to tight ink bounds inside the token's X-span.
+            if let tight = tightInkRect(in: cg, pointSize: size, scale: image.scale, searchRect: rect.insetBy(dx: -2, dy: -2)) {
+                return tight
+            }
+            return rect
+        }
+        return nil
+    }
+
+    private func tightInkRect(in cg: CGImage, pointSize: CGSize, scale: CGFloat, searchRect: CGRect) -> CGRect? {
+        let pxRect = CGRect(
+            x: max(0, Int(floor(searchRect.minX * scale))),
+            y: max(0, Int(floor(searchRect.minY * scale))),
+            width: min(cg.width, Int(ceil(searchRect.maxX * scale))) - max(0, Int(floor(searchRect.minX * scale))),
+            height: min(cg.height, Int(ceil(searchRect.maxY * scale))) - max(0, Int(floor(searchRect.minY * scale)))
+        )
+        guard pxRect.width > 0, pxRect.height > 0, let cropped = cg.cropping(to: pxRect) else { return nil }
+        let w = cropped.width, h = cropped.height
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return nil
+        }
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: w, height: h))
+        // Top-left corner pixel of the glyph padding box is background ink.
+        let bgR = Int(rgba[0]), bgG = Int(rgba[1]), bgB = Int(rgba[2])
+        var minRow = h, maxRow = -1, minCol = w, maxCol = -1
+        for row in 0..<h {
+            for col in 0..<w {
+                let off = (row * w + col) * 4
+                let diff = abs(Int(rgba[off]) - bgR) + abs(Int(rgba[off + 1]) - bgG) + abs(Int(rgba[off + 2]) - bgB)
+                if diff > 45 {
+                    if row < minRow { minRow = row }
+                    if row > maxRow { maxRow = row }
+                    if col < minCol { minCol = col }
+                    if col > maxCol { maxCol = col }
+                }
+            }
+        }
+        guard maxRow >= minRow, maxCol >= minCol else { return nil }
+        return CGRect(
+            x: (pxRect.minX + CGFloat(minCol)) / scale,
+            y: (pxRect.minY + CGFloat(minRow)) / scale,
+            width: CGFloat(maxCol - minCol + 1) / scale,
+            height: CGFloat(maxRow - minRow + 1) / scale
+        )
+    }
+
+    private func ocrBoxesInBand(of image: UIImage, minY: CGFloat, maxY: CGFloat) throws -> [RecognizedTextBox] {
+        guard let cg = image.cgImage else { return [] }
+        let s = image.scale
+        let y0 = max(0, Int(floor(minY * s)))
+        let y1 = min(cg.height, Int(ceil(maxY * s)))
+        guard y1 > y0, let band = cg.cropping(to: CGRect(x: 0, y: y0, width: cg.width, height: y1 - y0)) else { return [] }
+        let bandImg = UIImage(cgImage: band, scale: s, orientation: .up)
+        return try ocrBoxes(in: bandImg).map {
+            RecognizedTextBox(
+                text: $0.text,
+                rect: CGRect(x: $0.rect.minX, y: $0.rect.minY + CGFloat(y0) / s, width: $0.rect.width, height: $0.rect.height)
+            )
+        }
+    }
+
     private func finishedMultiHourFixture() throws -> (detail: EventDetail, historyJSON: String) {
         let eventJSON = #"""
         {
@@ -451,8 +539,8 @@ final class GamePageRulings492to494Tests: XCTestCase {
                     if let nBox = topNFLBoxes.first(where: { $0.text.contains("Commanders") && $0.rect.minY > 150 }) {
                         nflNameHBySize[size] = nBox.rect.height
                     }
-                    if let sBox = topNFLBoxes.first(where: { $0.text == "24" && $0.rect.minY > 150 }) {
-                        nflScoreHBySize[size] = sBox.rect.height
+                    if let sRect = try ocrTokenRect(in: topNFL.image, token: "24", minY: 150) {
+                        nflScoreHBySize[size] = sRect.height
                     }
 
                     // Sticky title when scrolled (Ruling 493: A)
@@ -477,7 +565,15 @@ final class GamePageRulings492to494Tests: XCTestCase {
                     }
 
                     // Chart range buttons on one row without truncation (Ruling 494: B)
-                    for (label, pageImg, boxes) in [("NFL", topNFL.image, topNFLBoxes), ("NBA", topNBA.image, topNBABoxes)] {
+                    for (label, pageImg, fullBoxes) in [("NFL", topNFL.image, topNFLBoxes), ("NBA", topNBA.image, topNBABoxes)] {
+                        let boxes: [RecognizedTextBox] = try {
+                            let hasFull = fullBoxes.contains(where: { ($0.text.contains("All") && $0.text.contains("Since Start")) || $0.text == "All" })
+                            if hasFull { return fullBoxes }
+                            if let wp = fullBoxes.first(where: { $0.text.contains("Win") && $0.rect.minY > 250 }) {
+                                return try ocrBoxesInBand(of: pageImg, minY: wp.rect.minY - 8, maxY: wp.rect.maxY + 110)
+                            }
+                            return fullBoxes
+                        }()
                         if let combined = boxes.first(where: { $0.text.contains("All") && $0.text.contains("Since Start") }) {
                             XCTAssertLessThanOrEqual(combined.rect.height, 44.0,
                                                      "\(label) \(schemeName) \(sizeName) chart buttons wrapped onto multiple lines: \(combined.rect)")
