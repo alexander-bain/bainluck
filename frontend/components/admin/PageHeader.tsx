@@ -61,7 +61,7 @@ export default function PageHeader({
     <div className="mb-6">
       <h1 className="text-lg font-bold text-text-primary">{question}</h1>
       {subtitle && (
-        <p className="text-xs text-text-muted mt-0.5">{subtitle}</p>
+        <p className="text-xs text-text-secondary-strong mt-0.5">{subtitle}</p>
       )}
       <div className="flex items-center gap-2 mt-2">
         <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${cfg.bg} ${cfg.color}`}>
@@ -70,7 +70,7 @@ export default function PageHeader({
         </span>
         <span className="text-sm text-text-secondary">{summary}</span>
       </div>
-      <p className="text-xs text-text-muted mt-1.5">
+      <p className="text-xs text-text-secondary-strong mt-1.5">
         Target: {ideal}
       </p>
     </div>
