@@ -64,11 +64,15 @@ nonisolated enum LockScreenSmallSlotFit13430 {
     /// Longest subject label a circular gauge notch or stacked ring holds directly before shortening.
     static let circularLabelLimit = 8
 
+    private static let handPickedSubjectLabels: [String: String] = [
+        "unemployment": "Jobless",
+    ]
+
     /// Shared circular short-label rule for iPhone Lock Screen & Apple Watch round slots (#14342, #14461):
     /// both games and futures outcomes show a label alongside the percent (never a bare percent).
-    /// For yes-or-no markets with a subject, `"Yes"` or `"No"` never stands alone: the subject is
-    /// shortened by Watch `#14339`/`#14365` header rules so every binary market names what the number
-    /// is about at circular size. Multi-outcome markets keep the outcome's short label as before.
+    /// For yes-or-no markets with a subject, `"Yes"` or `"No"` never stands alone when a clean short subject
+    /// fits: the subject is shortened by Watch `#14339`/`#14365` header rules without mid-word cuts. Multi-outcome
+    /// markets keep the outcome's short label as before.
     static func circularSubjectLabel(
         _ label: String,
         subject: String? = nil,
@@ -82,17 +86,23 @@ nonisolated enum LockScreenSmallSlotFit13430 {
         }
         let lower = trimmed.lowercased()
         if lower == "yes" {
-            if let shortSub = shortBinarySubject(subject, limit: circularLabelLimit, sportKey: sportKey) {
+            if let shortSub = shortBinarySubject(
+                subject,
+                limit: circularLabelLimit,
+                sportKey: sportKey,
+                allowMidWordTruncation: false
+            ) {
                 return shortSub
             }
             return trimmed
         }
         if lower == "no" {
             let negatedPrefix = "No "
-            let remainingLimit = circularLabelLimit - negatedPrefix.count
+            // Measure the whole subject at circularLabelLimit first so a multi-word subject like
+            // "Rate Cut" does not get truncated to "No Rate" when only "Rate" fits after "No ".
             if let shortSub = shortBinarySubject(
                 subject,
-                limit: remainingLimit,
+                limit: circularLabelLimit,
                 sportKey: sportKey,
                 allowMidWordTruncation: false
             ) {
@@ -109,7 +119,13 @@ nonisolated enum LockScreenSmallSlotFit13430 {
         if let rawSubject = subject?.trimmingCharacters(in: .whitespacesAndNewlines),
            !rawSubject.isEmpty,
            trimmed.caseInsensitiveCompare(rawSubject) == .orderedSame {
-            return compactMarketTitle(rawSubject, limit: circularLabelLimit, sportKey: sportKey)
+            let compacted = compactMarketTitle(
+                rawSubject,
+                limit: circularLabelLimit,
+                sportKey: sportKey,
+                allowMidWordTruncation: false
+            )
+            return compacted.isEmpty ? trimmed : compacted
         }
         let short = TeamShortName.short(trimmed, sportKey: sportKey).trimmingCharacters(in: .whitespacesAndNewlines)
         return short.isEmpty ? trimmed : short
@@ -195,6 +211,10 @@ nonisolated enum LockScreenSmallSlotFit13430 {
         if text.count <= limit { return text }
 
         if allowRegisteredShortNames {
+            if let pickedSubject = handPickedSubjectLabels[text.lowercased()],
+               !pickedSubject.isEmpty, pickedSubject.count <= limit {
+                return pickedSubject
+            }
             if let picked = TeamShortName.handPickedLabels[TeamShortName.handPickedKey(text)]?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
                !picked.isEmpty, picked.count <= limit {
@@ -261,6 +281,10 @@ nonisolated enum LockScreenSmallSlotFit13430 {
         }
 
         if allowRegisteredShortNames {
+            if let pickedSubject = handPickedSubjectLabels[text.lowercased()],
+               !pickedSubject.isEmpty, pickedSubject.count <= limit {
+                return pickedSubject
+            }
             if let picked = TeamShortName.handPickedLabels[TeamShortName.handPickedKey(text)]?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
                !picked.isEmpty, picked.count <= limit {
