@@ -1205,8 +1205,8 @@ CALIBRATION_CORRECTIONS = [
         "date": "2026-07-10",
         "title": "Multi-candidate probability normalization",
         "rows": None,  # live count in payload.mex_normalization.normalized_outcomes
-        "description": "Mutually-exclusive markets with >=3 outcomes are one "
-                       "question and must sum to ~1.0, but sources stamp each "
+        "description": "Each mutually-exclusive market with >=3 outcomes must "
+                       "sum to ~1.0, but sources stamp each "
                        "candidate at its one-sided ask so the sum inflated to "
                        "2.4-5.3 (census 2026-07-09). Now each such market's "
                        "probabilities are divided by the per-market sum. Only "
@@ -1237,7 +1237,7 @@ CALIBRATION_CORRECTIONS = [
         "description": "Since 2026-09-16 17:43:41 UTC the sportsbook writer "
                        "keeps the draw (#1011): a soccer price now leaves room "
                        "for it instead of splitting it between the two teams. "
-                       "Those readings are graded as the three-way question "
+                       "Those readings are graded as the three-way market "
                        "they are — home, draw and away, drawn matches included "
                        "— in both the events aggregate and the per-sportsbook "
                        "curve, for matches recorded as ending at full time (the "
@@ -1313,13 +1313,13 @@ CALIBRATION_CORRECTIONS = [
         "date": "2026-09-12",
         "title": "A price ladder is one forecast, not forty",
         "rows": None,  # live count in payload.threshold_ladder.rungs_suppressed
-        "description": "Some markets ask one question in many overlapping "
+        "description": "Some markets split one forecast into many overlapping "
                        "steps — 'above $0.77', 'above $0.80', all the way to "
                        "'above $1.15'. If the answer is $1.20 then most of "
                        "those steps are right at once. Counting each step as a "
-                       "separate forecast let one question land in our score "
+                       "separate forecast let one market land in our score "
                        "forty times over. We now score one step per ladder. "
-                       "Markets that really are separate questions — a set of "
+                       "Markets that really are separate outcomes — a set of "
                        "bands where exactly one can happen — still count in "
                        "full; a ladder is only collapsed once its own results "
                        "show more than one step came true.",
@@ -2778,8 +2778,8 @@ def _nonexclusive_bundle_cell_passthrough_sql(alias: str = "ls") -> str:
 
 NONEXCLUSIVE_BUNDLE_FILTER_RULE_TEXT = (
     "Excludes non-exclusive BUNDLES — markets of >=3 outcomes that are not proved "
-    "single-winner partitions, where independent questions were packed into one "
-    "market. A market qualifies when it resolved with >=2 winners OR when its "
+    "single-winner partitions, where independent markets were packed into one. "
+    "A market qualifies when it resolved with >=2 winners OR when its "
     "published prices sum past 1.15: a genuine partition sums to ~1 whatever it "
     "resolves to, so the sum identifies a bundle even on a day it happened to "
     "land on a single rung. Scoped per ruled (source, category) cell — never by "
