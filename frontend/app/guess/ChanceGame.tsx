@@ -466,6 +466,7 @@ function PublicBoardPanel({
   error,
   myEntryIds,
   primaryEntryId,
+  hereCount = 1,
   onPageChange,
   onRetry,
   adminModeration,
@@ -477,6 +478,7 @@ function PublicBoardPanel({
   error: string | null;
   myEntryIds: Set<number>;
   primaryEntryId: number | null;
+  hereCount?: number;
   onPageChange: (nextPage: number) => void;
   onRetry: () => void;
   adminModeration?: BoardAdminModerationProps;
@@ -488,6 +490,17 @@ function PublicBoardPanel({
   const readyBoard =
     board && typeof board.total_count === "number" && Array.isArray(board.entries) ? board : null;
   const confirmHere = adminModeration?.confirmTarget?.board === "public" ? adminModeration.confirmTarget : null;
+  const hereBoardRows = (() => {
+    if (!readyBoard || hereCount <= 1) return [];
+    const byId = new Map<number, PublicBoardResponse["entries"][number]>();
+    for (const entry of readyBoard.entries) {
+      if (myEntryIds.has(entry.entry_id)) byId.set(entry.entry_id, entry);
+    }
+    if (readyBoard.me && !byId.has(readyBoard.me.entry_id)) {
+      byId.set(readyBoard.me.entry_id, readyBoard.me);
+    }
+    return Array.from(byId.values()).sort((a, b) => a.rank - b.rank || a.entry_id - b.entry_id);
+  })();
   return (
     <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 space-y-2.5" data-testid="public-board">
       <div className="flex items-baseline justify-between gap-2">
@@ -509,12 +522,14 @@ function PublicBoardPanel({
         />
       )}
 
-      {readyBoard?.me && (
+      {readyBoard && (hereCount > 1 ? hereBoardRows.length > 0 : Boolean(readyBoard.me)) && (
         <p
           className="rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2 text-sm font-black text-text-primary"
           data-testid="public-board-place"
         >
-          You finished {formatOrdinal(readyBoard.me.rank)} of {readyBoard.total_count}.
+          {hereCount > 1
+            ? `${joinNames(hereBoardRows.map((e) => `${e.nickname} finished ${formatOrdinal(e.rank)}`))} of ${readyBoard.total_count}.`
+            : `You finished ${formatOrdinal(readyBoard.me!.rank)} of ${readyBoard.total_count}.`}
         </p>
       )}
 
@@ -577,9 +592,9 @@ function PublicBoardPanel({
                         {isMine && (
                           <span
                             className="shrink-0 rounded-full bg-text-primary px-2 py-0.5 text-xs font-black uppercase tracking-wide text-white"
-                            data-testid={isPrimary ? "public-board-you-badge" : undefined}
+                            data-testid={hereCount <= 1 && isPrimary ? "public-board-you-badge" : undefined}
                           >
-                            {isPrimary ? "You" : "Here"}
+                            {hereCount > 1 ? "Here" : isPrimary ? "You" : "Here"}
                           </span>
                         )}
                       </span>
@@ -2015,6 +2030,21 @@ export default function ChanceGame({
 
   const final = standings(pack, board, total);
   const winners = final.filter((s) => s.place === 1).map((s) => s.entry.name);
+  const readyPublicBoard =
+    !isLegacyPack && publicBoard && typeof publicBoard.total_count === "number" && Array.isArray(publicBoard.entries)
+      ? publicBoard
+      : null;
+  const boardLeaders =
+    readyPublicBoard && readyPublicBoard.page === 1 && readyPublicBoard.entries.length > 0
+      ? readyPublicBoard.entries.filter((e) => e.rank === 1)
+      : [];
+  const boardTopPoints = boardLeaders[0]?.points;
+  const myBoardRows = readyPublicBoard ? readyPublicBoard.entries.filter((e) => myEntryIds.has(e.entry_id)) : [];
+  const someoneElseLeadsBoard =
+    boardLeaders.length > 0 &&
+    boardLeaders.every((e) => !myEntryIds.has(e.entry_id)) &&
+    ((boardTopPoints !== undefined && boardTopPoints > (final[0]?.points ?? -1)) ||
+      (myBoardRows.length > 0 && myBoardRows.every((e) => e.rank > 1)));
   const coinPoints = totalPoints(pack, coin);
   const report = togetherReport(pack, people);
   const wins = topicWins(pack, people);
@@ -2143,13 +2173,26 @@ export default function ChanceGame({
         )}
         <div className="text-center">
           <div className="text-5xl" aria-hidden="true">
-            {winners.includes(COIN_NAME) ? "🪙" : "🏆"}
+            {winners.includes(COIN_NAME) ? "🪙" : someoneElseLeadsBoard ? "🎯" : "🏆"}
           </div>
           <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
-            {winners.length === 1 && winners[0] === COIN_NAME
-              ? "The Coin wins. Ouch."
-              : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+            {someoneElseLeadsBoard
+              ? winners.length === 1 && winners[0] === COIN_NAME
+                ? "The Coin won here."
+                : winners.length === 1
+                  ? `${winners[0]} won here.`
+                  : `${joinNames(winners)} tied here.`
+              : winners.length === 1 && winners[0] === COIN_NAME
+                ? "The Coin wins. Ouch."
+                : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
           </h2>
+          {someoneElseLeadsBoard && (
+            <p className="mt-1 text-base font-bold text-text-primary" data-testid="board-leader-line">
+              {joinNames(boardLeaders.map((e) => e.nickname))}{" "}
+              {boardLeaders.length === 1 ? "leads" : "lead"}{" "}
+              {isToday ? "today" : `on ${formatDayLabel(pack.id)}`} with {boardTopPoints}.
+            </p>
+          )}
           {solo && me && (
             <p className="mt-1 text-base text-text-secondary">
               {totalPoints(pack, me) > coinPoints
@@ -2177,6 +2220,7 @@ export default function ChanceGame({
             error={publicBoardError}
             myEntryIds={myEntryIds}
             primaryEntryId={primaryEntryId}
+            hereCount={game.here.length}
             onPageChange={(nextPage) => setPublicPage(nextPage)}
             onRetry={() => setPublicRefreshTick((t) => t + 1)}
             adminModeration={boardAdminModeration}
