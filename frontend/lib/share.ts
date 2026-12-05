@@ -635,7 +635,9 @@ function resolveBundleMemberProbability(
   const compact = safePercent.replace(/\s+/g, "");
   if (compact.startsWith("<")) return 0.005;
   if (compact.startsWith(">")) return 0.995;
-  const parsed = Number.parseFloat(compact.replace("%", ""));
+  const parsed = Number.parseFloat(
+    compact.endsWith("%") ? compact.slice(0, -1) : compact,
+  );
   return Number.isFinite(parsed) ? parsed / 100 : 0;
 }
 
