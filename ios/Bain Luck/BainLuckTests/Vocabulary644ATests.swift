@@ -84,6 +84,7 @@ final class Vocabulary644ATests: XCTestCase {
             "Bain Luck/Widgets10875/SavedWidgetTimeline10875.swift",
             "BainLuckWidget/SavedItemWidget10875.swift",
             "BainLuckWidget/SavedItemWidgetIntent10875.swift",
+            "BainLuckWidget/SavedWidgetLooks12466.swift",
             "BainLuckWidget/SavedItemControl12305.swift",
             "BainLuckWidget/RefreshSavedWidgetIntent12305.swift",
             "Bain Luck/Intents/BainLuckIntents10873.swift",
