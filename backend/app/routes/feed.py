@@ -15168,6 +15168,10 @@ async def _score_events(
                 ]
                 for eid, read in _unified_feed.by_id.items()
             }
+        # #14819: expunge ORM Event rows before projected-pair/pregame reads so an
+        # outer rollback in `_attach_card_projected_pairs` never expires `events`
+        # prior to `_attach_pregame_projections` (both read already-loaded fields only).
+        _expunge_feed_orm_rows(db, events)
         await _attach_card_projected_pairs(
             db,
             scored_items,
@@ -15184,7 +15188,6 @@ async def _score_events(
             events,
             remaining_s=projection_budget_s() if projection_budget_s else None,
         )
-        _expunge_feed_orm_rows(db, events)
         _mark_event_stage("projections")
 
     if _defer_pers:

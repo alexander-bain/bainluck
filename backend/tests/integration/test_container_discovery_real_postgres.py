@@ -386,6 +386,74 @@ class TestFeedCacheFingerprint10003:
         finally:
             await pg_session.execute(text("ALTER TABLE containers RENAME COLUMN mr_10003 TO membership_revision"))
 
+    async def test_wait_for_timeout_with_active_session_rolls_back_for_next_query(
+        self, pg_session, monkeypatch
+    ):
+        """#14819: Postgres statement_timeout ends slow queries inside the savepoint,
+        and even when Python wait_for cancels asyncpg mid-flight leaving is_active=True
+        with PendingRollbackError, feed_collections_cache_fingerprint rolls back so the
+        next stage on the same session succeeds.
+        """
+        from app.models.models import Container
+        from app.utils import feed_collections as fc
+
+        hubs, _ = await _seed(pg_session)
+        loaded = await pg_session.get(Container, hubs["wk5"])
+
+        # 1) Real PG statement_timeout ends slow query before Python wait headroom;
+        #    savepoint recovery leaves loaded rows intact.
+        monkeypatch.setattr(
+            fc,
+            "_FINGERPRINT_SQL",
+            "SELECT '' FROM pg_sleep(0.5) WHERE :slug_pattern IS NOT NULL",
+        )
+        assert (
+            await fc.feed_collections_cache_fingerprint(pg_session, budget_seconds=0.05)
+            is None
+        )
+        assert (await pg_session.execute(text("SELECT 1"))).scalar() == 1
+        assert loaded.slug == "nfl-2026-week-5"
+
+        # 2) Simulate Python wait_for cancelling _pg_run() before PG finishes, which
+        #    leaves pg_session.is_active == True alongside PendingRollbackError.
+        real_execute = pg_session.execute
+
+        async def slow_without_pg_timeout(stmt, *args, **kwargs):
+            if "FROM containers" in str(stmt):
+                return await real_execute(text("SELECT pg_sleep(2.0)"))
+            if "set_config('statement_timeout'" in str(stmt):
+                return None
+            return await real_execute(stmt, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                fc,
+                "_FINGERPRINT_SQL",
+                "SELECT COALESCE(string_agg(id::text, ','), '') FROM containers WHERE slug ~ :slug_pattern",
+            )
+            mp.setattr(pg_session, "execute", slow_without_pg_timeout)
+            mp.setattr(fc.asyncio, "wait_for", _tight_wait_for(0.08))
+            assert (
+                await fc.feed_collections_cache_fingerprint(
+                    pg_session, budget_seconds=0.05
+                )
+                is None
+            )
+
+        # Without the unconditional non-savepoint rollback, SELECT 1 raised PendingRollbackError.
+        assert (await pg_session.execute(text("SELECT 1"))).scalar() == 1
+
+
+def _tight_wait_for(limit_s: float):
+    import asyncio
+
+    orig_wait_for = asyncio.wait_for
+
+    async def _bounded(aw, timeout=None):
+        return await orig_wait_for(aw, timeout=min(limit_s, timeout or limit_s))
+
+    return _bounded
+
 
 class TestNflWeekAuthorityStatus11906:
     """#11906: a played NFL week whose authority games have finished never serves 'scheduled'."""

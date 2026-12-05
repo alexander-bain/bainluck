@@ -118,9 +118,9 @@ class _PoisonableSession:
             fail_rollback=self._fail_savepoint_rollback,
         )
 
-    def poison(self) -> None:
+    def poison(self, *, keep_is_active: bool = False) -> None:
         self.poisoned = True
-        self.is_active = False
+        self.is_active = keep_is_active
 
     def __getattr__(self, name):
         return getattr(self._base, name)
@@ -128,7 +128,7 @@ class _PoisonableSession:
 
 def _future_card(mid: int) -> dict:
     return {
-        "type": "futures_market",
+        "type": "futures",
         "score": 80.0,
         "reason": "Market moved",
         "headline": "Title race",
@@ -559,3 +559,116 @@ async def test_rollback_helper_propagates_cancellation_and_tolerates_sync_mock()
         sync_mock_db, stage="events"
     )
     sync_mock_db.rollback.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_fingerprint_timeout_with_is_active_true_rolls_back_so_same_build_returns_futures(
+    monkeypatch,
+):
+    """#14819 Ask 3: fingerprint timeout leaves AsyncSession.is_active=True yet poisoned;
+    feed_collections_cache_fingerprint must still roll back so the same build returns futures.
+    """
+    from app.utils import feed_collections as fc
+    from app.utils import pregame_projection as pp
+
+    fc._reset_fingerprint_cache_for_tests()
+    db = _PoisonableSession()
+    fake_redis = _Redis()
+    app = _patch_common_feed_seams(monkeypatch, db, fake_redis)
+
+    base_execute = db.execute.side_effect
+
+    async def timeout_on_fingerprint(stmt, *args, **kwargs):
+        if "FROM containers" in str(stmt):
+            db.poison(keep_is_active=True)
+            await asyncio.sleep(1.0)
+        return await base_execute(stmt, *args, **kwargs)
+
+    db.execute = AsyncMock(side_effect=timeout_on_fingerprint)
+    monkeypatch.setattr(fc, "FINGERPRINT_READ_BUDGET_SECONDS", 0.05)
+    monkeypatch.setattr(fc, "feed_collections_enabled", lambda **kw: True)
+    monkeypatch.setattr(
+        "app.utils.theme_collection_ref.theme_collection_refs_enabled",
+        lambda **kw: False,
+    )
+    monkeypatch.setattr(
+        "app.utils.theme_collection_ref.read_published_themes",
+        AsyncMock(return_value=SimpleNamespace(fingerprint=lambda: None)),
+    )
+
+    futures_seen = {"clean": False}
+
+    async def healthy_events(session, *a, **kw):
+        await session.execute("SELECT 1 /* events after fp timeout */")
+        return [_card(10)]
+
+    async def healthy_futures(session, *a, **kw):
+        await session.execute("SELECT 1 /* futures after fp timeout */")
+        futures_seen["clean"] = True
+        return [_future_card(42)]
+
+    monkeypatch.setattr(feed_route, "_load_personalization_context", AsyncMock(return_value=feed_route.PersonalizationContext()))
+    monkeypatch.setattr(feed_route, "_score_events", AsyncMock(side_effect=healthy_events))
+    monkeypatch.setattr(feed_route, "enrich_event_team_data", AsyncMock(return_value=None))
+    monkeypatch.setattr(feed_route, "_score_golf_tournaments", AsyncMock(return_value=[]))
+    monkeypatch.setattr(feed_route, "_score_event_concepts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(feed_route, "_score_futures", AsyncMock(side_effect=healthy_futures))
+    monkeypatch.setattr(feed_route, "_score_sports_mode_futures", AsyncMock(return_value=[]))
+    monkeypatch.setattr(fc, "add_feed_collections", AsyncMock(side_effect=lambda _db, items, **kw: items))
+    monkeypatch.setattr(pp, "read_pregame_projections", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        feed_route, "apply_discover_display_chain", lambda items, **kw: (items, {})
+    )
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            resp = await client.get("/api/feed?event_pct=0.25")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body.get("build_quality") != "degraded"
+        assert body.get("degraded_reason") is None
+        assert futures_seen["clean"] is True
+        assert any(item.get("type") == "futures" for item in body.get("items", []))
+        assert db.rollback_calls >= 1
+        assert db.poisoned is False
+    finally:
+        fc._reset_fingerprint_cache_for_tests()
+        await _cleanup_app_overrides(app)
+
+
+@pytest.mark.asyncio
+async def test_score_events_expunges_orm_rows_before_projected_pairs_rollback(
+    monkeypatch,
+):
+    """#14819 Ask 4 audit: _expunge_feed_orm_rows detaches events before
+    _attach_card_projected_pairs so an outer rollback there cannot expire e.id
+    before _attach_pregame_projections reads it.
+    """
+    call_order: list[str] = []
+    monkeypatch.setattr(
+        feed_route,
+        "_expunge_feed_orm_rows",
+        lambda _db, _rows: call_order.append("expunge"),
+    )
+    monkeypatch.setattr(
+        feed_route,
+        "_attach_card_projected_pairs",
+        AsyncMock(side_effect=lambda *_a, **_kw: call_order.append("pairs")),
+    )
+    monkeypatch.setattr(
+        feed_route,
+        "_attach_pregame_projections",
+        AsyncMock(side_effect=lambda *_a, **_kw: call_order.append("pregame")),
+    )
+
+    # Verify ordering directly in feed_route._score_events source block as a fast guard.
+    import inspect
+
+    src = inspect.getsource(feed_route._score_events)
+    idx_expunge = src.index("_expunge_feed_orm_rows(db, events)")
+    idx_pairs = src.index("await _attach_card_projected_pairs(")
+    idx_pregame = src.index("await _attach_pregame_projections(")
+    assert idx_expunge < idx_pairs < idx_pregame
+    assert call_order == []
