@@ -166,6 +166,26 @@ async def test_item2_music_and_grammys_diversifies_prefixes_across_top_5_rows() 
     assert sum(1 for x in balanced_unequal if "Grammy" in x["title"]) == 1
     assert sum(1 for x in balanced_unequal if "Billboard" in x["title"]) == 1
 
+    # Production music shape: 4 open Grammy + 1 open Vinyl (with min_items=3) must not refuse;
+    # set page keeps all 5 markets while Discover card balances 1 Grammy + 1 Vinyl (2 rows).
+    prod_music_markets = [
+        _mk_market(52755801, "Grammy Winner: Album of the Year", "entertainment", [("Lux", 0.90)]),
+        _mk_market(56775571, "Grammy Winner: Best New Artist", "entertainment", [("Ella Langley", 0.85)]),
+        _mk_market(58492244, "Grammys 2027: Best Rap Album Winner", "entertainment", [("Clipse", 0.80)]),
+        _mk_market(62368119, "Grammy Winner: Best Contemporary Country Album", "entertainment", [("Dandelion", 0.75)]),
+        _mk_market(52755612, "Top-selling vinyl album", "entertainment", [("Midnights", 0.58)]),
+    ]
+    prod_res = await produce_container_machinery(
+        {"events": [], "markets": prod_music_markets, "paired_sets": {}, "market_histories": {}},
+        music_def,
+        now=NOW_PAST,
+    )
+    assert hasattr(prod_res, "machinery_card"), prod_res
+    assert len(prod_res.sections[0]["visual_block"]["items"]) == 5
+    card_rows = prod_res.machinery_card["rows"]
+    assert len(card_rows) == 2
+    assert sum(1 for r in card_rows if "grammy" in r["name"].lower()) == 1
+
 
 @pytest.mark.asyncio
 async def test_item3_fed_and_macro_surfaces_resolution_date_when_year_missing() -> None:

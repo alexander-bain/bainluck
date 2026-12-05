@@ -5781,8 +5781,6 @@ async def produce_container_machinery(
                 )
             )
         matched = matched[:max_items]
-        if isinstance(rule, Mapping) and bool(rule.get("card_diversify_prefixes")):
-            matched = _filter_card_benchmark_items(matched, {"card_diversify_prefixes": True})
         if len(matched) < min_items:
             return RoundupRefusal((("container_machinery", f"too_few_markets:{sec_key}"),))
         if bool(aq.get("omit_shared_date_suffix_on_rows")) and matched:
