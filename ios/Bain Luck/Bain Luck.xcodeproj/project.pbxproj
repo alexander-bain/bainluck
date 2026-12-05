@@ -309,6 +309,7 @@
 		A7C10878000000000000000C /* Exceptions for "BainLuckTests" folder in "BainLuckMacTests" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				DailyGameIPadMacSidebar14822A2Tests.swift,
 				MacMainWindow10878Tests.swift,
 			);
 			target = A7C108780000000000000001 /* BainLuckMacTests */;
