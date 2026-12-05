@@ -145,8 +145,8 @@ final class LabelerDailyReminder14562Tests: XCTestCase {
                 dailyStatusMessage: nil,
                 batches: [
                     UnifiedBatchSummaryOption14562(
-                        batchId: "daily-2026-12-05",
-                        surface: "daily_triage",
+                        batchId: "label-triage-daily-2026-12-05",
+                        surface: "label_triage",
                         questionKind: "keep_fix_drop",
                         title: "Today's Discover Cards",
                         shortLabel: "Today's set",
