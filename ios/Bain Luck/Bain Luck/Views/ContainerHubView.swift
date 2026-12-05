@@ -91,7 +91,7 @@ struct ContainerHubView: View {
     }
 
     static func shareLinkURL(slug: String) -> URL {
-        URL(string: collectionShareURL(slug)) ?? bainLuckFallbackURL
+        URL(string: collectionShareURL(slug, surface: .page)) ?? bainLuckFallbackURL
     }
 
     private var shareURL: URL {

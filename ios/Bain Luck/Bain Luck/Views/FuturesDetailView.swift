@@ -317,7 +317,7 @@ struct FuturesDetailView: View {
             ToolbarItem(placement: .confirmationAction) {
                 HStack(spacing: 4) {
                     ShareLink(
-                        item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                        item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                         subject: Text(viewModel.market?.name ?? "Bain Luck"),
                         message: Text(shareMessage)
                     ) {
@@ -492,7 +492,7 @@ struct FuturesDetailView: View {
 
             // Share button
             ShareLink(
-                item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                 subject: Text(market.name),
                 message: Text(shareMessage)
             ) {

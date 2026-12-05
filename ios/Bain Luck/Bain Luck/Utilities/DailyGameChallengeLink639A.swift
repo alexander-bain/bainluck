@@ -53,7 +53,9 @@ nonisolated enum DailyGameChallengeLink639A {
         return cleanNickname(firstWord)
     }
 
-    /// Builds `https://bainluck.com/guess` with optional `group`, `day`, `n`, and valid `s` query fields.
+    /// Builds `https://bainluck.com/guess` with optional `group`, `day`, `n`, and valid `s` query fields
+    /// plus `#14758` outgoing share attribution (`utm_source=share`, `utm_medium=native`, `utm_campaign=game`,
+    /// `content_type=challenge`, `item_id=<day|group|daily>`).
     static func buildURL(
         score: Int,
         maxScore: Int,
@@ -61,32 +63,37 @@ nonisolated enum DailyGameChallengeLink639A {
         day: String? = nil,
         groupCode: String? = nil
     ) -> URL {
-        var components = URLComponents(string: baseURLString)!
-        var items: [URLQueryItem] = []
-
-        if let groupCode {
-            let trimmedGroup = groupCode.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedGroup.isEmpty {
-                items.append(URLQueryItem(name: "group", value: trimmedGroup))
-            }
+        var params: [(String, String?)] = []
+        let trimmedGroup = groupCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedGroup, !trimmedGroup.isEmpty {
+            params.append(("group", trimmedGroup))
         }
-
-        if let day {
-            let trimmedDay = day.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedDay.isEmpty {
-                items.append(URLQueryItem(name: "day", value: trimmedDay))
-            }
+        let trimmedDay = day?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedDay, !trimmedDay.isEmpty {
+            params.append(("day", trimmedDay))
         }
-
         if let cleanedName = cleanNickname(playerName) {
-            items.append(URLQueryItem(name: "n", value: cleanedName))
+            params.append(("n", cleanedName))
         }
-
         if score >= 0 && (maxScore <= 0 || score <= maxScore) {
-            items.append(URLQueryItem(name: "s", value: String(score)))
+            params.append(("s", String(score)))
         }
 
-        components.queryItems = items.isEmpty ? nil : items
-        return components.url ?? URL(string: baseURLString)!
+        let itemId: String
+        if let trimmedDay, !trimmedDay.isEmpty {
+            itemId = trimmedDay
+        } else if let trimmedGroup, !trimmedGroup.isEmpty {
+            itemId = trimmedGroup
+        } else {
+            itemId = "daily"
+        }
+
+        return buildOutgoingShareURL14758(
+            path: "/guess",
+            surface: .game,
+            contentType: .challenge,
+            itemId: itemId,
+            params: params
+        )
     }
 }
