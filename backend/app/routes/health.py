@@ -200,6 +200,18 @@ async def api_health_check():
             preview_authority = read_preview_authority_health(_redis_client)
         except Exception:
             preview_authority = None
+    if isinstance(preview_authority, dict):
+        last_rebind_at = None
+        rebind_count_24h = 0
+        if db_ok:
+            try:
+                from app.services.dnpl_auto_rebind import read_auto_rebind_health
+
+                last_rebind_at, rebind_count_24h = await read_auto_rebind_health()
+            except Exception:
+                last_rebind_at, rebind_count_24h = None, 0
+        preview_authority["last_auto_rebind_at"] = last_rebind_at
+        preview_authority["auto_rebind_count_24h"] = rebind_count_24h
 
     from fastapi.responses import JSONResponse
     return JSONResponse(

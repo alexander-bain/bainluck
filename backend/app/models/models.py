@@ -2773,6 +2773,25 @@ class DnplNamespaceRetirement(Base):
     )
 
 
+class DnplAutoRebindEvent(Base):
+    """Durable log of automatic DNPL rebinds on Redis primary switch (#14652)."""
+
+    __tablename__ = "dnpl_auto_rebind_events"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    bound_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
+    )
+    old_incarnation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    new_incarnation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    redis_run_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    redis_master_replid: Mapped[str] = mapped_column(String(40), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    __table_args__ = (
+        Index("ix_dnpl_auto_rebind_events_bound_at", "bound_at"),
+    )
+
+
 class DurableStateSnapshot(Base):
     """Cross-process last-good state that must outlive Redis (Queue 298, #1512).
 
