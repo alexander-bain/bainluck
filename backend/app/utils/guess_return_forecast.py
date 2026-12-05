@@ -37,7 +37,7 @@ from app.utils.guess_daily import PT_TZ
 
 logger = logging.getLogger(__name__)
 
-RETURN_FORECAST_TASK_NAME = "guess_return_forecast"
+# Counts-only nightly pass spends $0.00 (Call 146 LLM off); daily cap constant remains for eval summary compatibility.
 MAX_RETURN_FORECAST_COST_USD_PER_DAY = 0.50
 RETURN_FORECAST_RETENTION_DAYS = 60
 RETURN_FORECAST_SMALL_SAMPLE_THRESHOLD = 20
@@ -570,6 +570,7 @@ async def run_morning_return_forecast_grade(
                 ).all()
             returned_user_ids.update(int(row[0]) for row in piece4_uids if row[0] is not None)
         except (OperationalError, ProgrammingError):
+            # guess_user_plays may not exist in older or partial schemas.
             pass
 
         r_uids = (

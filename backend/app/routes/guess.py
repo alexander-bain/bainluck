@@ -1247,6 +1247,7 @@ async def _account_played_before_day(
             if prior_rating is not None:
                 return True
     except (OperationalError, ProgrammingError):
+        # Optional table may not exist before migrations run.
         pass
 
     try:
@@ -1261,6 +1262,7 @@ async def _account_played_before_day(
             if prior_play.first() is not None:
                 return True
     except (OperationalError, ProgrammingError):
+        # guess_user_plays may not exist before its migration lands.
         pass
 
     return False

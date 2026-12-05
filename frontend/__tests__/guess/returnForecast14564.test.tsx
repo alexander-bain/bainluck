@@ -414,7 +414,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
       }),
     },
   ])(
-    "prints no percentage or bare '%' in $place when fewer than 100 players exist (n = 99)",
+    "draws no card, '%' or placeholder text in $place below 100 players (n = 99), and keeps 'Back tomorrow?' panel on results only (648: A)",
     async ({ makeState, screenSelector, expectSelfPrompt }) => {
       saveGame(makeState());
       installFetchMock("first_session", "under_100");
@@ -430,11 +430,100 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
         await flushUi(3);
       }
       expect(host.querySelector(screenSelector)).not.toBeNull();
-      const card = host.querySelector('[data-testid="return-forecast-card"]');
-      expect(card).not.toBeNull();
+      expect(host.querySelector('[data-testid="return-forecast-card"]')).toBeNull();
       expect(host.querySelector('[data-testid="return-forecast-pct"]')).toBeNull();
-      expect(card?.textContent ?? "").not.toContain("%");
-      expect(host.querySelector('[data-testid="return-forecast-basis"]')?.textContent).toBe(TOO_FEW_PLAYERS_LINE);
+      expect(host.textContent ?? "").not.toContain("Chance you're back tomorrow");
+      expect(host.textContent ?? "").not.toContain(TOO_FEW_PLAYERS_LINE);
+      if (expectSelfPrompt) {
+        const panel = host.querySelector('[data-testid="return-self-forecast"]') as HTMLElement | null;
+        expect(panel).not.toBeNull();
+        expect(panel?.className).toContain("rounded-3xl");
+        expect(panel?.className).not.toContain("border-t");
+        expect(panel?.textContent ?? "").not.toContain("%");
+        expect(host.querySelector('[data-testid="return-self-yes"]')).not.toBeNull();
+        expect(host.querySelector('[data-testid="return-self-maybe"]')).not.toBeNull();
+        expect(host.querySelector('[data-testid="return-self-no"]')).not.toBeNull();
+      } else {
+        expect(host.querySelector('[data-testid="return-self-forecast"]')).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    {
+      place: "in-play card",
+      expectSelfPrompt: false,
+      expectedPct: "38%",
+      screenSelector: '[data-testid="card"]',
+      makeState: () => ({
+        packId: DAILY_PACK.id,
+        phase: "play" as const,
+        index: 0,
+        turn: 0,
+        here: [emptyEntry(DAILY_PACK, "Alex", "here")],
+        link: [],
+      }),
+    },
+    {
+      place: "step-end summary",
+      expectSelfPrompt: false,
+      expectedPct: "42%",
+      screenSelector: '[data-testid="step-end"]',
+      makeState: () => {
+        const alex = emptyEntry(DAILY_PACK, "Alex", "here");
+        for (let i = 0; i < DAILY_PACK.perRound; i += 1) {
+          alex.guesses[i] = fullGuess(DAILY_PACK.cards[i]);
+          alex.times[i] = 10;
+        }
+        return {
+          packId: DAILY_PACK.id,
+          phase: "round" as const,
+          index: DAILY_PACK.perRound - 1,
+          turn: 0,
+          here: [alex],
+          link: [],
+        };
+      },
+    },
+    {
+      place: "results",
+      expectSelfPrompt: true,
+      expectedPct: "60%",
+      screenSelector: '[data-testid="share"]',
+      makeState: () => ({
+        packId: DAILY_PACK.id,
+        phase: "results" as const,
+        index: DAILY_PACK.cards.length - 1,
+        turn: 0,
+        here: [
+          {
+            ...emptyEntry(DAILY_PACK, "Alex", "here"),
+            guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+            times: [10, 12, 14],
+          },
+        ],
+        link: [],
+      }),
+    },
+  ])(
+    "restores the forecast card with '%' in $place once 100+ players are observed (648: A)",
+    async ({ makeState, screenSelector, expectSelfPrompt, expectedPct }) => {
+      saveGame(makeState());
+      installFetchMock("first_session", "observed_200");
+      await act(async () => {
+        root?.render(<ChanceGame pack={DAILY_PACK} />);
+      });
+      await flushUi(5);
+      const carryOnBtn = host.querySelector('[data-testid="carry-on"]') as HTMLButtonElement | null;
+      if (carryOnBtn) {
+        await act(async () => {
+          carryOnBtn.click();
+        });
+        await flushUi(3);
+      }
+      expect(host.querySelector(screenSelector)).not.toBeNull();
+      expect(host.querySelector('[data-testid="return-forecast-card"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="return-forecast-pct"]')?.textContent).toBe(expectedPct);
       if (expectSelfPrompt) {
         expect(host.querySelector('[data-testid="return-self-forecast"]')).not.toBeNull();
       } else {
