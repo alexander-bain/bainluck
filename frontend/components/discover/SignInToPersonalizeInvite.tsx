@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import AccountPitchCard from "@/components/AccountPitchCard";
 import { dismissMoment } from "@/lib/accountPitchMoments";
 import { runDiscoverInviteSignIn } from "@/lib/discoverFeedbackGate";
@@ -23,14 +23,19 @@ export default function SignInToPersonalizeInvite({
   onSignInGoogle,
   onSignInApple,
 }: SignInToPersonalizeInviteProps) {
+  const handleDismiss = useCallback(() => {
+    dismissMoment("discover_like");
+    onClose();
+  }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") handleDismiss();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, handleDismiss]);
 
   if (!open) return null;
 
@@ -40,7 +45,7 @@ export default function SignInToPersonalizeInvite({
     // which won the tie and covered Google/Apple — #9767).
     <div
       className="fixed inset-0 z-[110] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
-      onClick={onClose}
+      onClick={handleDismiss}
       data-testid="discover-sign-in-invite"
     >
       <div
@@ -55,10 +60,7 @@ export default function SignInToPersonalizeInvite({
           headingId="discover-sign-in-invite-title"
           onSignInGoogle={() => runDiscoverInviteSignIn(onSignInGoogle, onClose)}
           onSignInApple={() => runDiscoverInviteSignIn(onSignInApple, onClose)}
-          onDismiss={() => {
-            dismissMoment("discover_like");
-            onClose();
-          }}
+          onDismiss={handleDismiss}
         />
       </div>
     </div>
