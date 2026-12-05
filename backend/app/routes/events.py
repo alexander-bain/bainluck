@@ -32277,25 +32277,16 @@ class _RelatedFuturesBuildAbandoned(Exception):
     """The leader request for a cold related-futures build was cancelled before finishing."""
 
 
-async def _fallback_or_503_related_futures(event_id: int, *, reason: str) -> dict:
-    """Serve any stored mirror on timeout/DB-cancel and schedule one background refresh (#14811)."""
-    from app.utils import related_futures_cache as rfc
-
+def _timeout_503_related_futures(event_id: int, *, reason: str) -> HTTPException:
+    """Schedule one background refresh and build a 503 on timeout/DB-cancel (#14811)."""
     _serve_stale_and_refresh(
         f"related_futures:{event_id}", lambda: _rebuild_related_futures(event_id)
     )
-    fallback = await asyncio.to_thread(rfc.read_stored_fallback, event_id)
-    if fallback is not None:
-        logger.warning(
-            "related-futures build %s — serving stored copy and refreshing behind",
-            reason,
-        )
-        return _strip_related_futures_american_odds(fallback)
     logger.warning(
-        "related-futures build %s with no stored copy — returning 503 and refreshing behind",
+        "related-futures build %s — returning 503 and refreshing behind",
         reason,
     )
-    raise HTTPException(
+    return HTTPException(
         status_code=503,
         detail="Related futures temporarily unavailable",
     )
@@ -32318,10 +32309,10 @@ async def _coalesced_related_futures_build(
             try:
                 async with asyncio.timeout(budget):
                     return await asyncio.shield(shared)
-            except TimeoutError:
-                return await _fallback_or_503_related_futures(
+            except TimeoutError as exc:
+                raise _timeout_503_related_futures(
                     event_id, reason="waiter_timeout"
-                )
+                ) from exc
             except _RelatedFuturesBuildAbandoned:
                 continue
 
@@ -32351,21 +32342,10 @@ async def _coalesced_related_futures_build(
         except Exception as exc:
             if isinstance(exc, TimeoutError) or is_query_canceled(exc):
                 reason = "timeout" if isinstance(exc, TimeoutError) else "db_canceled"
-                try:
-                    fallback = await _fallback_or_503_related_futures(
-                        event_id, reason=reason
-                    )
-                except Exception as fb_exc:
-                    if not shared.done():
-                        shared.set_exception(fb_exc)
-                    raise
-                except BaseException:
-                    if not shared.done():
-                        shared.set_exception(_RelatedFuturesBuildAbandoned())
-                    raise
+                err = _timeout_503_related_futures(event_id, reason=reason)
                 if not shared.done():
-                    shared.set_result(fallback)
-                return fallback
+                    shared.set_exception(err)
+                raise err from exc
             if not shared.done():
                 shared.set_exception(exc)
             raise

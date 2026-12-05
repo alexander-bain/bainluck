@@ -1,6 +1,7 @@
 """Guard tests for #14811: cold /related-futures builds stay bounded inside
-Heroku's 30 s limit, coalesce concurrent requests per event, and serve any
-stored copy behind a background refresh on timeout or SQLSTATE 57014.
+Heroku's 30 s limit, coalesce concurrent requests per event, and fail fast
+with HTTP 503 behind a background refresh on timeout or SQLSTATE 57014 without
+serving copies that `read()` refused.
 """
 
 from __future__ import annotations
@@ -40,20 +41,19 @@ class _Session:
         return None
 
 
-def _body(event_id: int = 7, *, include_american_odds: bool = False) -> dict:
-    future_row = {
-        "market_id": 100,
-        "market_name": "Championship",
-        "probability": 0.45,
-        "outcome_name": "Home",
-    }
-    if include_american_odds:
-        future_row["american_odds"] = 120
+def _body(event_id: int = 7) -> dict:
     return {
         "event_id": event_id,
         "home_team": "Home",
         "away_team": "Away",
-        "home_team_futures": [future_row],
+        "home_team_futures": [
+            {
+                "market_id": 100,
+                "market_name": "Championship",
+                "probability": 0.45,
+                "outcome_name": "Home",
+            }
+        ],
         "away_team_futures": [],
         "series_markets": [],
         "total_count": 1,
@@ -72,14 +72,9 @@ def _stamped(
     age_s: float = 0.0,
     event_id: int = 7,
     build_version: str | None = None,
-    include_american_odds: bool = False,
 ) -> dict:
     created = datetime.now(timezone.utc) - timedelta(seconds=age_s)
-    payload = rfc.stamp(
-        _body(event_id, include_american_odds=include_american_odds),
-        source_status=status,
-        created_at=created,
-    )
+    payload = rfc.stamp(_body(event_id), source_status=status, created_at=created)
     if build_version is not None:
         payload[concept_cache.ENVELOPE_FIELD][rfc.BUILD_FIELD] = build_version
     return payload
@@ -101,14 +96,10 @@ def test_inline_build_budget_is_well_below_heroku_30s_limit():
 
 
 @pytest.mark.asyncio
-async def test_cold_build_timeout_with_expired_mirror_serves_stored_copy_and_refreshes():
+async def test_cold_build_timeout_never_serves_refused_expired_mirror_and_returns_503():
     rc = _FakeRedis()
     over = rfc.stale_serve_ceiling_seconds("live") + 120
-    rfc.write(
-        7,
-        _stamped("live", age_s=over, include_american_odds=True),
-        rc=rc,
-    )
+    rfc.write(7, _stamped("live", age_s=over), rc=rc)
     rc.delete(rfc.keys_for(7).primary)
     assert rfc.read(7, rc=rc) == (None, "stale_too_old")
 
@@ -118,26 +109,25 @@ async def test_cold_build_timeout_with_expired_mirror_serves_stored_copy_and_ref
         await asyncio.sleep(5.0)
         return _body(event_id), "live", [], True
 
-    def _capture_refresh(name, _rebuild):
-        refreshed.append(name)
-        return True
-
     with (
         patch.object(rfc, "get_client", return_value=rc),
         patch.object(rfc, "INLINE_BUILD_BUDGET_SECONDS", 0.03),
         patch.object(events_route, "_build_related_futures", _slow_build),
-        patch.object(events_route, "_serve_stale_and_refresh", _capture_refresh),
+        patch.object(
+            events_route,
+            "_serve_stale_and_refresh",
+            lambda name, _rebuild: refreshed.append(name) or True,
+        ),
     ):
-        out = await events_route.get_related_futures(7, False, _Session())
+        with pytest.raises(HTTPException) as exc_info:
+            await events_route.get_related_futures(7, False, _Session())
 
-    assert out["event_id"] == 7
-    assert out[concept_cache.ENVELOPE_FIELD]["availability"] == concept_cache.AVAILABILITY_STALE_OK
-    assert "american_odds" not in out["home_team_futures"][0]
+    assert exc_info.value.status_code == 503
     assert refreshed == ["related_futures:7"]
 
 
 @pytest.mark.asyncio
-async def test_stale_build_rebuilds_when_fast_but_serves_stored_mirror_on_timeout():
+async def test_stale_build_rebuilds_when_fast_and_returns_503_on_timeout():
     rc = _FakeRedis()
     rfc.write(7, _stamped("completed", age_s=10, build_version="rf-v0-old"), rc=rc)
     assert rfc.read(7, rc=rc) == (None, "stale_build")
@@ -176,10 +166,10 @@ async def test_stale_build_rebuilds_when_fast_but_serves_stored_mirror_on_timeou
             lambda name, _rebuild: refreshed.append(name) or True,
         ),
     ):
-        slow_out = await events_route.get_related_futures(8, False, _Session())
+        with pytest.raises(HTTPException) as exc_info:
+            await events_route.get_related_futures(8, False, _Session())
 
-    assert slow_out["event_id"] == 8
-    assert slow_out[concept_cache.ENVELOPE_FIELD]["availability"] == concept_cache.AVAILABILITY_STALE_OK
+    assert exc_info.value.status_code == 503
     assert refreshed == ["related_futures:8"]
 
 
@@ -210,7 +200,7 @@ async def test_cold_build_timeout_with_no_stored_copy_returns_503_not_empty_200(
 
 
 @pytest.mark.asyncio
-async def test_sqlstate_57014_degrades_to_stored_or_503_while_other_errors_propagate():
+async def test_sqlstate_57014_returns_503_and_refreshes_while_other_errors_propagate():
     rc = _FakeRedis()
     over = rfc.stale_serve_ceiling_seconds("live") + 60
     rfc.write(7, _stamped("live", age_s=over), rc=rc)
@@ -232,12 +222,13 @@ async def test_sqlstate_57014_degrades_to_stored_or_503_while_other_errors_propa
             lambda name, _rebuild: refreshed.append(name) or True,
         ),
     ):
-        fallback_out = await events_route.get_related_futures(7, False, _Session())
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(HTTPException) as exc_7:
+            await events_route.get_related_futures(7, False, _Session())
+        with pytest.raises(HTTPException) as exc_99:
             await events_route.get_related_futures(99, False, _Session())
 
-    assert fallback_out[concept_cache.ENVELOPE_FIELD]["availability"] == concept_cache.AVAILABILITY_STALE_OK
-    assert exc_info.value.status_code == 503
+    assert exc_7.value.status_code == 503
+    assert exc_99.value.status_code == 503
     assert refreshed == ["related_futures:7", "related_futures:99"]
 
     async def _bug_build(event_id, db, debug=False):
@@ -274,7 +265,6 @@ async def test_eight_concurrent_cold_requests_coalesce_to_one_build():
             for _ in range(8)
         ]
         await leader_entered.wait()
-        # Let all seven waiters register onto _RELATED_FUTURES_INFLIGHT before releasing.
         await asyncio.sleep(0.01)
         release_build.set()
         results = await asyncio.gather(*tasks)
@@ -287,6 +277,44 @@ async def test_eight_concurrent_cold_requests_coalesce_to_one_build():
         for r in results
     )
     assert events_route._RELATED_FUTURES_INFLIGHT == {}
+
+
+@pytest.mark.asyncio
+async def test_eight_concurrent_timeouts_coalesce_to_one_503_and_refresh():
+    rc = _FakeRedis()
+    build_calls = 0
+    leader_entered = asyncio.Event()
+    refreshed: list[str] = []
+
+    async def _slow_build(event_id, db, debug=False):
+        nonlocal build_calls
+        build_calls += 1
+        leader_entered.set()
+        await asyncio.sleep(5.0)
+        return _body(event_id), "live", [], True
+
+    with (
+        patch.object(rfc, "get_client", return_value=rc),
+        patch.object(rfc, "INLINE_BUILD_BUDGET_SECONDS", 0.05),
+        patch.object(events_route, "_build_related_futures", _slow_build),
+        patch.object(
+            events_route,
+            "_serve_stale_and_refresh",
+            lambda name, _rebuild: refreshed.append(name) or True,
+        ),
+    ):
+        leader = asyncio.create_task(events_route.get_related_futures(7, False, _Session()))
+        await leader_entered.wait()
+        await asyncio.sleep(0.01)
+        waiters = [
+            asyncio.create_task(events_route.get_related_futures(7, False, _Session()))
+            for _ in range(7)
+        ]
+        outcomes = await asyncio.gather(leader, *waiters, return_exceptions=True)
+
+    assert build_calls == 1
+    assert all(isinstance(o, HTTPException) and o.status_code == 503 for o in outcomes)
+    assert refreshed == ["related_futures:7"]
 
 
 @pytest.mark.asyncio
