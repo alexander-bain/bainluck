@@ -24,14 +24,11 @@ final class DailyLabelingStore14562: ObservableObject {
     }
 
     var primaryDailyBatch: UnifiedBatchSummaryOption14562? {
-        batches.first(where: { $0.isDailyTriage }) ?? batches.first
+        batches.first(where: { $0.isDailyTriage })
     }
 
     var remainingDailyCount: Int {
-        if let daily = batches.first(where: { $0.isDailyTriage }) {
-            return daily.remainingCount
-        }
-        return batches.first?.remainingCount ?? 0
+        batches.first(where: { $0.isDailyTriage })?.remainingCount ?? 0
     }
 
     var hasPendingDailyCards: Bool {

@@ -146,35 +146,39 @@ final class DailyLabelingViewModel14562: ObservableObject {
         errorMessage = nil
         defer { isSubmitting = false }
 
+        let submittedBatchId = detail.batchId
+        let submittedItemKey = item.itemKey
         let trimmedNote = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = UnifiedLabelAnswerRequest14562(
-            batchId: detail.batchId,
+            batchId: submittedBatchId,
             grader: nil,
             expert: false,
             position: item.position,
-            itemKey: item.itemKey,
+            itemKey: submittedItemKey,
             answer: choice.value,
             note: trimmedNote.isEmpty ? nil : trimmedNote
         )
 
         do {
             let res = try await submitAnswerHandler(req)
-            remainingItems.removeFirst()
-            noteText = ""
-            if let score = res.checkScore {
-                checkScore = score
+            if selectedBatchId == submittedBatchId {
+                remainingItems.removeAll { $0.itemKey == submittedItemKey }
+                noteText = ""
+                if let score = res.checkScore {
+                    checkScore = score
+                }
+                if let line = res.checkFeedback?.line, !line.isEmpty {
+                    lastFeedbackLine = line
+                    lastFeedbackCaught = res.checkFeedback?.caught
+                } else {
+                    lastFeedbackLine = nil
+                    lastFeedbackCaught = nil
+                }
             }
             if let streak = res.dailyStreak {
                 dailyStreak = streak
             }
-            if let line = res.checkFeedback?.line, !line.isEmpty {
-                lastFeedbackLine = line
-                lastFeedbackCaught = res.checkFeedback?.caught
-            } else {
-                lastFeedbackLine = nil
-                lastFeedbackCaught = nil
-            }
-            if let idx = batches.firstIndex(where: { $0.batchId == detail.batchId }) {
+            if let idx = batches.firstIndex(where: { $0.batchId == submittedBatchId }) {
                 let existing = batches[idx]
                 batches[idx] = UnifiedBatchSummaryOption14562(
                     batchId: existing.batchId,
@@ -189,7 +193,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 )
             }
             DailyLabelingStore14562.shared.applyAnsweredCard(
-                batchId: detail.batchId,
+                batchId: submittedBatchId,
                 dailyStreak: res.dailyStreak
             )
         } catch {
@@ -309,6 +313,7 @@ struct DailyLabelingView14562: View {
                             .foregroundStyle(isSelected ? .white : .primary)
                         }
                         .buttonStyle(.plain)
+                        .disabled(vm.isSubmitting)
                     }
                 }
             }

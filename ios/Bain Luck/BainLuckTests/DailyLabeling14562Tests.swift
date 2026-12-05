@@ -212,6 +212,175 @@ final class DailyLabeling14562Tests: XCTestCase {
         store.reset()
     }
 
+    func testSwitchingToEmptyBatchMidSubmitDoesNotCrashOrRemoveOtherSetCard() async throws {
+        let store = DailyLabelingStore14562.shared
+        store.reset()
+        defer { store.reset() }
+
+        let batchA = UnifiedBatchSummaryOption14562(
+            batchId: "daily-2026-12-04",
+            surface: "daily_triage",
+            questionKind: "keep_fix_drop",
+            title: "Today's Discover Cards",
+            shortLabel: "Today's set",
+            intro: "Check each card.",
+            exampleCount: 0,
+            totalItems: 5,
+            completedCount: 3
+        )
+        let batchB = UnifiedBatchSummaryOption14562(
+            batchId: "eval-empty",
+            surface: "ranking_eval",
+            questionKind: "keep_fix_drop",
+            title: "Ranking Review",
+            shortLabel: "Ranking",
+            intro: "Empty set.",
+            exampleCount: 0,
+            totalItems: 2,
+            completedCount: 2
+        )
+        let listResponse = UnifiedBatchListResponse14562(
+            grader: "helper",
+            allowedCategories: nil,
+            dailyStreak: 4,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            dailyStatusMessage: nil,
+            batches: [batchA, batchB]
+        )
+        let detailA = Self.sampleBatchDetail(itemCount: 2)
+        let detailB = UnifiedBatchDetailResponse14562(
+            batchId: "eval-empty",
+            surface: "ranking_eval",
+            questionKind: "keep_fix_drop",
+            title: "Ranking Review",
+            shortLabel: "Ranking",
+            intro: "Empty set.",
+            instructions: [],
+            choices: detailA.choices,
+            examples: [],
+            totalItems: 2,
+            alreadyCompleted: 2,
+            checkScore: nil,
+            dailyStreak: 4,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: []
+        )
+
+        var startedContinuation: CheckedContinuation<Void, Never>?
+        var resumeContinuation: CheckedContinuation<Void, Never>?
+
+        let vm = DailyLabelingViewModel14562(
+            fetchBatchesHandler: { listResponse },
+            fetchBatchDetailHandler: { batchId in
+                batchId == "eval-empty" ? detailB : detailA
+            },
+            submitAnswerHandler: { req in
+                startedContinuation?.resume()
+                startedContinuation = nil
+                await withCheckedContinuation { cont in
+                    resumeContinuation = cont
+                }
+                return UnifiedLabelAnswerResponse14562(
+                    status: "ok",
+                    batchId: req.batchId,
+                    surface: "daily_triage",
+                    itemKey: req.itemKey,
+                    position: req.position,
+                    answer: req.answer,
+                    grader: "helper",
+                    expert: false,
+                    checkFeedback: nil,
+                    checkScore: nil,
+                    dailyStreak: 5
+                )
+            }
+        )
+
+        await vm.load()
+        XCTAssertEqual(vm.selectedBatchId, "daily-2026-12-04")
+        XCTAssertEqual(vm.remainingItems.count, 2)
+
+        await withCheckedContinuation { started in
+            startedContinuation = started
+            Task { @MainActor in
+                await vm.submit(choice: LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "Looks right"))
+            }
+        }
+        XCTAssertTrue(vm.isSubmitting)
+
+        try await vm.selectBatch("eval-empty")
+        XCTAssertEqual(vm.selectedBatchId, "eval-empty")
+        XCTAssertTrue(vm.remainingItems.isEmpty)
+
+        resumeContinuation?.resume()
+        resumeContinuation = nil
+
+        for _ in 0..<20 where vm.isSubmitting {
+            await Task.yield()
+        }
+
+        XCTAssertFalse(vm.isSubmitting)
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertEqual(vm.selectedBatchId, "eval-empty")
+        XCTAssertTrue(vm.remainingItems.isEmpty)
+        XCTAssertEqual(vm.batches.first(where: { $0.batchId == "daily-2026-12-04" })?.remainingCount, 1)
+    }
+
+    func testNonDailySetDoesNotInflateRemainingDailyCount() {
+        let store = DailyLabelingStore14562()
+        let evalOnly = UnifiedBatchSummaryOption14562(
+            batchId: "eval-1",
+            surface: "ranking_eval",
+            questionKind: "keep_fix_drop",
+            title: "Ranking Review",
+            shortLabel: "Ranking",
+            intro: "Side set",
+            exampleCount: 0,
+            totalItems: 5,
+            completedCount: 0
+        )
+        store.apply(batchList: UnifiedBatchListResponse14562(
+            grader: "helper",
+            allowedCategories: nil,
+            dailyStreak: 2,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            dailyStatusMessage: nil,
+            batches: [evalOnly]
+        ))
+
+        XCTAssertEqual(store.remainingDailyCount, 0)
+        XCTAssertFalse(store.hasPendingDailyCards)
+        XCTAssertNil(store.primaryDailyBatch)
+
+        let dailyBatch = UnifiedBatchSummaryOption14562(
+            batchId: "daily-2026-12-04",
+            surface: "daily_triage",
+            questionKind: "keep_fix_drop",
+            title: "Today's Discover Cards",
+            shortLabel: "Today's set",
+            intro: "Daily set",
+            exampleCount: 0,
+            totalItems: 5,
+            completedCount: 3
+        )
+        store.apply(batchList: UnifiedBatchListResponse14562(
+            grader: "helper",
+            allowedCategories: nil,
+            dailyStreak: 2,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            dailyStatusMessage: nil,
+            batches: [evalOnly, dailyBatch]
+        ))
+
+        XCTAssertEqual(store.remainingDailyCount, 2)
+        XCTAssertTrue(store.hasPendingDailyCards)
+        XCTAssertEqual(store.primaryDailyBatch?.batchId, "daily-2026-12-04")
+    }
+
     func testUnlistedReaderAsksOnceAndSkipsForegroundReChecksFor24Hours() async {
         let suiteName = "DailyLabeling14562Tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
