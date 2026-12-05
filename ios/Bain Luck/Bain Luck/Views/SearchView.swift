@@ -310,8 +310,8 @@ struct SearchView: View {
             keyboardSelection.reconcile(with: routes)
         }
         #endif
-        .onChange(of: navCoordinator.pendingRoute) { _, _ in
-            // Search tab doesn't handle route pushes — handled by feed/myStuff
+        .onChange(of: navCoordinator.pendingRoute, initial: true) { _, _ in
+            Self.consumePendingRouteIfSelected(navCoordinator: navCoordinator, path: &path)
         }
         // The orientation observer that used to live here drove
         // `landscapeColumns`, which nothing read (#3723). Its only real effect
@@ -319,6 +319,21 @@ struct SearchView: View {
         // trap, which measures the SCREEN and not the window. Column count now
         // comes from a `GeometryReader` on the grid itself, which IS the window
         // and updates on rotation without an observer.
+    }
+
+    /// Consumes a queued `pendingRoute` when Search owns the active tab (`624: A`).
+    /// Cold starts need `initial: true` on `.onChange(of: navCoordinator.pendingRoute)`
+    /// (matching `LeaguesView`) because `TabView` builds `SearchView` lazily after
+    /// `handleURL` has already switched `selectedTab` to `.search` and set `pendingRoute`.
+    @MainActor
+    static func consumePendingRouteIfSelected(
+        navCoordinator: NavigationCoordinator,
+        path: inout NavigationPath
+    ) {
+        if navCoordinator.selectedTab == .search,
+           let route = navCoordinator.consumeRoute() {
+            path.append(route)
+        }
     }
 
     /// Drains a deep-link query (`bainluck://search?q=…`) onto the field.
