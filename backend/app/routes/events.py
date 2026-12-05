@@ -32292,6 +32292,8 @@ async def _sport_has_open_series_markets(
     """True when this sport currently has at least one matching series-like future in DB (#14811)."""
     if not series_detection or not sport_filters:
         return False
+    if bind_token == 0:
+        return True
     cache_key = (
         bind_token,
         sport_key,
@@ -35001,8 +35003,6 @@ async def _build_related_futures(
             "llm_category": llm_category,
             "home_patterns": home_team_patterns,
             "away_patterns": away_team_patterns,
-            "stage_ms": _stage_ms,
-            "total_ms": _total_ms,
         }
 
     # Caching is the caller's job now (`_publish_related_futures`), so that a

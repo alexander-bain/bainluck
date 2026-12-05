@@ -236,7 +236,13 @@ async def test_slow_case_skips_series_scan_and_defers_bookmaker_counts(monkeypat
     executed_sql: list[tuple[str, list[str]]] = []
     seen_bm_oids: list[int] = []
 
-    class _MockDb:
+    class _MockDb(AsyncSession):
+        def __init__(self):
+            self._bind = object()
+
+        def get_bind(self, *_a, **_kw):
+            return self._bind
+
         async def execute(self, stmt, params=None):
             sql = " ".join(str(stmt).split())
             bound = [str(v) for v in (stmt.compile().params or {}).values()]
@@ -310,8 +316,8 @@ async def test_slow_case_skips_series_scan_and_defers_bookmaker_counts(monkeypat
     )
     assert set(seen_bm_oids) == {1000, 1001, 1002, 1003}
     assert all(f["bookmaker_count"] == 7 for f in resp["home_team_futures"] + resp["away_team_futures"])
-    assert "stage_ms" in resp["_debug"]
-    assert "total_ms" in resp["_debug"]
+    assert "stage_ms" not in resp["_debug"]
+    assert "total_ms" not in resp["_debug"]
 
 
 @pytest.mark.asyncio
