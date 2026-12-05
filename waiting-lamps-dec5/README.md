@@ -10,3 +10,5 @@ The floor uses the public Factory snapshot published December 5 at 6:14:42 AM PT
 | The latest lamp read failed | [Last good reading](failed-390.png) | [Last good reading](failed-1440.png) |
 
 In the failed-read fixture, the previous lamp stays lit. Its last good read was December 4 at 11:58 PM PT. The rest of the floor still reads successfully.
+
+The phone pictures keep the times with “PT” and show the bay status labels at the same size and contrast as their counts. The simulated floor reads at 6:26 AM PT, then at 6:27 AM PT for the failed lamp read.
