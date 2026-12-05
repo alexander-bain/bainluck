@@ -2750,9 +2750,18 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
                         }
                         if reranked_markets:
                             async with prices.waited("rerank"):
+                                rerank_kwargs = (
+                                    {"skip_locked": True}
+                                    if (
+                                        not final_drain
+                                        and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+                                        and getattr(rerank_market_fields_stmt, "_supports_skip_locked", False)
+                                    )
+                                    else {}
+                                )
                                 stats["ranks_rederived"] += (
                                     await session.execute(
-                                        rerank_market_fields_stmt(sorted(reranked_markets))
+                                        rerank_market_fields_stmt(sorted(reranked_markets), **rerank_kwargs)
                                     )
                                 ).rowcount
                         # #11929 — bounded chart history from the committed

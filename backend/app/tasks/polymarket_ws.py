@@ -2664,19 +2664,29 @@ def chunk_price_update_execution(
     return _pm_chunk_price_update_template(bool(nowait) and not skip, skip), parameters
 
 
-@lru_cache(maxsize=1)
-def _pm_rerank_market_fields_template() -> Executable:
+@lru_cache(maxsize=2)
+def _pm_rerank_market_fields_template(*, skip_locked: bool = False) -> Executable:
     from sqlalchemy import bindparam
     from app.utils.futures_rank import rerank_market_fields_stmt
 
-    return rerank_market_fields_stmt(bindparam("market_ids", expanding=True))
+    return rerank_market_fields_stmt(
+        bindparam("market_ids", expanding=True),
+        skip_locked=skip_locked,
+    )
 
 
 def pm_rerank_market_fields_execution(
     market_ids: Iterable[int],
+    *,
+    skip_locked: bool = False,
 ) -> tuple[Executable, dict[str, Any]]:
     """Reuse the field rule; each transaction still names its whole markets."""
-    return _pm_rerank_market_fields_template(), {"market_ids": list(market_ids)}
+    return _pm_rerank_market_fields_template(skip_locked=skip_locked), {
+        "market_ids": list(market_ids)
+    }
+
+
+pm_rerank_market_fields_execution._supports_skip_locked = True
 
 
 def _pm_lock_isolated_chunks(
@@ -5095,9 +5105,20 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                     row.market_id for row in written_rows
                 }
                 if reranked_markets:
+                    rerank_kwargs = (
+                        {"skip_locked": True}
+                        if (
+                            not final
+                            and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+                            and getattr(pm_rerank_market_fields_execution, "_supports_skip_locked", False)
+                        )
+                        else {}
+                    )
                     stats["ranks_rederived"] += (
                         await session.execute(
-                            *pm_rerank_market_fields_execution(sorted(reranked_markets))
+                            *pm_rerank_market_fields_execution(
+                                sorted(reranked_markets), **rerank_kwargs
+                            )
                         )
                     ).rowcount
                 # #11929 — bounded chart history from the committed write: the
@@ -5170,8 +5191,13 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             # episode's first timeout (no probe yet) was the logged error — on
             # the 50 ms budget; a fast game chunk's 1 ms first try is counted.
             # Rerank and commit failures keep their error log on every attempt.
+            non_event_chunk = bool(chunk) and all(
+                event_id_by_outcome.get(oid) is None or oid in non_blend_outcome_ids
+                for oid in chunk
+            )
             counted_timeout = (
-                (probe or (short_first_wait and not final)) and price_lock_timed_out
+                (probe or ((short_first_wait or non_event_chunk) and not final))
+                and price_lock_timed_out
             )
             if probe_refused or counted_timeout:
                 # #10090 recovery: a refused probe waited for nothing (a timed
@@ -5458,8 +5484,20 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                     # #6598: a withdrawn leg leaves the field `rank` orders.
                     markets = sorted({row.market_id for row in rows})
                     if markets:
+                        bind = getattr(session, "bind", None)
+                        rerank_kwargs = (
+                            {"skip_locked": True}
+                            if (
+                                not final
+                                and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+                                and getattr(rerank_market_fields_stmt, "_supports_skip_locked", False)
+                            )
+                            else {}
+                        )
                         stats["ranks_rederived"] += (
-                            await session.execute(rerank_market_fields_stmt(markets))
+                            await session.execute(
+                                rerank_market_fields_stmt(markets, **rerank_kwargs)
+                            )
                         ).rowcount
                     if withdrawal_debt is not None:
                         # The withdrawal commits only with its owed removal.
