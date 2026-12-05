@@ -39,21 +39,19 @@ final class DiscoverCardDynamicTypeTests: XCTestCase {
     /// - `size: 96` is a decorative watermark at 0.08–0.10 opacity. It is never
     ///   read, so ramping it would move a background glyph behind live text for
     ///   no legibility gain.
-    /// - `size: heroNumeralSize` IS the ramp — an `@ScaledMetric` value, not a
-    ///   literal. `Font.system(size:weight:)` has no `relativeTo:` variant, so
-    ///   this is the mechanism, not an exception to it.
-    /// - `size: min(shareIconSizeAX, ...)`, `size: min(chipFontSizeAX, ...)`, and
-    ///   `size: min(cardTitleSizeAX, ...)` are `@ScaledMetric`-backed accessibility
-    ///   caps used only under `isAccessibilitySize` so cards honor Dynamic Type up
-    ///   to an explicit AX cap while standard sizes use built-in text styles.
+    /// - `resolvedHeroNumeralSize` caps the scaled hero metric when space is
+    ///   limited. The other caps also take their sizes from scaled metrics.
     private static let allowedFixedSizeTokens = [
         "size: 96",
         "size: heroNumeralSize",
+        "size: resolvedHeroNumeralSize",
+        "size: min(heroUnitSizeAX,",
         "size: min(shareIconSizeAX,",
         "size: min(chipFontSizeAX,",
         "size: min(cardTitleSizeAX,",
     ]
     private static let scaledMetricCaps: [(token: String, metricVar: String)] = [
+        ("size: min(heroUnitSizeAX,", "heroUnitSizeAX"),
         ("size: min(shareIconSizeAX,", "shareIconSizeAX"),
         ("size: min(chipFontSizeAX,", "chipFontSizeAX"),
         ("size: min(cardTitleSizeAX,", "cardTitleSizeAX"),
@@ -144,6 +142,11 @@ final class DiscoverCardDynamicTypeTests: XCTestCase {
             text.contains("@ScaledMetric(relativeTo: .largeTitle) private var heroNumeralSize"),
             "the hero numeral must ramp, or it drifts against the .headline name below it"
         )
+        let resolver = try XCTUnwrap(text.range(of: "private var resolvedHeroNumeralSize: CGFloat {"))
+        let resolverEnd = try XCTUnwrap(text.range(of: "\n    }", range: resolver.upperBound..<text.endIndex))
+        let resolution = text[resolver.upperBound..<resolverEnd.lowerBound]
+        XCTAssertTrue(resolution.contains("return heroNumeralSize"))
+        XCTAssertTrue(resolution.contains("min(heroNumeralSize,"))
         XCTAssertFalse(
             text.contains(".font(.system(size: 52"),
             "52pt frozen over a scaling name is the mixed-metric bug itself"

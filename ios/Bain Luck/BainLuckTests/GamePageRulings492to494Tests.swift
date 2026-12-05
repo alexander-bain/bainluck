@@ -495,13 +495,17 @@ final class GamePageRulings492to494Tests: XCTestCase {
                         ("NFL", scrolledNFL.image, "SF 24 - WAS 21"),
                         ("NBA", scrolledNBA.image, "OKC 108 - MIN 104"),
                     ] {
-                        let navBoxes = try ocrBoxes(in: scrolledImg).filter { $0.rect.maxY <= 120 && $0.rect.minX > 45 && $0.rect.maxX < 310 }
+                        // Read the title without the large chart controls just below it.
+                        let navBoxes = try croppedOCRBoxes(
+                            in: scrolledImg, rectPt: CGRect(x: 45, y: 30, width: 265, height: 80)
+                        ).filter { $0.rect.maxY <= 120 && $0.rect.minX > 45 && $0.rect.maxX < 310 }
                         let rawJoined = navBoxes.map(\.text).joined(separator: " ")
                         // Vision occasionally emits Cyrillic homoglyphs (e.g. О in OKC) under language-agnostic detection.
                         let joined = rawJoined
                             .replacingOccurrences(of: "\u{041E}", with: "O")
                             .replacingOccurrences(of: "\u{041A}", with: "K")
                             .replacingOccurrences(of: "\u{0421}", with: "C")
+                            .replacingOccurrences(of: "–", with: "-")
                         XCTAssertFalse(joined.contains("…") || joined.contains("..."),
                                        "\(label) \(schemeName) \(sizeName) sticky nav title clipped: \(joined)")
                         if size == .accessibility5 {
