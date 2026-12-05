@@ -158,6 +158,7 @@ final class DailyGame12619Tests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        tracker.recordBetCheckAnswered()
         let vm = DailyGameViewModel12619(
             loader: { edition },
             tracker: tracker,
@@ -498,6 +499,7 @@ final class DailyGame12619Tests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        tracker.recordBetCheckAnswered()
         tracker.saveLocalCompletion(
             DailyGameReturnPing12619.CompletionSnapshot(
                 dayPT: "2026-12-03",
@@ -633,6 +635,7 @@ final class DailyGame12619Tests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        tracker.recordBetCheckAnswered()
         let vm = DailyGameViewModel12619(
             loader: { edition },
             tracker: tracker,

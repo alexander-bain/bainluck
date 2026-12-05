@@ -99,6 +99,17 @@ struct DailyGameView12619: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DS.surface)
 
+            case .betCheckGate:
+                if let pack = vm.pack {
+                    dailyGameScrollPage {
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerSection(pack: pack)
+                            stepStrip(pack: pack)
+                            betCheckCard(choice: vm.betCheckChoice)
+                        }
+                    }
+                }
+
             case .playingCard:
                 if let pack = vm.pack, let card = vm.currentCard {
                     dailyGameScrollPage {
@@ -729,10 +740,6 @@ struct DailyGameView12619: View {
                     .foregroundStyle(DS.textSecondaryReadable)
             }
 
-            if vm.showsBetCheckOnCurrentReveal {
-                betCheckCard(choice: vm.betCheckChoice)
-            }
-
             if vm.canAdvanceCurrentReveal {
                 Button {
                     vm.advanceAfterReveal()
@@ -767,14 +774,27 @@ struct DailyGameView12619: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if let choice {
-                HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 12) {
                     Text(DailyGameCopy12619.betCheckReply(choice))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DS.greenReadable)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                        .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
+
+                    Button {
+                        vm.beginCard1AfterBetCheck()
+                    } label: {
+                        Text(DailyGameCopy12619.betCheckBeginButton)
+                            .font(.headline)
+                            .foregroundStyle(DS.textOnAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(DS.blueReadable)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dailyGame12619.betCheck.begin")
                 }
-                .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
             } else {
                 Group {
                     if dynamicTypeSize.isAccessibilitySize {

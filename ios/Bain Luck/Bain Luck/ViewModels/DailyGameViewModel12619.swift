@@ -33,6 +33,7 @@ final class DailyGameViewModel12619: ObservableObject {
     enum Phase: Equatable {
         case loading
         case failed(String)
+        case betCheckGate
         case playingCard
         case revealedCard(CardReveal)
         case stepComplete(Int)
@@ -291,7 +292,11 @@ final class DailyGameViewModel12619: ObservableObject {
             stepTimes = Array(repeating: 0, count: max(1, loaded.pack.steps.count))
             timedOutIndices = []
             currentIndex = 0
-            prepareCurrentCard()
+            if !betCheckCompletedOnDevice {
+                phase = .betCheckGate
+            } else {
+                prepareCurrentCard()
+            }
         } catch let error as APIError {
             if case .httpError(let code, _) = error, code == 503 {
                 phase = .failed(DailyGameCopy12619.unscheduledDetailFallback)
@@ -412,25 +417,33 @@ final class DailyGameViewModel12619: ObservableObject {
         }
     }
 
-    /// `632` / Call 145: show the bet-check beat only once per device on a non-replay Card 1 reveal
-    /// (while keeping the reply visible during that same reveal after the player taps Yes/No).
+    /// `653: C` (replacing reveal-time `632`): show the bet-check gate once per device
+    /// before Card 1 on non-replay runs.
+    var showsBetCheckBeforeCard1: Bool {
+        phase == .betCheckGate
+    }
+
+    /// Bet check moved before Card 1 (`653: C`); reveal cards advance directly.
     var showsBetCheckOnCurrentReveal: Bool {
-        if case .revealedCard(let reveal) = phase {
-            return reveal.cardIndex == 0 && !isPracticeReplay && (!betCheckCompletedOnDevice || betCheckChoice != nil)
-        }
-        return false
+        false
     }
 
     var canAdvanceCurrentReveal: Bool {
         guard case .revealedCard = phase else { return false }
-        return !showsBetCheckOnCurrentReveal || betCheckChoice != nil
+        return true
     }
 
     func selectBetCheck(_ choice: DailyGameBetCheckChoice12619) {
-        guard showsBetCheckOnCurrentReveal else { return }
+        guard phase == .betCheckGate, betCheckChoice == nil else { return }
         betCheckChoice = choice
         betCheckCompletedOnDevice = true
         tracker.recordBetCheckAnswered()
+    }
+
+    func beginCard1AfterBetCheck() {
+        guard phase == .betCheckGate, betCheckChoice != nil else { return }
+        betCheckChoice = nil
+        prepareCurrentCard()
     }
 
     func selectBackTomorrow(_ choice: DailyGameBackTomorrowChoice12619) {
