@@ -337,9 +337,9 @@ class TestCaptionNoNumberRuleAndFrameWriterCheck:
             OBS_GAME_3,
         ]
         assert [f["as_of_label"] for f in caption["figures"]] == [
-            "as of Nov 09, 20:25 UTC",
-            "as of Nov 09, 20:18 UTC",
-            "as of Nov 09, 19:54 UTC",
+            "as of Nov 9, 12:25 PM PT",
+            "as of Nov 9, 12:18 PM PT",
+            "as of Nov 9, 11:54 AM PT",
         ]
         for fig in caption["figures"]:
             assert fig["source"] == "blended"

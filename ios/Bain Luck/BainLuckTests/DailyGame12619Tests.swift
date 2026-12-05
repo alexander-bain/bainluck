@@ -71,9 +71,16 @@ final class DailyGame12619Tests: XCTestCase {
     // MARK: - Condition 1 & 4: Default-OFF switch, unreachable from 1.0.8, old quiz preserved
 
     func testDailyGameSwitchIsOffByDefaultAndNothingUnlocksItInAppViews() throws {
-        XCTAssertFalse(
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "YES"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "NO"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "$(BL_DAILY_GAME_ENABLED)"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: [:]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: nil))
+        XCTAssertTrue(
             ReleaseSurfaces.dailyGameEnabled,
-            "ReleaseSurfaces.dailyGameEnabled must ship OFF in 1.0.8 builds (#12619 PR 1 condition 1)"
+            "Active build setting BL_DAILY_GAME_ENABLED = YES enables the game in tonight's builds"
         )
 
         let root = repoRoot()
