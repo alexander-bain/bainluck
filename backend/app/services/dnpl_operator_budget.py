@@ -83,6 +83,7 @@ async def open_operator_clients(
         url.set(drivername="postgresql+asyncpg"),
         pool_size=1,
         max_overflow=0,
+        pool_pre_ping=True,
         connect_args={
             "timeout": connect_timeout_s,
             "server_settings": server_settings,

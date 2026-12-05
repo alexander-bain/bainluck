@@ -1638,8 +1638,8 @@ jobs:
         \ tests/integration/test_dnpl_activation_10090_pg.py \\\n  tests/integration/test_dnpl_reservation_relimit_10090_pg.py \\\n  tests/test_dnpl_idle_retirement_cancellation_10090.py\
         \ \\\n  -v -rs > /tmp/held-row11138.txt 2>&1; then\n  gate_status=0\nelse\n  gate_status=$?\nfi\ncat /tmp/held-row11138.txt\necho \"EXIT\
         \ CODE: $gate_status\"\ntest \"$gate_status\" -eq 0\nif grep -qiE \"[0-9]+ skipped\" /tmp/held-row11138.txt; then\n  echo \"::error::#11138\
-        \ held-row gate SKIPPED\"\n  exit 1\nfi\ngrep -qE \"[^0-9]277 passed[,[:space:]]\" /tmp/held-row11138.txt || {\n  echo \"::error::#11138\
-        \ held-row/default-DNPL/reservations/returned-clock gate did not run all 277 cases\"\n  exit 1\n}\n"
+        \ held-row gate SKIPPED\"\n  exit 1\nfi\ngrep -qE \"[^0-9]278 passed[,[:space:]]\" /tmp/held-row11138.txt || {\n  echo \"::error::#11138\
+        \ held-row/default-DNPL/reservations/returned-clock gate did not run all 278 cases\"\n  exit 1\n}\n"
     - id: db_193_10090_a_held_pm_quote_returning_to_its_s
       name: '#10090 a held PM quote returning to its stored price is published, held or just released (real Postgres)'
       if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}

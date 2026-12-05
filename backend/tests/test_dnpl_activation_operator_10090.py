@@ -306,6 +306,7 @@ async def test_explicit_connections_are_bounded_and_cleaned(monkeypatch, io_ms):
     assert events == ["connect", "warm:SELECT 1", "execute_plan"]
     assert factory.call_args.kwargs["pool_size"] == 1
     assert factory.call_args.kwargs["max_overflow"] == 0
+    assert factory.call_args.kwargs["pool_pre_ping"] is True
     assert "poolclass" not in factory.call_args.kwargs
     assert factory.call_args.kwargs["connect_args"]["server_settings"] == {
         "statement_timeout": str(io_ms),

@@ -204,6 +204,7 @@ async def test_configured_preview_uses_warmed_single_connection_pool(
     assert events == ["connect", "warm:SELECT 1", "preview"]
     assert factory.call_args.kwargs["pool_size"] == 1
     assert factory.call_args.kwargs["max_overflow"] == 0
+    assert factory.call_args.kwargs["pool_pre_ping"] is True
     assert "poolclass" not in factory.call_args.kwargs
     assert factory.call_args.kwargs["connect_args"]["server_settings"] == {
         "default_transaction_read_only": "on",
