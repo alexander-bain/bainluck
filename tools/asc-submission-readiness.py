@@ -156,7 +156,7 @@ def build_gate(target: dict, included: list) -> tuple[bool, str]:
     return build_verdict(by_id.get(rel["id"], {}).get("attributes", {}))
 
 
-OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION = "1.1"
+OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION = "1.1.0"
 
 
 def default_call148_record_path() -> str:
@@ -171,8 +171,8 @@ def call148_game_gate(
     app_version: str | None = None,
 ) -> tuple[bool, str]:
     """Call 148 fail-closed gate: App Store review builds MUST be recorded locally
-    with daily_game_enabled=False and internal_only=False, OR for 1.1 carry
-    owner_line_game_release='1.1' with timestamp and internal_only=False. Missing,
+    with daily_game_enabled=False and internal_only=False, OR for 1.1 (1.1.0) carry
+    owner_line_game_release='1.1.0' with timestamp and internal_only=False. Missing,
     unreadable, or unrecorded builds are treated as daily-game-on (GAP)."""
     if not build_version:
         return False, "no attached build version to check against Call 148 record"
@@ -650,22 +650,23 @@ def self_check() -> None:
                 "6003": {
                     "daily_game_enabled": True,
                     "internal_only": False,
-                    "owner_line_game_release": "1.1",
+                    "owner_line_game_release": "1.1.0",
                     "owner_line_game_release_at": "2026-12-05T23:00:00+00:00",
                 },
                 "6004": {
                     "daily_game_enabled": True,
                     "internal_only": False,
-                    "owner_line_game_release": "1.1",
+                    "owner_line_game_release": "1.1.0",
                 },
             }}, fh)
         check("call148 internal_only rejected for submission", call148_game_gate("6001", rec)[0], False)
         check("call148 explicit off and non-internal passes", call148_game_gate("6002", rec)[0], True)
-        check("call148 owner_line_game_release passes for 1.1", call148_game_gate("6003", rec, app_version="1.1")[0], True)
+        check("call148 owner_line_game_release passes for 1.1.0", call148_game_gate("6003", rec, app_version="1.1.0")[0], True)
+        check("call148 owner_line_game_release fails for 1.1", call148_game_gate("6003", rec, app_version="1.1")[0], False)
         check("call148 owner_line_game_release fails for 1.0.10", call148_game_gate("6003", rec, app_version="1.0.10")[0], False)
-        check("call148 owner_line_game_release fails for 1.2", call148_game_gate("6003", rec, app_version="1.2")[0], False)
+        check("call148 owner_line_game_release fails for 1.2.0", call148_game_gate("6003", rec, app_version="1.2.0")[0], False)
         check("call148 owner_line_game_release fails with no app_version", call148_game_gate("6003", rec)[0], False)
-        check("call148 owner_line_game_release fails without timestamp", call148_game_gate("6004", rec, app_version="1.1")[0], False)
+        check("call148 owner_line_game_release fails without timestamp", call148_game_gate("6004", rec, app_version="1.1.0")[0], False)
 
     if failures:
         print("SELF-CHECK FAILED")

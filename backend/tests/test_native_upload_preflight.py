@@ -881,19 +881,19 @@ def test_call148_owner_line_game_release_refuses_wrong_values_and_combination(ri
     (rig.project / "project.pbxproj").write_text(
         "CURRENT_PROJECT_VERSION = 10;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
     )
-    for bad in ("1.0.10", "1.2", "1.1.0", ""):
+    for bad in ("1.0.10", "1.1", "1.2.0", ""):
         rc, out = rig.run("--dry-run", "--owner-line-game-release", bad)
         assert rc == 2, f"{bad!r}: {out}"
-        assert "--owner-line-game-release only accepts '1.1'" in out, out
+        assert "--owner-line-game-release only accepts '1.1.0'" in out, out
         assert not rig.built()
 
     rc_missing, out_missing = rig.run("--dry-run", "--owner-line-game-release")
     assert rc_missing == 2, out_missing
-    assert "--owner-line-game-release requires '1.1'" in out_missing, out_missing
+    assert "--owner-line-game-release requires '1.1.0'" in out_missing, out_missing
     assert not rig.built()
 
     rc_combo, out_combo = rig.run(
-        "--dry-run", "--internal-only", "--owner-line-game-release", "1.1"
+        "--dry-run", "--internal-only", "--owner-line-game-release", "1.1.0"
     )
     assert rc_combo == 2, out_combo
     assert "cannot be combined with --internal-only" in out_combo, out_combo
@@ -906,7 +906,7 @@ def test_call148_owner_line_game_release_refuses_game_on_without_flag(rig):
     (rig.project / "project.pbxproj").write_text(
         "CURRENT_PROJECT_VERSION = 6003;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
     )
-    _write_upload_export_shims(rig, plist_daily_game=True, build_number="6003", short_version="1.1")
+    _write_upload_export_shims(rig, plist_daily_game=True, build_number="6003", short_version="1.1.0")
     rc, out = rig.run(
         "--upload",
         "--reuse-archive",
@@ -919,14 +919,14 @@ def test_call148_owner_line_game_release_refuses_game_on_without_flag(rig):
     assert not rig.built()
 
 
-def test_call148_owner_line_game_release_refuses_non_1_1_ipa(rig):
+def test_call148_owner_line_game_release_refuses_non_1_1_0_ipa(rig):
     key_file = rig.root / "AuthKey_K.p8"
     key_file.write_text("dummy-key")
     rec_path = rig.root / "call148-record.json"
     (rig.project / "project.pbxproj").write_text(
         "CURRENT_PROJECT_VERSION = 6003;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
     )
-    for bad_ver in ("1.0.10", "1.1.0"):
+    for bad_ver in ("1.0.10", "1.1", "1.1.1"):
         _write_upload_export_shims(
             rig, plist_daily_game=True, build_number="6003", short_version=bad_ver
         )
@@ -949,7 +949,7 @@ def test_call148_owner_line_game_release_refuses_non_1_1_ipa(rig):
                 "--upload",
                 "--reuse-archive",
                 "--owner-line-game-release",
-                "1.1",
+                "1.1.0",
                 "--build",
                 "6003",
             ],
@@ -960,7 +960,7 @@ def test_call148_owner_line_game_release_refuses_non_1_1_ipa(rig):
         )
         out = p.stdout + p.stderr
         assert p.returncode == 1, out
-        assert f"CFBundleShortVersionString={bad_ver}, expected '1.1'" in out, out
+        assert f"CFBundleShortVersionString={bad_ver}, expected '1.1.0'" in out, out
         assert "This upload carries the daily game." not in out, out
         assert not rec_path.exists()
 
@@ -976,7 +976,7 @@ def test_call148_owner_line_game_release_upload_records_and_keeps_external_block
         "CURRENT_PROJECT_VERSION = 6003;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
     )
     _write_upload_export_shims(
-        rig, plist_daily_game=True, build_number="6003", short_version="1.1"
+        rig, plist_daily_game=True, build_number="6003", short_version="1.1.0"
     )
     env = dict(os.environ)
     env["PATH"] = f"{rig.bin}:{env['PATH']}"
@@ -998,7 +998,7 @@ def test_call148_owner_line_game_release_upload_records_and_keeps_external_block
             "--upload",
             "--reuse-archive",
             "--owner-line-game-release",
-            "1.1",
+            "1.1.0",
             "--build",
             "6003",
         ],
@@ -1015,7 +1015,7 @@ def test_call148_owner_line_game_release_upload_records_and_keeps_external_block
     entry = data["builds"]["6003"]
     assert entry["daily_game_enabled"] is True
     assert entry["internal_only"] is False
-    assert entry["owner_line_game_release"] == "1.1"
+    assert entry["owner_line_game_release"] == "1.1.0"
     assert isinstance(entry["owner_line_game_release_at"], str) and entry["owner_line_game_release_at"]
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -1024,7 +1024,8 @@ def test_call148_owner_line_game_release_upload_records_and_keeps_external_block
     )
     readiness = importlib.util.module_from_spec(readiness_spec)
     readiness_spec.loader.exec_module(readiness)
-    assert readiness.call148_game_gate("6003", str(rec_path), app_version="1.1")[0] is True
+    assert readiness.call148_game_gate("6003", str(rec_path), app_version="1.1.0")[0] is True
+    assert readiness.call148_game_gate("6003", str(rec_path), app_version="1.1")[0] is False
     assert readiness.call148_game_gate("6003", str(rec_path), app_version="1.0.10")[0] is False
     assert readiness.call148_game_gate("6003", str(rec_path), app_version=None)[0] is False
 

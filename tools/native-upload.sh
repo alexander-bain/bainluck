@@ -42,13 +42,13 @@
 #   tools/native-upload.sh --export  --build 8             # archive + .ipa  (no credential)
 #   tools/native-upload.sh --validate --build 8            # + App Store validation (key)
 #   tools/native-upload.sh --upload --internal-only --build 8  # + internal TestFlight delivery (key)
-#   tools/native-upload.sh --upload --owner-line-game-release 1.1 --build 8  # + App Store 1.1 owner-line upload
+#   tools/native-upload.sh --upload --owner-line-game-release 1.1.0 --build 8  # + App Store 1.1 owner-line upload
 #   tools/native-upload.sh --export --reuse-archive
 #
-#   --repo PATH                      archive that tree instead of the script's own
-#   --allow-stale-tree               build anyway from a tree that is behind master or dirty
-#   --internal-only                  allow BL_DAILY_GAME_ENABLED != NO for internal TestFlight only (refused for --validate)
-#   --owner-line-game-release 1.1    allow BL_DAILY_GAME_ENABLED != NO for App Store release 1.1 only (owner's own line)
+#   --repo PATH                        archive that tree instead of the script's own
+#   --allow-stale-tree                 build anyway from a tree that is behind master or dirty
+#   --internal-only                    allow BL_DAILY_GAME_ENABLED != NO for internal TestFlight only (refused for --validate)
+#   --owner-line-game-release 1.1.0    allow BL_DAILY_GAME_ENABLED != NO for App Store 1.1 (version string 1.1.0) only (owner's own line)
 #
 # CREDENTIALS (upload/validate only; never committed, never printed)
 #   ASC_KEY_ID     App Store Connect API key id       (e.g. ABCD123456)
@@ -118,7 +118,7 @@ REUSE_ARCHIVE=0
 INTERNAL_ONLY=0
 OWNER_LINE_GAME_RELEASE=""
 OWNER_LINE_GAME_RELEASE_SET=0
-OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION="1.1"
+OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION="1.1.0"
 CALL148_RECORD_PATH="${NATIVE_CALL148_RECORD_PATH:-$HOME/.bainluck/call148-build-record.json}"
 
 while [ $# -gt 0 ]; do

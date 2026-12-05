@@ -91,7 +91,7 @@ def call148_external_group_gap(
     """Call 148 fail-closed TestFlight guard: internal-only builds never require
     external clearance, while any build held by an external beta group / public link
     MUST be recorded with daily_game_enabled=False and internal_only=False.
-    owner_line_game_release ('1.1') unlocks App Store review only and NEVER unlocks
+    owner_line_game_release ('1.1.0') unlocks App Store review only and NEVER unlocks
     external TestFlight groups while daily_game_enabled is not False."""
     if not external_groups_holding:
         return None
@@ -279,7 +279,7 @@ def self_check() -> None:
                 "6003": {
                     "daily_game_enabled": True,
                     "internal_only": False,
-                    "owner_line_game_release": "1.1",
+                    "owner_line_game_release": "1.1.0",
                     "owner_line_game_release_at": "2026-12-05T23:00:00+00:00",
                 },
             }}, fh)
