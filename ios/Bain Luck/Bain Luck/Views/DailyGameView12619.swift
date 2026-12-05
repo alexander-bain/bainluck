@@ -462,13 +462,17 @@ struct DailyGameView12619: View {
             } label: {
                 Text(DailyGameCopy12619.lockInButton)
                     .font(.headline)
-                    .foregroundStyle(DS.textOnAccent)
+                    .foregroundStyle(vm.canLockInDraft ? DS.textOnAccent : DS.textSecondaryReadable)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
-                    .background(vm.canLockInDraft ? DS.blueReadable : DS.textMuted.opacity(0.35))
+                    .background(vm.canLockInDraft ? DS.blueReadable : DS.trackBg)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(vm.canLockInDraft ? DS.blueReadable : DS.border, lineWidth: 1.2)
+                    )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(DailyGameLockInButtonStyle())
             .disabled(!vm.canLockInDraft)
             .accessibilityIdentifier("dailyGame.lockIn")
         }
@@ -1884,6 +1888,14 @@ struct DailyGameTabHost12619: View {
             isPlayedToday: playedToday,
             dailyReminderEnabled: DailyGameBadge625A.isDailyReminderEnabled()
         )
+    }
+}
+
+private struct DailyGameLockInButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .environment(\.isEnabled, true)
+            .opacity(configuration.isPressed ? 0.85 : 1.0)
     }
 }
 
