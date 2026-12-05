@@ -282,3 +282,97 @@ async def test_api_health_exposes_auto_rebind_fields_without_breaking_on_failure
         body["preview_authority"]["last_auto_rebind_at"] == "2026-12-05T22:00:00+00:00"
     )
     assert body["preview_authority"]["auto_rebind_count_24h"] == 2
+    assert body["dnpl_all_preview_sources_bound"] is True
+
+    # Only one source bound -> preview_authority.bound is False -> top-level False.
+    partial_health = dict(fake_preview_health, bound=False)
+    with (
+        patch("app.services.database.engine", _Engine()),
+        patch("app.tasks.redis_state.get_redis_client", return_value=fake_redis),
+        patch(
+            "app.utils.dnpl_authority_registry.read_preview_authority_health",
+            return_value=partial_health,
+        ),
+        patch(
+            "app.services.dnpl_auto_rebind.read_auto_rebind_health",
+            AsyncMock(return_value=(None, 0)),
+        ),
+    ):
+        resp_partial = await health_route.api_health_check()
+    assert json.loads(resp_partial.body)["dnpl_all_preview_sources_bound"] is False
+
+    # Redis / preview health unavailable -> top-level None.
+    with (
+        patch("app.services.database.engine", _Engine()),
+        patch("app.tasks.redis_state.get_redis_client", return_value=fake_redis),
+        patch(
+            "app.utils.dnpl_authority_registry.read_preview_authority_health",
+            return_value=None,
+        ),
+    ):
+        resp_none = await health_route.api_health_check()
+    assert json.loads(resp_none.body)["dnpl_all_preview_sources_bound"] is None
+
+
+@pytest.mark.asyncio
+async def test_read_auto_rebind_health_bounds_slow_db_and_caches_30s():
+    import time
+    from datetime import datetime, timezone
+    from app.services.dnpl_auto_rebind import (
+        read_auto_rebind_health,
+        reset_auto_rebind_health_cache_for_tests,
+    )
+
+    class _SlowConn:
+        async def execute(self, *_args, **_kwargs):
+            await asyncio.sleep(1.0)
+            return None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class _SlowEngine:
+        def connect(self):
+            return _SlowConn()
+
+    reset_auto_rebind_health_cache_for_tests()
+    t0 = time.monotonic()
+    with patch("app.services.database.engine", _SlowEngine()):
+        res = await read_auto_rebind_health(timeout_s=0.05)
+    assert res == (None, 0)
+    assert time.monotonic() - t0 < 0.3
+
+    calls = [0]
+    ts = datetime(2026, 12, 5, 22, 0, 0, tzinfo=timezone.utc)
+
+    class _FastRes:
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return {"last_at": ts, "count_24h": 3}
+
+    class _FastConn:
+        async def execute(self, *_args, **_kwargs):
+            calls[0] += 1
+            return _FastRes()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class _FastEngine:
+        def connect(self):
+            return _FastConn()
+
+    reset_auto_rebind_health_cache_for_tests()
+    with patch("app.services.database.engine", _FastEngine()):
+        assert await read_auto_rebind_health() == (ts.isoformat(), 3)
+        assert await read_auto_rebind_health() == (ts.isoformat(), 3)
+    assert calls[0] == 1
+    reset_auto_rebind_health_cache_for_tests()

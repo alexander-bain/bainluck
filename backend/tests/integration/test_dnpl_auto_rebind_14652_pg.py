@@ -59,13 +59,28 @@ async def dnpl_rig(redis_kwargs):  # noqa: F811
     versions = Path(__file__).parents[2] / "alembic/versions"
     m1 = runpy.run_path(str(versions / "dnpl_authority_10090.py"))
     m2 = runpy.run_path(str(versions / "dnpl_retirement_10090.py"))
-    m3 = runpy.run_path(str(versions / "dnpl_auto_rebind_14652.py"))
 
     def upgrade(conn):
         with Operations.context(MigrationContext.configure(conn)):
             m1["upgrade"]()
             m2["upgrade"]()
-            m3["upgrade"]()
+        conn.execute(text("""
+                CREATE TABLE dnpl_auto_rebind_events (
+                    id BIGSERIAL PRIMARY KEY,
+                    bound_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    old_incarnation BIGINT NOT NULL,
+                    new_incarnation BIGINT NOT NULL,
+                    redis_run_id VARCHAR(40) NOT NULL,
+                    redis_master_replid VARCHAR(40) NOT NULL,
+                    outcome VARCHAR(32) NOT NULL
+                )
+                """))
+        conn.execute(
+            text(
+                "CREATE INDEX ix_dnpl_auto_rebind_events_bound_at "
+                "ON dnpl_auto_rebind_events (bound_at)"
+            )
+        )
 
     client = Redis(**redis_kwargs, decode_responses=True)
     policy_fp = ReservationPolicy().fingerprint

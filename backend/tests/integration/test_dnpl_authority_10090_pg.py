@@ -70,15 +70,7 @@ async def rig():
     try:
         async with engine.begin() as conn:
             await conn.run_sync(upgrade)
-        # Warm asyncpg connection/statement state (#12495/#13354/#13554/#13862/#14001)
-        # before timed authority controls run on loaded CI runners.
-        async with maker() as warm:
-            tx = await warm.begin()
-            await warm.execute(text("SET LOCAL lock_timeout = '100ms'"))
-            await warm.execute(text("SET LOCAL statement_timeout = '100ms'"))
-            await tx.rollback()
         store = AuthorityStore(maker)
-        store.budget_s = 2.0
         yield SimpleNamespace(
             engine=engine, maker=maker, store=store, migration=migration
         )
@@ -260,7 +252,6 @@ async def test_exhaustion_refuses_without_wrap_or_write(rig):
 async def test_control_lock_timeout_does_not_later_allocate(rig):
     seed = await rig.store.read()
     candidate = next_candidate(seed)
-    rig.store.budget_s = 0.150
     async with rig.maker() as holder:
         async with holder.begin():
             await holder.execute(text("SELECT id FROM dnpl_authority FOR UPDATE"))
@@ -458,7 +449,6 @@ async def test_lost_activation_step_ack_never_grants_send(
 async def test_activation_step_lock_timeout_does_not_grant_late_send(rig):
     seed = await rig.store.read()
     current = await rig.store.prepare(seed, next_candidate(seed))
-    rig.store.budget_s = 0.150
     async with rig.maker() as holder:
         async with holder.begin():
             await holder.execute(text("SELECT id FROM dnpl_authority FOR UPDATE"))

@@ -229,6 +229,13 @@ async def api_health_check():
                 "elapsed_ms": redis_elapsed_ms,
             },
             "preview_authority": preview_authority,
+            # #14652: unique top-level key for keyword monitors telling both
+            # preview sources bound (true) apart from one or zero bound (false).
+            "dnpl_all_preview_sources_bound": (
+                bool(preview_authority.get("bound"))
+                if isinstance(preview_authority, dict)
+                else None
+            ),
             # #13146 / #13718: rolling 10-minute counts of failed Discover
             # round-up reads on this web process (pure in-memory, 0 I/O).
             "roundup_reads_10m": roundup_reads_10m,
