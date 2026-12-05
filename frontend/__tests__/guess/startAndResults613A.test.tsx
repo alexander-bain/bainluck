@@ -340,6 +340,7 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
       root?.unmount();
     });
     localStorage.clear();
+    saveBetCheckAnswer("no");
     window.history.replaceState({}, "", `${sentUrl.pathname}${sentUrl.search}${sentUrl.hash}`);
     root = createRoot(host);
 

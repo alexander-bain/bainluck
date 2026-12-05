@@ -528,6 +528,7 @@ function SharePanel({
       // The person closed the share sheet. Nothing to do.
     }
   };
+  const linkHasGroup = /[?&]group=[^&#]+/.test(shareUrl);
   if (canShare) {
     return (
       <div data-testid={testId} className="mt-2">
@@ -536,7 +537,7 @@ function SharePanel({
         </button>
         {sent && (
           <p className="mt-2 text-xs font-semibold text-accent-success" data-testid={`${testId}-sent`}>
-            Sent. When they finish, their score shows up on this board.
+            {linkHasGroup ? "Sent. When they finish, their score shows up on this board." : "Sent."}
           </p>
         )}
         <button

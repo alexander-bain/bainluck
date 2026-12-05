@@ -249,7 +249,7 @@ describe("#14729 rows 10 and 11 — phone share sheet (652: A) and pre-card-1 be
     expect(arg.text).not.toContain("http");
 
     const sentMsg = findByTestId(homeSend!, "home-send-game-panel-sent");
-    expect(sentMsg?.textContent).toBe("Sent. When they finish, their score shows up on this board.");
+    expect(sentMsg?.textContent).toBe("Sent.");
 
     await act(async () => {
       invokeClick(copyBtn!);
@@ -322,5 +322,39 @@ describe("#14729 rows 10 and 11 — phone share sheet (652: A) and pre-card-1 be
     await flushUi();
     expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
     expect(findByTestId(host, "card")).toBeDefined();
+  });
+
+  it("row 10 (phone state with group): includes the board sentence only when the shared link carries a group", async () => {
+    setNavigatorShare(true);
+    saveBetCheckAnswer("no");
+    win.location = {
+      origin: "https://bainluck.com",
+      href: "https://bainluck.com/guess?group=grp-42&day=2026-12-04",
+      pathname: "/guess",
+      search: "?group=grp-42&day=2026-12-04",
+      hash: "",
+    };
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} initialGroupCode="grp-42" />);
+    });
+    await flushUi();
+
+    const homeSend = findByTestId(host, "home-send-game");
+    await act(async () => {
+      invokeToggle(homeSend!, true);
+    });
+    await flushUi();
+
+    await act(async () => {
+      invokeClick(findByTestId(homeSend!, "home-send-game-panel-share")!);
+    });
+    await flushUi();
+
+    const arg = nativeShare.mock.calls[0]?.[0] ?? {};
+    expect(arg.url).toContain("group=grp-42");
+    expect(findByTestId(homeSend!, "home-send-game-panel-sent")?.textContent).toBe(
+      "Sent. When they finish, their score shows up on this board.",
+    );
   });
 });
