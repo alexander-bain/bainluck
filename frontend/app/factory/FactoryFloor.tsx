@@ -33,6 +33,7 @@ import Worker from "./Worker";
 import EventScene from "./EventScene";
 import BuilderNamePanel from "./BuilderNamePanel";
 import BuilderWaitLamp from "./BuilderWaitLamp";
+import PreviewAuthorityLamp from "./PreviewAuthorityLamp";
 import CrewCard from "./CrewCard";
 import DailyPictures from "./DailyPictures";
 import { crewAction, crewPose, placeCrew, type FloorCrew } from "./crewMotion";
@@ -442,6 +443,7 @@ export default function FactoryFloor(initial: {
         <StackLight verdict={verdict} names={names} now={now}>
           <FactoryMascot level={verdict.level} pose="asleep" />
         </StackLight>
+        <PreviewAuthorityLamp now={now} />
         <section className={styles.unavailable}>
           <h2>{"The floor can't be read right now"}</h2>
           <p>
@@ -751,6 +753,7 @@ export default function FactoryFloor(initial: {
             {(floorNote || Object.keys(notes?.stations ?? {}).length > 0) && <small>{noteCredit}</small>}
           </div>
         </aside>
+        <PreviewAuthorityLamp now={now} />
       </div>
       {replay.session && (
         <div className={styles.replayBar}>
