@@ -394,8 +394,8 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
         let linkedEvent = try decodeEventDetail(finishedNBAEventJSON(includeTeamLinks: true))
         let unlinkedEvent = try decodeEventDetail(finishedNBAEventJSON(includeTeamLinks: false))
 
-        // Warm up one mount before pixel comparison so one-time Metal chart pipeline
-        // compilation and tip-state initialization do not skew the first Light snapshot.
+        // Warm up light and dark mounts before pixel comparison so one-time Metal chart pipeline
+        // compilation and tip-state initialization do not skew either snapshot.
         let warmupVM = EventDetailViewModel(
             eventId: unlinkedEvent.id,
             client: StubProvider14201(detail: unlinkedEvent, history: history)
@@ -403,6 +403,7 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
         await warmupVM.load()
         warmupVM.stopRefresh()
         _ = await captureGamePage390(eventId: unlinkedEvent.id, viewModel: warmupVM, scheme: .light)
+        _ = await captureGamePage390(eventId: unlinkedEvent.id, viewModel: warmupVM, scheme: .dark)
 
         for (scheme, schemeName) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
             let linkedVM = EventDetailViewModel(
@@ -430,9 +431,10 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
                 scheme: scheme
             )
 
-            // Crop below y=200px (100pt) so transient iOS 26/27 Liquid Glass toolbar pill shading
-            // does not create false diffs while covering 100% of the headline card, chart, and below.
-            let diffCount = try differingPixelCount(linkedImage, unlinkedImage, startingAtY: 200)
+            // Crop below y=224px (112pt) so transient iOS 26/27 Liquid Glass toolbar pill shading
+            // (measured out to y=212px at x=580..732) does not create false diffs while covering
+            // 100% of the headline card, chart, and below.
+            let diffCount = try differingPixelCount(linkedImage, unlinkedImage, startingAtY: 224)
             XCTAssertEqual(
                 diffCount, 0,
                 "\(schemeName): linking team names & crests shifted \(diffCount) pixels compared to unlinked baseline"
