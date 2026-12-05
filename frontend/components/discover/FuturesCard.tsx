@@ -3,7 +3,12 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { BarChart3 } from "lucide-react";
-import { buildLadderShareText, buildOutgoingShareUrl, formatShareProbability } from "@/lib/share";
+import {
+  buildLadderShareText,
+  buildMarketShareSentence,
+  buildOutgoingShareUrl,
+  formatShareProbability,
+} from "@/lib/share";
 import type { LadderKind } from "@/lib/share";
 import { marketEventKey, eventPath } from "@/lib/eventKey";
 import { printsAPercent } from "@/lib/discover/leaderOrder";
@@ -233,16 +238,18 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
         </Link>
         {data.winner?.trim() && <p className="mt-3 text-lg font-semibold text-text-primary" data-testid="futures-assigned-result">{result}</p>}
         <ActionBar liked={liked} setLiked={setLiked} shareUrl={buildOutgoingShareUrl({ path: detailHref, surface: "card", contentType: "futures", itemId: data.id })}
-          shareTitle={data.name} shareText={`${data.name} — ${data.winner?.trim() ? `resolved: ${result}` : "resolved"} on Bain Luck.`}
+          shareTitle={data.name} shareText={buildMarketShareSentence({ name: data.name, resolved: true, winner: data.winner?.trim() ? result : null })}
           contentType="futures" itemId={data.id} onShare={onShare} pin={pin} priceObservedAt={null} priceStatus={data.status} />
       </article>
     );
   }
   const shareUrl = buildOutgoingShareUrl({ path: detailHref, surface: "card", contentType: "futures", itemId: data.id });
   const leaderProbability = prob != null ? formatShareProbability(prob) : null;
-  const shareText = leader && leaderProbability
-    ? `${leader.name} is at ${leaderProbability} in ${data.name} on Bain Luck.`
-    : `Track ${data.name} on Bain Luck.`;
+  const shareText = buildMarketShareSentence({
+    name: data.name,
+    leaderName: leader?.name ?? null,
+    percent: leaderProbability,
+  });
   const now = new Date();
   const heatmapCells = heatmapShownCells(data, now);
   // UX-P248 / CERT-678 repair — computed ONCE, above the variant fork, because

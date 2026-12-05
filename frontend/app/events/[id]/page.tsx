@@ -219,6 +219,8 @@ import {
 } from "@/lib/eventState";
 import type { ActiveChartPoint } from "@/lib/types";
 import { PinIcon } from "@/components/PinButton";
+import PageShareControl from "@/components/PageShareControl";
+import { buildGameShareSentence } from "@/lib/share";
 import { teamShortNames } from "@/lib/teamShortName";
 import { heroPrintedPair } from "@/components/EventHeroProbabilityPair";
 import { useTenthsOptIn } from "@/lib/tenthsOptIn";
@@ -3265,6 +3267,28 @@ export default function EventPage({ params }: EventPageProps) {
       )}
 
       </SectionErrorBoundary>
+
+      <PageShareControl
+        path={`/events/${event.id}`}
+        contentType="event"
+        itemId={event.id}
+        title={`${event.away_team} vs ${event.home_team}`}
+        shareSentence={buildGameShareSentence({
+          awayLabel: heroShortNames.away,
+          homeLabel: heroShortNames.home,
+          awayPct:
+            isFinished || isSuspended || venueSettledSentence !== null
+              ? null
+              : awayPct,
+          homePct:
+            isFinished || isSuspended || venueSettledSentence !== null
+              ? null
+              : homePct,
+          isFinished,
+          winnerName: settledOutcome?.winnerName ?? null,
+        })}
+        sourceSection="event_page"
+      />
 
       {/* Win Probability Chart */}
       {/* UX-P055: per-section boundaries. The children below are deliberately

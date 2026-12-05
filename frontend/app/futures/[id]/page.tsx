@@ -113,6 +113,8 @@ import type { FuturesSortField, FuturesSortDirection } from "@/lib/futuresDetail
 import { historyFillPending } from "@/lib/futuresHistoryFill";
 import { useFuturesHistoryFillRetry } from "@/hooks/useFuturesHistoryFillRetry";
 import { PinButton } from "@/components/PinButton";
+import PageShareControl from "@/components/PageShareControl";
+import { buildMarketShareSentence, formatOpenShareProbability } from "@/lib/share";
 import { resolveShape, SHAPE_DUEL, SHAPE_QUANTITY } from "@/lib/marketShape";
 import { numericalScaleOrderIndices, orderByNumericalScale } from "@/lib/numericalScaleOrder";
 import {
@@ -1545,13 +1547,27 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           feed and the card surfaces use (`components/PinButton`), so a pin looks
           like a pin wherever a reader meets one. That comment is retired with the
           thing it described; there is no legacy hero here, only the pin. */}
-      <div className="flex items-center gap-3 mb-4">
+      <div className="flex flex-wrap items-start gap-3 mb-4">
         <PinButton
           pinned={marketIsPinned}
           onToggle={() => togglePin(marketId)}
           atMax={isMaxReached}
           noun="market"
           variant="labelled"
+        />
+        <PageShareControl
+          path={`/futures/${market.id}`}
+          contentType="futures"
+          itemId={market.id}
+          title={editionTitle(market.name, market.edition_year)}
+          shareSentence={buildMarketShareSentence({
+            name: editionTitle(market.name, market.edition_year),
+            leaderName: heroOutcome ? boardOutcomeLabel(heroOutcome.name, market.name) : null,
+            percent: !isResolved && heroOutcome ? formatOpenShareProbability(heroOutcome.probability) : null,
+            resolved: isResolved,
+            winner: gradedChampion ? boardOutcomeLabel(gradedChampion.name, market.name) : null,
+          })}
+          sourceSection="futures_page"
         />
       </div>
 

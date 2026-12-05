@@ -15,6 +15,10 @@ import { fetchPairedMetricsByCeremony } from "@/lib/api";
 import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import { AsOfStamp } from "@/components/AsOfStamp";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import PageShareControl from "@/components/PageShareControl";
+import { heroOutcome } from "@/lib/discover/heroOutcome";
+import { renderedLeaderPercent } from "@/lib/renderedPercent";
+import { buildBundleShareText, type BundleShareMember } from "@/lib/share";
 import type { PairedMetricSet } from "@/lib/discover/visualForms";
 import type { FeedFuturesData, FeedItem } from "@/lib/types";
 import { useDiscoverPriceStream } from "@/hooks/useDiscoverPriceStream";
@@ -390,6 +394,49 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       {/* #11040 / #13103: the set's one-line reason sits directly under the title. */}
       {shown?.dek && <p data-collection-dek className="text-sm text-text-secondary">{shown.dek}</p>}
       {headerSubline && <p data-collection-subline className="text-xs text-text-muted">{headerSubline}</p>}
+      {shown?.state === "published" && (() => {
+        const ordered = [...shown.sections.flatMap((s) => s.members), ...shown.members];
+        const seenKeys = new Set<string>();
+        const marketMembers: BundleShareMember[] = [];
+        for (const member of ordered) {
+          if (member.type !== "market" || seenKeys.has(member.key)) continue;
+          seenKeys.add(member.key);
+          const data = member.item.data as FeedFuturesData;
+          const lead = data?.top_outcomes ? heroOutcome(data.top_outcomes, data.name) : null;
+          const prob = lead?.probability;
+          marketMembers.push(
+            lead && prob != null && prob > 0
+              ? {
+                  name: data.name,
+                  leaderLabel: lead.name,
+                  percent: formatProbabilityPercent(prob, {
+                    rendered: renderedLeaderPercent(data.top_outcomes, lead),
+                  }),
+                }
+              : { name: data?.name ?? "Market", leaderLabel: null, percent: null },
+          );
+        }
+        const setTitle = shown.title ?? "Collection";
+        const totalMarkets =
+          shown.theme && typeof shown.theme.totalCount === "number" && shown.theme.totalCount > 0
+            ? shown.theme.totalCount
+            : marketMembers.length;
+        const shareSentence =
+          totalMarkets > 0
+            ? buildBundleShareText(setTitle, marketMembers, totalMarkets)
+            : `See ${setTitle} on Bain Luck.`;
+        return (
+          <PageShareControl
+            path={`/collections/${slug}`}
+            contentType="collection"
+            itemId={slug}
+            title={setTitle}
+            shareSentence={shareSentence}
+            sourceSection="collection_page"
+            className="pt-1"
+          />
+        );
+      })()}
       {fetching && shown && <p role="status" className="text-xs text-text-muted">Updating…</p>}
       {/* #12233: zero-number model commentary with set-read figures labelled with when true and linked to source */}
       {shown?.caption && (

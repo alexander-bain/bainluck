@@ -146,6 +146,9 @@ export function ThemeBundleCard({
           storyKey={storyKey}
           setId={setId ?? bundleId ?? storyKey}
           positionIndex={positionIndex}
+          sharePath={collection?.href ?? null}
+          shareContentType={collection ? "collection" : "futures"}
+          shareItemId={collection ? (collectionRef?.slug ?? setId ?? bundleId) : null}
           onDismiss={onDismiss}
         />
       );
@@ -251,6 +254,9 @@ export function ThemeBundleCard({
         storyKey={storyKey}
         setId={setId ?? bundleId ?? storyKey}
         positionIndex={positionIndex}
+        sharePath={collection?.href ?? null}
+        shareContentType={collection ? "collection" : "futures"}
+        shareItemId={collection ? (collectionRef?.slug ?? setId ?? bundleId) : null}
         onDismiss={onDismiss}
       />
     </div>

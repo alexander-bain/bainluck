@@ -2,7 +2,11 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { buildOutgoingShareUrl, formatShareProbability } from "@/lib/share";
+import {
+  buildMarketShareSentence,
+  buildOutgoingShareUrl,
+  formatShareProbability,
+} from "@/lib/share";
 import { tournamentEventKey, eventPath } from "@/lib/eventKey";
 import { formatTournamentTimingLabel } from "@/lib/gameTimeLabel";
 import { toAcronymSafeKeepingCase } from "@/lib/titleCase";
@@ -52,11 +56,13 @@ export function TournamentCard({ data, liked, setLiked, onDismiss, onDetailClick
   // leads result-first — the leader is the CHAMPION, live movement is suppressed,
   // settled-means-settled grammar ("cards show results").
   const whatHit = data.marquee_whathit === true;
-  const shareText = leader && whatHit
-    ? `${leader.name} won ${title} on Bain Luck.`
-    : leader && leaderProbability
-    ? `${leader.name} is at ${leaderProbability} in ${title} on Bain Luck.`
-    : `Track ${title} on Bain Luck.`;
+  const shareText = buildMarketShareSentence({
+    name: title,
+    leaderName: leader?.name ?? null,
+    percent: leaderProbability,
+    resolved: whatHit,
+    winner: whatHit ? leader?.name ?? null : null,
+  });
   // L2-65: route into the event concept page (/event/[key]) — the richer surface
   // (race chart + leaderboard + matchups) — falling back to the sport page.
   const eventKey = tournamentEventKey(data);

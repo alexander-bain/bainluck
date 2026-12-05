@@ -12,7 +12,11 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { buildOutgoingShareUrl } from "@/lib/share";
+import {
+  buildMarketShareSentence,
+  buildOutgoingShareUrl,
+  formatShareProbability,
+} from "@/lib/share";
 import { eventPath } from "@/lib/eventKey";
 import type { FeedConceptData } from "@/lib/types";
 import { conceptHeadlineBout } from "@/lib/eventConceptDisplay";
@@ -75,10 +79,13 @@ export function ConceptCard({
   const gradient =
     DOMAIN_GRADIENT[(data.domain || "").toLowerCase()] ??
     "linear-gradient(135deg, #1f2937, #374151)";
-  const shareText =
-    whatHit && winner
-      ? `${winner} won ${data.name} on Bain Luck.`
-      : `Track ${data.name} on Bain Luck.`;
+  const shareText = buildMarketShareSentence({
+    name: data.name,
+    leaderName: leader?.name ?? null,
+    percent: formatShareProbability(leader?.probability),
+    resolved: whatHit,
+    winner: whatHit ? winner : null,
+  });
   const [imgErrored, setImgErrored] = useState(false);
   const rawRecord = data as unknown as Record<string, unknown>;
   const rawImg = typeof rawRecord.image_url === "string" ? rawRecord.image_url : null;

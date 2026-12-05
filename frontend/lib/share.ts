@@ -16,7 +16,7 @@ export type {
   OutgoingShareSurface,
 };
 
-export type ShareContentType = "event" | "futures" | "grid";
+export type ShareContentType = "event" | "futures" | "grid" | "collection";
 
 export function buildShareUrl(
   path: string,
@@ -409,9 +409,13 @@ export function buildLadderShareText(
   kind: LadderKind,
 ): string {
   const noun = LADDER_RUNG_NOUN[kind];
+  const percent = formatShareProbability(leaderProbability);
+  if (!percent) {
+    return `${endShareSentence(marketName)} See all ${rungCount} ${noun}${rungCount === 1 ? "" : "s"} on Bain Luck.`;
+  }
   return (
-    `${marketName} — ${leaderLabel} leads at ${formatShareProbability(leaderProbability)} ` +
-    `across ${rungCount} ${noun}${rungCount === 1 ? "" : "s"} on Bain Luck.`
+    `${endShareSentence(marketName)} ${leaderLabel} leads at ${percent} chance ` +
+    `across ${rungCount} ${noun}${rungCount === 1 ? "" : "s"}.`
   );
 }
 
@@ -482,22 +486,81 @@ export function buildBundleShareText(
   question: string,
   members: readonly BundleShareMember[],
   totalCount: number,
-  maxMembers = BUNDLE_SHARE_MEMBERS,
+  _maxMembers = BUNDLE_SHARE_MEMBERS,
 ): string {
-  const tail = `${totalCount} market${totalCount === 1 ? "" : "s"} on Bain Luck.`;
-  const compose = (parts: readonly string[]) =>
-    `${question} — ${[...parts, tail].join(" · ")}`;
-
-  const priced = members
-    .filter((m) => m.leaderLabel && m.percent)
-    .slice(0, Math.max(0, maxMembers))
-    .map((m) => `${m.leaderLabel} ${m.percent} (${m.name})`);
-
-  const named: string[] = [];
-  for (const part of priced) {
-    if (compose([...named, part]).length > BUNDLE_SHARE_MAX) break;
-    named.push(part);
+  const marketWord = totalCount === 1 ? "market" : "markets";
+  const lead = members.find((m) => m.leaderLabel && m.percent);
+  const head = endShareSentence(question);
+  if (lead && lead.leaderLabel && lead.percent) {
+    const trimmedLeader = lead.leaderLabel.trim();
+    const isBinary = /^(?:yes|no)$/i.test(trimmedLeader);
+    const body = isBinary
+      ? `${head} ${lead.percent} chance on the top market across ${totalCount} ${marketWord}.`
+      : `${head} ${trimmedLeader} leads at ${lead.percent} chance across ${totalCount} ${marketWord}.`;
+    return truncateShareText(body, BUNDLE_SHARE_MAX);
   }
+  return truncateShareText(`${head} See all ${totalCount} ${marketWord} on Bain Luck.`, BUNDLE_SHARE_MAX);
+}
 
-  return truncateShareText(compose(named), BUNDLE_SHARE_MAX);
+/** Plain-English share sentence for a single market (open multi/binary or resolved). */
+export function buildMarketShareSentence({
+  name,
+  leaderName,
+  percent,
+  resolved,
+  winner,
+}: {
+  name: string;
+  leaderName?: string | null;
+  percent?: string | null;
+  resolved?: boolean;
+  winner?: string | null;
+}): string {
+  const head = endShareSentence(name);
+  const trimmedWinner = winner?.trim();
+  if (resolved) {
+    return trimmedWinner ? `${head} ${trimmedWinner} won.` : `${head} This market is settled.`;
+  }
+  if (percent) {
+    const trimmedLeader = leaderName?.trim() ?? "";
+    if (!trimmedLeader || /^yes$/i.test(trimmedLeader)) {
+      return `${head} ${percent} chance.`;
+    }
+    if (/^no$/i.test(trimmedLeader)) {
+      return `${head} ${percent} chance of No.`;
+    }
+    return `${head} ${trimmedLeader} leads at ${percent} chance.`;
+  }
+  return `${head} See the chances on Bain Luck.`;
+}
+
+/** Plain-English share sentence for a single game (live/pregame probabilities or finished winner). */
+export function buildGameShareSentence({
+  awayLabel,
+  homeLabel,
+  awayPct,
+  homePct,
+  drawPct,
+  isFinished,
+  winnerName,
+}: {
+  awayLabel: string;
+  homeLabel: string;
+  awayPct?: number | null;
+  homePct?: number | null;
+  drawPct?: number | null;
+  isFinished?: boolean;
+  winnerName?: string | null;
+}): string {
+  const trimmedWinner = winnerName?.trim();
+  if (isFinished && trimmedWinner) {
+    return `${trimmedWinner} won ${awayLabel} vs ${homeLabel}.`;
+  }
+  if (homePct != null && awayPct != null) {
+    if (drawPct != null) {
+      return `${homeLabel} ${homePct}% chance, ${awayLabel} ${awayPct}% chance, Draw ${drawPct}% chance.`;
+    }
+    return `${homeLabel} ${homePct}% chance, ${awayLabel} ${awayPct}% chance.`;
+  }
+  return `Follow ${awayLabel} vs ${homeLabel} on Bain Luck.`;
 }

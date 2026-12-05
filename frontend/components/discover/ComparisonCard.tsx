@@ -7,7 +7,11 @@ import { feedContextSnippet, feedExpandedContext, resolvesLabel } from "./utils"
 import { DismissBtn, TrendBadge, ExpandableContextText, ActionBar, SignalBars, ForYouChip, dismissCornerPad } from "./shared";
 import { forYouCue } from "@/lib/discover/forYouCue";
 import type { ActionBarProps, CardActionCallbacks } from "./types";
-import { buildOutgoingShareUrl } from "@/lib/share";
+import {
+  buildMarketShareSentence,
+  buildOutgoingShareUrl,
+  formatShareProbability,
+} from "@/lib/share";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 interface ComparisonCardProps extends CardActionCallbacks {
@@ -44,8 +48,14 @@ export function ComparisonCard({
   // the caption chain so the same field is not stated twice at two precisions.
   const contextSnippet = feedContextSnippet(item, resolveText);
   const expandedContext = feedExpandedContext(item);
+  const outcomes = data.top_outcomes || [];
+  const topOutcome = [...outcomes].sort((a, b) => (b.probability ?? -1) - (a.probability ?? -1))[0];
   const shareUrl = buildOutgoingShareUrl({ path: `/futures/${data.id}`, surface: "card", contentType: "futures", itemId: data.id });
-  const shareText = `Compare: ${data.name} on Bain Luck.`;
+  const shareText = buildMarketShareSentence({
+    name: data.name,
+    leaderName: topOutcome?.name ?? null,
+    percent: formatShareProbability(topOutcome?.probability),
+  });
 
   // UX-P248 / CERT-678 repair. This is the SECOND time this card has been the
   // missed rendering (see the `pin` prop's comment above, CERT-606). A futures
@@ -54,7 +64,6 @@ export function ComparisonCard({
   // common, not exotic. Exhaustive-within-one-component is the recurring error;
   // `forYouCueRenderPaths.test.tsx` now enumerates the components instead.
   const cue = forYouCue(item);
-  const outcomes = data.top_outcomes || [];
   const maxProb = Math.max(...outcomes.map((o) => o.probability ?? 0), 0.01);
 
   return (

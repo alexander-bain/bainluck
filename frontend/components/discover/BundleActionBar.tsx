@@ -8,7 +8,12 @@ import { heroOutcome } from "@/lib/discover/heroOutcome";
 import { SHAPE_UNSHAPED } from "@/lib/marketShape";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { renderedLeaderPercent } from "@/lib/renderedPercent";
-import { buildBundleShareText, buildOutgoingShareUrl, type BundleShareMember } from "@/lib/share";
+import {
+  buildBundleShareText,
+  buildOutgoingShareUrl,
+  type BundleShareMember,
+  type ShareContentType,
+} from "@/lib/share";
 import type { FeedItem, FeedFuturesData } from "@/lib/types";
 import { ActionBar } from "./shared";
 
@@ -26,6 +31,12 @@ interface BundleActionBarProps {
   /** B7: Representative observation timestamp for stale price-age disclosure (`PriceAgeMark`). */
   priceObservedAt?: string | null;
   priceStatus?: string;
+  /** Optional canonical set path (e.g. `/collections/<slug>`) so shared set cards open the set page directly (#14758). */
+  sharePath?: string | null;
+  /** Outgoing share content_type for the action bar; defaults to `"collection"` when `sharePath` is provided. */
+  shareContentType?: ShareContentType;
+  /** Canonical item_id matching `sharePath` when `sharePath` is provided. */
+  shareItemId?: string | null;
   /** Called after the #9643 feedback gate permits dismissing this grouped card (#13644). */
   onDismiss?: () => void;
 }
@@ -59,7 +70,7 @@ interface BundleActionBarProps {
  * quote a number the reader is unable to find on the row above it, and an
  * inverted binary is not shared as its No side (UX-P238).
  */
-export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId, positionIndex, priceObservedAt, priceStatus, onDismiss }: BundleActionBarProps) {
+export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId, positionIndex, priceObservedAt, priceStatus, sharePath, shareContentType, shareItemId, onDismiss }: BundleActionBarProps) {
   const [liked, setLiked] = useState(false);
   // #9643 — a bundle like or dismiss is preference feedback, same as a card's: a refused
   // attempt leaves the button unliked and the page opens the sign-in invitation.
@@ -78,7 +89,19 @@ export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId,
     (typeof setId === "string" && setId.trim()) ||
     (typeof storyKey === "string" && storyKey.trim()) ||
     `bundle:${String(analytics.item_id)}`;
-  const shareUrl = buildOutgoingShareUrl({ path: "/discover", surface: "card", contentType: "futures", itemId: shareId });
+  const resolvedSharePath = sharePath?.trim() || "/discover";
+  const resolvedShareContentType: ShareContentType = sharePath?.trim()
+    ? (shareContentType ?? "collection")
+    : "futures";
+  const resolvedShareItemId = sharePath?.trim()
+    ? (shareItemId?.trim() || shareId)
+    : shareId;
+  const shareUrl = buildOutgoingShareUrl({
+    path: resolvedSharePath,
+    surface: "card",
+    contentType: resolvedShareContentType,
+    itemId: resolvedShareItemId,
+  });
   const shareText = buildBundleShareText(question, items.map(bundleShareMember), items.length);
 
   // `story_key` + `member_count` are what separate a BUNDLE's own like/share
@@ -140,8 +163,8 @@ export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId,
         shareUrl={shareUrl}
         shareTitle={question}
         shareText={shareText}
-        contentType="futures"
-        itemId={shareId}
+        contentType={resolvedShareContentType}
+        itemId={resolvedShareItemId}
         onShare={() => track("share")}
         priceObservedAt={priceObservedAt}
         priceStatus={priceStatus}

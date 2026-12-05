@@ -140,27 +140,17 @@ describe("#4428 — the 2028 bundle's share", () => {
     expect(bar.shareTitle).not.toBe("2028 Election");
   });
 
-  it("🔴 the sentence names the members' leaders and the group's question", () => {
+  it("🔴 the sentence names the lead outcome as a plain chance sentence without a long dash", () => {
     expect(bar.shareText).toBe(
-      "Who wins in 2028? — J.D. Vance 23% (2028 U.S. Presidential Election winner?) · " +
-        "Jon Ossoff 17% (2028 Democratic presidential nominee) · 2 markets on Bain Luck."
+      "Who wins in 2028? J.D. Vance leads at 23% chance across 2 markets.",
     );
+    expect(bar.shareText).not.toContain("—");
   });
 
-  it("every percent it quotes is one the reader can see on the row above", () => {
-    // Read out of the RENDERED rows, not hardcoded.
-    //
-    // ⚠️ THIS ARM DOES NOT DISCRIMINATE ON TODAY'S PAYLOADS, and saying so is
-    // the point. Mutating the component to `Math.round(prob * 100)` leaves it
-    // GREEN, because every served `rendered_percent` on this feed read equals
-    // the raw rounding (23/23, 17/17, 56/56, 92/92, 93/93). It is a real
-    // cross-check and a worthless mutation detector, so the arm that actually
-    // holds the rule is the boundary describe at the bottom of this file.
+  it("the percent it quotes is one the reader can see on the lead row above", () => {
     const printed = renderedRowPercents(markup);
     expect(printed.length).toBe(2);
-    for (const percent of printed) {
-      expect(bar.shareText).toContain(percent);
-    }
+    expect(bar.shareText).toContain(printed[0]);
   });
 
   it("no Pin is passed — a bundle has no futures id to pin", () => {
@@ -175,20 +165,15 @@ describe("#4428 — a bundle wider than the share cap", () => {
     expect(FIXTURES.fed.data.items.length).toBe(3);
   });
 
-  it("🔴 it drops a whole member rather than cutting one in half", () => {
-    // All three named is 196 characters. A `slice(0,3)`-then-truncate build
-    // ends "...(How many Fed rate cuts in 20..." — a broken share, not a short
-    // one. Two are named; none is clipped.
+  it("🔴 stays within the share cap without mid-word truncation or a long dash", () => {
     expect(bar.shareText!.length).toBeLessThanOrEqual(180);
     expect(bar.shareText).not.toContain("...");
-    expect(bar.shareText).toContain("Hike 25bps 56% (Fed decision in Sep 2026?)");
-    expect(bar.shareText).toContain("Exactly 0 cuts 92% (Number of rate cuts in 2026?)");
-    expect(bar.shareText).not.toContain("How many Fed rate cuts");
+    expect(bar.shareText).not.toContain("—");
+    expect(bar.shareText).toContain("Hike 25bps leads at 56% chance across 3 markets.");
   });
 
   it("🔴 and still says how many markets there are", () => {
-    // The count is what keeps naming two of three honest.
-    expect(bar.shareText).toContain("3 markets on Bain Luck.");
+    expect(bar.shareText).toContain("across 3 markets.");
   });
 });
 
@@ -228,34 +213,31 @@ describe("#4428 — a percent the two roundings disagree about", () => {
   });
 
   it("🔴 the share quotes the row's number, not its own rounding", () => {
-    expect(bar.shareText).toContain("J.D. Vance >99%");
+    expect(bar.shareText).toContain("J.D. Vance leads at >99% chance");
     expect(bar.shareText).not.toContain("100%");
   });
 });
 
 describe("#4428 — the builder's own edges", () => {
-  it("an unpriced member is dropped, never printed bare", () => {
+  it("an unpriced member is skipped for the first priced leader", () => {
     const text = buildBundleShareText(
       "Who wins in 2028?",
       [
-        { name: "2028 Democratic presidential nominee", leaderLabel: "Jon Ossoff", percent: "17%" },
         { name: "2028 Republican presidential nominee", leaderLabel: null, percent: null },
+        { name: "2028 Democratic presidential nominee", leaderLabel: "Jon Ossoff", percent: "17%" },
       ],
       2
     );
-    expect(text).toContain("Jon Ossoff 17% (2028 Democratic presidential nominee)");
-    expect(text).not.toContain("2028 Republican presidential nominee");
-    // Dropped from the sentence, NOT from the count — it is still a market.
-    expect(text).toContain("2 markets on Bain Luck.");
+    expect(text).toBe("Who wins in 2028? Jon Ossoff leads at 17% chance across 2 markets.");
   });
 
-  it("a bundle with nothing priced still shares its question", () => {
+  it("a bundle with nothing priced still shares its question as a plain sentence", () => {
     const text = buildBundleShareText(
       "Where is the Middle East conflict heading?",
       [{ name: "Ceasefire by December?", leaderLabel: null, percent: null }],
       4
     );
-    expect(text).toBe("Where is the Middle East conflict heading? — 4 markets on Bain Luck.");
+    expect(text).toBe("Where is the Middle East conflict heading? See all 4 markets on Bain Luck.");
   });
 
   it("one market is not 'markets'", () => {

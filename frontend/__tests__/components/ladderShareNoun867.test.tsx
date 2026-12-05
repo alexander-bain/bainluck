@@ -223,9 +223,10 @@ describe("CERT-867 — a magnitude ladder is not made of windows", () => {
   it("a dollar ladder counts OUTCOMES, and says nothing about windows", () => {
     const { shareText } = sharePropsFor(MSFT_DATA, "Big odds movement in Microsoft (MSFT)");
     expect(shareText).toBe(
-      "Microsoft (MSFT) closes above ___ on September 4? — $490 leads at 95% across 5 outcomes on Bain Luck.",
+      "Microsoft (MSFT) closes above ___ on September 4? $490 leads at 95% chance across 5 outcomes.",
     );
     expect(shareText).not.toContain("window");
+    expect(shareText).not.toContain("—");
   });
 
   it("the noun is bound to the CARD, not to the render order", () => {
@@ -236,10 +237,10 @@ describe("CERT-867 — a magnitude ladder is not made of windows", () => {
     const iphone = sharePropsFor(IPHONE_DATA, "Before October down 30.5 points from opening");
 
     expect(msft.shareTitle).toBe("Microsoft (MSFT) closes above ___ on September 4?");
-    expect(msft.shareText).toContain("across 5 outcomes on");
+    expect(msft.shareText).toContain("across 5 outcomes.");
 
     expect(iphone.shareTitle).toBe("When will Apple release the iPhone 18?");
-    expect(iphone.shareText).toContain("across 4 windows on");
+    expect(iphone.shareText).toContain("across 4 windows.");
   });
 });
 
@@ -251,14 +252,14 @@ describe("CERT-867 CONTROLS — what this repair must not move", () => {
     // repair replaced a wrong noun with a differently wrong one.
     const { shareText } = sharePropsFor(IPHONE_DATA, "Before October down 30.5 points from opening");
     expect(shareText).toBe(
-      "When will Apple release the iPhone 18? — Before 2027 leads at 15% across 4 windows on Bain Luck.",
+      "When will Apple release the iPhone 18? Before 2027 leads at 15% chance across 4 windows.",
     );
   });
 
   it("CONTROL: a card with no ladder keeps the plain share sentence", () => {
     const { shareText } = sharePropsFor(PLAIN_DATA, "Lando Norris leads at 82%");
     expect(shareText).toBe(
-      "Lando Norris is at 82% in Who wins the 2026 Formula 1 Drivers' Championship? on Bain Luck.",
+      "Who wins the 2026 Formula 1 Drivers' Championship? Lando Norris leads at 82% chance.",
     );
     expect(shareText).not.toContain("across");
   });
@@ -268,8 +269,8 @@ describe("CERT-867 CONTROLS — what this repair must not move", () => {
     // leader is $490; on the date ladder the first rung is April and the leader
     // is Before 2027. Both would be satisfied by a top-row reading if that
     // regressed, so both are pinned.
-    expect(sharePropsFor(MSFT_DATA, "x").shareText).toContain("— $490 leads at");
-    expect(sharePropsFor(IPHONE_DATA, "x").shareText).toContain("— Before 2027 leads at");
+    expect(sharePropsFor(MSFT_DATA, "x").shareText).toContain("$490 leads at");
+    expect(sharePropsFor(IPHONE_DATA, "x").shareText).toContain("Before 2027 leads at");
   });
 });
 
@@ -281,12 +282,12 @@ describe("CERT-867 — buildLadderShareText pluralises whichever noun it was giv
   // export is the contract, and stated as unreachable so nobody reads a green
   // here as evidence about a screen.
   it("singular, both kinds", () => {
-    expect(buildLadderShareText("Q", "Before 2027", 0.5, 1, "date")).toContain("across 1 window on");
-    expect(buildLadderShareText("Q", "$490", 0.5, 1, "threshold")).toContain("across 1 outcome on");
+    expect(buildLadderShareText("Q", "Before 2027", 0.5, 1, "date")).toContain("across 1 window.");
+    expect(buildLadderShareText("Q", "$490", 0.5, 1, "threshold")).toContain("across 1 outcome.");
   });
 
   it("plural, both kinds", () => {
-    expect(buildLadderShareText("Q", "Before 2027", 0.5, 4, "date")).toContain("across 4 windows on");
-    expect(buildLadderShareText("Q", "$490", 0.5, 5, "threshold")).toContain("across 5 outcomes on");
+    expect(buildLadderShareText("Q", "Before 2027", 0.5, 4, "date")).toContain("across 4 windows.");
+    expect(buildLadderShareText("Q", "$490", 0.5, 5, "threshold")).toContain("across 5 outcomes.");
   });
 });

@@ -149,6 +149,9 @@ export function RoundupCard({
               storyKey={storyKey ?? bundleId}
               setId={canonicalSetId}
               positionIndex={positionIndex}
+              sharePath={destination?.href ?? null}
+              shareContentType="collection"
+              shareItemId={collectionRef?.slug || canonicalSetId}
               onDismiss={onDismiss}
             />
           </div>
@@ -174,6 +177,9 @@ export function RoundupCard({
               storyKey={storyKey ?? bundleId}
               setId={canonicalSetId}
               positionIndex={positionIndex}
+              sharePath={destination?.href ?? null}
+              shareContentType="collection"
+              shareItemId={collectionRef?.slug || canonicalSetId}
               onDismiss={onDismiss}
             />
           </div>
@@ -303,6 +309,9 @@ export function RoundupCard({
           storyKey={storyKey ?? bundleId}
           setId={canonicalSetId}
           positionIndex={positionIndex}
+          sharePath={destination?.href ?? null}
+          shareContentType="collection"
+          shareItemId={collectionRef?.slug || canonicalSetId}
           onDismiss={onDismiss}
         />
       </div>
