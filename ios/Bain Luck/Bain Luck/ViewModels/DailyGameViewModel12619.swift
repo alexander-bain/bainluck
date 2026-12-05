@@ -73,6 +73,8 @@ final class DailyGameViewModel12619: ObservableObject {
     private let funnel: DailyGameFunnelRecorder12619
     private let runClockLoop: Bool
     private var clockTask: Task<Void, Never>?
+    private var isLoadingInFlight: Bool = false
+    private var lastAttemptedDayPT: String?
 
     init(
         loader: (@Sendable () async throws -> DailyGameEdition12619)? = nil,
@@ -206,7 +208,26 @@ final class DailyGameViewModel12619: ObservableObject {
         return (start..<end).filter { $0 < answers.count }.count
     }
 
-    func load(restoreSavedCompletion: Bool = true) async {
+    /// Reloads today's edition when nothing has loaded yet or when the Pacific
+    /// calendar day has rolled over since the loaded edition (`#12619` Piece 1b).
+    func reloadIfPacificDayChanged(date: Date = Date()) async {
+        guard !isLoadingInFlight else { return }
+        let currentDay = DailyGameBadge625A.pacificDayString(for: date)
+        if case .loading = phase {
+            await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
+            return
+        }
+        let loadedDay = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT
+        if loadedDay != currentDay {
+            await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
+        }
+    }
+
+    func load(restoreSavedCompletion: Bool = true, expectedDayPT: String? = nil) async {
+        guard !isLoadingInFlight else { return }
+        isLoadingInFlight = true
+        defer { isLoadingInFlight = false }
+        lastAttemptedDayPT = expectedDayPT ?? DailyGameBadge625A.pacificDayString()
         stopClock()
         phase = .loading
         isPracticeReplay = false
@@ -214,6 +235,7 @@ final class DailyGameViewModel12619: ObservableObject {
             let loaded = try await loader()
             edition = loaded
             let dayPT = loaded.pack.id
+            lastAttemptedDayPT = loaded.day ?? dayPT
             if restoreSavedCompletion,
                let saved = tracker.loadLocalCompletion(for: dayPT),
                saved.answers.count == loaded.pack.cards.count {
