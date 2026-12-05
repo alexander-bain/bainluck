@@ -153,21 +153,30 @@ _SAME_BLEND_LOG_INTERVAL_S = 60.0
 _EMITTED_BLEND_DIVERGENT_CAP = 4096
 _mono = time.monotonic
 
+class _SameBlendWindow:
+    __slots__ = ("start", "count", "events", "fields")
+
+    def __init__(self) -> None:
+        self.start: Optional[float] = None
+        self.count: int = 0
+        self.events: set[int] = set()
+        self.fields: dict[str, int] = {}
+
+    def reset(self) -> None:
+        self.start = None
+        self.count = 0
+        self.events.clear()
+        self.fields.clear()
+
+
 _DIVERGENT_LOCK = threading.Lock()
-_SAME_BLEND_WINDOW_START: Optional[float] = None
-_SAME_BLEND_COUNT = 0
-_SAME_BLEND_EVENTS: set[int] = set()
-_SAME_BLEND_FIELDS: dict[str, int] = {}
+_SAME_BLEND_WINDOW = _SameBlendWindow()
 _EMITTED_BLEND_DIVERGENT: OrderedDict[tuple[int, int, str], None] = OrderedDict()
 
 
 def _reset_divergent_log_state_for_tests() -> None:
-    global _SAME_BLEND_WINDOW_START, _SAME_BLEND_COUNT
     with _DIVERGENT_LOCK:
-        _SAME_BLEND_WINDOW_START = None
-        _SAME_BLEND_COUNT = 0
-        _SAME_BLEND_EVENTS.clear()
-        _SAME_BLEND_FIELDS.clear()
+        _SAME_BLEND_WINDOW.reset()
         _EMITTED_BLEND_DIVERGENT.clear()
 
 
@@ -211,31 +220,27 @@ def _diff_hashed_fields(
 
 def _note_same_blend_divergence(event_id: int, diff_fields: list[str]) -> None:
     """Count hash mismatches whose blend did not change, summarizing at most 1/min."""
-    global _SAME_BLEND_WINDOW_START, _SAME_BLEND_COUNT
     emit_payload = None
     now = _mono()
     with _DIVERGENT_LOCK:
-        if _SAME_BLEND_WINDOW_START is None:
-            _SAME_BLEND_WINDOW_START = now
-        _SAME_BLEND_COUNT += 1
-        _SAME_BLEND_EVENTS.add(int(event_id))
+        if _SAME_BLEND_WINDOW.start is None:
+            _SAME_BLEND_WINDOW.start = now
+        _SAME_BLEND_WINDOW.count += 1
+        _SAME_BLEND_WINDOW.events.add(int(event_id))
         for field in diff_fields:
-            _SAME_BLEND_FIELDS[field] = _SAME_BLEND_FIELDS.get(field, 0) + 1
-        elapsed = now - _SAME_BLEND_WINDOW_START
+            _SAME_BLEND_WINDOW.fields[field] = _SAME_BLEND_WINDOW.fields.get(field, 0) + 1
+        elapsed = now - _SAME_BLEND_WINDOW.start
         if elapsed >= _SAME_BLEND_LOG_INTERVAL_S:
             breakdown = ",".join(
-                f"{k}={v}" for k, v in sorted(_SAME_BLEND_FIELDS.items())
+                f"{k}={v}" for k, v in sorted(_SAME_BLEND_WINDOW.fields.items())
             )
             emit_payload = (
-                _SAME_BLEND_COUNT,
-                len(_SAME_BLEND_EVENTS),
+                _SAME_BLEND_WINDOW.count,
+                len(_SAME_BLEND_WINDOW.events),
                 elapsed,
                 breakdown,
             )
-            _SAME_BLEND_WINDOW_START = None
-            _SAME_BLEND_COUNT = 0
-            _SAME_BLEND_EVENTS.clear()
-            _SAME_BLEND_FIELDS.clear()
+            _SAME_BLEND_WINDOW.reset()
     if emit_payload is not None:
         count, events, elapsed, breakdown = emit_payload
         logger.info(
