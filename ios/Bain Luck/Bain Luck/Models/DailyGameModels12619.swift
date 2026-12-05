@@ -485,4 +485,26 @@ enum DailyGameScoring12619 {
             return "\(guess / duoBase)% / \(guess % duoBase)%"
         }
     }
+
+    /// Normalizes completed answers into non-nil valid integers for `POST /api/guess/groups/{code}/entries`
+    /// while preserving exact parity with `pointsFor(_:guess:)` (including `0`-point timeouts).
+    static func submissionAnswers(pack: DailyGamePack12619, answers: [Int?]) -> [Int] {
+        pack.cards.enumerated().map { idx, card in
+            let rawGuess = idx < answers.count ? answers[idx] : nil
+            if let rawGuess, isValidGuess(card, guess: rawGuess) {
+                return rawGuess
+            }
+            if isTap(card) {
+                let correct = fullGuess(card)
+                let cap = maxGuess(card)
+                if correct == 0, cap >= 1 {
+                    return 1
+                }
+                return 0
+            }
+            let cap = maxGuess(card)
+            let candidateZero = 0
+            return pointsFor(card, guess: candidateZero) == 0 ? candidateZero : cap
+        }
+    }
 }

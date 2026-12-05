@@ -14,6 +14,7 @@ struct DailyGameView12619: View {
     let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
+    private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
 
     @Environment(\.followManager295A) private var followManager
@@ -23,6 +24,23 @@ struct DailyGameView12619: View {
     @State private var isSignInBusy = false
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
+    @State private var keptGroupCodeState: String?
+    @State private var savedBoardNameState: String?
+    @State private var draftBoardName: String = ""
+    @State private var boardNamePromptPurpose: BoardNamePromptPurpose?
+    @State private var pendingShareItem: DailyGameShareItem12619?
+    @State private var isPreparingChallenge = false
+
+    private enum BoardNamePromptPurpose: String, Identifiable {
+        case challenge
+        case joinBoard
+        var id: String { rawValue }
+    }
+
+    private struct DailyGameShareItem12619: Identifiable {
+        let id = UUID()
+        let text: String
+    }
 
     init(
         vm: DailyGameViewModel12619,
@@ -33,6 +51,7 @@ struct DailyGameView12619: View {
         onRequestSignIn: (() async -> Bool)? = nil,
         onRequestReminder: (() async -> Bool)? = nil,
         groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
+        groupStore: DailyGameGroupStore12619 = .shared,
         crownSwitch: DailyGameWinnerCrownSwitch640A = .shared
     ) {
         self.vm = vm
@@ -43,7 +62,10 @@ struct DailyGameView12619: View {
         self.onRequestSignIn = onRequestSignIn
         self.onRequestReminder = onRequestReminder
         self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
+        self.groupStore = groupStore
         self.crownSwitch = crownSwitch
+        self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
+        self._savedBoardNameState = State(initialValue: groupStore.boardName)
     }
 
     var body: some View {
@@ -128,6 +150,28 @@ struct DailyGameView12619: View {
         #endif
         .onAppear {
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
+            if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : nil {
+                groupStore.saveKeptGroupCode(incoming)
+                keptGroupCodeState = incoming
+            }
+        }
+        .onChange(of: groupCode) { _, newCode in
+            if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(newCode) ? newCode : nil {
+                groupStore.saveKeptGroupCode(incoming)
+                keptGroupCodeState = incoming
+            }
+        }
+        .sheet(item: $boardNamePromptPurpose) { purpose in
+            boardNameSheet(purpose: purpose)
+                .presentationDetents([.medium])
+        }
+        .sheet(
+            item: $pendingShareItem,
+            onDismiss: {
+                vm.advancePostResultAsk(isSignedIn: isSignedIn)
+            }
+        ) { item in
+            DailyGameShareSheet12619(text: item.text)
         }
     }
 
@@ -830,7 +874,9 @@ struct DailyGameView12619: View {
                     vm: groupBoardVM,
                     groupCode: activeGroupCode,
                     day: effectiveGroupDay,
-                    currentPlayerNickname: playerName
+                    currentPlayerNickname: savedBoardNameState ?? groupStore.boardName,
+                    addScoreTitle: boardAddScoreTitle(for: activeGroupCode),
+                    onAddScore: boardAddScoreAction(for: activeGroupCode)
                 )
                 .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
                     await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
@@ -921,14 +967,41 @@ struct DailyGameView12619: View {
     // MARK: - Group Board & Winner Crown (`#12619` Slice 2 + `640: A`)
 
     private var activeGroupBoardCode: String? {
-        guard let groupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
-            return nil
+        if let groupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
+            return groupCode
         }
-        return groupCode
+        return keptGroupCodeState ?? groupStore.keptGroupCode
     }
 
     private var effectiveGroupDay: String? {
         vm.edition?.day
+    }
+
+    private var currentBoardDayPT: String? {
+        vm.edition?.day ?? vm.pack?.id
+    }
+
+    private func boardAddScoreTitle(for groupCode: String) -> String? {
+        guard let dayPT = currentBoardDayPT,
+              !groupStore.hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
+            return nil
+        }
+        return groupBoardVM.submissionError != nil
+            ? DailyGameCopy12619.boardTryAgainCTA
+            : DailyGameCopy12619.boardAddMyScoreCTA
+    }
+
+    private func boardAddScoreAction(for groupCode: String) -> (() -> Void)? {
+        guard boardAddScoreTitle(for: groupCode) != nil else { return nil }
+        return {
+            if let existingName = savedBoardNameState ?? groupStore.boardName {
+                Task { await runAddScore(usingName: existingName, groupCode: groupCode) }
+            } else {
+                groupBoardVM.clearSubmissionError()
+                draftBoardName = playerName ?? ""
+                boardNamePromptPurpose = .joinBoard
+            }
+        }
     }
 
     private func syncGroupBoardAndWinnerCrown(groupCode activeGroupCode: String, day: String?) async {
@@ -954,9 +1027,10 @@ struct DailyGameView12619: View {
 
     private func syncWinnerCrownFromLoadedBoard() {
         guard case .loaded(let board) = groupBoardVM.state else { return }
+        let boardNickname = savedBoardNameState ?? groupStore.boardName
         let isWinner = DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
             entries: board.entries,
-            playerNickname: playerName
+            playerNickname: boardNickname
         )
         Task {
             _ = try? await crownSwitch.syncForGroupStanding(
@@ -1061,13 +1135,6 @@ struct DailyGameView12619: View {
     }
 
     private var challengeAskCard: some View {
-        let shareText = DailyGameCopy12619.challengeShareText(
-            score: vm.totalPoints,
-            maxScore: vm.maxPossiblePoints,
-            playerName: playerName,
-            day: vm.edition?.day ?? vm.pack?.id,
-            groupCode: groupCode
-        )
         return VStack(alignment: .leading, spacing: 10) {
             Text(DailyGameCopy12619.challengeHeading(score: vm.totalPoints))
                 .font(.headline.weight(.bold))
@@ -1081,7 +1148,7 @@ struct DailyGameView12619: View {
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 8) {
-                        challengeShareControl(shareText: shareText, fillWidth: true)
+                        challengeShareControl(fillWidth: true)
 
                         Button(DailyGameCopy12619.notNowCTA) {
                             vm.advancePostResultAsk(isSignedIn: isSignedIn)
@@ -1091,7 +1158,7 @@ struct DailyGameView12619: View {
                     }
                 } else {
                     HStack(spacing: 10) {
-                        challengeShareControl(shareText: shareText, fillWidth: false)
+                        challengeShareControl(fillWidth: false)
 
                         Button(DailyGameCopy12619.notNowCTA) {
                             vm.advancePostResultAsk(isSignedIn: isSignedIn)
@@ -1116,18 +1183,153 @@ struct DailyGameView12619: View {
         .accessibilityIdentifier("dailyGame12619.ask.challenge")
     }
 
-    private func challengeShareControl(shareText: String, fillWidth: Bool) -> some View {
-        ShareLink(item: shareText) {
+    private func challengeShareControl(fillWidth: Bool) -> some View {
+        Button {
+            if let existingName = savedBoardNameState ?? groupStore.boardName {
+                Task { await runChallengeSend(usingName: existingName) }
+            } else {
+                groupBoardVM.clearSubmissionError()
+                draftBoardName = playerName ?? ""
+                boardNamePromptPurpose = .challenge
+            }
+        } label: {
             Text(DailyGameCopy12619.challengeShareCTA)
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: fillWidth ? .infinity : nil)
         }
         .buttonStyle(.borderedProminent)
         .tint(DS.blueReadable)
-        .recordsShareOpened {
-            vm.recordChallengeInviteSent()
-            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+        .disabled(isPreparingChallenge || groupBoardVM.isSubmitting)
+        .accessibilityIdentifier("dailyGame12619.challenge.send")
+    }
+
+    private func boardNameSheet(purpose: BoardNamePromptPurpose) -> some View {
+        let isChallenge = purpose == .challenge
+        return NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(DailyGameCopy12619.boardNameSheetBody)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                TextField(DailyGameCopy12619.boardNameFieldPlaceholder, text: $draftBoardName)
+                    .textFieldStyle(.roundedBorder)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.words)
+                    #endif
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("dailyGame12619.boardName.field")
+
+                if let submissionError = groupBoardVM.submissionError {
+                    Text(submissionError)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button {
+                    Task {
+                        switch purpose {
+                        case .challenge:
+                            await runChallengeSend(usingName: draftBoardName)
+                        case .joinBoard:
+                            if let code = activeGroupBoardCode {
+                                await runAddScore(usingName: draftBoardName, groupCode: code)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(DailyGameCopy12619.boardNameConfirmCTA(forChallenge: isChallenge))
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DS.blueReadable)
+                .disabled(isPreparingChallenge || groupBoardVM.isSubmitting)
+                .accessibilityIdentifier("dailyGame12619.boardName.confirm")
+
+                Spacer(minLength: 0)
+            }
+            .padding(DailyChallengeLayout.pagePadding)
+            .background(DS.surface)
+            .navigationTitle(DailyGameCopy12619.boardNameSheetTitle)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(DailyGameCopy12619.boardNameCancelCTA) {
+                        boardNamePromptPurpose = nil
+                    }
+                }
+            }
         }
+    }
+
+    @MainActor
+    private func runChallengeSend(usingName rawName: String) async {
+        guard !isPreparingChallenge else { return }
+        guard let pack = vm.pack else { return }
+        isPreparingChallenge = true
+        defer { isPreparingChallenge = false }
+
+        let dayPT = vm.edition?.day ?? pack.id
+        let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
+        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
+        let result = await groupBoardVM.prepareChallengeSend(
+            dayPT: dayPT,
+            answers: cleanAnswers,
+            stepTimes: vm.submissionStepTimes,
+            incomingGroupCode: incoming,
+            boardName: rawName,
+            store: groupStore
+        )
+        keptGroupCodeState = result.groupCode
+        if result.blockedByNameError {
+            boardNamePromptPurpose = .challenge
+            return
+        }
+        savedBoardNameState = groupStore.boardName
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
+        syncWinnerCrownFromLoadedBoard()
+        boardNamePromptPurpose = nil
+
+        let shareText = DailyGameCopy12619.challengeShareText(
+            score: vm.totalPoints,
+            maxScore: vm.maxPossiblePoints,
+            playerName: groupStore.boardName,
+            day: dayPT,
+            groupCode: result.groupCode
+        )
+        vm.recordChallengeInviteSent()
+        pendingShareItem = DailyGameShareItem12619(text: shareText)
+    }
+
+    @MainActor
+    private func runAddScore(usingName rawName: String, groupCode targetGroupCode: String) async {
+        guard let pack = vm.pack else { return }
+        let dayPT = vm.edition?.day ?? pack.id
+        let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
+        let result = await groupBoardVM.addScoreToBoard(
+            dayPT: dayPT,
+            answers: cleanAnswers,
+            stepTimes: vm.submissionStepTimes,
+            groupCode: targetGroupCode,
+            boardName: rawName,
+            store: groupStore
+        )
+        keptGroupCodeState = targetGroupCode
+        if result.blockedByNameError {
+            boardNamePromptPurpose = .joinBoard
+            return
+        }
+        savedBoardNameState = groupStore.boardName
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(targetGroupCode)|\(dayPT)"
+        syncWinnerCrownFromLoadedBoard()
+        boardNamePromptPurpose = nil
     }
 
     private var followBridgeAskCard: some View {
@@ -1443,3 +1645,28 @@ struct DailyGameTabHost12619: View {
         )
     }
 }
+
+#if os(iOS)
+private struct DailyGameShareSheet12619: UIViewControllerRepresentable {
+    let text: String
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+#else
+private struct DailyGameShareSheet12619: View {
+    let text: String
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(DailyGameCopy12619.challengeShareCTA)
+                .font(.headline)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .textSelection(.enabled)
+        }
+        .padding()
+    }
+}
+#endif

@@ -58,6 +58,7 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var edition: DailyGameEdition12619?
     @Published private(set) var currentIndex: Int = 0
     @Published private(set) var answers: [Int?] = []
+    @Published private(set) var stepTimes: [Int] = []
     @Published private(set) var timedOutIndices: Set<Int> = []
     @Published private(set) var secondsRemaining: Int = DailyGameScoring12619.cardTimeLimitSeconds
     @Published private(set) var isPlayedToday: Bool = false
@@ -122,6 +123,20 @@ final class DailyGameViewModel12619: ObservableObject {
     var maxPossiblePoints: Int {
         guard let pack else { return 0 }
         return pack.cards.reduce(0) { $0 + DailyGameScoring12619.fullPoints($1) }
+    }
+
+    /// Validated per-step elapsed seconds (`1...3` entries) ready for `POST /api/guess/groups/{code}/entries`.
+    var submissionStepTimes: [Int] {
+        let stepCount = min(3, max(1, pack?.steps.count ?? 3))
+        let maxPerStep = perStepCount * DailyGameScoring12619.cardTimeLimitSeconds
+        return Self.normalizedStepTimes(stepTimes, stepCount: stepCount, maxPerStep: maxPerStep)
+    }
+
+    private static func normalizedStepTimes(_ raw: [Int]?, stepCount: Int, maxPerStep: Int) -> [Int] {
+        (0..<stepCount).map { idx in
+            guard let raw, idx < raw.count else { return 0 }
+            return min(maxPerStep, max(0, raw[idx]))
+        }
     }
 
     /// Server-only return forecast percentage (`633`). Remains `nil` (slot hidden) until
@@ -218,6 +233,12 @@ final class DailyGameViewModel12619: ObservableObject {
                let saved = tracker.loadLocalCompletion(for: dayPT),
                saved.answers.count == loaded.pack.cards.count {
                 answers = saved.answers
+                let count = max(1, loaded.pack.steps.count)
+                stepTimes = Self.normalizedStepTimes(
+                    saved.stepTimes,
+                    stepCount: count,
+                    maxPerStep: max(1, loaded.pack.perRound) * DailyGameScoring12619.cardTimeLimitSeconds
+                )
                 timedOutIndices = Set(saved.timedOutIndices)
                 currentIndex = max(0, loaded.pack.cards.count - 1)
                 isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
@@ -232,6 +253,7 @@ final class DailyGameViewModel12619: ObservableObject {
             backTomorrowChoice = nil
             postResultAsk = .challenge
             answers = []
+            stepTimes = Array(repeating: 0, count: max(1, loaded.pack.steps.count))
             timedOutIndices = []
             currentIndex = 0
             prepareCurrentCard()
@@ -262,6 +284,7 @@ final class DailyGameViewModel12619: ObservableObject {
         stopClock()
         edition = loaded
         answers = prefilled
+        stepTimes = Array(repeating: 0, count: max(1, loaded.pack.steps.count))
         currentIndex = min(max(0, startAtIndex), max(0, loaded.pack.cards.count - 1))
         isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
         betCheckChoice = overrideBetCheckChoice
@@ -318,11 +341,13 @@ final class DailyGameViewModel12619: ObservableObject {
         let justFinishedIndex = currentIndex
         let isLastCardOverall = justFinishedIndex + 1 >= pack.cards.count
         if isLastCardOverall {
+            let finalStepTimes = submissionStepTimes
             tracker.saveLocalCompletion(
                 DailyGameReturnPing12619.CompletionSnapshot(
                     dayPT: pack.id,
                     answers: answers,
-                    timedOutIndices: Array(timedOutIndices).sorted()
+                    timedOutIndices: Array(timedOutIndices).sorted(),
+                    stepTimes: finalStepTimes
                 )
             )
             backTomorrowChoice = nil
@@ -416,6 +441,7 @@ final class DailyGameViewModel12619: ObservableObject {
         backTomorrowChoice = nil
         postResultAsk = .challenge
         answers = []
+        stepTimes = Array(repeating: 0, count: max(1, pack.steps.count))
         timedOutIndices = []
         currentIndex = 0
         prepareCurrentCard()
@@ -443,6 +469,14 @@ final class DailyGameViewModel12619: ObservableObject {
         if timedOut {
             timedOutIndices.insert(currentIndex)
         }
+        let stepCount = max(1, pack.steps.count)
+        if stepTimes.count != stepCount {
+            stepTimes = Array(repeating: 0, count: stepCount)
+        }
+        let stepIdx = min(stepCount - 1, currentIndex / perStepCount)
+        let elapsed = max(0, DailyGameScoring12619.cardTimeLimitSeconds - secondsRemaining)
+        let stepCap = perStepCount * DailyGameScoring12619.cardTimeLimitSeconds
+        stepTimes[stepIdx] = min(stepCap, stepTimes[stepIdx] + elapsed)
 
         let completedCount = answers.count
         let wasPlayedTodayBeforeCommit = isPlayedToday

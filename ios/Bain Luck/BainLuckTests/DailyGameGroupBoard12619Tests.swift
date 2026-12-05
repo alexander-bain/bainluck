@@ -422,4 +422,247 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertEqual(items.first(where: { $0.name == "n" })?.value, "Jordan")
         XCTAssertFalse(url.absoluteString.contains("Jordan%20Examp"))
     }
+
+    func testReloadKeepsPreviousLoadedBoardDuringAndAfterFailedRefresh() async throws {
+        let boardV1 = DailyGameGroupBoardResponse12619(
+            day: "2026-12-04",
+            editionCode: "4M",
+            groupCode: "crew8f2a99",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 1, nickname: "Jordan", points: 165, totalTimeSeconds: 42),
+            ]
+        )
+        enum RefreshError: Error { case offline }
+        var shouldFail = false
+        var seenStatesDuringLoad: [DailyGameGroupBoardViewModel12619.LoadState] = []
+
+        var vmRef: DailyGameGroupBoardViewModel12619?
+        let vm = DailyGameGroupBoardViewModel12619(loader: { _, _ in
+            let currentState = await MainActor.run { vmRef?.state }
+            let failing = await MainActor.run { () -> Bool in
+                if let currentState { seenStatesDuringLoad.append(currentState) }
+                return shouldFail
+            }
+            if failing { throw RefreshError.offline }
+            return boardV1
+        })
+        vmRef = vm
+
+        await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
+        XCTAssertEqual(vm.state, .loaded(boardV1))
+
+        shouldFail = true
+        await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
+        XCTAssertEqual(vm.state, .loaded(boardV1), "Failed refresh must keep last loaded board instead of showing error")
+        XCTAssertEqual(seenStatesDuringLoad.last, .loaded(boardV1), "Reload must not flash .loading while previous board is shown")
+    }
+
+    func testStepTimesSubmissionParityAndPiece6bChallengeGroupLifecycle() async throws {
+        let editionJSON = """
+        {
+          "day": "2026-12-04",
+          "today_day": "2026-12-04",
+          "is_today": true,
+          "edition_code": "4M",
+          "frozen_at": "2026-12-04T08:00:00Z",
+          "pack": {
+            "id": "2026-12-04",
+            "code": "4M",
+            "asOf": "4:00 AM PT",
+            "perRound": 1,
+            "steps": [
+              {"name": "Easy", "how": "Pick"},
+              {"name": "Medium", "how": "Pick"},
+              {"name": "Hard", "how": "Slide"}
+            ],
+            "coinTaps": [0, 0],
+            "topics": ["Sports"],
+            "cards": [
+              {"id":"e1","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🏒","prompt":"Card 1","short":"C1","context":"C","answer":24},
+              {"id":"m1","kind":"four","flavor":"four","ours":false,"topic":"Sports","emoji":"⛳","prompt":"Card 2","short":"C2","context":"C","answer":15,"options":[7,15,28,42]},
+              {"id":"h1","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"🏀","prompt":"Card 3","short":"C3","context":"C","answer":64}
+            ]
+          }
+        }
+        """
+        let edition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(editionJSON.utf8))
+        let suiteName = "Piece6b.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+        await gameVM.load(restoreSavedCompletion: false)
+
+        // Card 1: correct after 4s
+        gameVM.advanceClock(by: 4)
+        gameVM.selectTapOption(0)
+        gameVM.lockInCurrentAnswer()
+        gameVM.advanceAfterReveal()
+        gameVM.advanceToNextStep()
+
+        // Card 2: times out (30s) with nil tap guess -> 0 pts
+        gameVM.advanceClock(by: 30)
+        gameVM.advanceAfterReveal()
+        gameVM.advanceToNextStep()
+
+        // Card 3: slider at 64 after 7s -> 20 pts
+        gameVM.advanceClock(by: 7)
+        gameVM.updateSliderGuess(64)
+        gameVM.lockInCurrentAnswer()
+        gameVM.advanceAfterReveal()
+        if case .finished = gameVM.phase {} else {
+            return XCTFail("Expected finished phase")
+        }
+
+        XCTAssertEqual(gameVM.submissionStepTimes, [4, 30, 7])
+        let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: edition.pack, answers: gameVM.answers)
+        XCTAssertEqual(cleanAnswers.count, 3)
+        XCTAssertEqual(cleanAnswers[0], 0)
+        XCTAssertNotEqual(cleanAnswers[1], 1) // wrong option so server scores 0 pts like timeout
+        XCTAssertEqual(cleanAnswers[2], 64)
+        let serverMirrorPoints = zip(edition.pack.cards, cleanAnswers).reduce(0) { $0 + DailyGameScoring12619.pointsFor($1.0, guess: $1.1) }
+        XCTAssertEqual(serverMirrorPoints, gameVM.totalPoints)
+
+        // First send creates kept group, saves cleaned name, posts once.
+        var submittedCalls: [(String, DailyGameGroupEntrySubmission12619)] = []
+        let boardVM = DailyGameGroupBoardViewModel12619(
+            submitter: { code, submission in
+                submittedCalls.append((code, submission))
+                return DailyGameGroupBoardResponse12619(
+                    day: submission.day ?? "2026-12-04",
+                    editionCode: "4M",
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(
+                            entryId: 10,
+                            nickname: submission.nickname,
+                            answers: submission.answers,
+                            stepTimes: submission.stepTimes,
+                            points: serverMirrorPoints,
+                            totalTimeSeconds: submission.stepTimes.reduce(0, +)
+                        ),
+                        DailyGameGroupBoardEntry12619(entryId: 11, nickname: "Alex", points: 10, totalTimeSeconds: 50),
+                    ]
+                )
+            }
+        )
+
+        let first = await boardVM.prepareChallengeSend(
+            dayPT: "2026-12-04",
+            answers: cleanAnswers,
+            stepTimes: gameVM.submissionStepTimes,
+            incomingGroupCode: nil,
+            boardName: "  Jordan   Example-Extra ",
+            store: store,
+            generator: { "crew8f2a99" }
+        )
+        XCTAssertEqual(first.groupCode, "crew8f2a99")
+        XCTAssertTrue(first.posted)
+        XCTAssertFalse(first.blockedByNameError)
+        XCTAssertEqual(submittedCalls.count, 1)
+        XCTAssertEqual(submittedCalls[0].1.nickname, "Jordan Examp")
+        XCTAssertEqual(submittedCalls[0].1.stepTimes, [4, 30, 7])
+        XCTAssertEqual(store.keptGroupCode, "crew8f2a99")
+        XCTAssertEqual(store.boardName, "Jordan Examp")
+
+        // Crown follows board name (not account name).
+        if case .loaded(let loadedBoard) = boardVM.state {
+            XCTAssertTrue(
+                DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
+                    entries: loadedBoard.entries,
+                    playerNickname: store.boardName
+                )
+            )
+            XCTAssertFalse(
+                DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
+                    entries: loadedBoard.entries,
+                    playerNickname: "AccountName"
+                )
+            )
+        } else {
+            XCTFail("Expected loaded board after submit")
+        }
+
+        // Second send on the same day does NOT post again or create a second group.
+        let second = await boardVM.prepareChallengeSend(
+            dayPT: "2026-12-04",
+            answers: cleanAnswers,
+            stepTimes: gameVM.submissionStepTimes,
+            incomingGroupCode: nil,
+            boardName: "Jordan Examp",
+            store: store,
+            generator: { "shouldnotrun" }
+        )
+        XCTAssertEqual(second.groupCode, "crew8f2a99")
+        XCTAssertTrue(second.posted)
+        XCTAssertEqual(submittedCalls.count, 1)
+
+        // Later day reuses the same kept group (`443: A`) and submits once for the new day.
+        let nextDay = await boardVM.prepareChallengeSend(
+            dayPT: "2026-12-05",
+            answers: cleanAnswers,
+            stepTimes: gameVM.submissionStepTimes,
+            incomingGroupCode: nil,
+            boardName: "Jordan Examp",
+            store: store,
+            generator: { "shouldnotrun" }
+        )
+        XCTAssertEqual(nextDay.groupCode, "crew8f2a99")
+        XCTAssertTrue(nextDay.posted)
+        XCTAssertEqual(submittedCalls.count, 2)
+    }
+
+    func testRefusedNameBlocksShareWhileNetworkFailureAllowsShareAndKeepsTryAgain() async {
+        let suiteName = "Piece6bErrors.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        enum FailureKind { case nicknameRefused, serverDown }
+        var failure: FailureKind = .nicknameRefused
+
+        let vm = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in
+                switch failure {
+                case .nicknameRefused:
+                    throw APIError.httpError(
+                        statusCode: 422,
+                        body: #"{"detail":"Please pick another board name.","reason":"nickname_refused"}"#
+                    )
+                case .serverDown:
+                    throw APIError.httpError(statusCode: 503, body: nil)
+                }
+            }
+        )
+
+        let refused = await vm.prepareChallengeSend(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            incomingGroupCode: "friendgroup1",
+            boardName: "BadName",
+            store: store
+        )
+        XCTAssertFalse(refused.posted)
+        XCTAssertTrue(refused.blockedByNameError)
+        XCTAssertEqual(vm.submissionError, "Please pick another board name.")
+
+        failure = .serverDown
+        let offline = await vm.prepareChallengeSend(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            incomingGroupCode: "friendgroup1",
+            boardName: "Sam",
+            store: store
+        )
+        XCTAssertFalse(offline.posted)
+        XCTAssertFalse(offline.blockedByNameError, "Non-name failures must still allow sharing and offer Try again")
+        XCTAssertEqual(offline.groupCode, "friendgroup1")
+        XCTAssertEqual(vm.submissionError, "Could not add your score right now.")
+    }
 }
