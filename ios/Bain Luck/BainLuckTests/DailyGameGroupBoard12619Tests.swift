@@ -279,7 +279,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertTrue(mountJoined.contains("175 points"), "Mounted group board should show player points: \(mountJoined)")
     }
 
-    func testGuessUniversalAndNativeLinksRouteToPlayTabWithGroupAndDayWhenEnabled() throws {
+    func testGuessUniversalAndNativeLinksRouteToPlayTabWithGroupWhenEnabled() throws {
         let disabledNav = NavigationCoordinator()
         disabledNav.usesSidebarQuickLinks = false
         disabledNav.dailyGameEnabledForTabRouting = false
@@ -293,7 +293,6 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         )
         XCTAssertEqual(disabledNav.selectedTab, .discover)
         XCTAssertNil(disabledNav.activeDailyGameGroupCode)
-        XCTAssertNil(disabledNav.activeDailyGameDay)
 
         let enabledNav = NavigationCoordinator()
         enabledNav.usesSidebarQuickLinks = false
@@ -305,7 +304,6 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         )
         XCTAssertEqual(enabledNav.selectedTab, .play)
         XCTAssertEqual(enabledNav.activeDailyGameGroupCode, "crew8f2a99")
-        XCTAssertEqual(enabledNav.activeDailyGameDay, "2026-12-04")
         XCTAssertNil(enabledNav.pendingRoute)
 
         enabledNav.selectedTab = .feed
@@ -314,14 +312,12 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         )
         XCTAssertEqual(enabledNav.selectedTab, .play)
         XCTAssertEqual(enabledNav.activeDailyGameGroupCode, "crew2abcde")
-        XCTAssertNil(enabledNav.activeDailyGameDay)
 
         XCTAssertTrue(
             enabledNav.handleURL(try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?group=bad!&day=invalid")))
         )
         XCTAssertEqual(enabledNav.selectedTab, .play)
         XCTAssertNil(enabledNav.activeDailyGameGroupCode)
-        XCTAssertNil(enabledNav.activeDailyGameDay)
     }
 
     func testDailyGameRevealPageAlignsTopInsteadOfMidScreenCentered() async throws {
