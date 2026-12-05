@@ -130,7 +130,7 @@ nonisolated struct FollowLiveTip10876: Tip {
     let game: String
 
     var id: String { "bl.tips10876.followLive" }
-    var title: Text { Text("Follow this game on your Lock Screen") }
+    var title: Text { Text("Live Activity on your Lock Screen") }
     var message: Text? {
         Text("Start Live Activity to keep \(game) on your Lock Screen. It updates while this game is open.")
     }
