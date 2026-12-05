@@ -62,7 +62,7 @@ struct MainTabView: View {
             if ReleaseSurfaces.dailyGameEnabled {
                 DailyGameTabHost12619()
                     .tabItem {
-                        Label("Play", systemImage: "dice")
+                        Label("Play", systemImage: "percent")
                     }
                     .tag(AppTab.play)
                     .badge(
@@ -219,6 +219,7 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
     @ObservedObject var followManager: FollowManager295A
     @ObservedObject var alertsPrompt: GameAlertsPromptController295A
     @Binding var didApplyLaunchLanding295A: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
         content
@@ -226,6 +227,7 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                 followManager.setAuthenticated(authManager.isAuthenticated)
                 Task {
                     await followManager.backfillMissingTeamSportKeys14514()
+                    await navCoordinator.refreshDailyGamePlayedToday625A()
                 }
                 guard !didApplyLaunchLanding295A else { return }
                 didApplyLaunchLanding295A = true
@@ -234,6 +236,13 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                     pinnedCount: pinManager.savedPins.count,
                     hasPersistedServerFollows: followManager.hasPersistedServerFollows
                 )
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    Task {
+                        await navCoordinator.refreshDailyGamePlayedToday625A()
+                    }
+                }
             }
             .onChange(of: authManager.isAuthenticated) { _, authed in
                 followManager.setAuthenticated(authed)

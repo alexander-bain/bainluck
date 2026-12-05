@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Bain_Luck
 
@@ -107,5 +108,56 @@ final class DailyGameTabAndBadge624A625ATests: XCTestCase {
         XCTAssertTrue(DailyGameBadge625A.isDailyReminderEnabled(defaults: defaults))
         DailyGameBadge625A.setDailyReminderEnabled(false, defaults: defaults)
         XCTAssertFalse(DailyGameBadge625A.isDailyReminderEnabled(defaults: defaults))
+        XCTAssertFalse(DailyGameBadge625A.dailyReminderEnabledDefaultsName.hasSuffix("Key"))
+    }
+
+    func testPhoneUniversalLinkToMarketRoutesThroughNormalizedSearchTab() async throws {
+        let coordinator = NavigationCoordinator()
+        coordinator.usesSidebarQuickLinks = false
+        coordinator.dailyGameEnabledForTabRouting = true
+
+        XCTAssertTrue(coordinator.handleURL(URL(string: "https://bainluck.com/futures/12345")!))
+        XCTAssertEqual(coordinator.selectedTab, .search)
+
+        // `navigate(to:tab:)` schedules `pendingRoute` after a 0.1s tab-switch hop.
+        for _ in 0..<40 where coordinator.pendingRoute == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(coordinator.pendingRoute, .futuresDetail(id: 12345))
+
+        // Cold start: SearchView mounts lazily with `pendingRoute` already queued.
+        // Calling `consumePendingRouteIfSelected` (triggered via `.onChange(..., initial: true)`)
+        // pushes the market onto Search's NavigationPath and clears `pendingRoute`.
+        var coldStartPath = NavigationPath()
+        SearchView.consumePendingRouteIfSelected(navCoordinator: coordinator, path: &coldStartPath)
+        XCTAssertEqual(coldStartPath.count, 1)
+        XCTAssertNil(coordinator.pendingRoute)
+
+        // Verify direct `.leagues` assignment also normalizes to `.search` on phone.
+        coordinator.selectedTab = .leagues
+        XCTAssertEqual(coordinator.selectedTab, .search)
+
+        // Verify cold-start observation parity with `LeaguesView` (`SearchView` needs `initial: true`
+        // because TabView constructs `SearchView` lazily after `handleURL` has already set `pendingRoute`).
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let searchViewSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("ios/Bain Luck/Bain Luck/Views/SearchView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(
+            searchViewSource.contains(".onChange(of: navCoordinator.pendingRoute, initial: true)"),
+            "SearchView must observe pendingRoute with initial: true for cold-start universal links"
+        )
+
+        let mainTabSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("ios/Bain Luck/Bain Luck/Views/MainTabView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(mainTabSource.contains("Label(\"Play\", systemImage: \"percent\")"))
+        XCTAssertFalse(mainTabSource.contains("systemImage: \"dice\""))
     }
 }

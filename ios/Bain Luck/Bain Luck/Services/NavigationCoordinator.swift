@@ -25,6 +25,14 @@ enum AppTab: Int, Hashable {
 final class NavigationCoordinator: ObservableObject {
     @Published var selectedTab: AppTab = .discover {
         didSet {
+            let normalized = PhoneTabLayout624A.normalizedTab(
+                selectedTab,
+                dailyGameEnabled: dailyGameEnabledForTabRouting && !usesSidebarQuickLinks
+            )
+            if normalized != selectedTab {
+                selectedTab = normalized
+                return
+            }
             // #10878 / #4940 — choosing Search while Search is already showing
             // (`.search` → `.search`) is the Mac menu's Command-K or Command-3
             // pressed again; the sidebar never re-sets the tab it is on. Arriving
@@ -54,6 +62,15 @@ final class NavigationCoordinator: ObservableObject {
     /// Defaults to `ReleaseSurfaces.predictionsExperienceEnabled`; settable so
     /// unit tests can exercise both answers.
     var predictionsExperienceEnabled: Bool = ReleaseSurfaces.predictionsExperienceEnabled
+    /// Whether compact iPhone tab routing merges `.leagues` into `.search` (`624: A`).
+    /// Defaults to `ReleaseSurfaces.dailyGameEnabled` on iOS (`false` on macOS).
+    var dailyGameEnabledForTabRouting: Bool = {
+        #if os(iOS)
+        return ReleaseSurfaces.dailyGameEnabled
+        #else
+        return false
+        #endif
+    }()
     /// Whether the active window mounts Quick Links (`Preferences`, `Accuracy`)
     /// directly in its sidebar (Mac and iPad split) rather than pushing them
     /// inside a phone tab's `NavigationStack`. Defaults to `MacMainWindow10878.runsOnMac`;
@@ -496,6 +513,19 @@ final class NavigationCoordinator: ObservableObject {
     /// (see `selectedTab`).
     func requestSearchFocus() {
         searchFocus.request()
+    }
+
+    /// Refreshes today's Play tab dot and app icon badge state when returning to foreground.
+    func refreshDailyGamePlayedToday625A(
+        date: Date = Date(),
+        tracker: DailyGameReturnPing12619 = .shared
+    ) async {
+        let playedToday = tracker.isPlayedToday(dayPT: DailyGameBadge625A.pacificDayString(for: date))
+        isDailyGamePlayedToday625A = playedToday
+        await DailyGameBadge625A.syncAppIconBadge(
+            isPlayedToday: playedToday,
+            dailyReminderEnabled: DailyGameBadge625A.isDailyReminderEnabled()
+        )
     }
 
     /// True once per outstanding Search-focus ask (see `MacSearchFocusTicket10878`).

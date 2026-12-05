@@ -27,7 +27,7 @@ nonisolated enum PhoneTabLayout624A {
 /// Decision 625: A — unplayed-today Play tab indicator for everyone and a `"1"` app icon
 /// badge strictly for users who opted in to the daily reminder and have not played today.
 nonisolated enum DailyGameBadge625A {
-    static let dailyReminderEnabledKey = "bl_12619_daily_reminder_enabled"
+    static let dailyReminderEnabledDefaultsName = "bl_12619_daily_reminder_enabled"
 
     static func pacificDayString(for date: Date = Date()) -> String {
         var calendar = Calendar(identifier: .gregorian)
@@ -42,11 +42,11 @@ nonisolated enum DailyGameBadge625A {
     }
 
     static func isDailyReminderEnabled(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: dailyReminderEnabledKey)
+        defaults.bool(forKey: dailyReminderEnabledDefaultsName)
     }
 
     static func setDailyReminderEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
-        defaults.set(enabled, forKey: dailyReminderEnabledKey)
+        defaults.set(enabled, forKey: dailyReminderEnabledDefaultsName)
     }
 
     static func showsPlayTabDot(
