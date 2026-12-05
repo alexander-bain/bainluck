@@ -381,7 +381,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         switch destination {
         case .labeling:
             performClose {
-                navCoordinator?.navigate(to: .discoverLabeling, tab: .feed)
+                navCoordinator?.navigate(to: .dailyLabeling14562(), tab: .myStuff)
             }
         case .url(let url):
             if performHandoff(url) { return }

@@ -87,6 +87,7 @@ enum PreferencesOnboardingDestination14217: String, Identifiable {
 struct PreferencesView: View {
     @EnvironmentObject private var authManager: AuthManager
     @StateObject private var viewModel: PreferencesViewModel
+    @ObservedObject private var dailyLabelingStore14562 = DailyLabelingStore14562.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.followManager295A) private var followManager
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -926,6 +927,19 @@ struct PreferencesView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("preferences-about-row")
+
+            if authManager.isListedLabeler {
+                NavigationLink {
+                    DailyLabelingView14562()
+                } label: {
+                    TodayLabelingRow14562(
+                        remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                        dailyStreak: dailyLabelingStore14562.dailyStreak,
+                        surfaceStyle: .card
+                    )
+                }
+                .buttonStyle(.plain)
+            }
 
             if authManager.isAdmin {
                 NavigationLink {

@@ -64,6 +64,9 @@ struct MyStuffLandingView295A: View {
     var signedInItemsForPins14337: [FeedItem] = []
     var onRetryPins14337: (() async -> Void)? = nil
     var onRemovePin14337: ((SavedPin) -> Void)? = nil
+    var showsDailyLabeling14562: Bool = false
+    var dailyLabelingRemainingCount14562: Int = 0
+    var dailyLabelingStreak14562: Int = 0
 
     @Environment(\.followManager295A) private var followManager
     @EnvironmentObject private var pinManager: PinManager
@@ -166,6 +169,9 @@ private struct MyStuffLandingBody295A: View {
     var signedInItemsForPins14337: [FeedItem] = []
     var onRetryPins14337: (() async -> Void)? = nil
     var onRemovePin14337: ((SavedPin) -> Void)? = nil
+    var showsDailyLabeling14562: Bool = false
+    var dailyLabelingRemainingCount14562: Int = 0
+    var dailyLabelingStreak14562: Int = 0
 
     @AppStorage(FirstRunStorageKeys212A.earnedSignInDismissedKey) private var earnedSignInDismissed = false
     @State private var measuredWidth: CGFloat = 0
@@ -460,6 +466,18 @@ private struct MyStuffLandingBody295A: View {
                         }
                     )
                     .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
+                }
+
+                if showsDailyLabeling14562 {
+                    NavigationLink(value: Route.dailyLabeling14562()) {
+                        TodayLabelingRow14562(
+                            remainingCount: dailyLabelingRemainingCount14562,
+                            dailyStreak: dailyLabelingStreak14562,
+                            surfaceStyle: .card
+                        )
+                    }
+                    .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
+                    .buttonStyle(.plain)
                 }
 
                 NavigationLink(value: Route.about) {
