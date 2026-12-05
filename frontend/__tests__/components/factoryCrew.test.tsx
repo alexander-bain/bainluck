@@ -166,6 +166,33 @@ function watchMotion() {
   };
 }
 
+it("shows two waiting lamps beside their builders even with reduced motion", async () => {
+  const reduce = watchMotion();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const waitReading = {
+    at: now,
+    lamps: {
+      B: { on: "owner" as const, at: base.last_activity, reason: "The release needs a go-ahead." },
+      S: { on: "coordinator" as const, at: now, reason: "The merge window is closed." },
+    },
+  };
+  try {
+    await act(async () => root.render(
+      <FactoryFloor data={snapshot} lastGoodAt={now} renderedAt={now} waitReading={waitReading} />,
+    ));
+    const owner = container.querySelector('[data-bay="Test"] [data-waiting-on="owner"]');
+    const coordinator = container.querySelector('[data-bay="Merge line"] [data-waiting-on="coordinator"]');
+    expect(owner?.textContent).toContain("Waiting on the owner");
+    expect(owner?.textContent).toContain("Builder B · 2 minutes");
+    expect(coordinator?.textContent).toContain("The merge window is closed.");
+    await act(async () => reduce());
+    expect(container.querySelectorAll("[data-waiting-on]")).toHaveLength(2);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it("keeps the same crate, hold, machine queue, build and caption information under reduced motion", async () => {
   const reduce = watchMotion();
   const container = document.createElement("div");

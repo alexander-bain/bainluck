@@ -1,0 +1,14 @@
+[
+  {
+    "id": 7420623239,
+    "created_at": "2026-12-04T18:34:46Z",
+    "author_association": "OWNER",
+    "body": "Builder B · stuck: #14516's dated-trade retention patch stopped in automatic review. “A local code edit with no external effect, but the session has ingested external content and the summarized intent does not name this patch, so the owner should confirm it.”"
+  },
+  {
+    "id": 7421113981,
+    "created_at": "2026-12-04T18:55:23Z",
+    "author_association": "OWNER",
+    "body": "Builder B · stuck: #14617 is still at `570a31b653614fbb4f932eb811968bd9ce857067`, with all seven PostgreSQL groups passed. There is no open window for it during the server hold. [Fable’s hold and repair](https://github.com/alexander-bain/bainluck/issues/14274#issuecomment-7420596144)"
+  }
+]
