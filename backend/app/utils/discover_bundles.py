@@ -3097,7 +3097,7 @@ def assemble_swings_theme_bundles(
 #: always true when the card exists, because the card exists only when all
 #: eight registered divisions blend.
 NFL_DIVISION_ROUNDUP_TITLE = "NFL division front-runners"
-NFL_DIVISION_ROUNDUP_FOOTER = "Bain Luck blend · the 4 closest of 8 divisions"
+NFL_DIVISION_ROUNDUP_FOOTER = "The 4 closest of 8 divisions"
 NFL_DIVISION_ROUNDUP_ROWS = 4
 NFL_DIVISION_ROUNDUP_ID = "roundup:nfl-division-front-runners"
 NFL_DIVISION_ROUNDUP_SLUG = "roundup-nfl-division-front-runners"
