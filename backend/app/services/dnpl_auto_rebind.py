@@ -772,47 +772,92 @@ async def maybe_auto_rebind_on_startup(
         )
 
 
+_HEALTH_CACHE_TTL_S = 30.0
+_HEALTH_QUERY_TIMEOUT_S = 0.25
+_health_cache_value: tuple[str | None, int] | None = None
+_health_cache_expires_at: float = 0.0
+
+_HEALTH_SQL = text("""
+    SELECT
+        MAX(bound_at) FILTER (WHERE outcome = 'ready') AS last_at,
+        COUNT(*) FILTER (
+            WHERE outcome = 'ready'
+              AND bound_at >= NOW() - INTERVAL '24 hours'
+        ) AS count_24h
+    FROM dnpl_auto_rebind_events
+    """)
+
+
+def reset_auto_rebind_health_cache_for_tests() -> None:
+    global _health_cache_value, _health_cache_expires_at
+    _health_cache_value = None
+    _health_cache_expires_at = 0.0
+
+
 async def read_auto_rebind_health(
     session_factory: Callable[[], AsyncSession] | None = None,
+    *,
+    timeout_s: float = _HEALTH_QUERY_TIMEOUT_S,
 ) -> tuple[str | None, int]:
-    """Read last completed auto-rebind timestamp and 24h count for `/api/health`."""
-    try:
-        if session_factory is None:
-            from app.services.database import engine
+    """Read last completed auto-rebind timestamp and 24h count for `/api/health`.
 
-            async with engine.connect() as conn:
-                res = await conn.execute(text("""
-                        SELECT
-                            MAX(bound_at) FILTER (WHERE outcome = 'ready') AS last_at,
-                            COUNT(*) FILTER (
-                                WHERE outcome = 'ready'
-                                  AND bound_at >= NOW() - INTERVAL '24 hours'
-                            ) AS count_24h
-                        FROM dnpl_auto_rebind_events
-                        """))
-                row = res.mappings().one_or_none() if res is not None else None
-        else:
-            async with session_factory() as session:
-                res = await session.execute(text("""
-                        SELECT
-                            MAX(bound_at) FILTER (WHERE outcome = 'ready') AS last_at,
-                            COUNT(*) FILTER (
-                                WHERE outcome = 'ready'
-                                  AND bound_at >= NOW() - INTERVAL '24 hours'
-                            ) AS count_24h
-                        FROM dnpl_auto_rebind_events
-                        """))
-                row = res.mappings().one_or_none() if res is not None else None
+    Bounded to `timeout_s` (250ms default) with a 150ms PostgreSQL statement
+    timeout and a 30s in-process cache on web workers so uptime monitors never
+    stall on a slow database.
+    """
+    global _health_cache_value, _health_cache_expires_at
+    now = time.monotonic()
+    if (
+        session_factory is None
+        and _health_cache_value is not None
+        and now < _health_cache_expires_at
+    ):
+        return _health_cache_value
+
+    try:
+        async with asyncio.timeout(timeout_s):
+            if session_factory is None:
+                from app.services.database import engine
+
+                async with engine.connect() as conn:
+                    if (
+                        getattr(getattr(conn, "dialect", None), "name", None)
+                        == "postgresql"
+                    ):
+                        await conn.execute(
+                            text("SET LOCAL statement_timeout = '150ms'")
+                        )
+                        await conn.execute(text("SET LOCAL lock_timeout = '100ms'"))
+                    res = await conn.execute(_HEALTH_SQL)
+                    row = res.mappings().one_or_none() if res is not None else None
+            else:
+                async with session_factory() as session:
+                    bind = session.get_bind()
+                    if (
+                        getattr(getattr(bind, "dialect", None), "name", None)
+                        == "postgresql"
+                    ):
+                        await session.execute(
+                            text("SET LOCAL statement_timeout = '150ms'")
+                        )
+                        await session.execute(text("SET LOCAL lock_timeout = '100ms'"))
+                    res = await session.execute(_HEALTH_SQL)
+                    row = res.mappings().one_or_none() if res is not None else None
         if not row:
-            return None, 0
-        last_at = row.get("last_at")
-        if isinstance(last_at, datetime):
-            if last_at.tzinfo is None:
-                last_at = last_at.replace(tzinfo=timezone.utc)
-            last_str: str | None = last_at.isoformat()
+            result: tuple[str | None, int] = (None, 0)
         else:
-            last_str = None
-        return last_str, int(row.get("count_24h") or 0)
+            last_at = row.get("last_at")
+            if isinstance(last_at, datetime):
+                if last_at.tzinfo is None:
+                    last_at = last_at.replace(tzinfo=timezone.utc)
+                last_str: str | None = last_at.isoformat()
+            else:
+                last_str = None
+            result = (last_str, int(row.get("count_24h") or 0))
+        if session_factory is None:
+            _health_cache_value = result
+            _health_cache_expires_at = time.monotonic() + _HEALTH_CACHE_TTL_S
+        return result
     except Exception:
         return None, 0
 

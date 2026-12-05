@@ -76,9 +76,6 @@ async def capacity(rig, redis_kwargs, monkeypatch):
         assert ops
         await registry.execute(ops, client.execute_command, event_channel, worker.preview_stats)
     assert int(await client.hget(blend_preview.LEDGER_KEY, 'nevents')) == 512
-    # Warm asyncpg pool/statement state (#13555) before timed admissions run.
-    async with rig.maker() as warm:
-        await warm.execute(text("SELECT 1"))
     try:
         yield worker, registry, client, reads
     finally:
