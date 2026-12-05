@@ -47,3 +47,22 @@ export function FailedReadNotice({
     </div>
   );
 }
+
+/**
+ * Single counted failure notice for a Pinned section (#14655), avoiding
+ * stacked identical per-item alerts while retrying only failing lookups.
+ */
+export function PinnedReadFailureNotice({
+  failedCount,
+  onRetry,
+}: {
+  failedCount: number;
+  onRetry: () => void;
+}) {
+  if (failedCount <= 0) return null;
+  const message =
+    failedCount === 1
+      ? "1 pinned item couldn't load."
+      : `${failedCount} pinned items couldn't load.`;
+  return <FailedReadNotice compact message={message} onRetry={onRetry} />;
+}

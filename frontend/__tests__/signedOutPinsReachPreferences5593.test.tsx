@@ -76,13 +76,13 @@ function register(world: World) {
       return Promise.resolve({ favorites: [] });
     },
     removeFavorite: () => Promise.resolve(),
-    fetchEventsByIds: (ids: number[]) => {
+    fetchEventsByIdsSettled: (ids: number[]) => {
       world.apiCalls.push(`events:${ids.join(",")}`);
-      return Promise.resolve(ids.includes(EVENT.id) ? [EVENT] : []);
+      return Promise.resolve({ items: ids.includes(EVENT.id) ? [EVENT] : [], failedIds: [] });
     },
-    fetchFuturesByIds: (ids: number[]) => {
+    fetchFuturesByIdsSettled: (ids: number[]) => {
       world.apiCalls.push(`futures:${ids.join(",")}`);
-      return Promise.resolve(ids.includes(MARKET.id) ? [MARKET] : []);
+      return Promise.resolve({ items: ids.includes(MARKET.id) ? [MARKET] : [], failedIds: [] });
     },
   }));
   // Card internals are not under test; each stands in as the link a reader taps.
