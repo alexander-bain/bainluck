@@ -8,7 +8,7 @@ import { heroOutcome } from "@/lib/discover/heroOutcome";
 import { SHAPE_UNSHAPED } from "@/lib/marketShape";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { renderedLeaderPercent } from "@/lib/renderedPercent";
-import { buildBundleShareText, buildDiscoverShareUrl, type BundleShareMember } from "@/lib/share";
+import { buildBundleShareText, buildOutgoingShareUrl, type BundleShareMember } from "@/lib/share";
 import type { FeedItem, FeedFuturesData } from "@/lib/types";
 import { ActionBar } from "./shared";
 
@@ -78,7 +78,7 @@ export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId,
     (typeof setId === "string" && setId.trim()) ||
     (typeof storyKey === "string" && storyKey.trim()) ||
     `bundle:${String(analytics.item_id)}`;
-  const shareUrl = buildDiscoverShareUrl("/discover", "futures", shareId);
+  const shareUrl = buildOutgoingShareUrl({ path: "/discover", surface: "card", contentType: "futures", itemId: shareId });
   const shareText = buildBundleShareText(question, items.map(bundleShareMember), items.length);
 
   // `story_key` + `member_count` are what separate a BUNDLE's own like/share

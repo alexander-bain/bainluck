@@ -7,7 +7,7 @@ import { feedContextSnippet, feedExpandedContext, resolvesLabel } from "./utils"
 import { DismissBtn, TrendBadge, ExpandableContextText, ActionBar, SignalBars, ForYouChip, dismissCornerPad } from "./shared";
 import { forYouCue } from "@/lib/discover/forYouCue";
 import type { ActionBarProps, CardActionCallbacks } from "./types";
-import { buildDiscoverShareUrl, formatShareProbability } from "@/lib/share";
+import { buildOutgoingShareUrl, formatShareProbability } from "@/lib/share";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 interface ComparisonCardProps extends CardActionCallbacks {
@@ -44,7 +44,7 @@ export function ComparisonCard({
   // the caption chain so the same field is not stated twice at two precisions.
   const contextSnippet = feedContextSnippet(item, resolveText);
   const expandedContext = feedExpandedContext(item);
-  const shareUrl = buildDiscoverShareUrl(`/futures/${data.id}`, "futures", data.id);
+  const shareUrl = buildOutgoingShareUrl({ path: `/futures/${data.id}`, surface: "card", contentType: "futures", itemId: data.id });
   const shareText = `Compare: ${data.name} on Bain Luck.`;
 
   // UX-P248 / CERT-678 repair. This is the SECOND time this card has been the

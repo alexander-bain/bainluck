@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { buildDiscoverShareUrl, formatShareProbability } from "@/lib/share";
+import { buildOutgoingShareUrl, formatShareProbability } from "@/lib/share";
 import { tournamentEventKey, eventPath } from "@/lib/eventKey";
 import { formatTournamentTimingLabel } from "@/lib/gameTimeLabel";
 import { toAcronymSafeKeepingCase } from "@/lib/titleCase";
@@ -154,7 +154,7 @@ export function TournamentCard({ data, liked, setLiked, onDismiss, onDetailClick
         <ActionBar
           liked={liked}
           setLiked={setLiked}
-          shareUrl={buildDiscoverShareUrl(href, "grid", title)}
+          shareUrl={buildOutgoingShareUrl({ path: href, surface: "card", contentType: "grid", itemId: title })}
           shareTitle={title}
           shareText={shareText}
           contentType="grid"

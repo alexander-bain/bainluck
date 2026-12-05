@@ -4,6 +4,17 @@
 // receives — so it must not be the one that still says the apex.
 import { ABOVE_NINETY_NINE_PERCENT, formatProbabilityPercent } from "./probabilityDisplay";
 import { getSiteUrl } from "./siteUrl";
+import type {
+  OutgoingShareContentType,
+  OutgoingShareLinkInput,
+  OutgoingShareSurface,
+} from "./types";
+
+export type {
+  OutgoingShareContentType,
+  OutgoingShareLinkInput,
+  OutgoingShareSurface,
+};
 
 export type ShareContentType = "event" | "futures" | "grid";
 
@@ -23,18 +34,45 @@ export function buildShareUrl(
   return url.toString();
 }
 
-export function buildDiscoverShareUrl(
-  path: string,
-  contentType: ShareContentType,
-  itemId: string | number
-): string {
-  return buildShareUrl(path, {
-    utm_source: "share",
-    utm_medium: "discover",
-    utm_campaign: "card",
-    content_type: contentType,
-    item_id: itemId,
+/**
+ * #14758 — THE ONE OUTGOING SHARE-LINK BUILDER FOR THE WEBSITE.
+ *
+ * Every link the website hands out receives the same five attribution parameters:
+ * `utm_source=share`, `utm_medium=web`, `utm_campaign=<surface>`, `content_type`,
+ * and `item_id`. Extra surface params (e.g. `group`, `d`, `s`) and `hash` are
+ * preserved, while the five attribution parameters are written last so neither a
+ * path query string nor `params` can override or omit them.
+ */
+export function buildOutgoingShareUrl({
+  path,
+  surface,
+  contentType,
+  itemId,
+  params,
+  hash,
+}: OutgoingShareLinkInput): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const url = new URL(`${getSiteUrl()}${normalizedPath}`);
+
+  Object.entries(params ?? {}).forEach(([key, value]) => {
+    if (value !== null && value !== undefined && value !== "") {
+      url.searchParams.set(key, String(value));
+    }
   });
+
+  const normalizedItemId = String(itemId).trim();
+  url.searchParams.set("utm_source", "share");
+  url.searchParams.set("utm_medium", "web");
+  url.searchParams.set("utm_campaign", surface);
+  url.searchParams.set("content_type", contentType);
+  url.searchParams.set("item_id", normalizedItemId);
+
+  const trimmedHash = hash?.trim();
+  if (trimmedHash) {
+    url.hash = trimmedHash.startsWith("#") ? trimmedHash : `#${trimmedHash}`;
+  }
+
+  return url.toString();
 }
 
 /**
