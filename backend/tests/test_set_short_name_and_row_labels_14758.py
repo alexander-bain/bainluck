@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 
@@ -23,6 +22,17 @@ from app.utils.sibling_family import produce_sibling_family
 
 
 NOW = datetime(2026, 10, 15, 18, 0, tzinfo=timezone.utc)
+
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz is not None else NOW.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.utils.sibling_family.datetime", _FrozenDatetime)
 
 
 def _binary_market(
