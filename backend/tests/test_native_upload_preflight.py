@@ -137,6 +137,7 @@ def rig(tmp_path):
             self.project.mkdir(parents=True)
             (self.project / "project.pbxproj").write_text(
                 "CURRENT_PROJECT_VERSION = 7;\n\t\tCURRENT_PROJECT_VERSION = 1;\n"
+                "\t\tBL_DAILY_GAME_ENABLED = NO;\n"
             )
             self.script = copy_rig_script(UPLOAD, tmp_path / "tools")
 
@@ -298,6 +299,7 @@ GLANCE_ID = "com.bainluck.Bain-Luck.watchkitapp.SavedGlance"
 # and the build-37 container that sit OUTSIDE the app's id.
 EMBEDDING_PBXPROJ = (
     "CURRENT_PROJECT_VERSION = 37;\n"
+    "\t\t\t\tBL_DAILY_GAME_ENABLED = NO;\n"
     '\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "com.bainluck.Bain-Luck";\n'
     '\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "com.bainluck.Bain-Luck.BainLuckWidget";\n'
     f"\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {WATCH_ID};\n"
@@ -691,7 +693,9 @@ def test_repo_overrides_the_scripts_own_location_and_the_preflight_follows_it(ri
     other = tmp_path_factory.mktemp("other-checkout")
     proj = other / "ios" / "Bain Luck" / "Bain Luck.xcodeproj"
     proj.mkdir(parents=True)
-    (proj / "project.pbxproj").write_text("CURRENT_PROJECT_VERSION = 99;\n")
+    (proj / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 99;\nBL_DAILY_GAME_ENABLED = NO;\n"
+    )
     rc, out = rig.run("--dry-run", "--repo", str(other))
     assert rc == 0, out
     assert f"tree    : {other}" in out, out
@@ -707,6 +711,164 @@ def test_repo_pointing_nowhere_is_refused_before_anything_else(rig):
     assert rc == 2, out
     assert "--repo needs a directory that exists" in out, out
     assert not rig.built()
+
+
+# ── Call 148 daily game guard ────────────────────────────────────────────────
+
+
+def test_call148_refuses_game_on_without_internal_only_and_builds_nothing(rig):
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 7;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    rc, out = rig.run("--dry-run")
+    assert rc == 2, out
+    assert "Call 148" in out, out
+    assert not rig.built()
+
+    rc_arch, out_arch = rig.run("--archive", "--build", "8")
+    assert rc_arch == 2, out_arch
+    assert not rig.built()
+
+
+def test_call148_refuses_missing_game_switch_fail_closed(rig):
+    (rig.project / "project.pbxproj").write_text("CURRENT_PROJECT_VERSION = 7;\n")
+    rc, out = rig.run("--dry-run")
+    assert rc == 2, out
+    assert "MISSING" in out, out
+    assert not rig.built()
+
+
+def test_call148_allows_internal_only_dry_run_when_game_on(rig):
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 7;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    rc, out = rig.run("--dry-run", "--internal-only")
+    assert rc == 0, out
+    assert "DRY RUN: PASS" in out, out
+    assert "internal_only=1" in out, out
+    assert not rig.built()
+
+
+def test_call148_refuses_internal_only_with_validate_even_if_game_off(rig):
+    rc, out = rig.run(
+        "--validate",
+        "--internal-only",
+        "--build",
+        "8",
+        env_extra={"ASC_KEY_ID": "K", "ASC_ISSUER_ID": "I", "ASC_KEY_PATH": str(rig.options)},
+    )
+    assert rc == 2, out
+    assert "--internal-only is refused for --validate" in out, out
+    assert not rig.built()
+
+
+def _write_upload_export_shims(rig, *, plist_daily_game: bool | None, build_number: str):
+    """Install shims for xcodebuild (creating .xcarchive + 1MB+ .ipa) and xcrun (altool)."""
+    import plistlib
+    import zipfile
+
+    app_plist_bytes = plistlib.dumps({
+        "CFBundleShortVersionString": "1.0.10",
+        "CFBundleVersion": build_number,
+        **({"BLDailyGameEnabled": plist_daily_game} if plist_daily_game is not None else {}),
+    })
+    archive_app = rig.root / "archive.xcarchive" / "Products" / "Applications" / "Bain Luck.app"
+    archive_app.mkdir(parents=True, exist_ok=True)
+    (archive_app / "Info.plist").write_bytes(app_plist_bytes)
+
+    ipa_target = rig.root / "export" / "Bain Luck.ipa"
+    staged_ipa = rig.root / "staged.ipa"
+    with zipfile.ZipFile(staged_ipa, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("Payload/Bain Luck.app/Info.plist", app_plist_bytes)
+        zf.writestr("Payload/Bain Luck.app/pad.bin", b"\x00" * (1_100_000))
+
+    rig._write_shims()
+    (rig.bin / "xcodebuild").write_text(
+        "#!/bin/bash\n"
+        f'echo "$@" >> {rig.sentinel}\n'
+        'if [ "$1" = "-exportArchive" ]; then\n'
+        f'  mkdir -p "{ipa_target.parent}"\n'
+        f'  cp "{staged_ipa}" "{ipa_target}"\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    (rig.bin / "xcodebuild").chmod(0o755)
+    (rig.bin / "xcrun").write_text(
+        "#!/bin/bash\n"
+        'echo \'{"success-message":"No errors uploading"}\'\n'
+        "exit 0\n"
+    )
+    (rig.bin / "xcrun").chmod(0o755)
+
+
+def test_call148_exported_ipa_game_on_refused_without_internal_only(rig):
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 8;\n\t\tBL_DAILY_GAME_ENABLED = NO;\n"
+    )
+    _write_upload_export_shims(rig, plist_daily_game=True, build_number="8")
+    env = dict(os.environ)
+    env["PATH"] = f"{rig.bin}:{env['PATH']}"
+    env["NATIVE_EXPORT_OPTIONS"] = str(rig.options)
+    env["NATIVE_PROFILE_DIR"] = str(rig.profiles)
+    env["NATIVE_UPLOAD_ARCHIVE"] = str(rig.root / "archive.xcarchive")
+    env["NATIVE_UPLOAD_EXPORT_DIR"] = str(rig.root / "export")
+    env["NATIVE_UPLOAD_LOG_DIR"] = str(rig.root)
+    p = subprocess.run(
+        ["bash", str(rig.script), "--export", "--reuse-archive", "--build", "8"],
+        capture_output=True, text=True, timeout=60, env=env,
+    )
+    out = p.stdout + p.stderr
+    assert p.returncode == 1, out
+    assert "exported .ipa has BLDailyGameEnabled=" in out, out
+
+
+def test_call148_upload_writes_record_for_internal_and_game_off_builds(rig):
+    import json
+
+    rec_path = rig.root / "call148-record.json"
+    key_file = rig.root / "AuthKey_K.p8"
+    key_file.write_text("dummy-key")
+    cred_env = {
+        "ASC_KEY_ID": "K1234",
+        "ASC_ISSUER_ID": "I1234",
+        "ASC_KEY_PATH": str(key_file),
+        "NATIVE_CALL148_RECORD_PATH": str(rec_path),
+    }
+
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 8;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    _write_upload_export_shims(rig, plist_daily_game=True, build_number="8")
+    env = dict(os.environ)
+    env["PATH"] = f"{rig.bin}:{env['PATH']}"
+    env["NATIVE_EXPORT_OPTIONS"] = str(rig.options)
+    env["NATIVE_PROFILE_DIR"] = str(rig.profiles)
+    env["NATIVE_UPLOAD_ARCHIVE"] = str(rig.root / "archive.xcarchive")
+    env["NATIVE_UPLOAD_EXPORT_DIR"] = str(rig.root / "export")
+    env["NATIVE_UPLOAD_LOG_DIR"] = str(rig.root)
+    env["HOME"] = str(rig.root / "fakehome")
+    env.update(cred_env)
+    p1 = subprocess.run(
+        ["bash", str(rig.script), "--upload", "--reuse-archive", "--internal-only", "--build", "8"],
+        capture_output=True, text=True, timeout=60, env=env,
+    )
+    assert p1.returncode == 0, p1.stdout + p1.stderr
+
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 9;\n\t\tBL_DAILY_GAME_ENABLED = NO;\n"
+    )
+    _write_upload_export_shims(rig, plist_daily_game=False, build_number="9")
+    p2 = subprocess.run(
+        ["bash", str(rig.script), "--upload", "--reuse-archive", "--build", "9"],
+        capture_output=True, text=True, timeout=60, env=env,
+    )
+    assert p2.returncode == 0, p2.stdout + p2.stderr
+
+    data = json.loads(rec_path.read_text())
+    assert data["builds"]["8"]["daily_game_enabled"] is True
+    assert data["builds"]["8"]["internal_only"] is True
+    assert data["builds"]["9"]["daily_game_enabled"] is False
+    assert data["builds"]["9"]["internal_only"] is False
 
 
 # ── manual signing & App Clip profile-map checks (#13051) ────────────────────
@@ -832,6 +994,7 @@ def test_manual_export_options_rejects_expired_mapped_profile_even_if_another_va
 
 CRASHLYTICS_PBXPROJ = (
     "CURRENT_PROJECT_VERSION = 7;\n"
+    "\t\tBL_DAILY_GAME_ENABLED = NO;\n"
     'shellScript = "if [ \\"${CONFIGURATION}\\" = \\"Release\\" ]; then\\n'
     '  \\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\\"\\n'
     'fi\\n";\n'
