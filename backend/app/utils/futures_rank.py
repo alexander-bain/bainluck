@@ -147,7 +147,7 @@ def field_rank_expr():
     )
 
 
-def rerank_market_fields_stmt(market_ids: Sequence[int]):
+def rerank_market_fields_stmt(market_ids: Sequence[int], *, skip_locked: bool = False):
     """The same re-derivation, for several markets in ONE statement.
 
     ``PARTITION BY market_id`` is what makes this the same rule and not a second
@@ -163,6 +163,11 @@ def rerank_market_fields_stmt(market_ids: Sequence[int]):
     legs live on several market rows; both would otherwise pay one round trip per
     market on a hot path.
 
+    When ``skip_locked=True``, only legs whose stored rank disagrees with the
+    field are locked ``FOR NO KEY UPDATE OF ... SKIP LOCKED`` so a concurrent
+    writer holding another leg of the same market never stalls or times out
+    this flush (#14775).
+
     An empty list is a no-op (SQLAlchemy compiles ``IN ()`` to a false
     predicate), so a caller never has to guard the call — which matters, because
     the flush that wrote nothing is the common case on a quiet book.
@@ -176,6 +181,22 @@ def rerank_market_fields_stmt(market_ids: Sequence[int]):
         .subquery("field_rank")
     )
 
+    if skip_locked:
+        held = FuturesOutcome.__table__.alias("rank_lockable")
+        todo = (
+            select(held.c.id.label("id"), ranked.c.rnk)
+            .join(ranked, ranked.c.id == held.c.id)
+            .where(held.c.rank.is_distinct_from(ranked.c.rnk))
+            .with_for_update(of=held, skip_locked=True, key_share=True)
+            .cte("rank_todo")
+        )
+        return (
+            update(FuturesOutcome)
+            .where(FuturesOutcome.id == todo.c.id)
+            .values(rank=todo.c.rnk)
+            .execution_options(synchronize_session=False)
+        )
+
     return (
         update(FuturesOutcome)
         .where(FuturesOutcome.id == ranked.c.id)
@@ -183,6 +204,9 @@ def rerank_market_fields_stmt(market_ids: Sequence[int]):
         .values(rank=ranked.c.rnk)
         .execution_options(synchronize_session=False)
     )
+
+
+rerank_market_fields_stmt._supports_skip_locked = True
 
 
 def rerank_market_field_stmt(market_id: int):
@@ -210,25 +234,4 @@ def rerank_market_field_skip_locked_stmt(market_id: int):
     the next pass. The ordering is :func:`field_rank_expr`, the guard is
     ``IS DISTINCT FROM``, so this is the rule above and not a second opinion.
     """
-    ranked = (
-        select(
-            FuturesOutcome.id.label("id"),
-            field_rank_expr().label("rnk"),
-        )
-        .where(FuturesOutcome.market_id == market_id)
-        .subquery("field_rank")
-    )
-    held = FuturesOutcome.__table__.alias("rank_lockable")
-    todo = (
-        select(held.c.id.label("id"), ranked.c.rnk)
-        .join(ranked, ranked.c.id == held.c.id)
-        .where(held.c.rank.is_distinct_from(ranked.c.rnk))
-        .with_for_update(of=held, skip_locked=True, key_share=True)
-        .cte("rank_todo")
-    )
-    return (
-        update(FuturesOutcome)
-        .where(FuturesOutcome.id == todo.c.id)
-        .values(rank=todo.c.rnk)
-        .execution_options(synchronize_session=False)
-    )
+    return rerank_market_fields_stmt([market_id], skip_locked=True)
