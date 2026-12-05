@@ -1,0 +1,25 @@
+{
+  "on": {
+    "preview_authority": {
+      "stop_reported": true,
+      "bound": true,
+      "sources": {
+        "kalshi": { "bound": true, "authority_state": "ready" },
+        "polymarket": { "bound": true, "authority_state": "ready" }
+      }
+    }
+  },
+  "stopped": {
+    "preview_authority": {
+      "stop_reported": true,
+      "bound": false,
+      "sources": {
+        "kalshi": { "bound": false, "authority_state": "stopped" },
+        "polymarket": { "bound": true, "authority_state": "ready" }
+      }
+    }
+  },
+  "missing": {
+    "preview_authority": { "stop_reported": false, "window_s": 300, "sources": {} }
+  }
+}
