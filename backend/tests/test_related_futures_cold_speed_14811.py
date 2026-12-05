@@ -22,11 +22,13 @@ def _clear_caches():
     events_route._RELATED_FUTURES_INFLIGHT.clear()
     events_route._SPORT_PLAYER_META_CACHE.clear()
     events_route._SPORT_FAMILY_ROWS_CACHE.clear()
+    events_route._SERIES_SPORTS_CACHE.clear()
     yield
     events_route._related_futures_cache.clear()
     events_route._RELATED_FUTURES_INFLIGHT.clear()
     events_route._SPORT_PLAYER_META_CACHE.clear()
     events_route._SPORT_FAMILY_ROWS_CACHE.clear()
+    events_route._SERIES_SPORTS_CACHE.clear()
 
 
 def _make_event(event_id: int, *, sport_key: str, sport_id: int = 99) -> SimpleNamespace:
@@ -117,13 +119,113 @@ def _make_outcomes(count_matched: int, count_unrelated: int, *, sport_id: int = 
     return rows
 
 
-def test_series_eligibility_skips_non_series_sports():
-    assert events_route._related_futures_sport_has_series("basketball_nba") is True
-    assert events_route._related_futures_sport_has_series("icehockey_nhl") is True
-    assert events_route._related_futures_sport_has_series("baseball_mlb") is True
-    assert events_route._related_futures_sport_has_series("americanfootball_ncaaf") is False
-    assert events_route._related_futures_sport_has_series("basketball_ncaab") is False
-    assert events_route._related_futures_sport_has_series("soccer_epl") is False
+@pytest.mark.asyncio
+async def test_series_db_probe_discovers_outside_sport_and_skips_empty_sport(monkeypatch):
+    """Cached DB probe allows any sport with open series markets and skips Pass 3 when none exist."""
+    series_market = SimpleNamespace(
+        id=9901,
+        sport_id=None,
+        source="kalshi",
+        external_id="KXTMP-SERIES-9901",
+        name="Alpha Bears vs Beta Wolves Series Winner",
+        status="open",
+        market_tier=5,
+        event_id=None,
+        resolution_date=PAST_NOW + timedelta(days=30),
+        mutually_exclusive=True,
+        settled_at=None,
+        group_id=None,
+        category="cricket",
+        market_metadata=None,
+    )
+    series_outcome = SimpleNamespace(
+        id=99010,
+        market_id=9901,
+        market=series_market,
+        external_id="out-series-9901",
+        name="Alpha Bears",
+        team_id=501,
+        current_probability=0.55,
+        probability_change_24h=0.0,
+        opening_probability=0.50,
+        rank=None,
+        current_yes_bid=0.54,
+        current_yes_ask=0.56,
+        last_updated=PAST_NOW - timedelta(minutes=5),
+        price_changed_at=None,
+        resolution_source=None,
+        is_winner=None,
+        image_url=None,
+    )
+
+    class _SeriesSession(AsyncSession):
+        def __init__(self, bind_obj, *, has_series: bool):
+            self._bind_obj = bind_obj
+            self._has_series = has_series
+            self.series_probe_queries = 0
+            self.series_pass3_queries = 0
+
+        def get_bind(self, *_a, **_kw):
+            return self._bind_obj
+
+        async def execute(self, stmt, params=None):
+            sql = " ".join(str(stmt).split())
+            bound = [str(v) for v in (stmt.compile().params or {}).values()]
+            if "FROM events" in sql:
+                ev = _make_event(
+                    15195970 if self._has_series else 15195971,
+                    sport_key="cricket_test_match" if self._has_series else "americanfootball_ncaaf",
+                    sport_id=79 if self._has_series else 77,
+                )
+                return SimpleNamespace(scalar_one_or_none=lambda: ev)
+            if "FROM sports" in sql and "teams" not in sql:
+                sk = "cricket_test_match" if self._has_series else "americanfootball_ncaaf"
+                sid = 79 if self._has_series else 77
+                return SimpleNamespace(all=lambda: [SimpleNamespace(id=sid, key=sk)])
+            if "FROM futures_outcomes" in sql:
+                if self._has_series:
+                    return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [series_outcome]))
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+            if "FROM futures_markets" in sql and "market_tier" not in sql:
+                if any("Alpha" in v or "Beta" in v for v in bound):
+                    self.series_pass3_queries += 1
+                    return SimpleNamespace(all=lambda: [SimpleNamespace(id=9901)] if self._has_series else [])
+                self.series_probe_queries += 1
+                return SimpleNamespace(all=lambda: [SimpleNamespace(id=9901)] if self._has_series else [])
+            if "FROM teams" in sql and "JOIN sports" in sql:
+                return SimpleNamespace(all=lambda: [])
+            if "FROM teams" in sql and "roster_players IS NOT NULL" in sql:
+                return SimpleNamespace(all=lambda: [])
+            if "FROM teams" in sql:
+                team_id = 502 if any("Beta" in v for v in bound) else 501
+                return SimpleNamespace(
+                    first=lambda tid=team_id: SimpleNamespace(id=tid, alternate_names=[], roster_players=None),
+                    all=lambda: [],
+                )
+            return SimpleNamespace(all=lambda: [], scalars=lambda: SimpleNamespace(all=lambda: []), scalar_one_or_none=lambda: None)
+
+    monkeypatch.setattr(events_route, "_count_bookmakers_per_outcome", AsyncMock(return_value={99010: 1}))
+    with (
+        patch.object(events_route, "_related_futures_withheld_ids", AsyncMock(return_value=set())),
+        patch("app.utils.market_shape.venue_leg_count", return_value=None),
+        patch("app.services.league_context.enrich_event_with_context", AsyncMock(return_value=None)),
+    ):
+        bind_cricket = object()
+        s_cricket_1 = _SeriesSession(bind_cricket, has_series=True)
+        resp_c1, *_ = await events_route._build_related_futures(15195970, s_cricket_1, debug=False)
+        assert s_cricket_1.series_probe_queries == 1
+        assert s_cricket_1.series_pass3_queries == 1
+        assert [m["market_id"] for m in resp_c1["series_markets"]] == [9901]
+
+        bind_ncaaf = object()
+        s_ncaaf_1 = _SeriesSession(bind_ncaaf, has_series=False)
+        s_ncaaf_2 = _SeriesSession(bind_ncaaf, has_series=False)
+        await events_route._build_related_futures(15195971, s_ncaaf_1, debug=False)
+        await events_route._build_related_futures(15195971, s_ncaaf_2, debug=False)
+        assert s_ncaaf_1.series_probe_queries == 1
+        assert s_ncaaf_1.series_pass3_queries == 0
+        assert s_ncaaf_2.series_probe_queries == 0
+        assert s_ncaaf_2.series_pass3_queries == 0
 
 
 @pytest.mark.asyncio
@@ -131,13 +233,14 @@ async def test_slow_case_skips_series_scan_and_defers_bookmaker_counts(monkeypat
     """Slow-case guard: non-series sports skip series ILIKE, and bookmaker counts run only on matched outcomes."""
     event = _make_event(15195960, sport_key="americanfootball_ncaaf", sport_id=77)
     all_outcomes = _make_outcomes(count_matched=4, count_unrelated=196, sport_id=77)
-    executed_sql: list[str] = []
+    executed_sql: list[tuple[str, list[str]]] = []
     seen_bm_oids: list[int] = []
 
     class _MockDb:
         async def execute(self, stmt, params=None):
             sql = " ".join(str(stmt).split())
-            executed_sql.append(sql)
+            bound = [str(v) for v in (stmt.compile().params or {}).values()]
+            executed_sql.append((sql, bound))
             if "FROM events" in sql:
                 return SimpleNamespace(scalar_one_or_none=lambda: event)
             if "FROM sports" in sql and "teams" not in sql:
@@ -199,7 +302,12 @@ async def test_slow_case_skips_series_scan_and_defers_bookmaker_counts(monkeypat
         )
 
     assert cacheable is True
-    assert not any("LIKE :name_" in s and "futures_markets" in s and "series" in s.lower() for s in executed_sql)
+    assert not any(
+        s.startswith("SELECT futures_markets.id FROM futures_markets")
+        and "%series%" in b
+        and any("Alpha" in v or "Beta" in v for v in b)
+        for s, b in executed_sql
+    )
     assert set(seen_bm_oids) == {1000, 1001, 1002, 1003}
     assert all(f["bookmaker_count"] == 7 for f in resp["home_team_futures"] + resp["away_team_futures"])
     assert "stage_ms" in resp["_debug"]
@@ -212,7 +320,47 @@ async def test_sport_roster_and_family_caches_reuse_plain_data_within_bind_and_i
 ):
     """Consecutive cold event builds in one sport skip re-querying all teams, isolated by engine bind."""
     event = _make_event(15195961, sport_key="americanfootball_ncaaf", sport_id=78)
-    all_outcomes = _make_outcomes(count_matched=2, count_unrelated=0, sport_id=78)
+    player_market = SimpleNamespace(
+        id=8801,
+        sport_id=78,
+        source="kalshi",
+        external_id="mkt-8801",
+        name="Alpha Bears MVP",
+        status="open",
+        market_tier=3,
+        event_id=None,
+        resolution_date=PAST_NOW + timedelta(days=90),
+        mutually_exclusive=True,
+        settled_at=None,
+        group_id=None,
+        category="americanfootball",
+        market_metadata=None,
+    )
+    all_outcomes = [
+        SimpleNamespace(
+            id=1000,
+            market_id=8801,
+            market=player_market,
+            external_id="out-qb-1",
+            name="QB One",
+            team_id=501,
+            current_probability=0.35,
+            probability_change_24h=0.01,
+            opening_probability=0.30,
+            rank=None,
+            current_yes_bid=0.34,
+            current_yes_ask=0.36,
+            last_updated=PAST_NOW - timedelta(minutes=5),
+            price_changed_at=None,
+            resolution_source=None,
+            is_winner=None,
+            image_url=None,
+        ),
+        *_make_outcomes(count_matched=1, count_unrelated=0, sport_id=78),
+    ]
+    events_route._SPORT_PLAYER_META_CACHE.clear()
+    events_route._SPORT_FAMILY_ROWS_CACHE.clear()
+    events_route._SERIES_SPORTS_CACHE.clear()
 
     class _CountingAsyncSession(AsyncSession):
         def __init__(self, bind_obj):
@@ -232,9 +380,9 @@ async def test_sport_roster_and_family_caches_reuse_plain_data_within_bind_and_i
             if "FROM futures_outcomes" in sql:
                 return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: all_outcomes))
             if "GROUP BY" in sql and "futures_markets" in sql:
-                return SimpleNamespace(all=lambda: [(1, 1)])
+                return SimpleNamespace(all=lambda: [(3, 1)])
             if "FROM futures_markets" in sql and "market_tier" in sql:
-                return SimpleNamespace(all=lambda: [SimpleNamespace(id=8801, market_tier=1)])
+                return SimpleNamespace(all=lambda: [SimpleNamespace(id=8801, market_tier=3)])
             if "FROM teams" in sql and "JOIN sports" not in sql and "roster_players IS NOT NULL" in sql:
                 self.all_roster_queries += 1
                 return SimpleNamespace(
@@ -281,10 +429,16 @@ async def test_sport_roster_and_family_caches_reuse_plain_data_within_bind_and_i
         patch("app.utils.market_shape.venue_leg_count", return_value=None),
         patch("app.services.league_context.enrich_event_with_context", AsyncMock(return_value=None)),
     ):
-        await events_route._build_related_futures(event.id, sess_a1, debug=False)
-        await events_route._build_related_futures(event.id, sess_a2, debug=False)
+        resp_a1, *_ = await events_route._build_related_futures(event.id, sess_a1, debug=False)
+        qb_row_a1 = next(r for r in resp_a1["home_team_futures"] if r["outcome_name"] == "QB One")
+        qb_row_a1["matched_player"]["headshot"] = "https://mutated/bad.png"
+        resp_a2, *_ = await events_route._build_related_futures(event.id, sess_a2, debug=False)
+        qb_row_a2 = next(r for r in resp_a2["home_team_futures"] if r["outcome_name"] == "QB One")
         await events_route._build_related_futures(event.id, sess_b1, debug=False)
 
+    assert qb_row_a2["matched_player"]["headshot"] == "https://img/1.png"
+    cached_entry = events_route._SPORT_PLAYER_META_CACHE[(id(bind_a), 78)][1]["qb one"]
+    assert cached_entry["headshot"] == "https://img/1.png"
     assert sess_a1.all_roster_queries == 1
     assert sess_a1.family_queries == 1
     assert sess_a2.all_roster_queries == 0

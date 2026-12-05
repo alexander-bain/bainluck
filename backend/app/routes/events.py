@@ -32272,27 +32272,60 @@ def _strip_related_futures_american_odds(payload: Any) -> Any:
 
 _RELATED_FUTURES_INFLIGHT: dict[int, Any] = {}
 _RELATED_FUTURES_SPORT_CACHE_TTL_S = 300.0
-_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 64
+_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 8
 _SPORT_PLAYER_META_CACHE: dict[tuple[int, int], tuple[float, dict[str, dict]]] = {}
 _SPORT_FAMILY_ROWS_CACHE: dict[tuple[int, int, str], tuple[float, list[SimpleNamespace]]] = {}
-_SERIES_BASE_SPORT_KEYS = frozenset({
-    "basketball_nba",
-    "basketball_wnba",
-    "icehockey_nhl",
-    "baseball_mlb",
-})
+_SERIES_SPORTS_CACHE: dict[tuple[int, str, bool, tuple[int, ...]], tuple[float, bool]] = {}
 
 
-def _related_futures_sport_has_series(sport_key: str) -> bool:
-    """True only for leagues that can carry series-level futures markets (#14811)."""
-    if sport_key in _SERIES_BASE_SPORT_KEYS:
-        return True
-    from app.utils.sport_keys import KALSHI_FUTURES_TICKER_TO_SPORT_KEY
-
-    return any(
-        "series" in prefix and sk == sport_key
-        for prefix, sk in KALSHI_FUTURES_TICKER_TO_SPORT_KEY.items()
+async def _sport_has_open_series_markets(
+    db: AsyncSession,
+    bind_token: int,
+    sport_key: str,
+    compatible_sport_ids: list[int],
+    event_is_finished: bool,
+    rf_status_filter: Any,
+    sport_filters: list[Any],
+    series_detection: list[Any],
+    competition_filters: list[Any],
+) -> bool:
+    """True when this sport currently has at least one matching series-like future in DB (#14811)."""
+    if not series_detection or not sport_filters:
+        return False
+    cache_key = (
+        bind_token,
+        sport_key,
+        bool(event_is_finished),
+        tuple(sorted(compatible_sport_ids)),
     )
+    mono_now = time.monotonic()
+    if bind_token != 0:
+        cached = _rf_cache_get(_SERIES_SPORTS_CACHE, cache_key, mono_now)
+        if cached is not None:
+            return bool(cached)
+
+    probe_sport_filter = (
+        or_(
+            FuturesMarket.sport_id.in_(compatible_sport_ids),
+            and_(FuturesMarket.sport_id.is_(None), or_(*sport_filters)),
+        )
+        if compatible_sport_ids
+        else or_(*sport_filters)
+    )
+    probe_result = await db.execute(
+        select(FuturesMarket.id)
+        .where(
+            rf_status_filter,
+            probe_sport_filter,
+            or_(*series_detection),
+            *competition_filters,
+        )
+        .limit(1)
+    )
+    has_series = bool(probe_result.all())
+    if bind_token != 0:
+        _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
+    return has_series
 
 
 def _rf_cache_get(cache: dict, key: tuple, now_mono: float):
@@ -33498,41 +33531,47 @@ async def _build_related_futures(
     # event_id (not loaded in game prop pass). Find them by matching BOTH
     # team names in the market name + series-related ticker prefixes.
     series_market_ids: list[int] = []
-    if (
-        event.home_team_name
-        and event.away_team_name
-        and _related_futures_sport_has_series(event_sport_key)
-    ):
-        _series_home_patterns = _team_name_patterns(event.home_team_name)
-        _series_away_patterns = _team_name_patterns(event.away_team_name)
-        # Require a team pattern of at least 4 chars from each side. #10825: each
-        # side is an OR group, so `_or_group_minimal_patterns` drops the patterns
-        # that cannot decide a match (production, 15324058's shape: 4,553 → 163 ms).
-        _series_home_ilike = [
-            FuturesMarket.name.ilike(f"%{p}%")
-            for p in _or_group_minimal_patterns(
-                [p for p in _series_home_patterns if len(p) >= 4]
-            )
+    if event.home_team_name and event.away_team_name:
+        from app.utils.sport_keys import KALSHI_FUTURES_TICKER_TO_SPORT_KEY
+
+        _series_ticker_conditions = [
+            FuturesMarket.external_id.ilike(f"{prefix}%")
+            for prefix, sk in KALSHI_FUTURES_TICKER_TO_SPORT_KEY.items()
+            if "series" in prefix and sk == event_sport_key
         ]
-        _series_away_ilike = [
-            FuturesMarket.name.ilike(f"%{p}%")
-            for p in _or_group_minimal_patterns(
-                [p for p in _series_away_patterns if len(p) >= 4]
-            )
+        _series_name_conditions = [
+            FuturesMarket.name.ilike("%series%"),
         ]
-        if _series_home_ilike and _series_away_ilike:
-            # Detect series markets by ticker prefix or name pattern
-            from app.utils.sport_keys import KALSHI_FUTURES_TICKER_TO_SPORT_KEY
-            _series_ticker_conditions = [
-                FuturesMarket.external_id.ilike(f"{prefix}%")
-                for prefix, sk in KALSHI_FUTURES_TICKER_TO_SPORT_KEY.items()
-                if "series" in prefix and sk == event_sport_key
+        _series_detection = _series_ticker_conditions + _series_name_conditions
+        if _series_detection and await _sport_has_open_series_markets(
+            db,
+            _bind_token,
+            event_sport_key,
+            compatible_sport_ids,
+            event_is_finished,
+            rf_status_filter,
+            sport_filters,
+            _series_detection,
+            _competition_filters,
+        ):
+            _series_home_patterns = _team_name_patterns(event.home_team_name)
+            _series_away_patterns = _team_name_patterns(event.away_team_name)
+            # Require a team pattern of at least 4 chars from each side. #10825: each
+            # side is an OR group, so `_or_group_minimal_patterns` drops the patterns
+            # that cannot decide a match (production, 15324058's shape: 4,553 → 163 ms).
+            _series_home_ilike = [
+                FuturesMarket.name.ilike(f"%{p}%")
+                for p in _or_group_minimal_patterns(
+                    [p for p in _series_home_patterns if len(p) >= 4]
+                )
             ]
-            _series_name_conditions = [
-                FuturesMarket.name.ilike("%series%"),
+            _series_away_ilike = [
+                FuturesMarket.name.ilike(f"%{p}%")
+                for p in _or_group_minimal_patterns(
+                    [p for p in _series_away_patterns if len(p) >= 4]
+                )
             ]
-            _series_detection = _series_ticker_conditions + _series_name_conditions
-            if _series_detection:
+            if _series_home_ilike and _series_away_ilike:
                 series_result = await db.execute(
                     select(FuturesMarket.id)
                     .where(
@@ -33691,7 +33730,7 @@ async def _build_related_futures(
                     _mono_now,
                 )
         for _pname_key, _meta in _cached_sport_meta.items():
-            player_metadata.setdefault(_pname_key, _meta)
+            player_metadata.setdefault(_pname_key, dict(_meta))
     _mark_stage("rosters")
 
     # Outcome name matching: the same rows as one `name ILIKE '%p%'` arm per
@@ -34376,7 +34415,7 @@ async def _build_related_futures(
         player_lookup = outcome.name.split(":")[0].strip().lower()
         matched = player_metadata.get(player_lookup)
         if matched:
-            entry["matched_player"] = matched
+            entry["matched_player"] = dict(matched)
 
         row_markets[market.id] = market
         if claimed_by_a_club:
@@ -35539,7 +35578,7 @@ async def _load_fast_nugget_stakes(
         }
         matched = player_meta.get(oname.split(":")[0].strip().lower())
         if matched:
-            entry["matched_player"] = matched
+            entry["matched_player"] = dict(matched)
 
         if is_home and not is_away:
             home_entries.append(entry)
