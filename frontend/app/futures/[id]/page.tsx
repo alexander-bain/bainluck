@@ -83,6 +83,7 @@ import GamesThisWeek from "@/components/futures/GamesThisWeek";
 import { toTitleCaseAcronymSafe } from "@/lib/titleCase";
 import { categoryKeyLabel } from "@/lib/sportCategories";
 import { renderedPricesAsOf } from "@/lib/futuresCardPriceAge";
+import { openFieldLegIsOut } from "@/lib/openFieldLegOut";
 import {
   asOfLabel,
   gradedWinner,
@@ -567,23 +568,37 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   const sortedOutcomes = useMemo(() => {
     if (!market?.outcomes) return [];
     const resolved = market.status === "resolved";
+    const tableOutcomes = market.status === "open" && market.mutually_exclusive === true
+      ? market.outcomes.map((outcome) => {
+        if (!openFieldLegIsOut({ status: market.status, market_type: market.market_type }, outcome)) {
+          return outcome;
+        }
+        return {
+          ...outcome,
+          is_out: true,
+          probability: null,
+          opening_probability: null,
+          probability_change_24h: null,
+        };
+      })
+      : market.outcomes;
     if (
       !userChoseSort &&
       !resolved &&
       sortField === "probability" &&
       sortDirection === "desc" &&
-      numericalScaleOrderIndices(market.outcomes, { marketType: market.market_type }) !== null
+      numericalScaleOrderIndices(tableOutcomes, { marketType: market.market_type }) !== null
     ) {
-      return orderByNumericalScale(market.outcomes, { marketType: market.market_type });
+      return orderByNumericalScale(tableOutcomes, { marketType: market.market_type });
     }
     return sortFuturesOutcomes(
-      market.outcomes,
+      tableOutcomes,
       sortField,
       sortDirection,
       resolved,
       tieRanks,
     );
-  }, [market?.outcomes, market?.status, market?.market_type, tieRanks, sortField, sortDirection, userChoseSort]);
+  }, [market?.outcomes, market?.status, market?.market_type, market?.mutually_exclusive, tieRanks, sortField, sortDirection, userChoseSort]);
 
   // #2831: a two-outcome market prints both sides of one question, so the pair is
   // decided ONCE — here, over `market.outcomes` — and looked up per row by id.
@@ -1098,9 +1113,13 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   //
   // `renderedPricesAsOf` (not a second opinion written here) also carries #6803:
   // a rung showing no number has no age this sentence is about, and 0 IS a price
-  // and keeps its vote. `pricedOutcomes`/`displayedOutcomes` are already that
-  // partition, so the helper's guard is a belt over a brace, not the only one.
-  const asOfRows = hasOwnLadder ? pricedOutcomes : displayedOutcomes;
+  // and keeps its vote. Open fields can also list settled rows. Their verdicts
+  // do not date the live prices in that table (#14730).
+  const asOfRows = hasOwnLadder
+    ? pricedOutcomes
+    : displayedOutcomes.filter((outcome) =>
+      outcome.is_out !== true && outcomeRowVerdict(outcome, isResolved) === null,
+    );
   const marketAsOf = asOfLabel(renderedPricesAsOf({ outcomes: asOfRows }));
   // #883 L2-49: on a resolved market the hero features the actual WINNER (which
   // may differ from the highest-probability outcome), labeled as final — not a

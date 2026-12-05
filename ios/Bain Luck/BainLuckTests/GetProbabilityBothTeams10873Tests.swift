@@ -106,7 +106,7 @@ final class GetProbabilityBothTeams10873Tests: XCTestCase {
         XCTAssertTrue(undated.text.contains("No time was recorded"), undated.text)
 
         let opening = ProbabilityAnswer10873.gameBothSides(try XCTUnwrap(games["opening line"]), now: now)
-        XCTAssertTrue(opening.text.contains("from the opening line. No newer price has been quoted."), opening.text)
+        XCTAssertTrue(opening.text.contains("from the opening line. No newer probability has been quoted."), opening.text)
 
         let postponed = ProbabilityAnswer10873.gameBothSides(try XCTUnwrap(games["postponed after the start"]), now: now)
         XCTAssertTrue(postponed.text.hasSuffix("Game status: Postponed."), postponed.text)

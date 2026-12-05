@@ -358,8 +358,19 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
+                if authManager.isAuthenticated {
+                    Task { await authManager.refreshAccessLevel(trigger: .foreground) }
+                }
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
-                Task { _ = await NotificationManager.shared.notificationAuthorizationStatus() }
+                Task {
+                    _ = await NotificationManager.shared.notificationAuthorizationStatus()
+                    await LabelerDailyReminder14562.syncOnSceneActiveIfListed(
+                        userId: authManager.user?.id,
+                        isListedLabeler: authManager.isListedLabeler,
+                        remainingCount: DailyLabelingStore14562.shared.remainingDailyCount
+                    )
+                    await DailyGameMorningReminder14725.shared.syncFromDeviceState()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
@@ -375,6 +386,9 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
+                if authManager.isAuthenticated {
+                    Task { await authManager.refreshAccessLevel(trigger: .foreground) }
+                }
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in

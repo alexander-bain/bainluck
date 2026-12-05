@@ -16,7 +16,7 @@ jest.mock("next/link", () => {
 });
 
 jest.mock("@/hooks", () => ({
-  usePinnedEvents: () => ({ pinnedIds: [], isPinned: () => false, togglePin: jest.fn(), isMaxReached: false }),
+  usePinnedEvents: () => ({ pinnedIds: [101], isPinned: () => false, togglePin: jest.fn(), isMaxReached: false }),
   usePinnedFutures: () => ({ pinnedIds: [], isPinned: () => false, togglePin: jest.fn(), isMaxReached: false }),
   usePageTracking: jest.fn(),
   useScrollDepth: jest.fn(),
@@ -135,5 +135,32 @@ describe("#14726 desktop Preferences layout, team disambiguation, and interest c
       "Less",
       "Hide",
     ]);
+  });
+
+  it("keeps phone DOM order (Teams, Interests, Pinned, Account, Telemetry) and places columns only at lg", async () => {
+    await act(async () => {
+      root?.render(<PreferencesPage />);
+    });
+
+    const layout = host.querySelector('[data-testid="preferences-layout"]') as HTMLElement;
+    const orderedChildren = Array.from(layout.children) as HTMLElement[];
+    expect(orderedChildren.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "preferences-teams-section",
+      "preferences-interests-section",
+      "preferences-pinned-section",
+      "preferences-account-section",
+      "preferences-telemetry-section",
+    ]);
+
+    for (const el of orderedChildren) {
+      const classes = el.className.split(/\s+/);
+      expect(classes.some((c) => /^order-/.test(c))).toBe(false);
+    }
+
+    expect(layout.querySelector('[data-testid="preferences-teams-section"]')?.className).toContain("lg:col-start-1 lg:col-span-5 lg:row-start-1");
+    expect(layout.querySelector('[data-testid="preferences-account-section"]')?.className).toContain("lg:col-start-1 lg:col-span-5 lg:row-start-2");
+    expect(layout.querySelector('[data-testid="preferences-telemetry-section"]')?.className).toContain("lg:col-start-1 lg:col-span-5 lg:row-start-3");
+    expect(layout.querySelector('[data-testid="preferences-interests-section"]')?.className).toContain("lg:col-start-6 lg:col-span-7 lg:row-start-1");
+    expect(layout.querySelector('[data-testid="preferences-pinned-section"]')?.className).toContain("lg:col-start-6 lg:col-span-7 lg:row-start-4");
   });
 });

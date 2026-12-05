@@ -169,7 +169,8 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
     }
 
     func testZeroCoinsCurrencyCopyAndFeatureSwitchRemainsOff() throws {
-        XCTAssertFalse(ReleaseSurfaces.dailyGameEnabled)
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
         let root = repoRoot()
         let copyURL = root.appendingPathComponent("ios/Bain Luck/Bain Luck/Utilities/DailyGameCopy12619.swift")
         let viewURL = root.appendingPathComponent("ios/Bain Luck/Bain Luck/Views/DailyGameView12619.swift")
@@ -436,7 +437,8 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
             let ocr = try ocrStrings(img)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Play again tomorrow"), "Missing reminder heading: \(ocr)")
-            XCTAssertTrue(joined.contains("6:00 AM PT"), "Reminder time must include 6:00 AM PT: \(ocr)")
+            let spaced = ocr.joined(separator: " ")
+            XCTAssertTrue(spaced.contains("One reminder at 9:00 AM on days you have not played."), "Reminder body must match 9:00 AM copy: \(ocr)")
             XCTAssertTrue(joined.contains("Remind me tomorrow"), "Missing reminder CTA: \(ocr)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-slice1-reminder-default-390.png")) }
             h.tearDown()

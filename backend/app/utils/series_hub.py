@@ -354,7 +354,7 @@ def series_family_distribution_contract(family: str) -> dict[str, Any]:
             "distribution_kind": DISTRIBUTION_INDEPENDENT_BINARY,
             "exhaustive": False,
             "normalize_to_unit_sum": False,
-            "sum_note": "Each line is its own yes-or-no question, so these don't add up to 100%.",
+            "sum_note": "Each line is its own yes-or-no market, so these don't add up to 100%.",
         }
     return {
         "series_family": fam,

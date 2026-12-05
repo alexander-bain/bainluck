@@ -1,0 +1,254 @@
+import XCTest
+import UserNotifications
+@testable import Bain_Luck
+
+final class LabelerDailyReminder14562Tests: XCTestCase {
+    private var gregorianPT: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        return cal
+    }
+
+    func testSignedOutOrUnlistedReaderNeverSchedulesAndCancels() async {
+        let suiteName = "LabelerDailyReminder14562Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var added: [UNNotificationRequest] = []
+        var canceledCount = 0
+        let reminder = LabelerDailyReminder14562(
+            defaults: defaults,
+            addRequestHandler: { req in added.append(req) },
+            cancelRequestsHandler: { _ in canceledCount += 1 },
+            authorizationStatusHandler: { .authorized }
+        )
+
+        reminder.setEnabled(true, for: 901)
+        let signedOut = await reminder.sync(userId: nil, isListedLabeler: true, remainingCount: 4)
+        XCTAssertFalse(signedOut)
+
+        let unlisted = await reminder.sync(userId: 901, isListedLabeler: false, remainingCount: 4)
+        XCTAssertFalse(unlisted)
+        XCTAssertTrue(added.isEmpty)
+        XCTAssertGreaterThanOrEqual(canceledCount, 2)
+    }
+
+    func testOptedInListedLabelerSchedulesNineFifteenAndRoutesToDailyLabeling() async throws {
+        let suiteName = "LabelerDailyReminder14562Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var added: [UNNotificationRequest] = []
+        let reminder = LabelerDailyReminder14562(
+            defaults: defaults,
+            addRequestHandler: { req in added.append(req) },
+            cancelRequestsHandler: { _ in },
+            authorizationStatusHandler: { .authorized }
+        )
+
+        let optOut = await reminder.sync(userId: 902, isListedLabeler: true, remainingCount: 3)
+        XCTAssertFalse(optOut)
+        XCTAssertTrue(added.isEmpty)
+
+        reminder.setEnabled(true, for: 902)
+        let cal = gregorianPT
+        let morning = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 8, minute: 30)))
+        let scheduled = await reminder.sync(userId: 902, isListedLabeler: true, remainingCount: 3, now: morning, calendar: cal)
+        XCTAssertTrue(scheduled)
+        XCTAssertEqual(added.count, 1)
+        XCTAssertEqual(added[0].content.title, "Today's labeling set is ready")
+        XCTAssertEqual(added[0].content.body, "Open Bain Luck to review today's cards.")
+        XCTAssertEqual(added[0].content.userInfo["route"] as? String, LabelerDailyReminder14562.routeKey)
+        let contentCopy = LabelerDailyReminder14562.notificationContent()
+        XCTAssertEqual(contentCopy.title, "Today's labeling set is ready")
+        XCTAssertEqual(contentCopy.body, "Open Bain Luck to review today's cards.")
+
+        let trigger = try XCTUnwrap(added[0].trigger as? UNCalendarNotificationTrigger)
+        XCTAssertEqual(trigger.dateComponents.day, 5)
+        XCTAssertEqual(trigger.dateComponents.hour, 9)
+        XCTAssertEqual(trigger.dateComponents.minute, 15)
+
+        let zero = LabelerDailyReminder14562.nextFireDateComponents(now: morning, hasRemainingToday: false, calendar: cal)
+        XCTAssertEqual(zero.day, 6)
+        XCTAssertEqual(zero.hour, 9)
+        XCTAssertEqual(zero.minute, 15)
+
+        XCTAssertEqual(
+            NotificationManager.notificationDestination(
+                actionIdentifier: UNNotificationDefaultActionIdentifier,
+                userInfo: ["route": LabelerDailyReminder14562.routeKey]
+            ),
+            .labeling
+        )
+        XCTAssertEqual(
+            NotificationManager.notificationDestination(
+                actionIdentifier: UNNotificationDefaultActionIdentifier,
+                userInfo: ["kind": LabelerDailyReminder14562.kindKey]
+            ),
+            .labeling
+        )
+    }
+
+    @MainActor
+    func testSceneActiveUnresolvedAndUnknownLevelDoNotCancelWhileLabelerSyncsAndReaderOrSignOutCancels() async throws {
+        let suiteName = "LabelerDailyReminderLifecycle14562.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var pendingCount = 1
+        var added: [UNNotificationRequest] = []
+        var cancelCalls = 0
+        let reminder = LabelerDailyReminder14562(
+            defaults: defaults,
+            addRequestHandler: { req in
+                added.append(req)
+                pendingCount = 1
+            },
+            cancelRequestsHandler: { _ in
+                cancelCalls += 1
+                pendingCount = 0
+            },
+            authorizationStatusHandler: { .authorized }
+        )
+
+        let user = AuthUser(
+            id: 903,
+            email: "labeler903@example.com",
+            displayName: "Listed Labeler",
+            photoUrl: nil,
+            onboardingCompleted: true,
+            createdAt: nil
+        )
+        reminder.setEnabled(true, for: user.id)
+
+        // 1. Access unresolved at scene-active (cold launch): must NOT cancel pending request.
+        let scheduledAtScene = await LabelerDailyReminder14562.syncOnSceneActiveIfListed(
+            userId: user.id,
+            isListedLabeler: false,
+            remainingCount: 2,
+            reminder: reminder
+        )
+        XCTAssertFalse(scheduledAtScene)
+        XCTAssertEqual(cancelCalls, 0)
+        XCTAssertEqual(pendingCount, 1, "Unresolved scene-active must keep existing pending request")
+
+        // Offline/network failure with unknown level (no cached level) must also NOT cancel.
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(user, accessLevel: nil)
+        let store = DailyLabelingStore14562 {
+            UnifiedBatchListResponse14562(
+                grader: "helper",
+                allowedCategories: ["sports"],
+                dailyStreak: 4,
+                flaggedResolvedCount: 0,
+                flaggedResolvedMessage: nil,
+                dailyStatusMessage: nil,
+                batches: [
+                    UnifiedBatchSummaryOption14562(
+                        batchId: "daily-2026-12-05",
+                        surface: "daily_triage",
+                        questionKind: "keep_fix_drop",
+                        title: "Today's Discover Cards",
+                        shortLabel: "Today's set",
+                        intro: "Check each Discover card as a casual reader sees it.",
+                        exampleCount: 1,
+                        totalItems: 5,
+                        completedCount: 3
+                    )
+                ]
+            )
+        }
+        await auth.refreshAccessLevel(
+            trigger: .launch,
+            fetchAccess: { throw URLError(.notConnectedToInternet) },
+            badgeStore: store,
+            reminderStore: reminder,
+            defaults: defaults
+        )
+        XCTAssertNil(auth.accessLevel)
+        XCTAssertEqual(cancelCalls, 0, "Unknown access level after network failure must never cancel")
+        XCTAssertEqual(pendingCount, 1)
+
+        // 2. Unresolved then resolved to listed labeler ends with 1 scheduled request.
+        let fixedMorning = try XCTUnwrap(
+            gregorianPT.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 8, minute: 30))
+        )
+        await auth.refreshAccessLevel(
+            trigger: .launch,
+            fetchAccess: {
+                AccessLevelMeResponse14562(
+                    authorized: true,
+                    method: "db",
+                    email: user.email,
+                    displayName: user.displayName,
+                    accessLevel: "labeler",
+                    userId: user.id
+                )
+            },
+            badgeStore: store,
+            reminderStore: reminder,
+            defaults: defaults,
+            now: fixedMorning
+        )
+        XCTAssertTrue(auth.isListedLabeler)
+        XCTAssertEqual(added.count, 1)
+        XCTAssertEqual(pendingCount, 1, "Resolving to labeler must schedule the 9:15 AM reminder")
+
+        // Cold launch with cached listed level keeps the reminder on relaunch.
+        let coldRelaunch = AuthManager(restoreOnInit: false)
+        coldRelaunch.setAuthenticatedUserForTest14562(user, accessLevel: nil)
+        await coldRelaunch.refreshAccessLevel(
+            trigger: .launch,
+            fetchAccess: { throw URLError(.timedOut) },
+            badgeStore: store,
+            reminderStore: reminder,
+            defaults: defaults,
+            now: fixedMorning
+        )
+        XCTAssertTrue(coldRelaunch.isListedLabeler)
+        XCTAssertEqual(added.count, 2)
+        XCTAssertEqual(pendingCount, 1)
+
+        // 3. Resolved to reader cancels pending reminder.
+        let cancelsBeforeReader = cancelCalls
+        await coldRelaunch.refreshAccessLevel(
+            trigger: .foreground,
+            fetchAccess: { throw APIError.httpError(statusCode: 403, body: "Forbidden") },
+            badgeStore: store,
+            reminderStore: reminder,
+            defaults: defaults,
+            now: fixedMorning
+        )
+        XCTAssertEqual(coldRelaunch.accessLevel, "reader")
+        XCTAssertGreaterThan(cancelCalls, cancelsBeforeReader)
+        XCTAssertEqual(pendingCount, 0)
+
+        // Re-schedule as listed labeler, then verify opt-out and sign-out both cancel.
+        _ = await reminder.sync(userId: user.id, isListedLabeler: true, remainingCount: 1, now: fixedMorning, calendar: gregorianPT)
+        XCTAssertEqual(pendingCount, 1)
+        reminder.setEnabled(false, for: user.id)
+        let afterOptOut = await reminder.sync(userId: user.id, isListedLabeler: true, remainingCount: 1, now: fixedMorning, calendar: gregorianPT)
+        XCTAssertFalse(afterOptOut)
+        XCTAssertEqual(pendingCount, 0)
+
+        // 4. Sign-out clears pending reminder.
+        reminder.setEnabled(true, for: user.id)
+        _ = await reminder.sync(userId: user.id, isListedLabeler: true, remainingCount: 1, now: fixedMorning, calendar: gregorianPT)
+        XCTAssertEqual(pendingCount, 1)
+        coldRelaunch.setAuthenticatedUserForTest14562(nil, accessLevel: nil)
+        await coldRelaunch.refreshAccessLevel(
+            trigger: .foreground,
+            badgeStore: store,
+            reminderStore: reminder,
+            defaults: defaults
+        )
+        XCTAssertEqual(pendingCount, 0)
+
+        // Structural guard: Bain_LuckApp scene-active path does not cancel unlisted state directly.
+        let testFileURL = URL(fileURLWithPath: #filePath)
+        let rootURL = testFileURL.deletingLastPathComponent().deletingLastPathComponent()
+        let appSource = try String(contentsOf: rootURL.appendingPathComponent("Bain Luck/Bain_LuckApp.swift"), encoding: .utf8)
+        XCTAssertTrue(appSource.contains("LabelerDailyReminder14562.syncOnSceneActiveIfListed"))
+        XCTAssertFalse(appSource.contains("LabelerDailyReminder14562.shared.cancelAll()"))
+    }
+}

@@ -9,6 +9,7 @@ import type { ClosedPeriodRow } from "@/lib/marketMapUtils";
 import type { HistoryRangeRequest } from "@/lib/historyRange";
 import type { GameNuggetItem, KindCountEntry } from "@/lib/ranking/gameNuggetsSession";
 import type {
+  SettledBatchResult,
   SourceMark,
   EventsResponse,
   EventDetailResponse,
@@ -477,18 +478,48 @@ export async function fetchEvent(
   return apiFetch<EventDetailResponse>(endpoint);
 }
 
+export type { SettledBatchResult } from "@/lib/types";
+
+async function fetchSettledBatch<T>(
+  ids: number[],
+  fetcher: (id: number) => Promise<T>,
+): Promise<SettledBatchResult<T>> {
+  if (ids.length === 0) return { items: [], failedIds: [] };
+
+  const results = await Promise.allSettled(ids.map(fetcher));
+  const items: T[] = [];
+  const failedIds: number[] = [];
+
+  results.forEach((result, idx) => {
+    if (result.status === "fulfilled") {
+      items.push(result.value);
+      return;
+    }
+    const status = (result.reason as { status?: number } | undefined)?.status;
+    // 404/410 are confirmed removals/retirements, not retryable read failures.
+    if (status !== 404 && status !== 410) {
+      failedIds.push(ids[idx]);
+    }
+  });
+
+  return { items, failedIds };
+}
+
+/**
+ * Fetch multiple events by IDs, preserving per-ID failures alongside loaded items.
+ */
+export async function fetchEventsByIdsSettled(
+  ids: number[],
+): Promise<SettledBatchResult<EventDetailResponse>> {
+  return fetchSettledBatch(ids, (id) => fetchEvent(id));
+}
+
 /**
  * Fetch multiple events by IDs
  * Returns events in the same order as the input IDs, filtering out any that fail to load
  */
 export async function fetchEventsByIds(ids: number[]): Promise<EventDetailResponse[]> {
-  if (ids.length === 0) return [];
-
-  const results = await Promise.allSettled(ids.map(id => fetchEvent(id)));
-
-  return results
-    .filter((r): r is PromiseFulfilledResult<EventDetailResponse> => r.status === 'fulfilled')
-    .map(r => r.value);
+  return (await fetchEventsByIdsSettled(ids)).items;
 }
 
 /**
@@ -1129,21 +1160,24 @@ export async function fetchGroupedFeed(opts?: {
 }
 
 /**
+ * Fetch multiple futures markets by IDs, preserving per-ID failures alongside loaded items.
+ */
+export async function fetchFuturesByIdsSettled(
+  ids: number[],
+): Promise<SettledBatchResult<FuturesMarketDetailResponse>> {
+  return fetchSettledBatch(ids, (id) =>
+    id === 108326 || id === 112897
+      ? fetchFuturesMarket(id, { representation: VERIFIED_TITLE })
+      : fetchFuturesMarket(id)
+  );
+}
+
+/**
  * Fetch multiple futures markets by IDs
  * Returns markets in the same order as the input IDs, filtering out any that fail to load
  */
 export async function fetchFuturesByIds(ids: number[]): Promise<FuturesMarketDetailResponse[]> {
-  if (ids.length === 0) return [];
-
-  const results = await Promise.allSettled(ids.map((id) =>
-    id === 108326 || id === 112897
-      ? fetchFuturesMarket(id, { representation: VERIFIED_TITLE })
-      : fetchFuturesMarket(id)
-  ));
-
-  return results
-    .filter((r): r is PromiseFulfilledResult<FuturesMarketDetailResponse> => r.status === 'fulfilled')
-    .map(r => r.value);
+  return (await fetchFuturesByIdsSettled(ids)).items;
 }
 
 /**

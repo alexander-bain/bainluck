@@ -7,11 +7,12 @@ import useSWR from "swr";
 import { useAuthContext } from "@/components/AuthProvider";
 import { useRouter } from "next/navigation";
 import {
+  fetchEventsByIdsSettled,
+  fetchFuturesByIdsSettled,
   fetchUserPreferences,
   removeFavorite,
-  fetchEventsByIds,
-  fetchFuturesByIds,
 } from "@/lib/api";
+import { PinnedReadFailureNotice } from "@/components/FailedReadNotice";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { trackFollowTeam } from "@/lib/analytics/followPin";
 import { useCategoryInterests, getInterestLabel, isChosenLevel } from "@/hooks/useCategoryInterests";
@@ -125,19 +126,33 @@ export default function PreferencesPage() {
   const pinOwner = scopeOwner(
     resolveScope({ isLoading: authLoading, isAuthenticated, uid: user?.uid }),
   );
-  const { data: pinnedEventsRecord } = useSWR(
+  const {
+    data: pinnedEventsRecord,
+    error: pinnedEventsError,
+    mutate: mutatePinnedEvents,
+  } = useSWR(
     pinnedIds.length > 0 ? principalKey("prefs", pinOwner, "pinned-events", pinnedIds) : null,
-    async () => bindToPrincipal(pinOwner!, await fetchEventsByIds(pinnedIds)),
+    async () => bindToPrincipal(pinOwner!, await fetchEventsByIdsSettled(pinnedIds)),
   );
-  const pinnedEvents = dataForPrincipal(pinnedEventsRecord, pinOwner);
+  const pinnedEventsBatch = dataForPrincipal(pinnedEventsRecord, pinOwner);
+  const pinnedEvents = pinnedEventsBatch?.items;
+  const failedPinnedEventIds =
+    pinnedEventsBatch?.failedIds ?? (pinnedEventsError ? pinnedIds : []);
 
-  const { data: pinnedFuturesRecord } = useSWR(
+  const {
+    data: pinnedFuturesRecord,
+    error: pinnedFuturesError,
+    mutate: mutatePinnedFutures,
+  } = useSWR(
     pinnedFuturesIds.length > 0
       ? principalKey("prefs", pinOwner, "pinned-futures", pinnedFuturesIds)
       : null,
-    async () => bindToPrincipal(pinOwner!, await fetchFuturesByIds(pinnedFuturesIds)),
+    async () => bindToPrincipal(pinOwner!, await fetchFuturesByIdsSettled(pinnedFuturesIds)),
   );
-  const pinnedFutures = dataForPrincipal(pinnedFuturesRecord, pinOwner);
+  const pinnedFuturesBatch = dataForPrincipal(pinnedFuturesRecord, pinOwner);
+  const pinnedFutures = pinnedFuturesBatch?.items;
+  const failedPinnedFuturesIds =
+    pinnedFuturesBatch?.failedIds ?? (pinnedFuturesError ? pinnedFuturesIds : []);
 
   // #7529 — two cards of one fixture pair at one minute (a split-squad
   // home-and-home) are told apart by who is hosting. Empty map otherwise.
@@ -165,7 +180,10 @@ export default function PreferencesPage() {
   const almaMaterTeams = prefs?.favorites.filter(f => f.relation_type === "alma_mater") ?? [];
   const rivalTeams = prefs?.favorites.filter(f => f.relation_type === "rival") ?? [];
 
-  const renderCategoryRows = (categories: { key: string; label: string; emoji: string }[]) => (
+  const renderCategoryRows = (
+    categories: { key: string; label: string; emoji: string }[],
+    variant: "mobile" | "desktop",
+  ) => (
     <div className="space-y-1 md:grid md:grid-cols-2 md:gap-x-6 md:gap-y-1.5 md:space-y-0">
       {categories.map((cat) => (
         <InterestRow
@@ -175,6 +193,7 @@ export default function PreferencesPage() {
           emoji={cat.emoji}
           value={interests[cat.key]}
           onUpdate={setInterest}
+          variant={variant}
         />
       ))}
     </div>
@@ -185,13 +204,17 @@ export default function PreferencesPage() {
     <div className="max-w-lg lg:max-w-none mx-auto space-y-6" data-testid="preferences-shell">
       <h1 className="text-xl font-bold text-text-primary">Preferences</h1>
 
-      <div className="space-y-6 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start">
-      <div className="space-y-6 lg:col-span-5">
+      <div
+        data-testid="preferences-layout"
+        className={`space-y-6 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start ${
+          isAuthenticated ? "lg:grid-rows-[auto_auto_1fr]" : "lg:grid-rows-[auto_1fr]"
+        }`}
+      >
       {/* ================================================================
           Your Teams (auth'd only)
           ================================================================ */}
       {isAuthenticated && prefs && (
-        <section className="bg-surface-card rounded-xl border border-surface-border p-4" data-testid="preferences-teams-section">
+        <section className="bg-surface-card rounded-xl border border-surface-border p-4 lg:col-start-1 lg:col-span-5 lg:row-start-1" data-testid="preferences-teams-section">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide">
               Your Teams
@@ -248,10 +271,174 @@ export default function PreferencesPage() {
       )}
 
       {/* ================================================================
+          Your Interests (#14346: More · Normal · Less · Hide; #14726 desktop 4 buttons & split)
+          ================================================================ */}
+      <section
+        className={`bg-surface-card rounded-xl border border-surface-border p-4 lg:col-start-6 lg:col-span-7 lg:row-start-1 ${
+          isAuthenticated ? "lg:row-span-3" : ""
+        }`}
+        data-testid="preferences-interests-section"
+      >
+        <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-1">
+          Your Interests
+        </h2>
+
+        {isAuthenticated && user ? (
+          <>
+            <p className="text-xs text-text-secondary mb-3">
+              How much of each you see on Discover.
+            </p>
+
+            {interestsLoadError ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-text-secondary">
+                <span>Couldn&apos;t load your saved interests.</span>
+                <button
+                  type="button"
+                  onClick={() => retryInterests?.()}
+                  className="font-medium text-accent-brand hover:underline"
+                >
+                  Try again
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="md:hidden">
+                  {!showFineTune && (
+                    <div className="space-y-1 mb-2">
+                      {ALL_CATEGORIES.some((cat) => interests[cat.key] !== undefined) ? (
+                        ALL_CATEGORIES.filter((cat) => interests[cat.key] !== undefined).map((cat) => (
+                          <InterestRow
+                            key={cat.key}
+                            category={cat.key}
+                            label={cat.label}
+                            emoji={cat.emoji}
+                            value={interests[cat.key]}
+                            onUpdate={setInterest}
+                            variant="mobile"
+                          />
+                        ))
+                      ) : (
+                        <p className="text-xs text-text-secondary py-1">
+                          Every sport is set to Normal right now.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowFineTune((prev) => !prev)}
+                    aria-expanded={showFineTune}
+                    className="w-full flex items-center justify-between text-xs font-medium text-accent-brand hover:underline py-1.5 border-t border-surface-border/60"
+                  >
+                    <span>Fine-tune each sport</span>
+                    <span>{showFineTune ? "Close" : `All ${ALL_CATEGORIES.length} ›`}</span>
+                  </button>
+
+                  {showFineTune && (
+                    <div className="space-y-3 mt-2 pt-2 border-t border-surface-border/40">
+                      <div data-testid="interests-group-sports-mobile">
+                        {renderCategoryRows(SPORT_CATEGORIES_LIST, "mobile")}
+                      </div>
+                      <div className="pt-2 border-t border-surface-border/60" data-testid="interests-group-other-mobile">
+                        {renderCategoryRows(OTHER_CATEGORIES_LIST, "mobile")}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="hidden md:block space-y-3" data-testid="interests-desktop-groups">
+                  <div data-testid="interests-group-sports">
+                    <p className="text-xs font-semibold text-text-secondary uppercase tracking-wide mb-2">Sports</p>
+                    {renderCategoryRows(SPORT_CATEGORIES_LIST, "desktop")}
+                  </div>
+                  <div className="pt-3 border-t border-surface-border" data-testid="interests-group-other">
+                    {renderCategoryRows(OTHER_CATEGORIES_LIST, "desktop")}
+                  </div>
+                </div>
+              </>
+            )}
+          </>
+        ) : authLoading ? (
+          <div
+            aria-hidden="true"
+            data-testid="interests-auth-skeleton"
+            className="py-2 animate-pulse"
+          >
+            <p className="text-xs text-transparent select-none">&nbsp;</p>
+          </div>
+        ) : (
+          <div data-testid="interests-signed-out-prompt">
+            <p className="text-sm text-text-primary mb-3">
+              Sign in to choose More, Less, or Hide for each sport, and to keep your teams and pins on every device.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setShowSignInModal(true)}
+            >
+              Sign in
+            </Button>
+          </div>
+        )}
+      </section>
+
+      {/* ================================================================
+          Pinned Items
+          ================================================================ */}
+      {(pinnedIds.length > 0 || pinnedFuturesIds.length > 0) && (
+        <section
+          className={`bg-surface-card rounded-xl border border-surface-border p-4 lg:col-start-6 lg:col-span-7 ${
+            isAuthenticated ? "lg:row-start-4" : "lg:row-start-2"
+          }`}
+          data-testid="preferences-pinned-section"
+        >
+          <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
+            Pinned
+          </h2>
+          <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))" }}>
+            {(pinnedEvents ?? []).map((event, idx) => (
+              <EventCard
+                key={`pinned-${event.id}`}
+                event={event}
+                showSport
+                sourceSection="pinned"
+                positionIndex={idx}
+                isPinned
+                onPinToggle={togglePin}
+                pinDisabled={isMaxReached}
+                hostCue={pinnedHostCues.get(event.id) ?? null}
+              />
+            ))}
+            {(pinnedFutures ?? []).map((market) => (
+              <FuturesCard
+                key={`pinned-f-${market.id}`}
+                market={market}
+                showSport
+                isPinned
+                onPinToggle={toggleFuturesPin}
+                pinDisabled={isFuturesMaxReached}
+              />
+            ))}
+            <PinnedReadFailureNotice
+              failedCount={failedPinnedEventIds.length + failedPinnedFuturesIds.length}
+              onRetry={() => {
+                if (failedPinnedEventIds.length > 0) void mutatePinnedEvents();
+                if (failedPinnedFuturesIds.length > 0) void mutatePinnedFutures();
+              }}
+            />
+          </div>
+        </section>
+      )}
+
+      {/* ================================================================
           Account (auth'd only; signed-out visitors use YOUR INTERESTS above)
           ================================================================ */}
       {isAuthenticated && user && (
-        <section className="bg-surface-card rounded-xl border border-surface-border p-4">
+        <section
+          className="bg-surface-card rounded-xl border border-surface-border p-4 lg:col-start-1 lg:col-span-5 lg:row-start-2"
+          data-testid="preferences-account-section"
+        >
           <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
             Account
           </h2>
@@ -298,152 +485,13 @@ export default function PreferencesPage() {
           Privacy & analytics — the reachable telemetry control (L2-220 /
           #1453).
           ================================================================ */}
-      <TelemetryPreferences />
-      </div>
-
-      <div className="space-y-6 lg:col-span-7">
-      {/* ================================================================
-          Your Interests (#14346: More · Normal · Less · Hide; #14726 desktop 4 buttons & split)
-          ================================================================ */}
-      <section className="bg-surface-card rounded-xl border border-surface-border p-4" data-testid="preferences-interests-section">
-        <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-1">
-          Your Interests
-        </h2>
-
-        {isAuthenticated && user ? (
-          <>
-            <p className="text-xs text-text-secondary mb-3">
-              How much of each you see on Discover.
-            </p>
-
-            {interestsLoadError ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-text-secondary">
-                <span>Couldn&apos;t load your saved interests.</span>
-                <button
-                  type="button"
-                  onClick={() => retryInterests?.()}
-                  className="font-medium text-accent-brand hover:underline"
-                >
-                  Try again
-                </button>
-              </div>
-            ) : (
-              <>
-                <div className="md:hidden">
-                  {!showFineTune && (
-                    <div className="space-y-1 mb-2">
-                      {ALL_CATEGORIES.some((cat) => interests[cat.key] !== undefined) ? (
-                        ALL_CATEGORIES.filter((cat) => interests[cat.key] !== undefined).map((cat) => (
-                          <InterestRow
-                            key={cat.key}
-                            category={cat.key}
-                            label={cat.label}
-                            emoji={cat.emoji}
-                            value={interests[cat.key]}
-                            onUpdate={setInterest}
-                          />
-                        ))
-                      ) : (
-                        <p className="text-xs text-text-secondary py-1">
-                          Every sport is set to Normal right now.
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setShowFineTune((prev) => !prev)}
-                    aria-expanded={showFineTune}
-                    className="w-full flex items-center justify-between text-xs font-medium text-accent-brand hover:underline py-1.5 border-t border-surface-border/60"
-                  >
-                    <span>Fine-tune each sport</span>
-                    <span>{showFineTune ? "Close" : `All ${ALL_CATEGORIES.length} ›`}</span>
-                  </button>
-
-                  {showFineTune && (
-                    <div className="space-y-3 mt-2 pt-2 border-t border-surface-border/40">
-                      <div data-testid="interests-group-sports-mobile">
-                        {renderCategoryRows(SPORT_CATEGORIES_LIST)}
-                      </div>
-                      <div className="pt-2 border-t border-surface-border/60" data-testid="interests-group-other-mobile">
-                        {renderCategoryRows(OTHER_CATEGORIES_LIST)}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="hidden md:block space-y-3" data-testid="interests-desktop-groups">
-                  <div data-testid="interests-group-sports">
-                    <p className="text-xs font-semibold text-text-secondary uppercase tracking-wide mb-2">Sports</p>
-                    {renderCategoryRows(SPORT_CATEGORIES_LIST)}
-                  </div>
-                  <div className="pt-3 border-t border-surface-border" data-testid="interests-group-other">
-                    {renderCategoryRows(OTHER_CATEGORIES_LIST)}
-                  </div>
-                </div>
-              </>
-            )}
-          </>
-        ) : authLoading ? (
-          <div
-            aria-hidden="true"
-            data-testid="interests-auth-skeleton"
-            className="py-2 animate-pulse"
-          >
-            <p className="text-xs text-transparent select-none">&nbsp;</p>
-          </div>
-        ) : (
-          <div data-testid="interests-signed-out-prompt">
-            <p className="text-sm text-text-primary mb-3">
-              Sign in to choose More, Less, or Hide for each sport, and to keep your teams and pins on every device.
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setShowSignInModal(true)}
-            >
-              Sign in
-            </Button>
-          </div>
-        )}
-      </section>
-
-      {/* ================================================================
-          Pinned Items
-          ================================================================ */}
-      {(pinnedIds.length > 0 || pinnedFuturesIds.length > 0) && (
-        <section className="bg-surface-card rounded-xl border border-surface-border p-4">
-          <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
-            Pinned
-          </h2>
-          <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))" }}>
-            {(pinnedEvents ?? []).map((event, idx) => (
-              <EventCard
-                key={`pinned-${event.id}`}
-                event={event}
-                showSport
-                sourceSection="pinned"
-                positionIndex={idx}
-                isPinned
-                onPinToggle={togglePin}
-                pinDisabled={isMaxReached}
-                hostCue={pinnedHostCues.get(event.id) ?? null}
-              />
-            ))}
-            {(pinnedFutures ?? []).map((market) => (
-              <FuturesCard
-                key={`pinned-f-${market.id}`}
-                market={market}
-                showSport
-                isPinned
-                onPinToggle={toggleFuturesPin}
-                pinDisabled={isFuturesMaxReached}
-              />
-            ))}
-          </div>
-        </section>
-      )}
+      <div
+        data-testid="preferences-telemetry-section"
+        className={`lg:col-start-1 lg:col-span-5 ${
+          isAuthenticated ? "lg:row-start-3" : "lg:row-start-1 lg:row-span-2"
+        }`}
+      >
+        <TelemetryPreferences />
       </div>
       </div>
 
@@ -468,6 +516,7 @@ function InterestRow({
   emoji,
   value,
   onUpdate,
+  variant,
 }: {
   category: string;
   label: string;
@@ -475,6 +524,7 @@ function InterestRow({
   /** `undefined` = never chosen. See `getInterestLabel` (#2586). */
   value: number | undefined;
   onUpdate: (category: string, value: number) => void;
+  variant: "mobile" | "desktop";
 }) {
   const [isEditing, setIsEditing] = useState(false);
 
@@ -507,22 +557,25 @@ function InterestRow({
         <span>{emoji}</span>
         {label}
       </span>
-      <div className="hidden md:flex shrink-0" data-testid={`interest-desktop-choices-${category}`}>
-        {renderButtons(false)}
-      </div>
-      <div className="md:hidden">
-        {isEditing ? (
-          renderButtons(true)
-        ) : (
-          <button
-            type="button"
-            onClick={() => setIsEditing(true)}
-            className="text-text-secondary hover:text-text-primary transition-colors"
-          >
-            {currentLabel} ›
-          </button>
-        )}
-      </div>
+      {variant === "desktop" ? (
+        <div className="hidden md:flex shrink-0" data-testid={`interest-desktop-choices-${category}`}>
+          {renderButtons(false)}
+        </div>
+      ) : (
+        <div className="md:hidden">
+          {isEditing ? (
+            renderButtons(true)
+          ) : (
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className="text-text-secondary hover:text-text-primary transition-colors"
+            >
+              {currentLabel} ›
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

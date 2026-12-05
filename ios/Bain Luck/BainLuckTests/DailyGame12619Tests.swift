@@ -71,9 +71,16 @@ final class DailyGame12619Tests: XCTestCase {
     // MARK: - Condition 1 & 4: Default-OFF switch, unreachable from 1.0.8, old quiz preserved
 
     func testDailyGameSwitchIsOffByDefaultAndNothingUnlocksItInAppViews() throws {
-        XCTAssertFalse(
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "YES"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "NO"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "$(BL_DAILY_GAME_ENABLED)"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: [:]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: nil))
+        XCTAssertTrue(
             ReleaseSurfaces.dailyGameEnabled,
-            "ReleaseSurfaces.dailyGameEnabled must ship OFF in 1.0.8 builds (#12619 PR 1 condition 1)"
+            "Active build setting BL_DAILY_GAME_ENABLED = YES enables the game in tonight's builds"
         )
 
         let root = repoRoot()
@@ -423,4 +430,138 @@ final class DailyGame12619Tests: XCTestCase {
         }
     }
     #endif
+
+    func testPureLuckNamingReplacesTheCoin647C() throws {
+        XCTAssertEqual(DailyGameCopy12619.coinCompareTitle, "Pure Luck picked")
+        XCTAssertEqual(DailyGameCopy12619.coinSamePick, "Pure Luck picked the same")
+        XCTAssertEqual(DailyGameCopy12619.coinComparisonHeading, "You vs Pure Luck (taps)")
+        XCTAssertEqual(
+            DailyGameCopy12619.coinComparisonValue(playerTapsCorrect: 7, coinTapsCorrect: 5, tapCardCount: 10),
+            "You 7/10 · Pure Luck 5/10"
+        )
+
+        let appRoot = repoRoot().appendingPathComponent("ios/Bain Luck/Bain Luck")
+        let fm = FileManager.default
+        let enumerator = fm.enumerator(at: appRoot, includingPropertiesForKeys: nil)
+        var oldNameHits: [String] = []
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift" else { continue }
+            let raw = try String(contentsOf: url, encoding: .utf8)
+            let stripped = raw
+                .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"(?m)//.*$"#, with: "", options: .regularExpression)
+            if stripped.contains("The Coin") {
+                oldNameHits.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(oldNameHits.isEmpty, "Decision 647: C forbids 'The Coin' in app code: \(oldNameHits)")
+    }
+
+    func testIsPlayedTodayInitializedFromLocalCompletionBeforeNetworkCall() {
+        let suiteName = "DailyGame12619Tests.Item18.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        let todayPT = "2026-12-04"
+
+        let unplayedVM = DailyGameViewModel12619(
+            tracker: tracker,
+            runClockLoop: false,
+            todayDayPT: todayPT
+        )
+        XCTAssertFalse(unplayedVM.isPlayedToday)
+
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: todayPT,
+                answers: Array(repeating: 0, count: 15),
+                timedOutIndices: []
+            )
+        )
+        let playedVM = DailyGameViewModel12619(
+            tracker: tracker,
+            runClockLoop: false,
+            todayDayPT: todayPT
+        )
+        XCTAssertTrue(
+            playedVM.isPlayedToday,
+            "isPlayedToday must reflect today's saved completion immediately before load() hits the network"
+        )
+    }
+
+    func testReloadIfPacificDayChangedRefreshesFinishedYesterdayEdition() async throws {
+        let suiteName = "DailyGame12619Tests.Piece1b.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-03",
+                answers: Array(repeating: 0, count: 15),
+                timedOutIndices: []
+            )
+        )
+
+        let day1Edition = try JSONDecoder().decode(
+            DailyGameEdition12619.self,
+            from: Data(makeSampleEditionJSON(day: "2026-12-03").utf8)
+        )
+        let day2Edition = try JSONDecoder().decode(
+            DailyGameEdition12619.self,
+            from: Data(makeSampleEditionJSON(day: "2026-12-04").utf8)
+        )
+
+        var currentServedDay = "2026-12-03"
+        var loadCount = 0
+        let vm = DailyGameViewModel12619(
+            loader: {
+                loadCount += 1
+                return currentServedDay == "2026-12-03" ? day1Edition : day2Edition
+            },
+            tracker: tracker,
+            runClockLoop: false
+        )
+
+        var ptCalendar = Calendar(identifier: .gregorian)
+        ptCalendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let dec3Morning = try XCTUnwrap(ptCalendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 9, minute: 0)))
+        let dec3Late = try XCTUnwrap(ptCalendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 23, minute: 55)))
+        let dec4AfterMidnight = try XCTUnwrap(ptCalendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 0, minute: 1)))
+
+        // Initial load on Dec 3 restores yesterday's finished game.
+        await vm.reloadIfPacificDayChanged(date: dec3Morning)
+        XCTAssertEqual(loadCount, 1)
+        if case .finished = vm.phase {} else {
+            XCTFail("Expected finished phase on Dec 3 load, got \(vm.phase)")
+        }
+        XCTAssertEqual(vm.edition?.pack.id, "2026-12-03")
+
+        // Returning later the same Pacific day does not re-fetch.
+        await vm.reloadIfPacificDayChanged(date: dec3Late)
+        XCTAssertEqual(loadCount, 1)
+        if case .finished = vm.phase {} else {
+            XCTFail("Expected finished phase on same-day reload check, got \(vm.phase)")
+        }
+
+        // Crossing into the next Pacific day reloads today's new game.
+        currentServedDay = "2026-12-04"
+        await vm.reloadIfPacificDayChanged(date: dec4AfterMidnight)
+        XCTAssertEqual(loadCount, 2)
+        XCTAssertEqual(vm.edition?.pack.id, "2026-12-04")
+        if case .playingCard = vm.phase {} else {
+            XCTFail("Expected playingCard phase after midnight rollover, got \(vm.phase)")
+        }
+        XCTAssertFalse(vm.isPlayedToday)
+
+        // Guard against stripping the host's day-change wiring.
+        let hostSource = try String(
+            contentsOf: repoRoot().appendingPathComponent("ios/Bain Luck/Bain Luck/Views/DailyGameView12619.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(hostSource.contains("vm.reloadIfPacificDayChanged()"))
+    }
 }

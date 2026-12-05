@@ -9,13 +9,15 @@ final class LivePriceActivityTests: XCTestCase {
     private func event(
         p: Double = 0.6, heroP: Double? = nil, source: String = "blend", status: String = "live",
         sport: String = "baseball_mlb", score: Int = 2, away: String? = nil, revision: String? = #"{"4242":10}"#,
-        observedAt: String = "2026-09-25T17:00:00Z", sources: String = bothSources
+        observedAt: String = "2026-09-25T17:00:00Z", sources: String = bothSources,
+        commenceTime: String? = nil
     ) throws -> EventDetail {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let startJSON = commenceTime.map { "\"\($0)\"" } ?? "null"
         return try decoder.decode(EventDetail.self, from: Data("""
         {"id":4242,"home_team":"Red Sox","away_team":"Cubs","sport":"\(sport)","status":"\(status)",
-         "home_score":\(score),"away_score":1,
+         "home_score":\(score),"away_score":1,"commence_time":\(startJSON),
          "current_odds":{"home_probability":\(p),"away_probability":\(away ?? String(1 - p)),
            "home_rendered_percent":\(Int((p * 100).rounded())),"away_rendered_percent":\(Int(((1 - p) * 100).rounded()))},
          "hero_probability":\(heroP ?? p),"hero_probability_source":"\(source)",
@@ -94,8 +96,10 @@ final class LivePriceActivityTests: XCTestCase {
     }
 
     func testEligibleNonLivePagesStreamHeroSourceAndChartWithoutChangingSportsStatus() async throws {
+        // #14534 hides delivery status for a suspended game outside its live window.
+        let recentStart = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
         for status in ["scheduled", "suspended"] {
-            let client = Client(try event(status: status))
+            let client = Client(try event(status: status, commenceTime: status == "suspended" ? recentStart : nil))
             let handle = Handle(), vm = model(client, handle)
             await vm.load()
             XCTAssertFalse(handle.handlers.isEmpty, "the initial load must connect")
@@ -142,8 +146,9 @@ final class LivePriceActivityTests: XCTestCase {
     }
 
     func testNonLiveRefusalKeepsPollingAndRetriesOnlyAfterEligibleReadAndInterval() async throws {
+        let recentStart = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
         for status in ["scheduled", "suspended"] {
-            let client = Client(try event(status: status))
+            let client = Client(try event(status: status, commenceTime: status == "suspended" ? recentStart : nil))
             var clock: TimeInterval = 1_790_355_605
             var opened = 0
             let first = Handle(), second = Handle()
@@ -194,13 +199,14 @@ final class LivePriceActivityTests: XCTestCase {
     }
 
     func testOpeningInvalidationWithoutPriceAdoptsAuthoritativeBlend() async throws {
-        let client = Client(try event(source: "opening", status: "suspended"))
+        let recentStart = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
+        let client = Client(try event(source: "opening", status: "suspended", commenceTime: recentStart))
         client.historyResponse = try pairedHistory(p: 0.52, revision: #"{"4242":11,"999":5}"#)
         let handle = Handle(), vm = model(client, handle)
         defer { vm.stopRefresh() }
         await vm.load()
         handle.fire("open")
-        client.response = try event(p: 0.52, status: "suspended", revision: #"{"4242":11,"999":5}"#)
+        client.response = try event(p: 0.52, status: "suspended", revision: #"{"4242":11,"999":5}"#, commenceTime: recentStart)
         handle.fire("probability", #"{"event_id":4242,"p":null,"status":"suspended","rev":{"4242":11}}"#)
         await settle { vm.event?.heroProbabilitySource == "blend" }
         XCTAssertEqual(vm.event?.currentOdds?.homeProbability, 0.52)

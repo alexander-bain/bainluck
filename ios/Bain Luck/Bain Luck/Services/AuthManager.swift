@@ -64,7 +64,20 @@ final class AuthManager: ObservableObject {
     @Published private(set) var isSigningIn = false
     /// Non-PII structured diagnostic for the most recent auth failure (#13516).
     @Published private(set) var lastAuthErrorDiagnostic: String?
+    /// Server-verified access tier (`labeler`, `admin`, `owner`, `reader`, or `nil`) (#14562).
+    @Published private(set) var accessLevel: String?
 
+    enum AccessLevelRefreshTrigger {
+        case signIn
+        case launch
+        case foreground
+    }
+
+    static let readerAccessCacheTTL: TimeInterval = 24 * 60 * 60
+    private static let accessLevelDefaultsPrefix = "bainluck_access_level_v1_"
+    private static let accessLevelCheckedAtDefaultsPrefix = "bainluck_access_level_at_v1_"
+
+    private var checkedAccessThisLaunchUserId: Int?
     private var appleSignInCoordinator: AppleSignInCoordinator?
 
     static let googleFreshInstallPurgedDefaultsKey = "bainluck_gid_fresh_install_purged"
@@ -98,10 +111,19 @@ final class AuthManager: ObservableObject {
         "lisacbain@gmail.com",
     ]
 
-    /// True when the signed-in user's email matches a known admin address.
+    /// True when the signed-in user's email matches a known admin address
+    /// or their server access tier is `admin` / `owner`.
     var isAdmin: Bool {
+        if LabelerAccessLevel14562.isAdminLevel(accessLevel) {
+            return true
+        }
         guard let email = user?.email?.lowercased() else { return false }
         return Self.adminEmails.contains(email)
+    }
+
+    /// True ONLY when the authenticated user is listed as `labeler`, `admin`, or `owner` (#14562).
+    var isListedLabeler: Bool {
+        isAuthenticated && LabelerAccessLevel14562.isListedLabeler(accessLevel)
     }
 
     /// True ONLY for Alex's owner account (`#12288`).
@@ -196,6 +218,7 @@ final class AuthManager: ObservableObject {
             AnalyticsService.setUserId(String(profile.id))
             AnalyticsService.setUserProperty("logged_in", forName: "login_status")
             logger.info("Session restored for user \(profile.id)")
+            await refreshAccessLevel(trigger: .launch)
         } catch let apiError as APIError {
             switch apiError {
             case .httpError(let statusCode, _) where statusCode == 401 || statusCode == 403:
@@ -316,12 +339,17 @@ final class AuthManager: ObservableObject {
 
     /// Clears local session state, provider state, and analytics identity.
     func signOut() {
+        let signedOutUserId = user?.id
         let signOutToken = KeychainHelper.load(key: keychainTokenKey)
             .flatMap { String(data: $0, encoding: .utf8) }
         NotificationManager.shared.detachAllTokensForSignOut(authToken: signOutToken)
         clearStoredAuth()
+        clearCachedAccessLevel(for: signedOutUserId)
         GIDSignIn.sharedInstance.signOut()
         user = nil
+        accessLevel = nil
+        DailyLabelingStore14562.shared.reset()
+        LabelerDailyReminder14562.shared.cancelAll()
         error = nil
         AnalyticsService.trackLogout()
         AnalyticsService.setUserId(nil)
@@ -363,7 +391,105 @@ final class AuthManager: ObservableObject {
         } catch {
             logger.error("Profile refresh failed: \(error)")
         }
+        await refreshAccessLevel(trigger: .launch)
     }
+
+    /// Queries `/api/admin/access-levels/me` to confirm whether this account is a listed labeler (#14562).
+    /// Unlisted reader accounts receive HTTP 403, are cached locally as `"reader"` for 24h,
+    /// and are not re-queried on subsequent foreground transitions during the launch.
+    func refreshAccessLevel(
+        trigger: AccessLevelRefreshTrigger = .launch,
+        fetchAccess: (() async throws -> AccessLevelMeResponse14562)? = nil,
+        badgeStore: DailyLabelingStore14562? = nil,
+        reminderStore: LabelerDailyReminder14562? = nil,
+        defaults: UserDefaults = .standard,
+        now: Date = Date()
+    ) async {
+        let store = badgeStore ?? DailyLabelingStore14562.shared
+        let reminder = reminderStore ?? LabelerDailyReminder14562.shared
+        guard isAuthenticated, let userId = user?.id else {
+            accessLevel = nil
+            checkedAccessThisLaunchUserId = nil
+            store.reset()
+            reminder.cancelAll()
+            return
+        }
+
+        let levelKey = "\(Self.accessLevelDefaultsPrefix)\(userId)"
+        let checkedAtKey = "\(Self.accessLevelCheckedAtDefaultsPrefix)\(userId)"
+        let cachedLevel = defaults.string(forKey: levelKey)
+        let cachedAt = defaults.object(forKey: checkedAtKey) as? Double
+
+        if accessLevel == nil, let cachedLevel {
+            accessLevel = cachedLevel
+        }
+
+        if trigger != .signIn {
+            if cachedLevel == "reader", let cachedAt,
+               now.timeIntervalSince1970 - cachedAt < Self.readerAccessCacheTTL {
+                accessLevel = "reader"
+                checkedAccessThisLaunchUserId = userId
+                store.reset()
+                reminder.cancelAll()
+                return
+            }
+            if trigger == .foreground, !isListedLabeler, checkedAccessThisLaunchUserId == userId {
+                store.reset()
+                if accessLevel != nil {
+                    reminder.cancelAll()
+                }
+                return
+            }
+        }
+
+        checkedAccessThisLaunchUserId = userId
+        let fetcher = fetchAccess ?? { try await APIClient.shared.fetchMyAccessLevel14562() }
+        do {
+            let response = try await fetcher()
+            let resolved = response.authorized ? response.accessLevel : "reader"
+            accessLevel = resolved
+            defaults.set(resolved, forKey: levelKey)
+            defaults.set(now.timeIntervalSince1970, forKey: checkedAtKey)
+        } catch let apiError as APIError {
+            if case .httpError(let statusCode, _) = apiError, statusCode == 401 || statusCode == 403 {
+                accessLevel = "reader"
+                defaults.set("reader", forKey: levelKey)
+                defaults.set(now.timeIntervalSince1970, forKey: checkedAtKey)
+            }
+        } catch {
+            // Preserve prior access tier (and never cancel while level stays nil/unknown).
+        }
+        await store.refreshIfListedLabeler(isListedLabeler)
+        if isListedLabeler {
+            await reminder.sync(
+                userId: userId,
+                isListedLabeler: true,
+                remainingCount: store.remainingDailyCount,
+                now: now
+            )
+        } else if accessLevel != nil {
+            // Cancel only when explicitly known to be reader/unlisted, never when level is unknown.
+            reminder.cancelAll()
+        }
+    }
+
+    func clearCachedAccessLevel(for userId: Int?, defaults: UserDefaults = .standard) {
+        checkedAccessThisLaunchUserId = nil
+        guard let userId else { return }
+        defaults.removeObject(forKey: "\(Self.accessLevelDefaultsPrefix)\(userId)")
+        defaults.removeObject(forKey: "\(Self.accessLevelCheckedAtDefaultsPrefix)\(userId)")
+    }
+
+    #if DEBUG
+    func setAccessLevelForTest14562(_ level: String?) {
+        accessLevel = level
+    }
+
+    func setAuthenticatedUserForTest14562(_ testUser: AuthUser?, accessLevel: String?) {
+        self.user = testUser
+        self.accessLevel = accessLevel
+    }
+    #endif
 
     // MARK: - Credential State Check
 
@@ -414,6 +540,7 @@ final class AuthManager: ObservableObject {
             AnalyticsService.setUserId(String(response.user.id))
             AnalyticsService.setUserProperty("logged_in", forName: "login_status")
             logger.info("Silent Google restore successful: user \(response.user.id)")
+            await refreshAccessLevel(trigger: .launch)
             return true
         } catch {
             logger.info("Silent Google restore failed: \(error)")
@@ -538,6 +665,7 @@ final class AuthManager: ObservableObject {
             AnalyticsService.setUserId(String(response.user.id))
             AnalyticsService.setUserProperty("logged_in", forName: "login_status")
             logger.info("Apple sign-in successful: user \(response.user.id)")
+            await refreshAccessLevel(trigger: .signIn)
         } catch {
             let metrics = Self.extractAuthFailureMetrics(from: error)
             AnalyticsService.trackAuthSignInFailed(
@@ -725,6 +853,7 @@ final class AuthManager: ObservableObject {
         self.lastAuthErrorDiagnostic = nil
         onSuccessAnalytics(response.user.id)
         logger.info("Google sign-in successful: user \(response.user.id)")
+        await refreshAccessLevel(trigger: .signIn)
     }
 
     private static func exchangeWithTransientRetry(

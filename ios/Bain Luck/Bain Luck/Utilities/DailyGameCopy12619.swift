@@ -70,8 +70,8 @@ enum DailyGameCopy12619 {
     // MARK: - Card Reveal
     static let correctHeading = "Right on"
     static let lockedHeading = "The world says"
-    static let coinCompareTitle = "The Coin picked"
-    static let coinSamePick = "The Coin picked the same"
+    static let coinCompareTitle = "Pure Luck picked"
+    static let coinSamePick = "Pure Luck picked the same"
     static let timedOutNoSelectionLabel = "No pick locked in before 0:00"
     static let nextCardButton = "Next card"
 
@@ -134,10 +134,10 @@ enum DailyGameCopy12619 {
     static let pointsSuffix = "pts"
     static let stepBreakdownHeading = "Step by step"
     static let topicBreakdownHeading = "Your numbers by topic"
-    static let coinComparisonHeading = "You vs The Coin (taps)"
+    static let coinComparisonHeading = "You vs Pure Luck (taps)"
 
     static func coinComparisonValue(playerTapsCorrect: Int, coinTapsCorrect: Int, tapCardCount: Int) -> String {
-        "You \(playerTapsCorrect)/\(tapCardCount) · Coin \(coinTapsCorrect)/\(tapCardCount)"
+        "You \(playerTapsCorrect)/\(tapCardCount) · Pure Luck \(coinTapsCorrect)/\(tapCardCount)"
     }
 
     static func scoreRatioLabel(points: Int, maxPoints: Int) -> String {
@@ -205,7 +205,7 @@ enum DailyGameCopy12619 {
     static let followActionLabel = "Follow"
     static let followingActionLabel = "Following"
     static let reminderHeading = "Play again tomorrow"
-    static let reminderBody = "Get one daily reminder when tomorrow's 15 cards open at 6:00 AM PT."
+    static let reminderBody = "One reminder at 9:00 AM on days you have not played."
     static let reminderAcceptCTA = "Remind me tomorrow"
     static let accountHeading = "Save your score"
     static let accountBody = "Sign in to keep today's plays and follows synced across devices."
@@ -213,4 +213,16 @@ enum DailyGameCopy12619 {
     static let continueCTA = "Continue"
     static let notNowCTA = "Not now"
     static let postResultDoneNote = "You're all set for today."
+
+    // MARK: - Group Board Name Prompt & Actions (`654: B`)
+    static let boardNameSheetTitle = "Choose your board name"
+    static let boardNameSheetBody = "Shown on your group's standings. Up to 12 characters."
+    static let boardNameFieldPlaceholder = "Your name"
+    static let boardNameCancelCTA = "Cancel"
+    static let boardAddMyScoreCTA = "Add my score"
+    static let boardTryAgainCTA = "Try again"
+
+    static func boardNameConfirmCTA(forChallenge: Bool) -> String {
+        forChallenge ? challengeShareCTA : boardAddMyScoreCTA
+    }
 }

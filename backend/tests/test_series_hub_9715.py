@@ -352,7 +352,7 @@ class TestSeriesHub2026MlbPlayoffPageFromStoredIds:
         )
         assert (
             total_games_card["sum_note"]
-            == "Each line is its own yes-or-no question, so these don't add up to 100%."
+            == "Each line is its own yes-or-no market, so these don't add up to 100%."
         )
 
         # Section 2: Series Games (15319563, 15321907, plus if-necessary 15321999)
@@ -468,7 +468,7 @@ class TestThreeFamilySeriesContextAndBaselineRules:
         )
         assert (
             by_fam[FAMILY_SERIES_TOTAL_GAMES]["sum_note"]
-            == "Each line is its own yes-or-no question, so these don't add up to 100%."
+            == "Each line is its own yes-or-no market, so these don't add up to 100%."
         )
 
         # Verify Yankees outcome movement vs game start (0.640 - 0.575 = +0.065),

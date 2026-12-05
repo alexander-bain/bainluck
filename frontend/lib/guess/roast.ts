@@ -50,7 +50,7 @@ const EXACT_LINES = [
 const HOT_LINE = "{n} {has} been the closest three cards running. Somebody check {n}’s phone.";
 const ALL_HIGH_LINE = "Every one of you guessed too high. In this room, everything happens.";
 const ALL_LOW_LINE = "Every one of you guessed too low. According to this room, nothing ever happens.";
-const COIN_LINE = "The Coin beat {n} on that one. It was not even listening.";
+const COIN_LINE = "Pure Luck beat {n} on that one. It was not even listening.";
 
 interface Slot {
   /** The player's whole name, as the game keeps it. */
