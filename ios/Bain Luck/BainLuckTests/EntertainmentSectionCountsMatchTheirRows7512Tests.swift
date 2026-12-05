@@ -97,7 +97,7 @@ final class EntertainmentSectionCountsMatchTheirRows7512Tests: XCTestCase {
     func testBothSectionsReadOneArrayForTheHeadingAndTheGrid() throws {
         let body = try String(contentsOf: Self.viewURL, encoding: .utf8)
 
-        XCTAssertTrue(body.contains("SectionTitle(title: \"Platform bets & social\", count: shown.count)"),
+        XCTAssertTrue(body.contains("SectionTitle(title: \"Platforms & social\", count: shown.count)"),
                       "the Tech & Culture heading is not counting the array its grid draws")
         XCTAssertTrue(body.contains("SectionTitle(title: \"Pop culture feed\", count: shown.count)"),
                       "the Pop culture heading is not counting the array its grid draws")
@@ -105,7 +105,7 @@ final class EntertainmentSectionCountsMatchTheirRows7512Tests: XCTestCase {
         // The exact strings the pre-#7512 view carried, and the exact strings a
         // mutant in `tools/native-268c-mutations-7512.py` writes back — so
         // neither of these is an absence that could never occur.
-        XCTAssertFalse(body.contains("SectionTitle(title: \"Platform bets & social\", count: data.count)"),
+        XCTAssertFalse(body.contains("SectionTitle(title: \"Platforms & social\", count: data.count)"),
                        "Tech & Culture is printing the producer's bucket again")
         XCTAssertFalse(body.contains("marketGrid(Array(markets.prefix(10)))"),
                        "the Tech & Culture grid is capped under its heading again")
