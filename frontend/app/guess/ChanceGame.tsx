@@ -2270,9 +2270,6 @@ export default function ChanceGame({
             )}
             <Board rows={rows} />
             <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-5 space-y-4 shadow-sm" data-testid="bet-check-gate">
-              <p className="text-xs font-bold uppercase tracking-wider text-text-muted">
-                Before card 1
-              </p>
               {betCheckStage === "ask" ? (
                 <>
                   <h2 className="text-xl font-black leading-snug text-text-primary">
@@ -2316,9 +2313,9 @@ export default function ChanceGame({
               )}
             </section>
             <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-4 space-y-2.5" data-testid="bet-check-steps">
-              <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-text-muted">
+              <div className="flex items-center justify-between text-sm font-bold text-text-primary">
                 <span>Up next</span>
-                <span>{total} cards</span>
+                <span className="font-semibold text-text-secondary">{total} cards</span>
               </div>
               <ol className="space-y-2">
                 {pack.steps.map((info, i) => (
@@ -2327,8 +2324,8 @@ export default function ChanceGame({
                       {i + 1}
                     </span>
                     <span className="min-w-0 flex-1 text-sm leading-snug">
-                      <span className="font-black text-text-primary">{info.name}</span>{" "}
-                      <span className="text-text-secondary">— {info.how}</span>
+                      <span className="font-black text-text-primary">{info.name}:</span>{" "}
+                      <span className="text-text-secondary">{info.how}</span>
                     </span>
                   </li>
                 ))}
