@@ -95,6 +95,21 @@ final class ServerBuiltFixturesDecodeTests: XCTestCase {
         XCTAssertTrue(coinTaps.suffix(5).allSatisfy { $0 == nil })
         XCTAssertTrue(edition.pack.cards.allSatisfy { !$0.followTargets.isEmpty })
 
+        // Fable addition (1): guess_today carries every card kind and all slider roast tokens
+        // (`{g}`, `{n}`, `{w}`, `{d}`, `{has}`, `{is}`, `{was}`, `{s}`).
+        let cardKinds = Set(edition.pack.cards.map(\.kind))
+        XCTAssertEqual(cardKinds, [.side, .versus, .four, .leader, .chance])
+        let sliderTemplates = edition.pack.cards
+            .filter { $0.kind == .chance }
+            .flatMap { [$0.roastHigh ?? "", $0.roastLow ?? ""] }
+            .joined(separator: "\n")
+        for token in ["{g}", "{n}", "{w}", "{d}", "{has}", "{is}", "{was}", "{s}"] {
+            XCTAssertTrue(
+                sliderTemplates.contains(token),
+                "guess_today.json slider cards must exercise token \(token)"
+            )
+        }
+
         // 2. Group board (`GET /api/guess/groups/{code}`).
         let board = try await client.fetchDailyGameGroupBoard12619(groupCode: "fixture-board")
         XCTAssertEqual(board.day, "2025-04-15")

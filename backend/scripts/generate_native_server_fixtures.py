@@ -225,6 +225,13 @@ def _build_synthetic_daily_pack_and_snapshot() -> tuple[dict[str, Any], list[dic
         ("h4", "Sports", "🏄", ["🌊", "☀️"], "Synthetic swell reaches peak marker", "Coast swell", base + 16),
         ("h5", "Stars", "🪁", ["🌬️", "🏖️"], "Festival afternoon holds steady breeze", "Kite breeze", base + 17),
     ]
+    hard_roasts = [
+        ("{g}%? {n} {is} far past {w}% — missed by {d}.", "{n} {was} too cautious at {g}% against {w}%."),
+        ("{n} {has} jumped to {g}% against {w}% (off by {d}).", "{n} stay{s} low at {g}% while {w}% leads."),
+        ("{g}%?! {n} {has} gone all in ({d} high).", "{g}% is barely trying — {n} {is} way under {w}%."),
+        ("{n} {is} riding {g}% above {w}%.", "{n} {was} {d} short at {g}%."),
+        ("{n} aim{s} at {g}% over {w}%.", "{n} {has} picked {g}% when the world says {w}%."),
+    ]
     hard_cards = [
         {
             "id": cid,
@@ -236,10 +243,12 @@ def _build_synthetic_daily_pack_and_snapshot() -> tuple[dict[str, Any], list[dic
             "short": short,
             "context": "Synthetic daily card.",
             "source": {"market_id": mid, "outcome_name": "Yes"},
-            "roastHigh": "{n} guessed {g}% here. Too high.",
-            "roastLow": "{n} guessed {g}% here. Too low.",
+            "roastHigh": roast_high,
+            "roastLow": roast_low,
         }
-        for cid, topic, emoji, extras, prompt, short, mid in hard_Specs
+        for (cid, topic, emoji, extras, prompt, short, mid), (roast_high, roast_low) in zip(
+            hard_Specs, hard_roasts, strict=True
+        )
     ]
 
     schedule_day = {

@@ -330,8 +330,8 @@
         "kind": "chance",
         "ours": false,
         "prompt": "Top seed holds overall cup lead",
-        "roastHigh": "{n} guessed {g}% here. Too high.",
-        "roastLow": "{n} guessed {g}% here. Too low.",
+        "roastHigh": "{g}%? {n} {is} far past {w}% — missed by {d}.",
+        "roastLow": "{n} {was} too cautious at {g}% against {w}%.",
         "short": "Seed lead",
         "topic": "Sports"
       },
@@ -355,8 +355,8 @@
         "kind": "chance",
         "ours": false,
         "prompt": "Bike-share trips pass synthetic monthly mark",
-        "roastHigh": "{n} guessed {g}% here. Too high.",
-        "roastLow": "{n} guessed {g}% here. Too low.",
+        "roastHigh": "{n} {has} jumped to {g}% against {w}% (off by {d}).",
+        "roastLow": "{n} stay{s} low at {g}% while {w}% leads.",
         "short": "Bike trips",
         "topic": "Odd stuff"
       },
@@ -380,8 +380,8 @@
         "kind": "chance",
         "ours": false,
         "prompt": "Symphony hall sells out synthetic premiere",
-        "roastHigh": "{n} guessed {g}% here. Too high.",
-        "roastLow": "{n} guessed {g}% here. Too low.",
+        "roastHigh": "{g}%?! {n} {has} gone all in ({d} high).",
+        "roastLow": "{g}% is barely trying — {n} {is} way under {w}%.",
         "short": "Premiere sellout",
         "topic": "Stars"
       },
@@ -405,8 +405,8 @@
         "kind": "chance",
         "ours": false,
         "prompt": "Synthetic swell reaches peak marker",
-        "roastHigh": "{n} guessed {g}% here. Too high.",
-        "roastLow": "{n} guessed {g}% here. Too low.",
+        "roastHigh": "{n} {is} riding {g}% above {w}%.",
+        "roastLow": "{n} {was} {d} short at {g}%.",
         "short": "Coast swell",
         "topic": "Sports"
       },
@@ -430,8 +430,8 @@
         "kind": "chance",
         "ours": false,
         "prompt": "Festival afternoon holds steady breeze",
-        "roastHigh": "{n} guessed {g}% here. Too high.",
-        "roastLow": "{n} guessed {g}% here. Too low.",
+        "roastHigh": "{n} aim{s} at {g}% over {w}%.",
+        "roastLow": "{n} {has} picked {g}% when the world says {w}%.",
         "short": "Kite breeze",
         "topic": "Stars"
       }
