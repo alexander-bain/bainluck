@@ -263,4 +263,52 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
         XCTAssertNil(offCoord.pendingRoute)
     }
     #endif
+
+    @MainActor
+    func testSyncFromDeviceStateAndReminderOptInUseRealConsecutiveStreak() async throws {
+        let suiteName = "DailyGameMorningReminder14725Tests.Streak.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        tracker.recordPlayedToday(dayPT: "2026-12-03")
+        tracker.recordPlayedToday(dayPT: "2026-12-04")
+        tracker.recordPlayedToday(dayPT: "2026-12-05")
+        XCTAssertEqual(tracker.currentStreak(on: "2026-12-05"), 3)
+        // Skipping Dec 6 while Dec 5 is yesterday preserves streak 3, missing another day resets to 0.
+        XCTAssertEqual(tracker.currentStreak(on: "2026-12-06"), 3)
+        XCTAssertEqual(tracker.currentStreak(on: "2026-12-07"), 0)
+
+        var added: [UNNotificationRequest] = []
+        let reminder = DailyGameMorningReminder14725(
+            defaults: defaults,
+            addRequestHandler: { req in added.append(req) },
+            cancelRequestsHandler: { _ in },
+            authorizationStatusHandler: { .authorized },
+            dailyGameEnabledProvider: { true }
+        )
+        reminder.setEnabled(true)
+
+        let cal = gregorianUTC
+        let dec5Morning = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 10, minute: 0)))
+        await reminder.syncFromDeviceState(now: dec5Morning, tracker: tracker)
+        XCTAssertEqual(added.count, 1)
+        XCTAssertEqual(added[0].content.body, "Keep your 3-day streak going.")
+
+        // Opt-in flow also reads `vm.currentStreak` instead of hardcoding 0.
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: "2026-12-05")
+        XCTAssertEqual(vm.currentStreak, 3)
+        let accepted = await DailyGameView12619.performReminderOptIn14725(
+            vm: vm,
+            isSignedIn: false,
+            playedToday: true,
+            onRequestReminder: {
+                DailyGameBadge625A.setDailyReminderEnabled(true, defaults: defaults)
+                return true
+            },
+            morningReminder: reminder
+        )
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(added.last?.content.body, "Keep your 3-day streak going.")
+    }
 }

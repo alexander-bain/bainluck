@@ -75,8 +75,9 @@ enum DailyGameCopy12619 {
     static let timedOutNoSelectionLabel = "No pick locked in before 0:00"
     static let nextCardButton = "Next card"
 
-    // MARK: - Decision 632 (Post-Card-1 Check)
-    static let betCheckPrompt = "Quick one: can you bet on anything here?"
+    // MARK: - Decision 632 / 653: C (Pre-Card-1 Bet Check)
+    static let betCheckPrompt = "Quick one before you start: can you bet on anything here?"
+    static let betCheckBeginButton = "Start card 1"
 
     static func betCheckOptionLabel(_ choice: DailyGameBetCheckChoice12619) -> String {
         switch choice {

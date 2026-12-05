@@ -173,11 +173,12 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
         }
     }
 
-    /// Reads today's local played flag from `DailyGameReturnPing12619` and refreshes the schedule.
-    func syncFromDeviceState(now: Date = Date()) async {
+    /// Reads today's local played flag and real streak from `DailyGameReturnPing12619` and refreshes the schedule.
+    func syncFromDeviceState(now: Date = Date(), tracker: DailyGameReturnPing12619 = .shared) async {
         let dayPT = Self.pacificDayString(from: now)
-        let playedToday = DailyGameReturnPing12619.shared.isPlayedToday(dayPT: dayPT)
-        await sync(playedToday: playedToday, streak: 0, now: now)
+        let playedToday = tracker.isPlayedToday(dayPT: dayPT)
+        let streak = tracker.currentStreak(on: dayPT)
+        await sync(playedToday: playedToday, streak: streak, now: now)
     }
 
     func resetForTests() {

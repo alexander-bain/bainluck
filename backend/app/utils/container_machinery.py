@@ -6410,6 +6410,7 @@ async def produce_container_machinery(
         machinery_card=machinery_card,
         unpriced_outcomes=card_unpriced_rows,
         covered_market_ids=covered_twin_market_ids,
+        short_name=definition.get("short_name"),
     )
 
 
@@ -6504,6 +6505,7 @@ def build_container_machinery_producer(
     return RoundupProducer(
         slug=validated["slug"],
         name=str(validated.get("name") or validated["slug"]),
+        short_name=validated.get("short_name"),
         kind="roundup",
         category=str(validated.get("category") or "other"),
         section_title=str(validated.get("section_title") or "Markets"),

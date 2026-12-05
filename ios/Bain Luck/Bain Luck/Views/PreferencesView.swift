@@ -1602,13 +1602,12 @@ struct PreferencesView: View {
     // MARK: - Shared Components
 
     private func sectionHeader(emoji: String, title: String, count: Int?) -> some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(emoji) \(title)")
                 .font(.title3).fontWeight(.bold)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 1 : nil)
-                .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.68 : 1.0)
-                .allowsTightening(true)
-            Spacer()
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
             if let count, count > 0 {
                 HStack(spacing: 2) {
                     Text("\(count)")
@@ -1619,7 +1618,19 @@ struct PreferencesView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.tertiary)
                 }
+                .fixedSize()
             }
+        }
+        .padding(.horizontal)
+    }
+
+    static func signedOutInterestsHeaderForTesting() -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("✨ Your Interests")
+                .font(.title3).fontWeight(.bold)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
         }
         .padding(.horizontal)
     }

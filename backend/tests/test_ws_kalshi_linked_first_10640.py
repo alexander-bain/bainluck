@@ -177,6 +177,9 @@ def _install_session(monkeypatch, rig):
                     return _Result([], rowcount=0)
                 return _Result([])
             sql = _sql(stmt)
+            if "rank_updated" in sql and "UPDATE futures_outcomes" in sql:  # #12281 CTE skip-locked rerank
+                rig.trace.append(("rerank", tuple(o for o, _ in self._tx)))
+                return _Result([], rowcount=0)
             if "futures_outcomes.is_winner IS NULL" in sql:
                 return _Result([(OPEN_TICKER, OPEN_MARKET, OPEN_OUTCOME)])
             if sql.startswith("SELECT events.id \nFROM events"):

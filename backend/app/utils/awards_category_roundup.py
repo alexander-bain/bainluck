@@ -971,6 +971,7 @@ def build_awards_category_producer(
     return RoundupProducer(
         slug=slug,
         name=str(definition["name"]),
+        short_name=str(definition.get("short_name") or "").strip() or None,
         kind=str(definition.get("kind") or "roundup"),
         category=str(definition.get("category") or "entertainment"),
         section_title=definition.get("section_title") or "",

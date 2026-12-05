@@ -116,11 +116,18 @@ enum EvolutionSeriesGaps {
     static let minPointsForCadence = 4
     static let gapCadenceMultiple: Double = 6
     static let gapFloor: TimeInterval = 2 * 60 * 60
+    /// #11989 / #11929 (`NEVER_A_HOLE_MS` parity): draw every series as one
+    /// continuous stroke through its observations with zero gap splits.
+    static let neverAHole: TimeInterval = .infinity
 
     /// The longest step one series may take and still be drawn solid, or `nil`
-    /// when it has too few points to have a cadence — then nothing is split and
-    /// the line draws exactly as it did before.
-    static func threshold(_ instants: [Date]) -> TimeInterval? {
+    /// when `gapFloor` is infinite (`neverAHole`) or it has too few points to
+    /// have a cadence — then nothing is split and the line draws continuously.
+    static func threshold(
+        _ instants: [Date],
+        gapFloor: TimeInterval = Self.gapFloor
+    ) -> TimeInterval? {
+        guard gapFloor.isFinite else { return nil }
         guard instants.count >= minPointsForCadence else { return nil }
         let sorted = instants.sorted()
         let gaps = zip(sorted, sorted.dropFirst())
@@ -134,8 +141,11 @@ enum EvolutionSeriesGaps {
     /// One run number per instant, in the order given (the timeline's order). A
     /// new run starts after every step longer than the series' threshold. No point
     /// is added, moved or dropped — only numbered.
-    static func runs(_ instants: [Date]) -> [Int] {
-        guard let threshold = threshold(instants) else {
+    static func runs(
+        _ instants: [Date],
+        gapFloor: TimeInterval = Self.gapFloor
+    ) -> [Int] {
+        guard let threshold = threshold(instants, gapFloor: gapFloor) else {
             return Array(repeating: 0, count: instants.count)
         }
         var run = 0
@@ -1465,17 +1475,23 @@ struct EvolutionChartView: View {
         return Self.splitAtGaps(points)
     }
 
-    /// #11184 — numbers each outcome's points into runs on that outcome's own
-    /// clock. The combined line is left whole, as on web: it is a sum drawn
-    /// dashed already, not an observation.
-    static func splitAtGaps(_ points: [EvolutionPoint]) -> [EvolutionPoint] {
+    /// #11989 / #11929 — defaults to `EvolutionSeriesGaps.neverAHole` so every
+    /// outcome renders as one continuous solid run with zero gap bridges, matching
+    /// web's `NEVER_A_HOLE_MS`. The combined line is always left whole.
+    static func splitAtGaps(
+        _ points: [EvolutionPoint],
+        gapFloor: TimeInterval = EvolutionSeriesGaps.neverAHole
+    ) -> [EvolutionPoint] {
         var points = points
         var bySeries: [String: [Int]] = [:]
         for (i, point) in points.enumerated() where !point.isCombined {
             bySeries[point.name, default: []].append(i)
         }
         for indices in bySeries.values {
-            let runs = EvolutionSeriesGaps.runs(indices.map { points[$0].date })
+            let runs = EvolutionSeriesGaps.runs(
+                indices.map { points[$0].date },
+                gapFloor: gapFloor
+            )
             // Only a series that actually broke has points standing alone; an
             // unbroken one draws exactly as before (web: `dots` empty).
             let broke = (runs.last ?? 0) > 0

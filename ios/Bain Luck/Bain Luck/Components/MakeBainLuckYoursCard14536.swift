@@ -115,10 +115,14 @@ struct MakeBainLuckYoursCard14536: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 14)
                         .frame(maxWidth: .infinity, minHeight: 50)
-                        .foregroundStyle(colorScheme == .dark ? Color(hex: "#0F172A") : .white)
+                        .foregroundStyle(Color.white)
                         .background(
-                            DS.textPrimary,
+                            Color.black,
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1)
                         )
                     }
                     .buttonStyle(.plain)

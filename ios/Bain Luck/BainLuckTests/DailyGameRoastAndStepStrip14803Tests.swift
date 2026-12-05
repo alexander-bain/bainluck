@@ -186,6 +186,7 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
             defer { defaults.removePersistentDomain(forName: suiteName) }
 
             let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+            tracker.recordBetCheckAnswered()
             let store = DailyGameGroupStore12619(defaults: defaults)
             let vm = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
             await vm.load()

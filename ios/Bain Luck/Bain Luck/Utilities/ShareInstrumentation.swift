@@ -108,6 +108,13 @@ nonisolated enum ShareInstrumentation {
             source: event.source ?? surface.rawValue,
             surface: "detail"
         )
+        AnalyticsService.trackShareOpened(
+            contentType: event.itemType,
+            itemId: event.itemId,
+            method: "native",
+            itemName: event.itemName,
+            sourceSection: event.source ?? surface.rawValue
+        )
         Task {
             _ = try? await APIClient.shared.recordDiscoverInteraction(event)
         }

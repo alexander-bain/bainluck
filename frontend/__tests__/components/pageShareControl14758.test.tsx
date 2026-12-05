@@ -65,6 +65,7 @@ jest.mock("@/components/discover/shared", () => {
 });
 
 import PageShareControl from "@/components/PageShareControl";
+import { BundleActionBar } from "@/components/discover/BundleActionBar";
 import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
 import { ThemeBundleCard } from "@/components/discover/ThemeBundleCard";
 import {
@@ -78,11 +79,13 @@ import {
   buildGameShareSentence,
   buildLadderShareText,
   buildMarketShareSentence,
+  isFuturesDataSettled,
   pickMarketShareOutcome,
   resolveOpenMarketSharePercent,
+  toBundleShareMemberFromFutures,
 } from "@/lib/share";
 import { parseCollection } from "@/lib/collections";
-import type { EventDetailResponse, FeedItem } from "@/lib/types";
+import type { EventDetailResponse, FeedFuturesData, FeedItem } from "@/lib/types";
 
 const FRONTEND_ROOT = join(__dirname, "../..");
 
@@ -734,5 +737,301 @@ describe("Fable 3:54 AM PT CHANGES (#14800)", () => {
       percent: null,
     });
     expect(unpricedNonQuestion).toBe("NBA Champion on Bain Luck.");
+  });
+
+  it("Job 3 (#14758): parses server short_name and row short_label into ruled share sentences", () => {
+    const oscarsHub = parseCollection(
+      {
+        state: "published",
+        slug: "roundup-oscars-best-picture",
+        revision: 123,
+        container: {
+          slug: "roundup-oscars-best-picture",
+          name: "Best Picture: who gets nominated, who wins",
+          short_name: "Oscars Best Picture",
+          kind: "roundup",
+          category: "entertainment",
+          status: "open",
+        },
+        sections: [
+          {
+            class: "title",
+            title: "Best Picture",
+            layout: "field",
+            count: 1,
+            members: [
+              {
+                type: "market",
+                id: 9001,
+                destination: {
+                  kind: "market",
+                  id: 9001,
+                  web: "/futures/9001",
+                  api: "/api/futures/9001",
+                },
+                card: {
+                  id: 9001,
+                  name: "Oscars Best Picture Winner",
+                  status: "open",
+                  top_outcomes: [
+                    { name: "The Odyssey", probability: 0.48, rendered_percent: 48 },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      "roundup-oscars-best-picture",
+    );
+    expect(oscarsHub.shortName).toBe("Oscars Best Picture");
+    const oscarsShare = buildCollectionPageShareSentence({
+      title: oscarsHub.title,
+      shortName: oscarsHub.shortName,
+      members: [
+        {
+          name: "Oscars Best Picture Winner",
+          leaderLabel: "The Odyssey",
+          percent: "48%",
+        },
+      ],
+      totalMarkets: 1,
+    });
+    expect(oscarsShare.sentence).toBe("Oscars Best Picture: The Odyssey, 48% chance.");
+
+    const nhlHub = parseCollection(
+      {
+        state: "published",
+        slug: "nhl-playoffs-2026-27",
+        revision: 456,
+        container: {
+          slug: "nhl-playoffs-2026-27",
+          name: "Which team will make the 2026-27 NHL Playoffs?",
+          kind: "roundup",
+          category: "hockey",
+          status: "open",
+        },
+        sections: [
+          {
+            class: "deadline_2027_04_20",
+            title: "2026-27 season",
+            layout: "field",
+            count: 1,
+            members: [
+              {
+                type: "market",
+                id: 101,
+                short_label: "Colorado Avalanche",
+                destination: {
+                  kind: "market",
+                  id: 101,
+                  web: "/futures/101",
+                  api: "/api/futures/101",
+                },
+                card: {
+                  id: 101,
+                  name: "Will the Colorado Avalanche make the 2026-27 NHL Playoffs?",
+                  short_label: "Colorado Avalanche",
+                  status: "open",
+                  top_outcomes: [
+                    { name: "Yes", probability: 0.92, rendered_percent: 92 },
+                    { name: "No", probability: 0.08, rendered_percent: 8 },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      "nhl-playoffs-2026-27",
+    );
+    expect(nhlHub.shortName).toBeNull();
+    const parsedShortLabel = nhlHub.sections[0]?.members[0]?.shortLabel;
+    expect(parsedShortLabel).toBe("Colorado Avalanche");
+
+    const nhlPageSentence = buildCollectionPageShareSentence({
+      title: nhlHub.title,
+      shortName: nhlHub.shortName,
+      members: [
+        {
+          name: "Will the Colorado Avalanche make the 2026-27 NHL Playoffs?",
+          shortLabel: parsedShortLabel ?? null,
+          leaderLabel: "Yes",
+          percent: "92%",
+        },
+      ],
+      totalMarkets: 32,
+    });
+    expect(nhlPageSentence.sentence).toBe(
+      "Which team will make the 2026-27 NHL Playoffs? Colorado Avalanche, 92% chance.",
+    );
+
+    const nhlCardSentence = buildBundleShareText(
+      nhlHub.title ?? "",
+      [
+        {
+          name: "Will the Colorado Avalanche make the 2026-27 NHL Playoffs?",
+          shortLabel: "Colorado Avalanche",
+          leaderLabel: "Yes",
+          percent: "92%",
+        },
+      ],
+      32,
+    );
+    expect(nhlCardSentence).toBe(
+      "Which team will make the 2026-27 NHL Playoffs? Colorado Avalanche, 92% chance.",
+    );
+  });
+
+  it("Call 162: settled binary Yes/No markets end Happened. or Did not happen., leaving named outcomes unchanged", () => {
+    expect(
+      buildMarketShareSentence({
+        name: "Will Kimi (Moonshot AI) IPO by December 31, 2025?",
+        resolved: true,
+        winner: "No",
+      }),
+    ).toBe("Will Kimi (Moonshot AI) IPO by December 31, 2025? Did not happen.");
+
+    expect(
+      buildMarketShareSentence({
+        name: "Will Example Co IPO next year?",
+        resolved: true,
+        winner: "Yes",
+      }),
+    ).toBe("Will Example Co IPO next year? Happened.");
+
+    expect(
+      buildMarketShareSentence({
+        name: "NBA Champion",
+        resolved: true,
+        winner: "Boston Celtics",
+      }),
+    ).toBe("NBA Champion: Boston Celtics won.");
+  });
+
+  it("skips settled members and picks the highest-probability open member for set share sentences", () => {
+    const settledMember = toBundleShareMemberFromFutures({
+      id: 1,
+      name: "Will New York Islanders make the playoffs?",
+      short_label: "New York Islanders",
+      status: "settled",
+      settled_winner: "No",
+      sport: null,
+      sport_name: null,
+      llm_sport_category: null,
+      source: "kalshi",
+      source_count: 1,
+      market_tier: 1,
+      resolution_date: null,
+      top_outcomes: [
+        { id: 1, name: "No", probability: 1.0, rendered_percent: 100 },
+        { id: 2, name: "Yes", probability: 0.0, rendered_percent: 0 },
+      ],
+    } as unknown as FeedFuturesData & { settled_winner?: string });
+    const trailingOpen = toBundleShareMemberFromFutures({
+      id: 2,
+      name: "Will Boston Bruins make the playoffs?",
+      short_label: "Boston Bruins",
+      status: "open",
+      sport: null,
+      sport_name: null,
+      llm_sport_category: null,
+      source: "kalshi",
+      source_count: 1,
+      market_tier: 1,
+      resolution_date: null,
+      top_outcomes: [
+        { id: 3, name: "Yes", probability: 0.18, rendered_percent: 18 },
+        { id: 4, name: "No", probability: 0.82, rendered_percent: 82 },
+      ],
+    } as unknown as FeedFuturesData);
+    const leadingOpen = toBundleShareMemberFromFutures({
+      id: 3,
+      name: "Will Colorado Avalanche make the playoffs?",
+      short_label: "Colorado Avalanche",
+      status: "open",
+      sport: null,
+      sport_name: null,
+      llm_sport_category: null,
+      source: "kalshi",
+      source_count: 1,
+      market_tier: 1,
+      resolution_date: null,
+      top_outcomes: [
+        { id: 5, name: "Yes", probability: 0.92, rendered_percent: 92 },
+        { id: 6, name: "No", probability: 0.08, rendered_percent: 8 },
+      ],
+    } as unknown as FeedFuturesData);
+
+    expect(settledMember.settled).toBe(true);
+    expect(isFuturesDataSettled({ status: "open" })).toBe(false);
+    expect(isFuturesDataSettled({ status: "settled" })).toBe(true);
+
+    const setSentence = buildCollectionPageShareSentence({
+      title: "Which team will make the 2026-27 NHL Playoffs?",
+      members: [settledMember, trailingOpen, leadingOpen],
+      totalMarkets: 3,
+    });
+    expect(setSentence.sentence).toBe(
+      "Which team will make the 2026-27 NHL Playoffs? Colorado Avalanche, 92% chance.",
+    );
+
+    const allSettled = buildCollectionPageShareSentence({
+      title: "Oscars Best Picture",
+      shortName: "Oscars Best Picture",
+      members: [settledMember],
+      totalMarkets: 1,
+    });
+    expect(allSettled.sentence).toBe("Oscars Best Picture on Bain Luck.");
+
+    mockBars.length = 0;
+    renderToStaticMarkup(
+      <BundleActionBar
+        title="NHL Playoffs"
+        sharedQuestion="Which team will make the 2026-27 NHL Playoffs?"
+        storyKey="roundup:nhl-playoffs-2026-27"
+        sharePath="/collections/nhl-playoffs-2026-27"
+        shareContentType="collection"
+        shareItemId="nhl-playoffs-2026-27"
+        items={[
+          {
+            type: "futures",
+            id: 1,
+            data: {
+              id: 1,
+              name: "Settled team",
+              short_label: "Settled Team",
+              status: "resolved",
+              top_outcomes: [{ id: 1, name: "Yes", probability: 0.99, rendered_percent: 99 }],
+            },
+          } as unknown as FeedItem,
+          {
+            type: "futures",
+            id: 2,
+            data: {
+              id: 2,
+              name: "Trailing team",
+              short_label: "Boston Bruins",
+              status: "open",
+              top_outcomes: [{ id: 2, name: "Yes", probability: 0.18, rendered_percent: 18 }],
+            },
+          } as unknown as FeedItem,
+          {
+            type: "futures",
+            id: 3,
+            data: {
+              id: 3,
+              name: "Leading team",
+              short_label: "Colorado Avalanche",
+              status: "open",
+              top_outcomes: [{ id: 3, name: "Yes", probability: 0.92, rendered_percent: 92 }],
+            },
+          } as unknown as FeedItem,
+        ]}
+      />,
+    );
+    expect(mockBars[0]?.shareText).toBe(
+      "Which team will make the 2026-27 NHL Playoffs? Colorado Avalanche, 92% chance.",
+    );
   });
 });

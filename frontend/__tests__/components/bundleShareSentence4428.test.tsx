@@ -169,7 +169,7 @@ describe("#4428 — a bundle wider than the share cap", () => {
     expect(bar.shareText!.length).toBeLessThanOrEqual(180);
     expect(bar.shareText).not.toContain("...");
     expect(bar.shareText).not.toContain("—");
-    expect(bar.shareText).toContain("Hike 25bps, 56% chance.");
+    expect(bar.shareText).toContain("0 (0 bps), 93% chance.");
   });
 
   it("🔴 uses Decision 656: A shape without 'across N markets'", () => {

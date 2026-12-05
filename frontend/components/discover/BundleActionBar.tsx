@@ -4,14 +4,11 @@ import { useState } from "react";
 import { trackEvent } from "@/lib/analytics";
 import { getDiscoverItemAnalytics, recordDiscoverInteraction, sendDiscoverInteraction, type DiscoverItemAnalytics } from "@/lib/discoverInteractions";
 import { useDiscoverFeedbackAttempt } from "@/lib/discoverFeedbackGate";
-import { heroOutcome } from "@/lib/discover/heroOutcome";
 import { SHAPE_UNSHAPED } from "@/lib/marketShape";
-import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
-import { renderedLeaderPercent } from "@/lib/renderedPercent";
 import {
   buildBundleShareText,
   buildOutgoingShareUrl,
-  pickMarketShareOutcome,
+  toBundleShareMemberFromFutures,
   type BundleShareMember,
   type ShareContentType,
 } from "@/lib/share";
@@ -183,18 +180,10 @@ function bundleShareMember(member: FeedItem): BundleShareMember {
   if (member.type !== "futures") {
     return { name: member.headline || "Market", leaderLabel: null, percent: null };
   }
-  const data = member.data as FeedFuturesData;
-  const fallbackLead = heroOutcome(data.top_outcomes, data.name);
-  const leader = pickMarketShareOutcome(data.top_outcomes, fallbackLead).outcome;
-  const prob = leader?.probability;
-  // `> 0` and not just non-null: the row itself renders an em dash for a zero
-  // (FuturesCard.tsx, `FuturesCompactRow`), and an em dash is not a share sentence.
-  if (!leader || prob == null || !(prob > 0)) {
-    return { name: data.name, leaderLabel: null, percent: null };
-  }
-  return {
-    name: data.name,
-    leaderLabel: leader.name,
-    percent: formatProbabilityPercent(prob, { rendered: renderedLeaderPercent(data.top_outcomes, leader) }),
+  const data = member.data as FeedFuturesData & {
+    settled_winner?: string | null;
+    winning_outcome?: string | null;
+    is_settled?: boolean;
   };
+  return toBundleShareMemberFromFutures(data);
 }

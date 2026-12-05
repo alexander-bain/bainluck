@@ -100,6 +100,78 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertFalse(store.hasPendingDailyCards)
     }
 
+    func testStandingLabelTriageDoesNotMatchDailyAndDailyPrefixWinsWhenListedSecond() async {
+        let standingBatch = UnifiedBatchSummaryOption14562(
+            batchId: "label-triage-v1",
+            surface: "label_triage",
+            questionKind: "keep_fix_drop",
+            title: "Keep, fix, or drop a card",
+            shortLabel: "Keep, fix, or drop",
+            intro: "Standing triage queue.",
+            exampleCount: 2,
+            totalItems: 25,
+            completedCount: 5
+        )
+        let serverDaily = UnifiedBatchSummaryOption14562(
+            batchId: "label-triage-daily-2025-04-15",
+            surface: "label_triage",
+            questionKind: "keep_fix_drop",
+            title: "Today's Discover Cards",
+            shortLabel: "Today's set",
+            intro: "Check today's cards.",
+            exampleCount: 1,
+            totalItems: 10,
+            completedCount: 3
+        )
+        let oldFormDaily = UnifiedBatchSummaryOption14562(
+            batchId: "daily-2025-04-15",
+            surface: "daily_triage",
+            questionKind: "keep_fix_drop",
+            title: "Retired Form",
+            shortLabel: "Retired",
+            intro: "No server path emits this.",
+            exampleCount: 0,
+            totalItems: 5,
+            completedCount: 0
+        )
+
+        XCTAssertFalse(standingBatch.isDailyTriage, "Standing label-triage-v1 on surface label_triage must not count as today's set")
+        XCTAssertFalse(oldFormDaily.isDailyTriage, "Retired daily_triage/daily- strings are no longer matched")
+        XCTAssertTrue(serverDaily.isDailyTriage)
+
+        // Put standing label-triage-v1 AHEAD of today's daily set.
+        let batchesInServerOrder = [standingBatch, serverDaily]
+        let listResponse = UnifiedBatchListResponse14562(
+            grader: "casey",
+            allowedCategories: ["sports"],
+            dailyStreak: 2,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            dailyStatusMessage: nil,
+            batches: batchesInServerOrder
+        )
+
+        let store = DailyLabelingStore14562 { listResponse }
+        store.apply(batchList: listResponse)
+
+        XCTAssertEqual(store.primaryDailyBatch?.batchId, "label-triage-daily-2025-04-15")
+        XCTAssertEqual(store.remainingDailyCount, 7)
+        XCTAssertTrue(store.hasPendingDailyCards)
+
+        // Opening Today's Labeling picks label-triage-daily-2025-04-15 ahead of standing label-triage-v1.
+        var fetchedDetailBatchId: String?
+        let vm = DailyLabelingViewModel14562(
+            fetchBatchesHandler: { listResponse },
+            fetchBatchDetailHandler: { batchId in
+                fetchedDetailBatchId = batchId
+                return Self.sampleBatchDetail(itemCount: 2, batchId: batchId)
+            }
+        )
+        await vm.load()
+        XCTAssertEqual(fetchedDetailBatchId, "label-triage-daily-2025-04-15")
+        XCTAssertEqual(vm.selectedBatchId, "label-triage-daily-2025-04-15")
+    }
+
     func testSignedOutAccountIsNeverListedLabeler() async {
         let suiteName = "DailyLabeling14562Tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -147,7 +219,7 @@ final class DailyLabeling14562Tests: XCTestCase {
                     return UnifiedLabelAnswerResponse14562(
                         status: "ok",
                         batchId: req.batchId,
-                        surface: "daily_triage",
+                        surface: "label_triage",
                         itemKey: req.itemKey,
                         position: req.position,
                         answer: req.answer,
@@ -219,8 +291,8 @@ final class DailyLabeling14562Tests: XCTestCase {
         defer { store.reset() }
 
         let batchA = UnifiedBatchSummaryOption14562(
-            batchId: "daily-2026-12-04",
-            surface: "daily_triage",
+            batchId: "label-triage-daily-2026-12-04",
+            surface: "label_triage",
             questionKind: "keep_fix_drop",
             title: "Today's Discover Cards",
             shortLabel: "Today's set",
@@ -286,7 +358,7 @@ final class DailyLabeling14562Tests: XCTestCase {
                 return UnifiedLabelAnswerResponse14562(
                     status: "ok",
                     batchId: req.batchId,
-                    surface: "daily_triage",
+                    surface: "label_triage",
                     itemKey: req.itemKey,
                     position: req.position,
                     answer: req.answer,
@@ -300,7 +372,7 @@ final class DailyLabeling14562Tests: XCTestCase {
         )
 
         await vm.load()
-        XCTAssertEqual(vm.selectedBatchId, "daily-2026-12-04")
+        XCTAssertEqual(vm.selectedBatchId, "label-triage-daily-2026-12-04")
         XCTAssertEqual(vm.remainingItems.count, 2)
 
         await withCheckedContinuation { started in
@@ -326,7 +398,7 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertNil(vm.errorMessage)
         XCTAssertEqual(vm.selectedBatchId, "eval-empty")
         XCTAssertTrue(vm.remainingItems.isEmpty)
-        XCTAssertEqual(vm.batches.first(where: { $0.batchId == "daily-2026-12-04" })?.remainingCount, 1)
+        XCTAssertEqual(vm.batches.first(where: { $0.batchId == "label-triage-daily-2026-12-04" })?.remainingCount, 1)
     }
 
     func testNonDailySetDoesNotInflateRemainingDailyCount() {
@@ -357,8 +429,8 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertNil(store.primaryDailyBatch)
 
         let dailyBatch = UnifiedBatchSummaryOption14562(
-            batchId: "daily-2026-12-04",
-            surface: "daily_triage",
+            batchId: "label-triage-daily-2026-12-04",
+            surface: "label_triage",
             questionKind: "keep_fix_drop",
             title: "Today's Discover Cards",
             shortLabel: "Today's set",
@@ -379,7 +451,7 @@ final class DailyLabeling14562Tests: XCTestCase {
 
         XCTAssertEqual(store.remainingDailyCount, 2)
         XCTAssertTrue(store.hasPendingDailyCards)
-        XCTAssertEqual(store.primaryDailyBatch?.batchId, "daily-2026-12-04")
+        XCTAssertEqual(store.primaryDailyBatch?.batchId, "label-triage-daily-2026-12-04")
     }
 
     func testUnlistedReaderAsksOnceAndSkipsForegroundReChecksFor24Hours() async {
@@ -635,8 +707,8 @@ final class DailyLabeling14562Tests: XCTestCase {
             dailyStatusMessage: nil,
             batches: [
                 UnifiedBatchSummaryOption14562(
-                    batchId: "daily-2026-12-04",
-                    surface: "daily_triage",
+                    batchId: "label-triage-daily-2026-12-04",
+                    surface: "label_triage",
                     questionKind: "keep_fix_drop",
                     title: "Today's Discover Cards",
                     shortLabel: "Today's set",
@@ -651,6 +723,7 @@ final class DailyLabeling14562Tests: XCTestCase {
 
     private static func sampleBatchDetail(
         itemCount: Int,
+        batchId: String = "label-triage-daily-2026-12-04",
         title: String = "Today's Discover Cards"
     ) -> UnifiedBatchDetailResponse14562 {
         let card1 = UnifiedLabelItem14562(
@@ -713,8 +786,8 @@ final class DailyLabeling14562Tests: XCTestCase {
         )
         let items = Array([card1, card2].prefix(itemCount))
         return UnifiedBatchDetailResponse14562(
-            batchId: "daily-2026-12-04",
-            surface: "daily_triage",
+            batchId: batchId,
+            surface: "label_triage",
             questionKind: "keep_fix_drop",
             title: title,
             shortLabel: "Today's set",

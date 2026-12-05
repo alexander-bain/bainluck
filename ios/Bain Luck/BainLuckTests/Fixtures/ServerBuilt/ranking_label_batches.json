@@ -1,0 +1,70 @@
+{
+  "allowed_categories": [
+    "sports"
+  ],
+  "batches": [
+    {
+      "allowed_categories": [
+        "sports"
+      ],
+      "batch_id": "label-triage-daily-2025-04-15",
+      "completed_count": 0,
+      "example_count": 5,
+      "intro": "Today's Discover cards (2025-04-15): decide whether each real card should be kept for readers, needs wording/detail fixed, or dropped.",
+      "question_kind": "keep_fix_drop",
+      "short_label": "Daily Discover",
+      "surface": "label_triage",
+      "title": "Today's Discover cards (2025-04-15)",
+      "total_items": 19
+    },
+    {
+      "batch_id": "label-claim-v1",
+      "completed_count": 0,
+      "example_count": 5,
+      "intro": "Read the market card and decide whether the claim underneath matches what is printed on the card.",
+      "question_kind": "claim_truth",
+      "short_label": "True / False / Can't tell",
+      "surface": "label_claim",
+      "title": "Check a card claim",
+      "total_items": 3
+    },
+    {
+      "batch_id": "label-compare-v1",
+      "completed_count": 0,
+      "example_count": 5,
+      "intro": "Compare Card A and Card B as a casual reader seeing them on a phone, and pick which one is clearer.",
+      "question_kind": "compare_pair",
+      "short_label": "Which of two is better",
+      "surface": "label_compare",
+      "title": "Pick the better card",
+      "total_items": 4
+    },
+    {
+      "batch_id": "label-triage-v1",
+      "completed_count": 0,
+      "example_count": 5,
+      "intro": "Decide if a Discover card is ready for readers as-is, needs a headline/detail fix, or should be dropped.",
+      "question_kind": "keep_fix_drop",
+      "short_label": "Keep / Fix / Drop",
+      "surface": "label_triage",
+      "title": "Keep, fix, or drop a card",
+      "total_items": 3
+    },
+    {
+      "batch_id": "label-outside-test-100-v1",
+      "completed_count": 0,
+      "example_count": 5,
+      "intro": "One hundred cards, each shown as it looked on the day we saved it. Read the question at the top of each card. The three buttons stay in the same place.",
+      "question_kind": "discover_single",
+      "short_label": "100 cards",
+      "surface": "label_outside_100",
+      "title": "100 cards",
+      "total_items": 38
+    }
+  ],
+  "daily_status_message": null,
+  "daily_streak": 2,
+  "flagged_resolved_count": 0,
+  "flagged_resolved_message": null,
+  "grader": "casey"
+}

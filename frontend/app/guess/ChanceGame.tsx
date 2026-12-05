@@ -2258,7 +2258,7 @@ export default function ChanceGame({
     if (game.index === 0 && betCheckStage !== "hidden") {
       return (
         <div className="px-1 pb-4">
-          <div className="mx-auto max-w-md space-y-2">
+          <div className="mx-auto max-w-md space-y-3">
             {boardError && (
               <BoardErrorBanner
                 message={boardError}
@@ -2269,18 +2269,18 @@ export default function ChanceGame({
               />
             )}
             <Board rows={rows} />
-            <section className={`${PANEL} mt-2 space-y-4`} data-testid="bet-check-gate">
+            <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-5 space-y-4 shadow-sm" data-testid="bet-check-gate">
               {betCheckStage === "ask" ? (
                 <>
-                  <h2 className="text-lg font-black leading-snug text-text-primary">
+                  <h2 className="text-xl font-black leading-snug text-text-primary">
                     Quick one before you start: can you bet on anything here?
                   </h2>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <button
                       type="button"
                       onClick={() => handleBetCheck("yes")}
                       data-testid="bet-check-yes"
-                      className="min-h-[52px] rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary active:scale-95"
+                      className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
                     >
                       Yes
                     </button>
@@ -2288,7 +2288,7 @@ export default function ChanceGame({
                       type="button"
                       onClick={() => handleBetCheck("no")}
                       data-testid="bet-check-no"
-                      className="min-h-[52px] rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary active:scale-95"
+                      className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
                     >
                       No
                     </button>
@@ -2296,7 +2296,7 @@ export default function ChanceGame({
                 </>
               ) : (
                 <>
-                  <p className="text-lg font-black leading-snug text-text-primary" data-testid="bet-check-reply">
+                  <p className="text-xl font-black leading-snug text-text-primary" data-testid="bet-check-reply">
                     {betCheckAnswer === "yes"
                       ? "Nope. Nothing to bet, nothing to buy."
                       : "Right. Nothing to bet, nothing to buy."}
@@ -2311,6 +2311,25 @@ export default function ChanceGame({
                   </button>
                 </>
               )}
+            </section>
+            <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-4 space-y-2.5" data-testid="bet-check-steps">
+              <div className="flex items-center justify-between text-sm font-bold text-text-primary">
+                <span>Up next</span>
+                <span className="font-semibold text-text-secondary">{total} cards</span>
+              </div>
+              <ol className="space-y-2">
+                {pack.steps.map((info, i) => (
+                  <li key={info.name} className="flex items-start gap-2.5">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-text-primary text-xs font-black text-text-inverse">
+                      {i + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 text-sm leading-snug">
+                      <span className="font-black text-text-primary">{info.name}:</span>{" "}
+                      <span className="text-text-secondary">{info.how}</span>
+                    </span>
+                  </li>
+                ))}
+              </ol>
             </section>
           </div>
         </div>
