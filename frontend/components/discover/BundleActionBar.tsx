@@ -38,6 +38,8 @@ interface BundleActionBarProps {
   shareContentType?: ShareContentType;
   /** Canonical item_id matching `sharePath` when `sharePath` is provided. */
   shareItemId?: string | null;
+  /** True only when sharing a single comparison set with a server-supplied short name (`Decision 656: A`). */
+  isSingleComparison?: boolean;
   /** Called after the #9643 feedback gate permits dismissing this grouped card (#13644). */
   onDismiss?: () => void;
 }
@@ -71,7 +73,7 @@ interface BundleActionBarProps {
  * quote a number the reader is unable to find on the row above it, and an
  * inverted binary is not shared as its No side (UX-P238).
  */
-export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId, positionIndex, priceObservedAt, priceStatus, sharePath, shareContentType, shareItemId, onDismiss }: BundleActionBarProps) {
+export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId, positionIndex, priceObservedAt, priceStatus, sharePath, shareContentType, shareItemId, isSingleComparison, onDismiss }: BundleActionBarProps) {
   const [liked, setLiked] = useState(false);
   // #9643 — a bundle like or dismiss is preference feedback, same as a card's: a refused
   // attempt leaves the button unliked and the page opens the sign-in invitation.
@@ -103,7 +105,9 @@ export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId,
     contentType: resolvedShareContentType,
     itemId: resolvedShareItemId,
   });
-  const shareText = buildBundleShareText(question, items.map(bundleShareMember), items.length);
+  const shareText = buildBundleShareText(question, items.map(bundleShareMember), items.length, undefined, {
+    isSingleComparison,
+  });
 
   // `story_key` + `member_count` are what separate a BUNDLE's own like/share
   // from a member's: `FuturesCard` logs the same event name and never sends

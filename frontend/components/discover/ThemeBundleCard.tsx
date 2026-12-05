@@ -142,7 +142,7 @@ export function ThemeBundleCard({
           model={deadlineModel}
           items={items}
           title={title}
-          sharedQuestion={collection?.name || sharedQuestion}
+          sharedQuestion={collection?.shortName || collection?.name || sharedQuestion}
           storyKey={storyKey}
           setId={setId ?? bundleId ?? storyKey}
           positionIndex={positionIndex}
@@ -250,13 +250,14 @@ export function ThemeBundleCard({
       <BundleActionBar
         items={items}
         title={title}
-        sharedQuestion={collection?.name || sharedQuestion}
+        sharedQuestion={collection?.shortName || collection?.name || sharedQuestion}
         storyKey={storyKey}
         setId={setId ?? bundleId ?? storyKey}
         positionIndex={positionIndex}
         sharePath={collection?.href ?? null}
         shareContentType={collection ? "collection" : "futures"}
         shareItemId={collection ? (collectionRef?.slug ?? setId ?? bundleId) : null}
+        isSingleComparison={Boolean(collection?.shortName)}
         onDismiss={onDismiss}
       />
     </div>

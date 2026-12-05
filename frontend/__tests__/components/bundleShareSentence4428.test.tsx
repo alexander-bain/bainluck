@@ -240,12 +240,14 @@ describe("#4428 — the builder's own edges", () => {
     expect(text).toBe("Where is the Middle East conflict heading? on Bain Luck.");
   });
 
-  it("uses a colon for a non-question short set title", () => {
+  it("uses a colon for a non-question short set title on a single comparison set", () => {
     expect(
       buildBundleShareText(
         "Oscars Best Picture",
         [{ name: "Best Picture", leaderLabel: "The Odyssey", percent: "48%" }],
         8,
+        undefined,
+        { isSingleComparison: true },
       ),
     ).toBe("Oscars Best Picture: The Odyssey, 48% chance.");
   });

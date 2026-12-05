@@ -73,12 +73,15 @@ import {
 } from "@/lib/eventPageHeadline199";
 import {
   buildBundleShareText,
+  buildCollectionPageShareSentence,
   buildEventPageShareSentence,
   buildGameShareSentence,
   buildLadderShareText,
   buildMarketShareSentence,
   pickMarketShareOutcome,
+  resolveOpenMarketSharePercent,
 } from "@/lib/share";
+import { parseCollection } from "@/lib/collections";
 import type { EventDetailResponse, FeedItem } from "@/lib/types";
 
 const FRONTEND_ROOT = join(__dirname, "../..");
@@ -259,6 +262,7 @@ describe("#14758 — set card links open the set page with short name and canoni
         collectionRef={{
           slug: "machinery-oscars-best-picture",
           name: "Oscars Best Picture",
+          short_name: "Oscars Best Picture",
           revision: 1,
           collection_count: 8,
         }}
@@ -274,9 +278,38 @@ describe("#14758 — set card links open the set page with short name and canoni
     expect(url.searchParams.get("content_type")).toBe("collection");
     expect(url.searchParams.get("item_id")).toBe("machinery-oscars-best-picture");
     expect(mockBars[0].shareText).toBe("Oscars Best Picture: The Odyssey, 48% chance.");
+
+    // Without server `short_name`, a non-question paired roundup falls back to "<Title> on Bain Luck."
+    mockBars.length = 0;
+    renderToStaticMarkup(
+      <RoundupCard
+        title="Oscars Best Picture"
+        bundleId="roundup:machinery-oscars-best-picture"
+        storyKey="roundup:machinery-oscars-best-picture"
+        items={[sampleItem]}
+        contract={{
+          title: "The Odyssey leads Best Picture, with 7 films at 75% or better to be nominated",
+          kicker: "Oscars",
+          rows: [{ market_id: 901, label: "The Odyssey", probability: 0.48 }],
+          footer: "8 markets",
+          paired_metric_set: {
+            set_id: "oscars-2027-best-picture",
+            title: "The Odyssey leads Best Picture, with 7 films at 75% or better to be nominated",
+            entries: [{ subject: "The Odyssey", stage_1_probability: 0.99, stage_2_probability: 0.48 }],
+          },
+        } as never}
+        collectionRef={{
+          slug: "machinery-oscars-best-picture",
+          name: "Oscars Best Picture",
+          revision: 1,
+          collection_count: 8,
+        }}
+      />,
+    );
+    expect(mockBars[0].shareText).toBe("Oscars Best Picture on Bain Luck.");
   });
 
-  it("ThemeBundleCard with admitted collectionRef shares /collections/<slug>", () => {
+  it("ThemeBundleCard with admitted collectionRef shares /collections/<slug> using theme fallback", () => {
     renderToStaticMarkup(
       <ThemeBundleCard
         items={[sampleItem]}
@@ -298,7 +331,7 @@ describe("#14758 — set card links open the set page with short name and canoni
     expect(url.pathname).toBe("/collections/oscars-2027");
     expect(url.searchParams.get("content_type")).toBe("collection");
     expect(url.searchParams.get("item_id")).toBe("oscars-2027");
-    expect(mockBars[0].shareText).toBe("Oscars 2027: The Odyssey, 48% chance.");
+    expect(mockBars[0].shareText).toBe("Oscars 2027 on Bain Luck.");
   });
 });
 
@@ -448,6 +481,8 @@ describe("Decision 656: A & Fable CHANGES — game draw, rounding edges, market 
         "Oscars Best Picture",
         [{ name: "Oscar Winner: Best Picture", leaderLabel: "The Odyssey", percent: "48%" }],
         8,
+        undefined,
+        { isSingleComparison: true },
       ),
       buildMarketShareSentence({
         name: "Hero World Challenge",
@@ -487,5 +522,188 @@ describe("Decision 656: A & Fable CHANGES — game draw, rounding edges, market 
       expect(s).not.toContain("?.");
       expect(s).not.toMatch(/\b(Follow|Track)\b/);
     }
+  });
+});
+
+describe("Fable 3:54 AM PT CHANGES (#14800)", () => {
+  it("1(c) theme and mixed sets send the fallback (never a member row's Yes/No chance)", () => {
+    const aiHubSentence = buildCollectionPageShareSentence({
+      title: "AI",
+      isTheme: true,
+      isPairedComparison: false,
+      members: [{ name: "Will Kimi IPO next year?", leaderLabel: "Yes", percent: "37%" }],
+      totalMarkets: 50,
+    });
+    expect(aiHubSentence.sentence).toBe("AI on Bain Luck.");
+    expect(aiHubSentence.sentence).not.toContain("37%");
+
+    const aiCardSentence = buildBundleShareText(
+      "AI",
+      [{ name: "Will Kimi IPO next year?", leaderLabel: "Yes", percent: "37%" }],
+      50,
+    );
+    expect(aiCardSentence).toBe("AI on Bain Luck.");
+
+    const mixedSetSentence = buildBundleShareText(
+      "By year end",
+      [
+        { name: "Next Claude Opus (5.6+) released", leaderLabel: "Yes", percent: "89%" },
+        { name: "Trump meets with Putin", leaderLabel: "Yes", percent: "83%" },
+      ],
+      6,
+    );
+    expect(mixedSetSentence).toBe("By year end on Bain Luck.");
+  });
+
+  it("1(b) question-named sets quote their leader clamped as an open market", () => {
+    const nhlQuestion = "Which team will make the 2026-27 NHL Playoffs?";
+    const open = buildCollectionPageShareSentence({
+      title: nhlQuestion,
+      isTheme: false,
+      isPairedComparison: false,
+      members: [{ name: "Colorado Avalanche", leaderLabel: "Colorado Avalanche", percent: "92%" }],
+      totalMarkets: 32,
+    });
+    expect(open.sentence).toBe(`${nhlQuestion} Colorado Avalanche, 92% chance.`);
+
+    // Team rows backed by binary Yes/No markets quote the team name cleanly, clamped to >99% / <1%.
+    const clampedTop = buildBundleShareText(
+      nhlQuestion,
+      [{ name: "Colorado Avalanche", leaderLabel: "Yes", percent: "100%" }],
+      32,
+    );
+    expect(clampedTop).toBe(`${nhlQuestion} Colorado Avalanche, >99% chance.`);
+
+    const clampedBottom = buildBundleShareText(
+      nhlQuestion,
+      [{ name: "San Jose Sharks", leaderLabel: "Yes", percent: "0%" }],
+      32,
+    );
+    expect(clampedBottom).toBe(`${nhlQuestion} San Jose Sharks, <1% chance.`);
+  });
+
+  it("1(a) single-comparison sets use server short_name verbatim or parent-name fallback (no client re-casing)", () => {
+    const withServerShortName = buildCollectionPageShareSentence({
+      title: "The Odyssey leads Best Picture",
+      shortName: "Oscars Best Picture",
+      parentName: "Oscars 2027",
+      isTheme: false,
+      isPairedComparison: true,
+      members: [{ name: "Oscar Winner: Best Picture", leaderLabel: "The Odyssey", percent: "48%" }],
+      totalMarkets: 8,
+    });
+    expect(withServerShortName).toEqual({
+      title: "Oscars Best Picture",
+      sentence: "Oscars Best Picture: The Odyssey, 48% chance.",
+    });
+
+    // Until the server carries `short_name`, a paired comparison falls back cleanly to `parent.name`.
+    const withoutServerShortName = buildCollectionPageShareSentence({
+      title: "The Odyssey leads Best Picture",
+      shortName: null,
+      parentName: "Oscars 2027",
+      isTheme: false,
+      isPairedComparison: true,
+      members: [{ name: "Oscar Winner: Best Picture", leaderLabel: "The Odyssey", percent: "48%" }],
+      totalMarkets: 8,
+    });
+    expect(withoutServerShortName).toEqual({
+      title: "Oscars 2027",
+      sentence: "Oscars 2027 on Bain Luck.",
+    });
+
+    // Container parser reads `short_name` verbatim in server casing without client re-casing.
+    const parsedHub = parseCollection(
+      {
+        state: "published",
+        slug: "machinery-nfl-week-14",
+        revision: 1,
+        container: {
+          id: 1,
+          kind: "roundup",
+          name: "Chiefs and Bills lead Week 14",
+          short_name: "NFL · Week 14",
+          slug: "machinery-nfl-week-14",
+        },
+        sections: [],
+        member_count: 0,
+        withheld_count: 0,
+        withheld: [],
+      },
+      "machinery-nfl-week-14",
+    );
+    expect(parsedHub.shortName).toBe("NFL · Week 14");
+
+    const hubSource = readFileSync(join(FRONTEND_ROOT, "components/collections/CollectionHub.tsx"), "utf8");
+    expect(hubSource).not.toContain("shortCollectionShareTitle");
+  });
+
+  it("preserves all-capitals set names (AI, NFL, UFC 310) verbatim without lower/title re-casing", () => {
+    expect(
+      buildCollectionPageShareSentence({
+        title: "AI",
+        isTheme: true,
+        isPairedComparison: false,
+        members: [],
+        totalMarkets: 50,
+      }).sentence,
+    ).toBe("AI on Bain Luck.");
+
+    expect(
+      buildCollectionPageShareSentence({
+        title: "NFL",
+        isTheme: false,
+        isPairedComparison: false,
+        members: [{ name: "Chiefs", leaderLabel: "Yes", percent: "60%" }],
+        totalMarkets: 10,
+      }).sentence,
+    ).toBe("NFL on Bain Luck.");
+
+    expect(
+      buildCollectionPageShareSentence({
+        title: "UFC 310 main card",
+        shortName: "UFC 310",
+        isTheme: false,
+        isPairedComparison: false,
+        members: [{ name: "Main Event", leaderLabel: "Pantoja", percent: "71%" }],
+        totalMarkets: 5,
+      }).sentence,
+    ).toBe("UFC 310: Pantoja, 71% chance.");
+
+    expect(
+      buildCollectionPageShareSentence({
+        title: "NFL · WEEK 14",
+        shortName: "NFL · WEEK 14",
+        isTheme: false,
+        isPairedComparison: false,
+        members: [{ name: "Top matchup", leaderLabel: "Chiefs", percent: "64%" }],
+        totalMarkets: 4,
+      }).sentence,
+    ).toBe("NFL · WEEK 14: Chiefs, 64% chance.");
+  });
+
+  it("2. market page share uses rendered_percent on a rounding edge (#14707 parity)", () => {
+    // Raw 0.484 rounds to 48%, while page hero `rendered_percent: 49` prints 49%.
+    expect(resolveOpenMarketSharePercent(0.484, 49)).toBe("49%");
+    // Boundary clamping still applies to open-market rendered_percent.
+    expect(resolveOpenMarketSharePercent(0.996, 100)).toBe(">99%");
+    expect(resolveOpenMarketSharePercent(0.002, 0)).toBe("<1%");
+    // Unpriced / zero probability never leaks a stale rendered integer.
+    expect(resolveOpenMarketSharePercent(0, 0)).toBeNull();
+    expect(resolveOpenMarketSharePercent(null, 50)).toBeNull();
+
+    const futuresSource = readFileSync(join(FRONTEND_ROOT, "app/futures/[id]/page.tsx"), "utf8");
+    expect(futuresSource).toContain("renderedById.get(shareOutcome.id)?.current");
+    expect(futuresSource).toContain("resolveOpenMarketSharePercent(shareOutcome.probability, shareRenderedPct)");
+  });
+
+  it("3. settled market with no winner name sends fallback (never 'settled.')", () => {
+    const sentence = buildMarketShareSentence({
+      name: "NBA Champion",
+      resolved: true,
+      winner: null,
+    });
+    expect(sentence).toBe("NBA Champion on Bain Luck.");
+    expect(sentence.toLowerCase()).not.toContain("settled");
   });
 });

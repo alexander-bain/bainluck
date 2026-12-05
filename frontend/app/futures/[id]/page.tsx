@@ -116,8 +116,8 @@ import { PinButton } from "@/components/PinButton";
 import PageShareControl from "@/components/PageShareControl";
 import {
   buildMarketShareSentence,
-  formatOpenShareProbability,
   pickMarketShareOutcome,
+  resolveOpenMarketSharePercent,
 } from "@/lib/share";
 import { resolveShape, SHAPE_DUEL, SHAPE_QUANTITY } from "@/lib/marketShape";
 import { numericalScaleOrderIndices, orderByNumericalScale } from "@/lib/numericalScaleOrder";
@@ -1563,6 +1563,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           const marketTitle = editionTitle(market.name, market.edition_year);
           const sharePick = pickMarketShareOutcome(market.outcomes, heroOutcome);
           const shareOutcome = sharePick.outcome;
+          const shareRenderedPct = shareOutcome ? renderedById.get(shareOutcome.id)?.current ?? null : null;
           return (
             <PageShareControl
               path={`/futures/${market.id}`}
@@ -1572,7 +1573,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
               shareSentence={buildMarketShareSentence({
                 name: marketTitle,
                 leaderName: shareOutcome ? boardOutcomeLabel(shareOutcome.name, market.name) : null,
-                percent: !isResolved && shareOutcome ? formatOpenShareProbability(shareOutcome.probability) : null,
+                percent: !isResolved && shareOutcome
+                  ? resolveOpenMarketSharePercent(shareOutcome.probability, shareRenderedPct)
+                  : null,
                 resolved: isResolved,
                 winner: gradedChampion ? boardOutcomeLabel(gradedChampion.name, market.name) : null,
                 isBinaryYesNo: sharePick.isBinaryYesNo,

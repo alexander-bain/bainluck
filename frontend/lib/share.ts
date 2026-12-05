@@ -447,6 +447,30 @@ export function shareTitlePrefix(rawTitle: string): string {
   return stripped ? `${stripped}: ` : "";
 }
 
+function formatMarketFallback(title: string): string {
+  const cleaned = title.replace(/\s+/g, " ").trim().replace(/[.:]+$/, "");
+  return `${cleaned || "Bain Luck"} on Bain Luck.`;
+}
+
+/**
+ * Resolve the formatted percentage for an OPEN market share sentence:
+ * prefers the page/card's `rendered_percent` when supplied so the shared
+ * number matches what the reader sees (#14707 parity), then clamps boundary
+ * readings through `formatOpenSharePercentDisplay`.
+ */
+export function resolveOpenMarketSharePercent(
+  probability: number | null | undefined,
+  renderedPercent?: number | null,
+): string | null {
+  if (probability === null || probability === undefined || !Number.isFinite(probability) || probability <= 0) {
+    return null;
+  }
+  if (renderedPercent !== null && renderedPercent !== undefined && Number.isFinite(renderedPercent)) {
+    return formatOpenSharePercentDisplay(renderedPercent);
+  }
+  return formatOpenShareProbability(probability);
+}
+
 /**
  * Decision 656: A — ONE table holding every outgoing share sentence shape.
  *
@@ -461,7 +485,7 @@ export const SHARE_SENTENCE_TEMPLATES = {
   multiOutcomeMarket: (title: string, leaderName: string, percent: string) =>
     `${shareTitlePrefix(title)}${leaderName}, ${percent} chance.`,
   settledMarket: (title: string, winner: string | null) =>
-    winner ? `${shareTitlePrefix(title)}${winner} won.` : `${shareTitlePrefix(title)}settled.`,
+    winner ? `${shareTitlePrefix(title)}${winner} won.` : formatMarketFallback(title),
   openGameTwoWay: (
     firstLabel: string,
     firstPercent: string,
@@ -479,7 +503,7 @@ export const SHARE_SENTENCE_TEMPLATES = {
     isDraw
       ? `${awayLabel} at ${homeLabel}: draw.`
       : `${awayLabel} at ${homeLabel}: ${winnerName} won.`,
-  marketFallback: (title: string) => `${title.replace(/\s+/g, " ").trim().replace(/[.:]+$/, "")} on Bain Luck.`,
+  marketFallback: formatMarketFallback,
   gameFallback: (awayLabel: string, homeLabel: string) => `${awayLabel} vs ${homeLabel} on Bain Luck.`,
 } as const;
 
@@ -563,28 +587,125 @@ const BUNDLE_SHARE_MAX = 180;
  * — five of the five bundles on page one on 2026-09-09 had at least one — and
  * `"2028 U.S. Presidential Election winner?: J.D. Vance 23%"` is unreadable.
  */
+function pickBundleComparisonLeader(
+  shortTitle: string,
+  members: readonly BundleShareMember[],
+): { leaderName: string; percent: string } | null {
+  const normalizedTitle = shortTitle.replace(/\s+/g, " ").trim().toLowerCase();
+  for (const member of members) {
+    const safePercent = formatOpenSharePercentDisplay(member.percent);
+    if (!safePercent) continue;
+    const rawLeader = member.leaderLabel?.trim() ?? "";
+    if (!rawLeader) continue;
+    if (!/^(?:yes|no)$/i.test(rawLeader)) {
+      return { leaderName: rawLeader, percent: safePercent };
+    }
+    if (/^yes$/i.test(rawLeader)) {
+      const candidateRowName = member.name.replace(/\s+/g, " ").trim();
+      const looksLikeOutcomeLabel =
+        candidateRowName.length > 0 &&
+        candidateRowName.length <= 48 &&
+        candidateRowName.toLowerCase() !== normalizedTitle &&
+        !candidateRowName.endsWith("?") &&
+        !/^(?:will|who|which|what|when|where|how|is|are|does|do|can|could|should|would)\b/i.test(
+          candidateRowName,
+        );
+      if (looksLikeOutcomeLabel) {
+        return { leaderName: candidateRowName, percent: safePercent };
+      }
+    }
+  }
+  return null;
+}
+
+export interface BundleShareOptions {
+  /**
+   * True only when the set is one comparison with a server-supplied short name
+   * (Case a, e.g. `"Oscars Best Picture"`). Theme/mixed sets (`"AI"`,
+   * `"By December 31"`) leave this false so a single row is never quoted as
+   * the set's chance.
+   */
+  isSingleComparison?: boolean;
+}
+
+/**
+ * The share sentence for a BUNDLE / SET (`Decision 656: A`):
+ * - (a) Single comparison with a server short name -> `"<Short Name>: <Leader>, <N>% chance."`
+ * - (b) Question-named set whose rows are its outcomes -> `"<Question> <Leader>, <N>% chance."`
+ * - (c) Theme or mixed set -> `"<Name> on Bain Luck."`
+ */
 export function buildBundleShareText(
   shortTitle: string,
   members: readonly BundleShareMember[],
   _totalCount: number,
   _maxMembers = BUNDLE_SHARE_MEMBERS,
+  options?: BundleShareOptions,
 ): string {
-  const lead = members.find((m) => m.leaderLabel && m.percent);
-  if (lead && lead.leaderLabel && lead.percent) {
-    const trimmedLeader = lead.leaderLabel.trim();
-    const safePercent = formatOpenSharePercentDisplay(lead.percent) ?? lead.percent;
-    if (/^yes$/i.test(trimmedLeader)) {
+  const cleanedTitle = shortTitle.replace(/\s+/g, " ").trim();
+  const canQuoteLeader = cleanedTitle.endsWith("?") || options?.isSingleComparison === true;
+  if (canQuoteLeader) {
+    const picked = pickBundleComparisonLeader(cleanedTitle, members);
+    if (picked) {
       return truncateShareText(
-        SHARE_SENTENCE_TEMPLATES.yesNoMarket(shortTitle, safePercent),
+        SHARE_SENTENCE_TEMPLATES.multiOutcomeMarket(cleanedTitle, picked.leaderName, picked.percent),
         BUNDLE_SHARE_MAX,
       );
     }
-    return truncateShareText(
-      SHARE_SENTENCE_TEMPLATES.multiOutcomeMarket(shortTitle, trimmedLeader, safePercent),
-      BUNDLE_SHARE_MAX,
-    );
   }
-  return truncateShareText(SHARE_SENTENCE_TEMPLATES.marketFallback(shortTitle), BUNDLE_SHARE_MAX);
+  return truncateShareText(SHARE_SENTENCE_TEMPLATES.marketFallback(cleanedTitle), BUNDLE_SHARE_MAX);
+}
+
+/**
+ * Outgoing share sentence for `/collections/[slug]` across Fable's three set cases:
+ * - (c) Theme / mixed sets (`"AI"`, `"By December 31"`) always use the fallback.
+ * - (a) Single-comparison sets use the server-supplied `shortName` verbatim when present,
+ *   or fall back to `parentName` (`"Oscars 2027 on Bain Luck."`) until `short_name` ships.
+ * - (b) Question-named sets quote their non-Yes/No leader clamped via open-market rules.
+ */
+export function buildCollectionPageShareSentence({
+  title,
+  shortName,
+  parentName,
+  isTheme,
+  isPairedComparison,
+  members,
+  totalMarkets,
+}: {
+  title: string | null | undefined;
+  shortName?: string | null;
+  parentName?: string | null;
+  isTheme?: boolean;
+  isPairedComparison?: boolean;
+  members: readonly BundleShareMember[];
+  totalMarkets: number;
+}): { title: string; sentence: string } {
+  const cleanTitle = title?.replace(/\s+/g, " ").trim() || "Collection";
+  if (isTheme) {
+    return {
+      title: cleanTitle,
+      sentence: truncateShareText(SHARE_SENTENCE_TEMPLATES.marketFallback(cleanTitle), BUNDLE_SHARE_MAX),
+    };
+  }
+  const cleanShortName = shortName?.replace(/\s+/g, " ").trim() || "";
+  if (cleanShortName) {
+    return {
+      title: cleanShortName,
+      sentence: buildBundleShareText(cleanShortName, members, totalMarkets, undefined, {
+        isSingleComparison: true,
+      }),
+    };
+  }
+  if (isPairedComparison) {
+    const fallbackTitle = parentName?.replace(/\s+/g, " ").trim() || cleanTitle;
+    return {
+      title: fallbackTitle,
+      sentence: truncateShareText(SHARE_SENTENCE_TEMPLATES.marketFallback(fallbackTitle), BUNDLE_SHARE_MAX),
+    };
+  }
+  return {
+    title: cleanTitle,
+    sentence: buildBundleShareText(cleanTitle, members, totalMarkets),
+  };
 }
 
 export interface BinaryPickInput {
