@@ -205,8 +205,11 @@ final class DailyLabelingViewModel14562: ObservableObject {
 /// In-app Daily Labeling page for listed labelers (`labeler` / `admin` / `owner`, #14562).
 struct DailyLabelingView14562: View {
     @EnvironmentObject private var authManager: AuthManager
+    @ObservedObject private var labelingStore = DailyLabelingStore14562.shared
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var vm: DailyLabelingViewModel14562
+    @State private var reminderEnabled = false
+    @State private var isUpdatingReminder = false
     private let initialBatchId: String?
 
     init(initialBatchId: String? = nil) {
@@ -237,6 +240,18 @@ struct DailyLabelingView14562: View {
         #endif
         .onAppear {
             AnalyticsService.trackScreen(name: "daily_labeling", type: "labeling")
+            reminderEnabled = LabelerDailyReminder14562.shared.isEnabled(for: authManager.user?.id)
+        }
+        .onChange(of: labelingStore.remainingDailyCount) { newRemaining in
+            guard authManager.isListedLabeler else { return }
+            let userId = authManager.user?.id
+            Task {
+                await LabelerDailyReminder14562.shared.sync(
+                    userId: userId,
+                    isListedLabeler: true,
+                    remainingCount: newRemaining
+                )
+            }
         }
         .task(id: authManager.isListedLabeler) {
             guard authManager.isListedLabeler else { return }
@@ -268,6 +283,8 @@ struct DailyLabelingView14562: View {
     @ViewBuilder
     private var listedContent: some View {
         statusChipsRow
+
+        reminderOptInCard
 
         if let resolvedMsg = vm.flaggedResolvedMessage, !resolvedMsg.isEmpty {
             bannerBox(text: resolvedMsg, icon: "checkmark.seal.fill", tint: .green)
@@ -423,6 +440,50 @@ struct DailyLabelingView14562: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.cardBackground))
+        }
+    }
+
+    private var reminderOptInCard: some View {
+        Toggle(isOn: Binding(
+            get: { reminderEnabled },
+            set: { desired in toggleDailyReminder(desired) }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Daily morning reminder")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("One on-device alert at 9:15 AM that opens Today's Labeling.")
+                    .font(.caption)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .disabled(isUpdatingReminder)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.cardBackground))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.barTrack.opacity(0.45), lineWidth: 1))
+        .accessibilityIdentifier("daily-labeling-reminder-toggle-14562")
+    }
+
+    private func toggleDailyReminder(_ desired: Bool) {
+        guard !isUpdatingReminder, let userId = authManager.user?.id else { return }
+        isUpdatingReminder = true
+        Task {
+            defer { isUpdatingReminder = false }
+            if desired {
+                let status = await NotificationManager.shared.requestStandardPermissionForGameAlerts()
+                let granted = GameAlertsPreference13083.isNotificationAuthorized(status)
+                LabelerDailyReminder14562.shared.setEnabled(granted, for: userId)
+                reminderEnabled = granted
+            } else {
+                LabelerDailyReminder14562.shared.setEnabled(false, for: userId)
+                reminderEnabled = false
+            }
+            await LabelerDailyReminder14562.shared.sync(
+                userId: userId,
+                isListedLabeler: authManager.isListedLabeler,
+                remainingCount: labelingStore.remainingDailyCount
+            )
         }
     }
 

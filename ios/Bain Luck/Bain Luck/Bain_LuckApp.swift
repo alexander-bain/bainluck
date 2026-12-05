@@ -362,7 +362,18 @@ struct Bain_LuckApp: App {
                     Task { await authManager.refreshAccessLevel(trigger: .foreground) }
                 }
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
-                Task { _ = await NotificationManager.shared.notificationAuthorizationStatus() }
+                Task {
+                    _ = await NotificationManager.shared.notificationAuthorizationStatus()
+                    if authManager.isListedLabeler {
+                        await LabelerDailyReminder14562.shared.sync(
+                            userId: authManager.user?.id,
+                            isListedLabeler: true,
+                            remainingCount: DailyLabelingStore14562.shared.remainingDailyCount
+                        )
+                    } else {
+                        LabelerDailyReminder14562.shared.cancelAll()
+                    }
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()

@@ -197,6 +197,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         if actionIdentifier == labelingActionId {
             return .labeling
         }
+        if (userInfo["route"] as? String) == LabelerDailyReminder14562.routeKey
+            || (userInfo["kind"] as? String) == LabelerDailyReminder14562.kindKey {
+            return .labeling
+        }
         if let urlString = userInfo["url"] as? String,
            let url = URL(string: urlString) {
             return .url(url)

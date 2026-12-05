@@ -349,6 +349,7 @@ final class AuthManager: ObservableObject {
         user = nil
         accessLevel = nil
         DailyLabelingStore14562.shared.reset()
+        LabelerDailyReminder14562.shared.cancelAll()
         error = nil
         AnalyticsService.trackLogout()
         AnalyticsService.setUserId(nil)
@@ -452,6 +453,9 @@ final class AuthManager: ObservableObject {
             // Preserve prior access tier across transient offline states.
         }
         await store.refreshIfListedLabeler(isListedLabeler)
+        if !isListedLabeler {
+            LabelerDailyReminder14562.shared.cancelAll()
+        }
     }
 
     func clearCachedAccessLevel(for userId: Int?, defaults: UserDefaults = .standard) {
