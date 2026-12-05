@@ -2061,6 +2061,7 @@ private struct MacSearchResultMenu: ViewModifier {
                     switch action {
                     case .copyLink(let link):
                         Button {
+                            MacSearchResultAction10878.trackCopyLink(for: route)
                             copyToClipboard(link)
                         } label: {
                             Label(action.title, systemImage: action.systemImage)

@@ -1767,7 +1767,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ShareLink(
-                        item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                        item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                         subject: Text(marketName),
                         message: Text(shareMessage)
                     ) {
@@ -1800,7 +1800,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                     Spacer(minLength: 4)
 
                     ShareLink(
-                        item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                        item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                         subject: Text(marketName),
                         message: Text(shareMessage)
                     ) {
