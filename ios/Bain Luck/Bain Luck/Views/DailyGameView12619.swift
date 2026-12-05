@@ -10,7 +10,6 @@ struct DailyGameView12619: View {
     let isSignedIn: Bool
     let playerName: String?
     let groupCode: String?
-    let groupDay: String?
     let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
@@ -47,7 +46,6 @@ struct DailyGameView12619: View {
         isSignedIn: Bool = false,
         playerName: String? = nil,
         groupCode: String? = nil,
-        groupDay: String? = nil,
         onRequestSignIn: (() async -> Bool)? = nil,
         onRequestReminder: (() async -> Bool)? = nil,
         groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
@@ -58,7 +56,6 @@ struct DailyGameView12619: View {
         self.isSignedIn = isSignedIn
         self.playerName = playerName
         self.groupCode = groupCode
-        self.groupDay = groupDay
         self.onRequestSignIn = onRequestSignIn
         self.onRequestReminder = onRequestReminder
         self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
@@ -1607,7 +1604,6 @@ struct DailyGameTabHost12619: View {
                 isSignedIn: authManager.isAuthenticated,
                 playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
                 groupCode: navCoordinator.activeDailyGameGroupCode,
-                groupDay: navCoordinator.activeDailyGameDay,
                 onRequestReminder: {
                     let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
                         options: [.alert, .sound, .badge]
