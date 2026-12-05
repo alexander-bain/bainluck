@@ -101,7 +101,7 @@ final class HubOtherMarkets11547Tests: XCTestCase {
 
         let empty = try present(props: "")
         XCTAssertEqual(empty.propsEmptyNote,
-                       "No curated markets on this tournament yet — they appear here as Kalshi and Polymarket open them.")
+                       "No markets on this tournament yet. They appear here as they open.")
 
         let one = { (i: Int) in """
         {"key":"k\(i)","title":"Will Sinner actually play?","answer_entity_key":"k\(i):yes","legs":1,
