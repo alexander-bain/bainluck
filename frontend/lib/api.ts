@@ -9,6 +9,7 @@ import type { ClosedPeriodRow } from "@/lib/marketMapUtils";
 import type { HistoryRangeRequest } from "@/lib/historyRange";
 import type { GameNuggetItem, KindCountEntry } from "@/lib/ranking/gameNuggetsSession";
 import type {
+  SettledBatchResult,
   SourceMark,
   EventsResponse,
   EventDetailResponse,
@@ -477,14 +478,7 @@ export async function fetchEvent(
   return apiFetch<EventDetailResponse>(endpoint);
 }
 
-/**
- * Batch result for multi-ID lookups that distinguishes healthy items from
- * individual failures so a caller never drops failed items silently (#14655).
- */
-export interface SettledBatchResult<T> {
-  items: T[];
-  failedIds: number[];
-}
+export type { SettledBatchResult } from "@/lib/types";
 
 async function fetchSettledBatch<T>(
   ids: number[],

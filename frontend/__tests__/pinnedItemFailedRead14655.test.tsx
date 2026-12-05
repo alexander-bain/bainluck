@@ -300,9 +300,13 @@ function mountInteractivePage(
       : undefined;
   };
 
+  const countButtons = (label: string) =>
+    walk(host).filter((n) => n.tagName?.toLowerCase() === "button" && visibleText(n) === label).length;
+
   return {
     settle,
     text: () => visibleText(host),
+    retryButtonCount: () => countButtons("Try again"),
     clickRetry: async () => {
       const onClick = findButtonOnClick("Try again");
       if (!onClick) throw new Error(`Expected 'Try again' button; got: ${visibleText(host)}`);
@@ -348,15 +352,48 @@ describe("#14655 followed/pinned failed reads stay listed with retry", () => {
 
     expect(app.text()).toContain("Boston Celtics");
     expect(app.text()).toContain("NBA Champion 2024");
-    expect(app.text()).toContain("Couldn't load.");
-    expect(app.text()).toContain("Try again");
+    expect(app.text()).toContain("1 pinned item couldn't load.");
+    expect(app.retryButtonCount()).toBe(1);
 
     world.eventResponses[102] = { ok: true, status: 200, body: EVENT_RECOVERED };
     await app.clickRetry();
 
     expect(app.text()).toContain("Boston Celtics");
     expect(app.text()).toContain("Denver Nuggets");
-    expect(app.text()).not.toContain("Couldn't load.");
+    expect(app.text()).not.toContain("couldn't load.");
+    app.unmount();
+  }, 15000);
+
+  it("collapses multiple failed pinned reads into one counted notice across game and market batches", async () => {
+    const world: InteractiveWorld = {
+      auth: SIGNED_OUT,
+      pinnedEvents: [101, 102],
+      pinnedFutures: [201, 202],
+      eventResponses: {
+        101: { ok: true, status: 200, body: EVENT_OK },
+        102: { ok: false, status: 500, body: { detail: "err" } },
+      },
+      futuresResponses: {
+        201: { ok: true, status: 200, body: FUTURES_OK },
+        202: { ok: false, status: 503, body: { detail: "err" } },
+      },
+      cache: new Map(),
+    };
+    const app = mountInteractivePage("@/app/my-stuff/page", world);
+    await app.settle();
+
+    expect(app.text()).toContain("Boston Celtics");
+    expect(app.text()).toContain("NBA Champion 2024");
+    expect(app.text()).toContain("2 pinned items couldn't load.");
+    expect(app.retryButtonCount()).toBe(1);
+
+    world.eventResponses[102] = { ok: true, status: 200, body: EVENT_RECOVERED };
+    world.futuresResponses[202] = { ok: true, status: 200, body: FUTURES_RECOVERED };
+    await app.clickRetry();
+
+    expect(app.text()).toContain("Denver Nuggets");
+    expect(app.text()).toContain("NFL Super Bowl Champion 2024");
+    expect(app.text()).not.toContain("couldn't load.");
     app.unmount();
   }, 15000);
 
@@ -376,14 +413,14 @@ describe("#14655 followed/pinned failed reads stay listed with retry", () => {
     await app.settle();
 
     expect(app.text()).toContain("Boston Celtics");
-    expect(app.text()).toContain("Couldn't load.");
-    expect(app.text()).toContain("Try again");
+    expect(app.text()).toContain("1 pinned item couldn't load.");
+    expect(app.retryButtonCount()).toBe(1);
 
     world.eventResponses[102] = { ok: true, status: 200, body: EVENT_RECOVERED };
     await app.clickRetry();
 
     expect(app.text()).toContain("Denver Nuggets");
-    expect(app.text()).not.toContain("Couldn't load.");
+    expect(app.text()).not.toContain("couldn't load.");
     app.unmount();
   }, 15000);
 
@@ -402,14 +439,14 @@ describe("#14655 followed/pinned failed reads stay listed with retry", () => {
     await app.settle();
 
     expect(app.text()).toContain("Pinned");
-    expect(app.text()).toContain("Couldn't load.");
-    expect(app.text()).toContain("Try again");
+    expect(app.text()).toContain("1 pinned item couldn't load.");
+    expect(app.retryButtonCount()).toBe(1);
 
     world.futuresResponses[202] = { ok: true, status: 200, body: FUTURES_RECOVERED };
     await app.clickRetry();
 
     expect(app.text()).toContain("NFL Super Bowl Champion 2024");
-    expect(app.text()).not.toContain("Couldn't load.");
+    expect(app.text()).not.toContain("couldn't load.");
     app.unmount();
   }, 15000);
 
@@ -430,14 +467,14 @@ describe("#14655 followed/pinned failed reads stay listed with retry", () => {
 
     expect(app.text()).toContain("Pinned");
     expect(app.text()).toContain("Boston Celtics");
-    expect(app.text()).toContain("Couldn't load.");
-    expect(app.text()).toContain("Try again");
+    expect(app.text()).toContain("1 pinned item couldn't load.");
+    expect(app.retryButtonCount()).toBe(1);
 
     world.eventResponses[102] = { ok: true, status: 200, body: EVENT_RECOVERED };
     await app.clickRetry();
 
     expect(app.text()).toContain("Denver Nuggets");
-    expect(app.text()).not.toContain("Couldn't load.");
+    expect(app.text()).not.toContain("couldn't load.");
     app.unmount();
   }, 15000);
 });

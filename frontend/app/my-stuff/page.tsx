@@ -7,7 +7,12 @@ import useSWR from "swr";
 import { useAuthContext } from "@/components/AuthProvider";
 import AccountPitchCard from "@/components/AccountPitchCard";
 import { dismissMoment, isMomentDismissed } from "@/lib/accountPitchMoments";
-import { fetchFeed, fetchMyTeamFutures, type SettledBatchResult } from "@/lib/api";
+import {
+  fetchEventsByIdsSettled,
+  fetchFeed,
+  fetchFuturesByIdsSettled,
+  fetchMyTeamFutures,
+} from "@/lib/api";
 import { sourceHex } from "@/lib/sourceColors";
 import type { FeedItem, FeedEventData, FeedFuturesData, FeedTournamentData, TeamFutureItem } from "@/lib/types";
 import FeedCard, { type FeedCardPinBinding } from "@/components/FeedCard";
@@ -15,8 +20,7 @@ import { SkeletonGrid } from "@/components/SkeletonCard";
 import ErrorMessage from "@/components/ErrorMessage";
 import { getCategoryForLeague } from "@/lib/sportCategories";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
-import { readPinnedEventsBatch, readPinnedFuturesBatch } from "@/lib/pinnedBatch";
-import { FailedReadNotice } from "@/components/FailedReadNotice";
+import { FailedReadNotice, PinnedReadFailureNotice } from "@/components/FailedReadNotice";
 import type { Event, FuturesMarketDetailResponse } from "@/lib/types";
 import EventCard from "@/components/EventCard";
 import { hostCuesForEvents } from "@/lib/sameFixtureHostCue";
@@ -97,15 +101,6 @@ export default function MyStuffPage() {
 // Signed-out view (State A — #14536 Places 2 & 3)
 // ---------------------------------------------------------------------------
 
-function unwrapPinnedBatch<T>(
-  raw: SettledBatchResult<T> | T[] | undefined,
-  fallbackFailedIds: number[],
-): { items: T[] | undefined; failedIds: number[] } {
-  if (!raw) return { items: undefined, failedIds: fallbackFailedIds };
-  if (Array.isArray(raw)) return { items: raw, failedIds: [] };
-  return { items: raw.items, failedIds: raw.failedIds };
-}
-
 function SignedOutMyStuffView({
   onSignInGoogle,
   onSignInApple,
@@ -130,7 +125,7 @@ function SignedOutMyStuffView({
     mutate: mutateSignedOutPinnedEvents,
   } = useSWR(
     pinnedIds.length > 0 ? myStuffKey("anonymous", "pinned-events", pinnedIds) : null,
-    () => readPinnedEventsBatch(pinnedIds),
+    () => fetchEventsByIdsSettled(pinnedIds),
   );
   const {
     data: pinnedFuturesBatch,
@@ -138,17 +133,15 @@ function SignedOutMyStuffView({
     mutate: mutateSignedOutPinnedFutures,
   } = useSWR(
     pinnedFuturesIds.length > 0 ? myStuffKey("anonymous", "pinned-futures", pinnedFuturesIds) : null,
-    () => readPinnedFuturesBatch(pinnedFuturesIds),
+    () => fetchFuturesByIdsSettled(pinnedFuturesIds),
   );
 
-  const { items: pinnedEvents, failedIds: failedPinnedEventIds } = unwrapPinnedBatch(
-    pinnedEventsBatch,
-    pinnedEventsBatchError ? pinnedIds : [],
-  );
-  const { items: pinnedFutures, failedIds: failedPinnedFuturesIds } = unwrapPinnedBatch(
-    pinnedFuturesBatch,
-    pinnedFuturesBatchError ? pinnedFuturesIds : [],
-  );
+  const pinnedEvents = pinnedEventsBatch?.items;
+  const failedPinnedEventIds =
+    pinnedEventsBatch?.failedIds ?? (pinnedEventsBatchError ? pinnedIds : []);
+  const pinnedFutures = pinnedFuturesBatch?.items;
+  const failedPinnedFuturesIds =
+    pinnedFuturesBatch?.failedIds ?? (pinnedFuturesBatchError ? pinnedFuturesIds : []);
 
   const pinnedHostCues = hostCuesForEvents(pinnedEvents ?? []);
   const hasPinned = pinnedIds.length > 0 || pinnedFuturesIds.length > 0;
@@ -185,22 +178,13 @@ function SignedOutMyStuffView({
                 pinDisabled={isFuturesMaxReached}
               />
             ))}
-            {failedPinnedEventIds.map((id) => (
-              <FailedReadNotice
-                key={`pinned-failed-${id}`}
-                compact
-                message="Couldn't load."
-                onRetry={() => void mutateSignedOutPinnedEvents()}
-              />
-            ))}
-            {failedPinnedFuturesIds.map((id) => (
-              <FailedReadNotice
-                key={`pinned-f-failed-${id}`}
-                compact
-                message="Couldn't load."
-                onRetry={() => void mutateSignedOutPinnedFutures()}
-              />
-            ))}
+            <PinnedReadFailureNotice
+              failedCount={failedPinnedEventIds.length + failedPinnedFuturesIds.length}
+              onRetry={() => {
+                if (failedPinnedEventIds.length > 0) void mutateSignedOutPinnedEvents();
+                if (failedPinnedFuturesIds.length > 0) void mutateSignedOutPinnedFutures();
+              }}
+            />
           </div>
         </section>
       ) : (
@@ -358,16 +342,16 @@ function MyTeamsFeed({ principal }: { principal: string }) {
     mutate: mutatePinnedEvents,
   } = useSWR(
     missingPinnedIds.length > 0 ? myStuffKey(principal, "pinned-events", missingPinnedIds) : null,
-    async () => bindToPrincipal(principal, await readPinnedEventsBatch(missingPinnedIds)),
+    async () => bindToPrincipal(principal, await fetchEventsByIdsSettled(missingPinnedIds)),
   );
-  const fetchedPinnedEventsRaw = dataForPrincipal(fetchedPinnedEventsRecord, principal);
-  const { items: fetchedPinnedEvents, failedIds: rawFailedPinnedEventIds } = unwrapPinnedBatch(
-    fetchedPinnedEventsRaw,
-    fetchedPinnedEventsError ? missingPinnedIds : [],
-  );
+  const fetchedPinnedEventsBatch = dataForPrincipal(fetchedPinnedEventsRecord, principal);
+  const fetchedPinnedEvents = fetchedPinnedEventsBatch?.items;
   const failedPinnedEventIds = useMemo(
-    () => rawFailedPinnedEventIds.filter((id) => !feedEventIds.has(id)),
-    [rawFailedPinnedEventIds, feedEventIds],
+    () =>
+      (fetchedPinnedEventsBatch?.failedIds ?? (fetchedPinnedEventsError ? missingPinnedIds : [])).filter(
+        (id) => !feedEventIds.has(id),
+      ),
+    [fetchedPinnedEventsBatch, fetchedPinnedEventsError, missingPinnedIds, feedEventIds],
   );
 
   const pinnedEvents = useMemo(() => {
@@ -463,16 +447,16 @@ function MyTeamsFeed({ principal }: { principal: string }) {
     missingPinnedFuturesIds.length > 0
       ? myStuffKey(principal, "pinned-futures", missingPinnedFuturesIds)
       : null,
-    async () => bindToPrincipal(principal, await readPinnedFuturesBatch(missingPinnedFuturesIds)),
+    async () => bindToPrincipal(principal, await fetchFuturesByIdsSettled(missingPinnedFuturesIds)),
   );
-  const fetchedPinnedFuturesRaw = dataForPrincipal(fetchedPinnedFuturesRecord, principal);
-  const { items: fetchedPinnedFutures, failedIds: rawFailedPinnedFuturesIds } = unwrapPinnedBatch(
-    fetchedPinnedFuturesRaw,
-    fetchedPinnedFuturesError ? missingPinnedFuturesIds : [],
-  );
+  const fetchedPinnedFuturesBatch = dataForPrincipal(fetchedPinnedFuturesRecord, principal);
+  const fetchedPinnedFutures = fetchedPinnedFuturesBatch?.items;
   const failedPinnedFuturesIds = useMemo(
-    () => rawFailedPinnedFuturesIds.filter((id) => !feedFuturesIds.has(id)),
-    [rawFailedPinnedFuturesIds, feedFuturesIds],
+    () =>
+      (fetchedPinnedFuturesBatch?.failedIds ?? (fetchedPinnedFuturesError ? missingPinnedFuturesIds : [])).filter(
+        (id) => !feedFuturesIds.has(id),
+      ),
+    [fetchedPinnedFuturesBatch, fetchedPinnedFuturesError, missingPinnedFuturesIds, feedFuturesIds],
   );
 
   const pinnedFutures = useMemo(() => {
@@ -743,22 +727,13 @@ function MyTeamsFeed({ principal }: { principal: string }) {
                         pinDisabled={futuresAtMax}
                       />
                     ))}
-                    {failedPinnedEventIds.map((id) => (
-                      <FailedReadNotice
-                        key={`pinned-failed-${id}`}
-                        compact
-                        message="Couldn't load."
-                        onRetry={() => void mutatePinnedEvents()}
-                      />
-                    ))}
-                    {failedPinnedFuturesIds.map((id) => (
-                      <FailedReadNotice
-                        key={`pinned-futures-failed-${id}`}
-                        compact
-                        message="Couldn't load."
-                        onRetry={() => void mutatePinnedFutures()}
-                      />
-                    ))}
+                    <PinnedReadFailureNotice
+                      failedCount={failedPinnedEventIds.length + failedPinnedFuturesIds.length}
+                      onRetry={() => {
+                        if (failedPinnedEventIds.length > 0) void mutatePinnedEvents();
+                        if (failedPinnedFuturesIds.length > 0) void mutatePinnedFutures();
+                      }}
+                    />
                   </div>
                 </section>
               )}
