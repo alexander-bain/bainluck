@@ -2562,18 +2562,26 @@ async def calibration_examples(
                         break
 
             async def _run_settled_seed_query(owned, seed_limit: int) -> list:
+                import inspect
+
                 seed_params = {
                     "source": source,
                     "bucket": bucket,
                     "candidate_limit": seed_limit,
                 }
                 seed_stmt = text(_examples_candidate_seeds_sql(wt, use_settled_at=True))
-                if not hasattr(owned, "begin_nested"):
+                nested_fn = getattr(owned, "begin_nested", None)
+                nested_cm = nested_fn() if callable(nested_fn) else None
+                if nested_cm is None or not (
+                    hasattr(nested_cm, "__aenter__") and hasattr(nested_cm, "__aexit__")
+                ):
+                    if inspect.iscoroutine(nested_cm):
+                        nested_cm.close()
                     await _arm_remaining_statement_budget(owned, started)
                     return list((await owned.execute(seed_stmt, seed_params)).all())
                 cap_ms = int(_EXAMPLES_SETTLED_SEED_CAP_S * 1000)
                 try:
-                    async with owned.begin_nested():
+                    async with nested_cm:
                         await _arm_remaining_statement_budget(
                             owned, started, cap_ms=cap_ms
                         )
