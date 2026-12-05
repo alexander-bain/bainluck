@@ -62,6 +62,8 @@
 	<false/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>BLDailyGameEnabled</key>
+	<string>$(BL_DAILY_GAME_ENABLED)</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

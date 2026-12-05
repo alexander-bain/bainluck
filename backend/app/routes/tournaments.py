@@ -107,7 +107,7 @@ REGISTERED_TOURNAMENTS: dict[str, dict[str, Any]] = {
         # happened. Register-adjacent rather than register-owned because it is
         # a fact about the calendar, not about a market identity.
         "draw_release_at": "2026-08-27T12:00:00-04:00",
-        "draw_release_label": "Thursday 27 August, 12:00 ET",
+        "draw_release_label": "Thursday 27 August, 9:00 AM PT",
         "main_draw_starts_at": "2026-08-30T11:00:00-04:00",
         "main_draw_label": "Sunday 30 August",
     },

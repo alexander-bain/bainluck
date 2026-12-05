@@ -5,20 +5,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAnalyticsContext } from "@/components/Analytics";
 import BainLuckMark from "@/components/BainLuckMark";
+import { BROWSE_PAGES as browsePages } from "@/lib/browsePages";
 import { GUESS_STORAGE_CHANGED_EVENT, hasPlayedTodayGame } from "@/lib/guess/storage";
-
-const browsePages: { label: string; href: string; emoji?: string; brandMark?: boolean }[] = [
-  { label: "MMA", href: "/hub/mma", emoji: "🥊" },
-  { label: "Boxing", href: "/hub/boxing", emoji: "🥊" },
-  { label: "Golf", href: "/hub/golf", emoji: "⛳" },
-  { label: "Tennis", href: "/hub/tennis", emoji: "🎾" },
-  { label: "Esports", href: "/hub/esports", emoji: "🎮" },
-  { label: "Politics", href: "/politics", emoji: "🏛" },
-  { label: "Entertainment", href: "/entertainment", emoji: "🎬" },
-  { label: "Economics", href: "/economics", emoji: "📈" },
-  { label: "Weather", href: "/weather", emoji: "🌤" },
-  { label: "About", href: "/about", brandMark: true },
-];
 
 export default function BottomNav() {
   const pathname = usePathname();

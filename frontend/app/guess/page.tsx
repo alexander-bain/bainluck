@@ -18,6 +18,7 @@ export async function generateMetadata({ searchParams }: GuessPageProps): Promis
     pack,
     rawName: params.n,
     rawScore: params.s,
+    rawDay: params.day,
   });
 }
 
