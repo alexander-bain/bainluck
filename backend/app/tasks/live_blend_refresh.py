@@ -10504,6 +10504,19 @@ class LiveBlendRefresher:
         reason = getattr(preview, "halt_reason", None) or "authority_stopped"
         self.stats["preview_authority_stopped"] = True
         self.stats["preview_authority_halt_reason"] = reason
+        if reason == "identity_changed":
+            try:
+                from app.utils.dnpl_restart_signal import (
+                    notify_preview_identity_changed,
+                )
+
+                notify_preview_identity_changed(self.source)
+            except Exception:
+                logger.debug(
+                    "live_blend_refresh[%s]: identity_changed restart hook failed",
+                    self.source,
+                    exc_info=True,
+                )
         now = _mono()
         if self._authority_stopped_logged_at is None:
             logger.warning(
