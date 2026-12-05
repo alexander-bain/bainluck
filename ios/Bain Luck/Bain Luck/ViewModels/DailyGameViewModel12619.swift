@@ -246,7 +246,10 @@ final class DailyGameViewModel12619: ObservableObject {
         guard !isLoadingInFlight else { return }
         isLoadingInFlight = true
         defer { isLoadingInFlight = false }
-        lastAttemptedDayPT = expectedDayPT ?? DailyGameBadge625A.pacificDayString()
+        let targetDayPT = expectedDayPT ?? DailyGameBadge625A.pacificDayString()
+        lastAttemptedDayPT = targetDayPT
+        isPlayedToday = tracker.isPlayedToday(dayPT: targetDayPT)
+            || tracker.loadLocalCompletion(for: targetDayPT) != nil
         stopClock()
         phase = .loading
         isPracticeReplay = false

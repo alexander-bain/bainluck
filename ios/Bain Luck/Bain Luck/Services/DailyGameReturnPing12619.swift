@@ -95,11 +95,16 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         }
     }
 
-    /// True if this phone already reached the 5-card Easy milestone on `dayPT`.
+    /// True if this phone already reached the 5-card Easy milestone on `dayPT`,
+    /// or has a local completion saved for `dayPT` without network.
     func isPlayedToday(dayPT: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return defaults.string(forKey: StorageKey.playedTodayDayPT) == dayPT
+        if defaults.string(forKey: StorageKey.playedTodayDayPT) == dayPT {
+            return true
+        }
+        return defaults.string(forKey: StorageKey.localAnswersDayPT) == dayPT
+            && defaults.data(forKey: StorageKey.localAnswersData) != nil
     }
 
     /// Stored first-played Pacific calendar day (`YYYY-MM-DD`), if any.
