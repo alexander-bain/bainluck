@@ -37966,6 +37966,7 @@ async def get_event_odds_history(
                 durable_enabled as _finished_durable_enabled,
                 is_durable_bypassed as _finished_durable_bypassed,
                 read_finished_event_history_with_status as _read_finished_durable_status,
+                refresh_stored_win_prob_sources as _refresh_finished_win_prob_sources,
                 session_supports_durable as _session_supports_finished_durable,
                 write_finished_event_history as _write_finished_durable,
             )
@@ -38005,7 +38006,9 @@ async def get_event_odds_history(
                             )
                         import copy as _copy
 
-                        return _copy.deepcopy(_stored_payload)
+                        return _refresh_finished_win_prob_sources(
+                            _copy.deepcopy(_stored_payload)
+                        )
 
                 if _durable_status != "unavailable":
                     _miss_mode = _finished_cold_miss_mode()
