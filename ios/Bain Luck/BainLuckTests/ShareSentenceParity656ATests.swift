@@ -386,4 +386,153 @@ final class ShareSentenceParity656ATests: XCTestCase {
         let header = try decoder.decode(ContainerHubHeader.self, from: Data(headerJson.utf8))
         XCTAssertEqual(header.shortName, "Next Fed Chair")
     }
+
+    @MainActor
+    func testSettledSetMemberUsesWebStatusesAndWinnerAcrossBothSetBuilders() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        // 1) Shared predicate recognizes all web settled statuses and a winner present.
+        XCTAssertTrue(isShareMemberSettled656A(status: "settled"))
+        XCTAssertTrue(isShareMemberSettled656A(status: "closed"))
+        XCTAssertTrue(isShareMemberSettled656A(status: "final"))
+        XCTAssertTrue(isShareMemberSettled656A(status: "finalized"))
+        XCTAssertTrue(isShareMemberSettled656A(status: "resolved"))
+        XCTAssertTrue(isShareMemberSettled656A(status: "open", resolved: true))
+        XCTAssertTrue(isShareMemberSettled656A(status: "open", winner: "Yes"))
+        XCTAssertTrue(isShareMemberSettled656A(status: "open", hasWinnerOutcome: true))
+        XCTAssertFalse(isShareMemberSettled656A(status: "open", resolved: false, winner: "  "))
+
+        // 2) ShareURLs.bundleShareMessage excludes members with status "settled"/"closed"/"final" or a winner.
+        let bundleItemsJson = """
+        [
+            {
+                "type": "futures",
+                "score": 0,
+                "data": {
+                    "id": 9101,
+                    "name": "Will X launch by Jan 2026?",
+                    "short_label": "Jan 2026",
+                    "status": "closed",
+                    "top_outcomes": [{ "id": 1, "name": "Yes", "probability": 0.99 }]
+                }
+            },
+            {
+                "type": "futures",
+                "score": 0,
+                "data": {
+                    "id": 9102,
+                    "name": "Will X launch by Jun 2026?",
+                    "short_label": "Jun 2026",
+                    "status": "open",
+                    "winner": "Yes",
+                    "top_outcomes": [{ "id": 2, "name": "Yes", "probability": 0.96 }]
+                }
+            },
+            {
+                "type": "futures",
+                "score": 0,
+                "data": {
+                    "id": 9103,
+                    "name": "Will X launch by Jan 2027?",
+                    "short_label": "Jan 2027",
+                    "status": "open",
+                    "top_outcomes": [{ "id": 3, "name": "Yes", "probability": 0.34 }]
+                }
+            }
+        ]
+        """
+        let bundleItems = try decoder.decode([FeedItem].self, from: Data(bundleItemsJson.utf8))
+        XCTAssertEqual(
+            bundleShareMessage(
+                title: "When will X launch?",
+                items: bundleItems,
+                kind: "collection",
+                collectionRef: nil
+            ),
+            "When will X launch? Jan 2027, 34% chance."
+        )
+
+        // 3) ContainerHubPresentation.shareSentence excludes members with "settled"/"final" or a winner.
+        let hubJson = """
+        {
+            "slug": "when-will-x-launch",
+            "state": "published",
+            "revision": 1,
+            "container": {
+                "id": 9200,
+                "slug": "when-will-x-launch",
+                "name": "When will X launch?",
+                "kind": "roundup",
+                "member_count": 4
+            },
+            "children": [],
+            "sections": [
+                {
+                    "class": "markets",
+                    "title": "Questions",
+                    "count": 4,
+                    "members": [
+                        {
+                            "type": "market",
+                            "id": 9101,
+                            "short_label": "Jan 2026",
+                            "destination": { "kind": "market", "id": 9101, "api": "/api/futures/9101" },
+                            "card": {
+                                "id": 9101,
+                                "name": "Will X launch by Jan 2026?",
+                                "short_label": "Jan 2026",
+                                "status": "settled",
+                                "top_outcomes": [{ "id": 1, "name": "Yes", "probability": 0.99 }]
+                            }
+                        },
+                        {
+                            "type": "market",
+                            "id": 9102,
+                            "short_label": "Jun 2026",
+                            "destination": { "kind": "market", "id": 9102, "api": "/api/futures/9102" },
+                            "card": {
+                                "id": 9102,
+                                "name": "Will X launch by Jun 2026?",
+                                "short_label": "Jun 2026",
+                                "status": "open",
+                                "winner": "Yes",
+                                "top_outcomes": [{ "id": 2, "name": "Yes", "probability": 0.97, "is_winner": true }]
+                            }
+                        },
+                        {
+                            "type": "market",
+                            "id": 9103,
+                            "short_label": "Jan 2027",
+                            "destination": { "kind": "market", "id": 9103, "api": "/api/futures/9103" },
+                            "card": {
+                                "id": 9103,
+                                "name": "Will X launch by Jan 2027?",
+                                "short_label": "Jan 2027",
+                                "status": "final",
+                                "top_outcomes": [{ "id": 3, "name": "Yes", "probability": 0.88 }]
+                            }
+                        },
+                        {
+                            "type": "market",
+                            "id": 9104,
+                            "short_label": "Jul 2027",
+                            "destination": { "kind": "market", "id": 9104, "api": "/api/futures/9104" },
+                            "card": {
+                                "id": 9104,
+                                "name": "Will X launch by Jul 2027?",
+                                "short_label": "Jul 2027",
+                                "status": "open",
+                                "top_outcomes": [{ "id": 4, "name": "Yes", "probability": 0.41 }]
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+        """
+        let hubResponse = try decoder.decode(ContainerHubResponse.self, from: Data(hubJson.utf8))
+        let presentation = ContainerHubPresentation(response: hubResponse)
+        XCTAssertEqual(presentation.shareSentence, "When will X launch? Jul 2027, 41% chance.")
+    }
 }

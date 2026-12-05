@@ -204,7 +204,7 @@ final class SetShareButton13103Tests: XCTestCase {
         let menuSource = try String(contentsOf: appRoot.appendingPathComponent("Components/CardContextMenu.swift"), encoding: .utf8)
         XCTAssertTrue(menuSource.contains("struct CollectionContextMenuItems: View"))
         XCTAssertTrue(menuSource.contains("let url = collectionShareURL(slug)"))
-        XCTAssertTrue(menuSource.contains("SetShareSheetPresenter13103.shared.present(urlString: url)"))
+        XCTAssertTrue(menuSource.contains("SetShareSheetPresenter13103.shared.present(urlString: url,"))
 
         let discoverSource = try String(contentsOf: appRoot.appendingPathComponent("Views/DiscoverView.swift"), encoding: .utf8)
         XCTAssertTrue(discoverSource.contains("discoverGroupCardMenu("))

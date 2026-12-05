@@ -617,6 +617,24 @@ nonisolated func buildCollectionPageShareSentence656A(
     return buildBundleShareText656A(shortTitle: safeTitle, members: members)
 }
 
+/// Shared settled-member check for bundle/set share sentences: matches the
+/// website's settled predicate (`status` in `resolved`/`closed`/`settled`/
+/// `finalized`/`final`, `resolved == true`, or a non-empty winner present).
+nonisolated func isShareMemberSettled656A(
+    status: String?,
+    resolved: Bool? = nil,
+    winner: String? = nil,
+    hasWinnerOutcome: Bool = false
+) -> Bool {
+    if resolved == true { return true }
+    let trimmedStatus = (status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if FeedLifecycle.settledStatuses.contains(trimmedStatus) { return true }
+    if let winner = winner?.trimmingCharacters(in: .whitespacesAndNewlines), !winner.isEmpty {
+        return true
+    }
+    return hasWinnerOutcome
+}
+
 /// Builds the Decision 656: A / Call 159 share sentence for a Discover bundle or group card.
 func bundleShareMessage(
     title: String,
@@ -627,7 +645,11 @@ func bundleShareMessage(
 ) -> String {
     let members: [BundleShareMember656A] = items.compactMap { item in
         guard let f = item.futures else { return nil }
-        let isMemberResolved = (f.resolved == true) || (f.status == "resolved")
+        let isMemberResolved = isShareMemberSettled656A(
+            status: f.status,
+            resolved: f.resolved,
+            winner: f.winner
+        )
         let percents = discoverFuturesCardPercents(f.topOutcomes ?? [])
         let leader = f.topOutcomes?.first
         let pctText = leader.flatMap {

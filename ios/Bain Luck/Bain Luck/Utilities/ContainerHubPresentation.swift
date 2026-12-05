@@ -105,7 +105,15 @@ nonisolated struct ContainerHubPresentation: Sendable {
                 leaderProb = nil
                 leaderRendered = nil
             }
-            let isMemberResolved = (feed.resolved == true) || (feed.status == "resolved") || (search.status == "resolved")
+            let hasWinnerOutcome = (search.topOutcomes?.contains(where: { $0.isWinner == true }) ?? false)
+            let isMemberResolved = isShareMemberSettled656A(
+                status: feed.status,
+                resolved: feed.resolved,
+                winner: feed.winner
+            ) || isShareMemberSettled656A(
+                status: search.status,
+                hasWinnerOutcome: hasWinnerOutcome
+            )
             let pctText = formatOpenShareProbability656A(leaderProb, renderedPercent: leaderRendered)
             return BundleShareMember656A(
                 name: rowName,
