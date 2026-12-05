@@ -72,7 +72,7 @@ struct PinButton: View {
             showManagementAlert = false
             showPinManagement = false
         }
-        .accessibilityLabel(saving ? "Saving pin" : (pinned ? "Unpin" : "Pin"))
+        .accessibilityLabel(saving ? "Pinning" : (pinned ? "Unpin" : "Pin"))
         // #10876 — the pin tip, on detail-page bookmarks only. Tips/ decides
         // it, so this button never reads the pin limit (#9495).
         .pinTip10876(isDetailAnchor: !compact, pinManager: pinManager, type: type, id: id,

@@ -10,8 +10,8 @@ import WidgetKit
 
 @available(iOS 18.0, *)
 struct SelectSavedItemControlIntent12305: ControlConfigurationIntent {
-    static var title: LocalizedStringResource = "Choose a saved game or market"
-    static var description = IntentDescription("Open one of your saved games or markets in one press.")
+    static var title: LocalizedStringResource = "Choose a pinned game or market"
+    static var description = IntentDescription("Open one of your pinned games or markets in one press.")
 
     @Parameter(title: "Game or market")
     var item: SavedItemEntity10875?
@@ -55,7 +55,7 @@ struct SavedItemControl12305: ControlWidget {
             }
         }
         .displayName("My game")
-        .description("Open one of your saved games or markets.")
+        .description("Open one of your pinned games or markets.")
         .promptsForUserConfiguration()
     }
 }

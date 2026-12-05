@@ -71,9 +71,16 @@ final class DailyGame12619Tests: XCTestCase {
     // MARK: - Condition 1 & 4: Default-OFF switch, unreachable from 1.0.8, old quiz preserved
 
     func testDailyGameSwitchIsOffByDefaultAndNothingUnlocksItInAppViews() throws {
-        XCTAssertFalse(
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "YES"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "NO"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "$(BL_DAILY_GAME_ENABLED)"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: [:]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: nil))
+        XCTAssertTrue(
             ReleaseSurfaces.dailyGameEnabled,
-            "ReleaseSurfaces.dailyGameEnabled must ship OFF in 1.0.8 builds (#12619 PR 1 condition 1)"
+            "Active build setting BL_DAILY_GAME_ENABLED = YES enables the game in tonight's builds"
         )
 
         let root = repoRoot()
@@ -423,4 +430,30 @@ final class DailyGame12619Tests: XCTestCase {
         }
     }
     #endif
+
+    func testPureLuckNamingReplacesTheCoin647C() throws {
+        XCTAssertEqual(DailyGameCopy12619.coinCompareTitle, "Pure Luck picked")
+        XCTAssertEqual(DailyGameCopy12619.coinSamePick, "Pure Luck picked the same")
+        XCTAssertEqual(DailyGameCopy12619.coinComparisonHeading, "You vs Pure Luck (taps)")
+        XCTAssertEqual(
+            DailyGameCopy12619.coinComparisonValue(playerTapsCorrect: 7, coinTapsCorrect: 5, tapCardCount: 10),
+            "You 7/10 · Pure Luck 5/10"
+        )
+
+        let appRoot = repoRoot().appendingPathComponent("ios/Bain Luck/Bain Luck")
+        let fm = FileManager.default
+        let enumerator = fm.enumerator(at: appRoot, includingPropertiesForKeys: nil)
+        var oldNameHits: [String] = []
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift" else { continue }
+            let raw = try String(contentsOf: url, encoding: .utf8)
+            let stripped = raw
+                .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"(?m)//.*$"#, with: "", options: .regularExpression)
+            if stripped.contains("The Coin") {
+                oldNameHits.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(oldNameHits.isEmpty, "Decision 647: C forbids 'The Coin' in app code: \(oldNameHits)")
+    }
 }

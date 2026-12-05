@@ -635,6 +635,7 @@ struct BugReportView: View {
             case .conceptCard(let key, _): currentPage = "Fight Card (\(key))"
             case .preferences: currentPage = "Preferences"
             case .discoverLabeling: currentPage = "Discover Labeling"
+            case .dailyLabeling14562: currentPage = "Today's Labeling"
             case .futuresList: currentPage = "Futures Browser"
             case .predictionStats: currentPage = "Prediction Stats"
             case .weather: currentPage = "Weather"

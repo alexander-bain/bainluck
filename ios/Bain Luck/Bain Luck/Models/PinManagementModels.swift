@@ -13,7 +13,7 @@ nonisolated struct SavedPin: Identifiable, Hashable, Sendable {
     let type: String
     let value: Int
     var id: String { "\(type):\(value)" }
-    var fallbackTitle: String { "Saved \(type == "event" ? "game" : "market")" }
+    var fallbackTitle: String { "Pinned \(type == "event" ? "game" : "market")" }
 
     func displayTitle(for metadata: PinMetadata?) -> String {
         switch metadata {
@@ -21,7 +21,7 @@ nonisolated struct SavedPin: Identifiable, Hashable, Sendable {
             let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
             return title.isEmpty ? fallbackTitle : title
         case .unavailable:
-            return "A saved \(type == "event" ? "game" : "market") that's no longer listed"
+            return "A pinned \(type == "event" ? "game" : "market") that's no longer listed"
         default:
             return fallbackTitle
         }
