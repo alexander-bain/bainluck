@@ -347,3 +347,96 @@ async def test_abandoned_leader_does_not_cancel_waiters_and_elects_new_leader():
     assert attempts == 2
     assert out["event_id"] == 7
     assert out[concept_cache.ENVELOPE_FIELD]["availability"] == concept_cache.AVAILABILITY_LIVE
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_sets_statement_timeout_and_rolls_back_to_pool_on_timeout():
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    rc = _FakeRedis()
+
+    class _FakePool:
+        def __init__(self):
+            self.checked_out = 0
+            self.returned_dirty = 0
+
+        @asynccontextmanager
+        async def checkout(self, *, break_rollback: bool = False):
+            self.checked_out += 1
+            session = _PooledPgSession(self, break_rollback=break_rollback)
+            try:
+                yield session
+            finally:
+                if session.in_transaction:
+                    self.returned_dirty += 1
+                self.checked_out -= 1
+
+    class _PooledPgSession:
+        def __init__(self, pool: _FakePool, *, break_rollback: bool = False):
+            self.pool = pool
+            self.break_rollback = break_rollback
+            self.executed_sql: list[str] = []
+            self.in_transaction = False
+            self.rollback_calls = 0
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        async def execute(self, stmt, *_args, **_kwargs):
+            self.in_transaction = True
+            self.executed_sql.append(str(stmt))
+            return SimpleNamespace(all=lambda: [], scalar_one_or_none=lambda: None)
+
+        async def rollback(self):
+            self.rollback_calls += 1
+            self.in_transaction = False
+            if self.break_rollback:
+                raise RuntimeError("broken rollback connection")
+
+        async def scalar(self, *_args, **_kwargs):
+            return None
+
+    pool = _FakePool()
+
+    async def _slow_pg_build(event_id, db, debug=False):
+        await db.execute("SELECT 1")
+        await asyncio.sleep(5.0)
+        return _body(event_id), "live", [], True
+
+    with (
+        patch.object(rfc, "get_client", return_value=rc),
+        patch.object(rfc, "INLINE_BUILD_BUDGET_SECONDS", 0.03),
+        patch.object(events_route, "_build_related_futures", _slow_pg_build),
+        patch.object(events_route, "_serve_stale_and_refresh", lambda *_a: True),
+    ):
+        async with pool.checkout() as session:
+            with pytest.raises(HTTPException) as exc_info:
+                await events_route.get_related_futures(7, False, session)
+        assert exc_info.value.status_code == 503
+        assert session.rollback_calls == 1
+        assert not session.in_transaction
+        assert any("SET LOCAL statement_timeout" in sql for sql in session.executed_sql)
+        assert pool.checked_out == 0
+        assert pool.returned_dirty == 0
+
+    class _QueryCanceled(Exception):
+        sqlstate = "57014"
+
+    async def _canceled_pg_build(event_id, db, debug=False):
+        await db.execute("SELECT 1")
+        raise _QueryCanceled("canceling statement due to statement timeout")
+
+    with (
+        patch.object(rfc, "get_client", return_value=rc),
+        patch.object(events_route, "_build_related_futures", _canceled_pg_build),
+        patch.object(events_route, "_serve_stale_and_refresh", lambda *_a: True),
+    ):
+        async with pool.checkout(break_rollback=True) as session:
+            with pytest.raises(HTTPException) as exc_info:
+                await events_route.get_related_futures(8, False, session)
+        assert exc_info.value.status_code == 503
+        assert session.rollback_calls == 1
+        assert not session.in_transaction
+        assert pool.checked_out == 0
+        assert pool.returned_dirty == 0

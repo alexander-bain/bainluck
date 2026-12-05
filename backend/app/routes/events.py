@@ -32301,13 +32301,20 @@ async def _coalesced_related_futures_build(
     """Run at most one in-process cold build per `event_id`, bounded inside Heroku's 30 s limit (#14811)."""
     from app.utils import related_futures_cache as rfc
     from app.utils.db_cancellation import is_query_canceled
+    from app.utils.futures_chart_budget import (
+        ChartBudgetExceeded,
+        _PY_WAIT_GRACE_S,
+        new_chart_deadline,
+        run_bounded_db_stage,
+        safe_rollback,
+    )
 
     budget = rfc.INLINE_BUILD_BUDGET_SECONDS if budget_seconds is None else budget_seconds
     while True:
         shared = _RELATED_FUTURES_INFLIGHT.get(event_id)
         if shared is not None:
             try:
-                async with asyncio.timeout(budget):
+                async with asyncio.timeout(budget + _PY_WAIT_GRACE_S + 0.25):
                     return await asyncio.shield(shared)
             except TimeoutError as exc:
                 raise _timeout_503_related_futures(
@@ -32320,29 +32327,38 @@ async def _coalesced_related_futures_build(
         # Nobody may be waiting; mark any unread exception observed so shutdown/tests never warn.
         shared.add_done_callback(lambda f: f.cancelled() or f.exception())
         _RELATED_FUTURES_INFLIGHT[event_id] = shared
+        deadline = new_chart_deadline(max(1, int(round(budget * 1000))))
+
+        async def _run_leader_build() -> dict:
+            response, source_status, market_ids, cacheable = (
+                await _build_related_futures(event_id, db)
+            )
+            _strip_related_futures_american_odds(response)
+            if not cacheable:
+                # An `empty` exit. NOT published, and that is carried across from the
+                # pre-LAT-P136 behaviour rather than newly decided: the old dict was
+                # written only at the bottom of the build, so the four early exits have
+                # never been cached. Publishing them now would make an event whose
+                # futures have not been ingested yet answer "no futures" for a TTL after
+                # they appear — a content change smuggled inside a latency change.
+                return response
+            published = await _publish_related_futures(
+                event_id, source_status, response, market_ids, db
+            )
+            return _strip_related_futures_american_odds(published)
+
         try:
-            async with asyncio.timeout(budget):
-                response, source_status, market_ids, cacheable = (
-                    await _build_related_futures(event_id, db)
-                )
-                _strip_related_futures_american_odds(response)
-                if not cacheable:
-                    # An `empty` exit. NOT published, and that is carried across from the
-                    # pre-LAT-P136 behaviour rather than newly decided: the old dict was
-                    # written only at the bottom of the build, so the four early exits have
-                    # never been cached. Publishing them now would make an event whose
-                    # futures have not been ingested yet answer "no futures" for a TTL after
-                    # they appear — a content change smuggled inside a latency change.
-                    result = response
-                else:
-                    published = await _publish_related_futures(
-                        event_id, source_status, response, market_ids, db
-                    )
-                    result = _strip_related_futures_american_odds(published)
+            result = await run_bounded_db_stage(db, deadline, _run_leader_build)
+        except ChartBudgetExceeded as exc:
+            reason = "db_canceled" if is_query_canceled(exc) else "timeout"
+            err = _timeout_503_related_futures(event_id, reason=reason)
+            if not shared.done():
+                shared.set_exception(err)
+            raise err from exc
         except Exception as exc:
-            if isinstance(exc, TimeoutError) or is_query_canceled(exc):
-                reason = "timeout" if isinstance(exc, TimeoutError) else "db_canceled"
-                err = _timeout_503_related_futures(event_id, reason=reason)
+            if is_query_canceled(exc):
+                await safe_rollback(db)
+                err = _timeout_503_related_futures(event_id, reason="db_canceled")
                 if not shared.done():
                     shared.set_exception(err)
                 raise err from exc
