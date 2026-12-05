@@ -2091,7 +2091,7 @@ export default function EventCard183A({
               onClick={handlePin}
               disabled={pinDisabled && !isPinned}
               title={pinTitle(isPinned, pinDisabled && !isPinned)}
-              aria-label={isPinned ? "Remove from saved" : "Save game"}
+              aria-label={isPinned ? "Unpin game" : "Pin game"}
               className="rounded-md p-1 text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary disabled:opacity-40"
             >
               <span data-testid="bookmark-pin-icon" className="inline-flex">
