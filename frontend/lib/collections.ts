@@ -96,6 +96,7 @@ export interface CollectionHub {
   revision: number | null;
   state: CollectionState;
   title: string | null;
+  shortName?: string | null;
   edition: string | null;
   sections: CollectionSection[];
   children: { key: string; name: string; href: string }[];
@@ -242,7 +243,8 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
   const header = object(row.container);
   const isRoundup = header?.kind === "roundup";
   const title = (state === "published" || state === "empty") && header?.slug === slug && text(header.name) ? header.name : null;
-  const base: CollectionHub = { slug, revision: positive(row.revision) ? row.revision : null, state, title,
+  const shortName = (state === "published" || state === "empty") && header?.slug === slug && text(header.short_name) ? header.short_name.trim() : null;
+  const base: CollectionHub = { slug, revision: positive(row.revision) ? row.revision : null, state, title, shortName,
     edition: editionLabel(row.edition, slug), sections: [], children: [], members: [], related: {}, note: null, theme: null,
     dek: null, family: null };
   if (state !== "published") {

@@ -2377,6 +2377,7 @@ export interface FeedThemeCollectionRef {
   slug: string;
   href?: string;
   name: string;
+  short_name?: string | null;
   revision: number;
   collection_count: number;
 }

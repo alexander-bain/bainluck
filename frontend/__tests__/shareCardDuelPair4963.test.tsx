@@ -324,7 +324,7 @@ describe("#4963 — the Discover card's share text quotes the card, not a re-rou
   it("names the same two percents the strip above it prints", () => {
     const row = PAIRS[0];
     expect(shareSentence(row)).toBe(
-      "Chicago Cubs 53%, Pittsburgh Pirates 47% on Bain Luck.",
+      "Chicago Cubs 53% chance, Pittsburgh Pirates 47%.",
     );
   });
 
@@ -335,7 +335,7 @@ describe("#4963 — the Discover card's share text quotes the card, not a re-rou
       // Either the sentence prices the game, or it is the unpriced fallback —
       // never a priced sentence whose two numbers disagree with each other.
       if (percents.length === 0) {
-        expect(sentence).toContain("Track ");
+        expect(sentence).toContain(" on Bain Luck.");
         continue;
       }
       expect({ row: row.name, percents }).toEqual({

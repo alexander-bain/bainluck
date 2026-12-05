@@ -220,73 +220,60 @@ describe("CERT-867 — a magnitude ladder is not made of windows", () => {
     }
   });
 
-  it("a dollar ladder counts OUTCOMES, and says nothing about windows", () => {
+  it("a dollar ladder formats cleanly in Decision 656: A shape", () => {
     const { shareText } = sharePropsFor(MSFT_DATA, "Big odds movement in Microsoft (MSFT)");
     expect(shareText).toBe(
-      "Microsoft (MSFT) closes above ___ on September 4? — $490 leads at 95% across 5 outcomes on Bain Luck.",
+      "Microsoft (MSFT) closes above ___ on September 4? $490, 95% chance.",
     );
     expect(shareText).not.toContain("window");
+    expect(shareText).not.toContain("—");
   });
 
-  it("the noun is bound to the CARD, not to the render order", () => {
-    // Both kinds, in one test, compared as (title, noun) PAIRS. A fix that got
-    // the nouns right but attached them to the wrong cards is a different bug
-    // and this is the arm that can see it.
+  it("each ladder card names its own title and leading rung", () => {
     const msft = sharePropsFor(MSFT_DATA, "Big odds movement in Microsoft (MSFT)");
     const iphone = sharePropsFor(IPHONE_DATA, "Before October down 30.5 points from opening");
 
     expect(msft.shareTitle).toBe("Microsoft (MSFT) closes above ___ on September 4?");
-    expect(msft.shareText).toContain("across 5 outcomes on");
+    expect(msft.shareText).toContain("$490, 95% chance.");
 
     expect(iphone.shareTitle).toBe("When will Apple release the iPhone 18?");
-    expect(iphone.shareText).toContain("across 4 windows on");
+    expect(iphone.shareText).toContain("Before 2027, 15% chance.");
   });
 });
 
 // ── CONTROLS (green on the parent too) ────────────────────────────────────
 
 describe("CERT-867 CONTROLS — what this repair must not move", () => {
-  it("CONTROL: the date ladder still says windows, unchanged", () => {
-    // The one population the original wording was true of. If this moves, the
-    // repair replaced a wrong noun with a differently wrong one.
+  it("CONTROL: the date ladder keeps the flat Decision 656: A shape", () => {
     const { shareText } = sharePropsFor(IPHONE_DATA, "Before October down 30.5 points from opening");
     expect(shareText).toBe(
-      "When will Apple release the iPhone 18? — Before 2027 leads at 15% across 4 windows on Bain Luck.",
+      "When will Apple release the iPhone 18? Before 2027, 15% chance.",
     );
   });
 
-  it("CONTROL: a card with no ladder keeps the plain share sentence", () => {
+  it("CONTROL: a card with no ladder keeps the Decision 656: A sentence", () => {
     const { shareText } = sharePropsFor(PLAIN_DATA, "Lando Norris leads at 82%");
     expect(shareText).toBe(
-      "Lando Norris is at 82% in Who wins the 2026 Formula 1 Drivers' Championship? on Bain Luck.",
+      "Who wins the 2026 Formula 1 Drivers' Championship? Lando Norris, 82% chance.",
     );
     expect(shareText).not.toContain("across");
   });
 
   it("CONTROL: the sentence still names the LEADER, not the first rung", () => {
-    // CERT-859's repair. On the dollar ladder the first rung is $480 and the
-    // leader is $490; on the date ladder the first rung is April and the leader
-    // is Before 2027. Both would be satisfied by a top-row reading if that
-    // regressed, so both are pinned.
-    expect(sharePropsFor(MSFT_DATA, "x").shareText).toContain("— $490 leads at");
-    expect(sharePropsFor(IPHONE_DATA, "x").shareText).toContain("— Before 2027 leads at");
+    expect(sharePropsFor(MSFT_DATA, "x").shareText).toContain("$490, 95% chance.");
+    expect(sharePropsFor(IPHONE_DATA, "x").shareText).toContain("Before 2027, 15% chance.");
   });
 });
 
 // ── THE BUILDER'S OWN CONTRACT ────────────────────────────────────────────
 
-describe("CERT-867 — buildLadderShareText pluralises whichever noun it was given", () => {
-  // Not reachable from the card: the heatmap branch is gated on two or more
-  // rungs, so a one-rung ladder never renders. Asserted anyway because the
-  // export is the contract, and stated as unreachable so nobody reads a green
-  // here as evidence about a screen.
-  it("singular, both kinds", () => {
-    expect(buildLadderShareText("Q", "Before 2027", 0.5, 1, "date")).toContain("across 1 window on");
-    expect(buildLadderShareText("Q", "$490", 0.5, 1, "threshold")).toContain("across 1 outcome on");
-  });
-
-  it("plural, both kinds", () => {
-    expect(buildLadderShareText("Q", "Before 2027", 0.5, 4, "date")).toContain("across 4 windows on");
-    expect(buildLadderShareText("Q", "$490", 0.5, 5, "threshold")).toContain("across 5 outcomes on");
+describe("CERT-867 — buildLadderShareText clamps boundaries for open ladders", () => {
+  it("clamps exact 100% and extreme low probabilities for both kinds", () => {
+    expect(buildLadderShareText("Q?", "Before 2027", 1, 4, "date")).toBe(
+      "Q? Before 2027, >99% chance.",
+    );
+    expect(buildLadderShareText("Q?", "$490", 0.001, 5, "threshold")).toBe(
+      "Q? $490, <1% chance.",
+    );
   });
 });

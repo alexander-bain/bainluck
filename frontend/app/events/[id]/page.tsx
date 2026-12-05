@@ -219,6 +219,8 @@ import {
 } from "@/lib/eventState";
 import type { ActiveChartPoint } from "@/lib/types";
 import { PinIcon } from "@/components/PinButton";
+import PageShareControl from "@/components/PageShareControl";
+import { buildEventPageShareSentence } from "@/lib/share";
 import { teamShortNames } from "@/lib/teamShortName";
 import { heroPrintedPair } from "@/components/EventHeroProbabilityPair";
 import { useTenthsOptIn } from "@/lib/tenthsOptIn";
@@ -2981,6 +2983,55 @@ export default function EventPage({ params }: EventPageProps) {
     />
   );
 
+  const headlineModel = resolveEventPageHeadline199({
+    event,
+    effectivelyLive,
+    isLive,
+    isFinished,
+    isSuspended,
+    venueVoided,
+    venueSettledSentence,
+    stoppageLabel,
+    sourceStoppageLabel: sourceStoppage,
+    silentWithinLive,
+    startClock,
+    pregameStateLabel: startBadgeLabel(
+      hasStarted,
+      gameCountdown,
+      serverHeldPastKickoff(
+        event?.status,
+        event?.commence_time,
+        undefined,
+        event?.started_without_result,
+        event?.authority_not_started,
+      ),
+      playedBeforeClock,
+      withinTipoffGrace,
+    ),
+    liveClockLabel,
+    bestHomeScore,
+    bestAwayScore,
+    heroScorePairPresent,
+    heroScoreIsStoppageFiller,
+    projectedPairRaw: projectedFinalPair,
+    projectedPairAdmitted:
+      heroProjectedHome !== null && heroProjectedAway !== null,
+    homeProb,
+    servedAwayProb,
+    homePct,
+    servedAwayPct,
+    probSourceLabel,
+    tenthsOptIn,
+    settledWinnerSide: settledOutcome?.winnerSide ?? null,
+    gameMarkets:
+      servedGameMarkets?.event_id === event.id
+        ? {
+            game_question_matrix: servedGameMarkets.game_question_matrix,
+            other: servedGameMarkets.other,
+          }
+        : null,
+  });
+
   return (
     <ErrorBoundary fallback={
       <ErrorMessage
@@ -3153,54 +3204,7 @@ export default function EventPage({ params }: EventPageProps) {
       <SectionErrorBoundary label="The score and probability" resetKey={event}>
       <EventPageHeadline199
         event={event}
-        model={resolveEventPageHeadline199({
-          event,
-          effectivelyLive,
-          isLive,
-          isFinished,
-          isSuspended,
-          venueVoided,
-          venueSettledSentence,
-          stoppageLabel,
-          sourceStoppageLabel: sourceStoppage,
-          silentWithinLive,
-          startClock,
-          pregameStateLabel: startBadgeLabel(
-            hasStarted,
-            gameCountdown,
-            serverHeldPastKickoff(
-              event?.status,
-              event?.commence_time,
-              undefined,
-              event?.started_without_result,
-              event?.authority_not_started,
-            ),
-            playedBeforeClock,
-            withinTipoffGrace,
-          ),
-          liveClockLabel,
-          bestHomeScore,
-          bestAwayScore,
-          heroScorePairPresent,
-          heroScoreIsStoppageFiller,
-          projectedPairRaw: projectedFinalPair,
-          projectedPairAdmitted:
-            heroProjectedHome !== null && heroProjectedAway !== null,
-          homeProb,
-          servedAwayProb,
-          homePct,
-          servedAwayPct,
-          probSourceLabel,
-          tenthsOptIn,
-          settledWinnerSide: settledOutcome?.winnerSide ?? null,
-          gameMarkets:
-            servedGameMarkets?.event_id === event.id
-              ? {
-                  game_question_matrix: servedGameMarkets.game_question_matrix,
-                  other: servedGameMarkets.other,
-                }
-              : null,
-        })}
+        model={headlineModel}
         isPinned={eventIsPinned}
         pinDisabled={isMaxReached && !eventIsPinned}
         onPinToggle={() => togglePin(eventId)}
@@ -3265,6 +3269,24 @@ export default function EventPage({ params }: EventPageProps) {
       )}
 
       </SectionErrorBoundary>
+
+      <PageShareControl
+        path={`/events/${event.id}`}
+        contentType="event"
+        itemId={event.id}
+        title={`${event.away_team} vs ${event.home_team}`}
+        shareSentence={buildEventPageShareSentence(headlineModel, {
+          awayLabel: heroShortNames.away,
+          homeLabel: heroShortNames.home,
+          isFinished,
+          winnerName: settledOutcome?.winnerName ?? null,
+          isDrawResult:
+            event.hero_settled_result === "draw" ||
+            headlineModel.rows.some((row) => row.role === "draw" && row.won === true),
+          suppressForecast: isSuspended || venueSettledSentence !== null,
+        })}
+        sourceSection="event_page"
+      />
 
       {/* Win Probability Chart */}
       {/* UX-P055: per-section boundaries. The children below are deliberately

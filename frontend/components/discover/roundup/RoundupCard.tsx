@@ -144,11 +144,15 @@ export function RoundupCard({
           <div className="mt-[10px]">
             <BundleActionBar
               items={items}
-              title={paired.title || title}
-              sharedQuestion={paired.title || title}
+              title={destination?.shortName || destination?.name || paired.title || title}
+              sharedQuestion={destination?.shortName || destination?.name || title}
               storyKey={storyKey ?? bundleId}
               setId={canonicalSetId}
               positionIndex={positionIndex}
+              sharePath={destination?.href ?? null}
+              shareContentType="collection"
+              shareItemId={collectionRef?.slug || canonicalSetId}
+              isSingleComparison={Boolean(destination?.shortName)}
               onDismiss={onDismiss}
             />
           </div>
@@ -169,11 +173,15 @@ export function RoundupCard({
           <div className="mt-[10px]">
             <BundleActionBar
               items={items}
-              title={contract.machinery_card.title || title}
-              sharedQuestion={contract.machinery_card.title || title}
+              title={destination?.shortName || destination?.name || contract.machinery_card.title || title}
+              sharedQuestion={destination?.shortName || destination?.name || contract.machinery_card.title || title}
               storyKey={storyKey ?? bundleId}
               setId={canonicalSetId}
               positionIndex={positionIndex}
+              sharePath={destination?.href ?? null}
+              shareContentType="collection"
+              shareItemId={collectionRef?.slug || canonicalSetId}
+              isSingleComparison={Boolean(destination?.shortName)}
               onDismiss={onDismiss}
             />
           </div>
@@ -298,11 +306,15 @@ export function RoundupCard({
       <div className="mt-[10px]">
         <BundleActionBar
           items={items}
-          title={model.title}
-          sharedQuestion={model.title}
+          title={destination?.shortName || destination?.name || model.title}
+          sharedQuestion={destination?.shortName || destination?.name || model.title}
           storyKey={storyKey ?? bundleId}
           setId={canonicalSetId}
           positionIndex={positionIndex}
+          sharePath={destination?.href ?? null}
+          shareContentType="collection"
+          shareItemId={collectionRef?.slug || canonicalSetId}
+          isSingleComparison={Boolean(destination?.shortName)}
           onDismiss={onDismiss}
         />
       </div>
