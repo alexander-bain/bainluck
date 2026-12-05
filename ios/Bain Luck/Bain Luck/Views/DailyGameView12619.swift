@@ -126,6 +126,12 @@ struct DailyGameView12619: View {
         .onAppear {
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
         }
+        .onChange(of: vm.isPlayedToday) { played in
+            guard played else { return }
+            Task {
+                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: 0)
+            }
+        }
     }
 
     /// Top-aligned scrolling page wrapper so shorter reveal/summary phases stay directly
@@ -1299,20 +1305,45 @@ struct DailyGameView12619: View {
         .accessibilityIdentifier("dailyGame12619.ask.reminder")
     }
 
+    @MainActor
+    @discardableResult
+    static func performReminderOptIn14725(
+        vm: DailyGameViewModel12619,
+        isSignedIn: Bool,
+        playedToday: Bool,
+        onRequestReminder: (() async -> Bool)?,
+        morningReminder: DailyGameMorningReminder14725 = .shared,
+        fallbackPermissionRequester: () async -> Bool = {
+            let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+            return GameAlertsPreference13083.isNotificationAuthorized(status)
+        }
+    ) async -> Bool {
+        let accepted: Bool
+        if let onRequestReminder {
+            accepted = await onRequestReminder()
+        } else {
+            accepted = await fallbackPermissionRequester()
+        }
+        if accepted {
+            morningReminder.setEnabled(true)
+            await morningReminder.sync(playedToday: playedToday, streak: 0)
+        }
+        vm.recordReminderOutcome(accepted: accepted)
+        vm.advancePostResultAsk(isSignedIn: isSignedIn)
+        return accepted
+    }
+
     private func triggerReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
         Task {
             defer { isReminderBusy = false }
-            let accepted: Bool
-            if let onRequestReminder {
-                accepted = await onRequestReminder()
-            } else {
-                let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
-                accepted = GameAlertsPreference13083.isNotificationAuthorized(status)
-            }
-            vm.recordReminderOutcome(accepted: accepted)
-            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+            await Self.performReminderOptIn14725(
+                vm: vm,
+                isSignedIn: isSignedIn,
+                playedToday: vm.isPlayedToday,
+                onRequestReminder: onRequestReminder
+            )
         }
     }
 
