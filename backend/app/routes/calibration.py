@@ -1980,6 +1980,7 @@ _EXAMPLES_SCOPED_MARKET_INFO_EXTRA = "AND fm.source = :source"
 # A spent budget is an honest 503 the drill-in renders as "Couldn't load
 # examples" — never a query that outlives its request.
 _EXAMPLES_SCOPED_STATEMENT_WALL_S = 22.0
+_EXAMPLES_SETTLED_SEED_CAP_S = 5.0
 _EXAMPLES_SCOPED_DEADLINE_S = 25.0
 _EXAMPLES_SCOPED_CLEANUP_S = 3.0
 # A statement armed with less than this cannot do useful work; refuse instead.
@@ -2185,6 +2186,7 @@ def _examples_candidate_seeds_sql(wt: bool, *, use_settled_at: bool = True) -> s
                 AND fo.opening_probability IS NOT NULL
                 AND fo.opening_probability > 0
                 AND fo.opening_probability < 1
+                AND fo.is_winner IS NOT NULL
                 AND fo.resolution_source IN {CALIBRATION_TRUTH_ELIGIBLE_SOURCES_SQL}
                 AND LEAST(
                     FLOOR(COALESCE(fo.calibration_probability, fo.opening_probability) * 10)::int,
@@ -2283,11 +2285,15 @@ class _ExamplesDeadline(Exception):
     """The event-loop backstop fired before the scoped sample finished."""
 
 
-async def _arm_remaining_statement_budget(db: AsyncSession, started: float) -> int:
+async def _arm_remaining_statement_budget(
+    db: AsyncSession, started: float, *, cap_ms: int | None = None
+) -> int:
     """Arm the next statement with what is LEFT of the request's one budget."""
     remaining_ms = int(
         (started + _EXAMPLES_SCOPED_STATEMENT_WALL_S - _examples_clock()) * 1000
     )
+    if cap_ms is not None:
+        remaining_ms = min(remaining_ms, cap_ms)
     if remaining_ms < _EXAMPLES_SCOPED_MIN_STATEMENT_MS:
         raise _ExamplesBudgetSpent(remaining_ms)
     await db.execute(text(f"SET LOCAL statement_timeout = {remaining_ms}"))
@@ -2555,20 +2561,39 @@ async def calibration_examples(
                     if len(members) >= sample_target:
                         break
 
+            async def _run_settled_seed_query(owned, seed_limit: int) -> list:
+                seed_params = {
+                    "source": source,
+                    "bucket": bucket,
+                    "candidate_limit": seed_limit,
+                }
+                seed_stmt = text(_examples_candidate_seeds_sql(wt, use_settled_at=True))
+                if not hasattr(owned, "begin_nested"):
+                    await _arm_remaining_statement_budget(owned, started)
+                    return list((await owned.execute(seed_stmt, seed_params)).all())
+                cap_ms = int(_EXAMPLES_SETTLED_SEED_CAP_S * 1000)
+                try:
+                    async with owned.begin_nested():
+                        await _arm_remaining_statement_budget(
+                            owned, started, cap_ms=cap_ms
+                        )
+                        return list((await owned.execute(seed_stmt, seed_params)).all())
+                except Exception as exc:
+                    if not is_query_canceled(exc):
+                        raise
+                    logger.warning(
+                        "calibration examples: settled_at seed scan timed out "
+                        "within %ss cap; falling back to id order",
+                        _EXAMPLES_SETTLED_SEED_CAP_S,
+                    )
+                    return []
+
             async def _candidate_sample():
                 nonlocal candidate_seed_limit
                 async with _owned_examples_session(db) as owned:
                     fast_limit = min(_EXAMPLES_FAST_CANDIDATE_MARKETS, _EXAMPLES_CANDIDATE_MARKETS)
                     candidate_seed_limit = fast_limit
-                    await _arm_remaining_statement_budget(owned, started)
-                    wave1_seeds = list((await owned.execute(
-                        text(_examples_candidate_seeds_sql(wt, use_settled_at=True)),
-                        {
-                            "source": source,
-                            "bucket": bucket,
-                            "candidate_limit": fast_limit,
-                        },
-                    )).all())
+                    wave1_seeds = await _run_settled_seed_query(owned, fast_limit)
 
                     seeds = list(wave1_seeds)
                     seen_ids = {int(s.market_id) for s in seeds}
@@ -2602,15 +2627,9 @@ async def calibration_examples(
                     wave1_ids = set(seen_ids)
                     if len(wave1_seeds) >= fast_limit and _EXAMPLES_CANDIDATE_MARKETS > fast_limit:
                         candidate_seed_limit = _EXAMPLES_CANDIDATE_MARKETS
-                        await _arm_remaining_statement_budget(owned, started)
-                        wave2_seeds = (await owned.execute(
-                            text(_examples_candidate_seeds_sql(wt, use_settled_at=True)),
-                            {
-                                "source": source,
-                                "bucket": bucket,
-                                "candidate_limit": _EXAMPLES_CANDIDATE_MARKETS,
-                            },
-                        )).all()
+                        wave2_seeds = await _run_settled_seed_query(
+                            owned, _EXAMPLES_CANDIDATE_MARKETS
+                        )
                         for row in wave2_seeds:
                             mid = int(row.market_id)
                             if mid not in seen_ids:
