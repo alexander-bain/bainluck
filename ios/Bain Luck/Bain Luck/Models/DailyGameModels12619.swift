@@ -116,7 +116,7 @@ nonisolated struct DailyGamePack12619: Decodable, Sendable {
     let asOf: String
     let perRound: Int
     let steps: [DailyGameStepInfo12619]
-    let coinTaps: [Int]?
+    let coinTaps: [Int?]?
     let topics: [String]
     let cards: [DailyGameCard12619]
 }

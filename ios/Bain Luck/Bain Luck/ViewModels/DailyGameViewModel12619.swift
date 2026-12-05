@@ -204,7 +204,8 @@ final class DailyGameViewModel12619: ObservableObject {
             if DailyGameScoring12619.pointsFor(card, guess: guess) == full {
                 playerHits += 1
             }
-            if DailyGameScoring12619.pointsFor(card, guess: coinTaps[idx]) == full {
+            if let coinTap = coinTaps[idx],
+               DailyGameScoring12619.pointsFor(card, guess: coinTap) == full {
                 coinHits += 1
             }
         }
