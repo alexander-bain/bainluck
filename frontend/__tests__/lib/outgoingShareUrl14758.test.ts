@@ -90,10 +90,10 @@ describe("#14758 — buildOutgoingShareUrl", () => {
       path: "guess?existing=keep",
       surface: "game",
       contentType: "game",
-      itemId: "2026-12-04",
+      itemId: "2025-01-15",
       params: {
         group: "abc123",
-        d: "2026-12-04",
+        d: "2025-01-15",
         s: "4/5",
         omittedNull: null,
         omittedUndefined: undefined,
@@ -105,7 +105,7 @@ describe("#14758 — buildOutgoingShareUrl", () => {
     expect(url.pathname).toBe("/guess");
     expect(url.searchParams.get("existing")).toBe("keep");
     expect(url.searchParams.get("group")).toBe("abc123");
-    expect(url.searchParams.get("d")).toBe("2026-12-04");
+    expect(url.searchParams.get("d")).toBe("2025-01-15");
     expect(url.searchParams.get("s")).toBe("4/5");
     expect(url.searchParams.has("omittedNull")).toBe(false);
     expect(url.searchParams.has("omittedUndefined")).toBe(false);
@@ -114,7 +114,7 @@ describe("#14758 — buildOutgoingShareUrl", () => {
     expect(url.searchParams.get("utm_medium")).toBe("web");
     expect(url.searchParams.get("utm_campaign")).toBe("game");
     expect(url.searchParams.get("content_type")).toBe("game");
-    expect(url.searchParams.get("item_id")).toBe("2026-12-04");
+    expect(url.searchParams.get("item_id")).toBe("2025-01-15");
     expect(url.hash).toBe("#g-abc123");
   });
 
