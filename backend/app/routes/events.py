@@ -32304,19 +32304,11 @@ async def _sport_has_open_series_markets(
         if cached is not None:
             return bool(cached)
 
-    probe_sport_filter = (
-        or_(
-            FuturesMarket.sport_id.in_(compatible_sport_ids),
-            and_(FuturesMarket.sport_id.is_(None), or_(*sport_filters)),
-        )
-        if compatible_sport_ids
-        else or_(*sport_filters)
-    )
     probe_result = await db.execute(
         select(FuturesMarket.id)
         .where(
             rf_status_filter,
-            probe_sport_filter,
+            or_(*sport_filters),
             or_(*series_detection),
             *competition_filters,
         )

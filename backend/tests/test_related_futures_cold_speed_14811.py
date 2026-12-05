@@ -445,3 +445,103 @@ async def test_sport_roster_and_family_caches_reuse_plain_data_within_bind_and_i
     assert sess_a2.family_queries == 0
     assert sess_b1.all_roster_queries == 1
     assert sess_b1.family_queries == 1
+
+
+@pytest.mark.asyncio
+async def test_series_probe_uses_exact_pass_filters_for_wide_arm_market_cold_and_warm(
+    monkeypatch,
+):
+    """A series market with sport_id outside compatible_sport_ids is still found cold and warm."""
+    wide_market = SimpleNamespace(
+        id=9902,
+        sport_id=999,  # Outside compatible_sport_ids=[1]; admitted via KXNBA% wide arm
+        source="kalshi",
+        external_id="KXNBASERIES-26-ALPHA-BETA",
+        name="Alpha Bears vs Beta Wolves Series Winner",
+        status="open",
+        market_tier=5,
+        event_id=None,
+        resolution_date=PAST_NOW + timedelta(days=30),
+        mutually_exclusive=True,
+        settled_at=None,
+        group_id=None,
+        category="basketball",
+        market_metadata=None,
+    )
+    wide_outcome = SimpleNamespace(
+        id=99020,
+        market_id=9902,
+        market=wide_market,
+        external_id="out-series-9902",
+        name="Alpha Bears",
+        team_id=501,
+        current_probability=0.58,
+        probability_change_24h=0.0,
+        opening_probability=0.50,
+        rank=None,
+        current_yes_bid=0.57,
+        current_yes_ask=0.59,
+        last_updated=PAST_NOW - timedelta(minutes=5),
+        price_changed_at=None,
+        resolution_source=None,
+        is_winner=None,
+        image_url=None,
+    )
+    event = _make_event(15195972, sport_key="basketball_nba", sport_id=1)
+
+    class _WideArmSeriesSession(AsyncSession):
+        def __init__(self, bind_obj):
+            self._bind_obj = bind_obj
+            self.series_probe_queries = 0
+            self.series_pass3_queries = 0
+
+        def get_bind(self, *_a, **_kw):
+            return self._bind_obj
+
+        async def execute(self, stmt, params=None):
+            sql = " ".join(str(stmt).split())
+            bound = [str(v) for v in (stmt.compile().params or {}).values()]
+            if "FROM events" in sql:
+                return SimpleNamespace(scalar_one_or_none=lambda: event)
+            if "FROM sports" in sql and "teams" not in sql:
+                return SimpleNamespace(all=lambda: [SimpleNamespace(id=1, key="basketball_nba")])
+            if "FROM futures_outcomes" in sql:
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [wide_outcome]))
+            if "FROM futures_markets" in sql and "market_tier" not in sql and "EXISTS" not in sql:
+                if any("Alpha" in v or "Beta" in v for v in bound):
+                    self.series_pass3_queries += 1
+                    admitted = any(v == "KXNBA%" for v in bound)
+                    return SimpleNamespace(all=lambda: [SimpleNamespace(id=9902)] if admitted else [])
+                if any("series" in v.lower() for v in bound):
+                    self.series_probe_queries += 1
+                    assert "futures_markets.sport_id IS NULL" not in sql
+                    admitted = any(v == "KXNBA%" for v in bound) and (
+                        "futures_markets.sport_id IS NULL" not in sql
+                    )
+                    return SimpleNamespace(all=lambda: [SimpleNamespace(id=9902)] if admitted else [])
+            if "FROM teams" in sql:
+                team_id = 502 if any("Beta" in v for v in bound) else 501
+                return SimpleNamespace(
+                    first=lambda tid=team_id: SimpleNamespace(id=tid, alternate_names=[], roster_players=None),
+                    all=lambda: [],
+                )
+            return SimpleNamespace(all=lambda: [], scalars=lambda: SimpleNamespace(all=lambda: []), scalar_one_or_none=lambda: None)
+
+    monkeypatch.setattr(events_route, "_count_bookmakers_per_outcome", AsyncMock(return_value={99020: 1}))
+    bind_shared = object()
+    sess_cold = _WideArmSeriesSession(bind_shared)
+    sess_warm = _WideArmSeriesSession(bind_shared)
+    with (
+        patch.object(events_route, "_related_futures_withheld_ids", AsyncMock(return_value=set())),
+        patch("app.utils.market_shape.venue_leg_count", return_value=None),
+        patch("app.services.league_context.enrich_event_with_context", AsyncMock(return_value=None)),
+    ):
+        resp_cold, *_ = await events_route._build_related_futures(15195972, sess_cold, debug=False)
+        resp_warm, *_ = await events_route._build_related_futures(15195972, sess_warm, debug=False)
+
+    assert sess_cold.series_probe_queries == 1
+    assert sess_cold.series_pass3_queries == 1
+    assert [m["market_id"] for m in resp_cold["series_markets"]] == [9902]
+    assert sess_warm.series_probe_queries == 0
+    assert sess_warm.series_pass3_queries == 1
+    assert [m["market_id"] for m in resp_warm["series_markets"]] == [9902]
