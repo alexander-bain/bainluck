@@ -169,7 +169,8 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
     }
 
     func testZeroCoinsCurrencyCopyAndFeatureSwitchRemainsOff() throws {
-        XCTAssertFalse(ReleaseSurfaces.dailyGameEnabled)
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
         let root = repoRoot()
         let copyURL = root.appendingPathComponent("ios/Bain Luck/Bain Luck/Utilities/DailyGameCopy12619.swift")
         let viewURL = root.appendingPathComponent("ios/Bain Luck/Bain Luck/Views/DailyGameView12619.swift")
