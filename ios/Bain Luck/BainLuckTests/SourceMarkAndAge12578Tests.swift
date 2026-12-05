@@ -71,7 +71,7 @@ final class SourceMark12581Tests: XCTestCase {
         ])
         let prop = SourceMark(state: .blend, sources: [
             .init(key: "kalshi", name: "Kalshi", probability: 0.62, observedAt: nil)])
-        XCTAssertEqual(SourceMarkSheet.method(prop), "Kalshi's price", "one venue is named, never called a blend")
+        XCTAssertEqual(SourceMarkSheet.method(prop), "Kalshi's probability", "one venue is named, never called a blend")
         XCTAssertEqual(SourceMarkSheet.lines(prop, now: now), [.init(name: "Kalshi", price: "62%", age: nil)],
                        "no observation time, no age")
         XCTAssertNil(SourceMarkSheet.method(SourceMark(state: .settled, sources: [], settled: .init(source: "kalshi", result: "Yes", at: nil))))
@@ -132,7 +132,7 @@ final class SourceMark12581Tests: XCTestCase {
         XCTAssertTrue(mark.draws)
         XCTAssertNotNil(SourceMarkButton(mark, number: 0.62, numberSize: 20))
         XCTAssertEqual(SourceMarkSheet.lines(mark, now: now), [.init(name: "Kalshi", price: "62%", age: "1m ago")])
-        XCTAssertEqual(SourceMarkSheet.method(mark), "Kalshi's price")
+        XCTAssertEqual(SourceMarkSheet.method(mark), "Kalshi's probability")
         XCTAssertNil(SourceMarkButton(SourceMark(state: .single, sources: []), numberSize: 20))
     }
 
@@ -154,21 +154,21 @@ final class SourceMark12581Tests: XCTestCase {
             "single-source mark with served scaling sentence prints the served method"
         )
 
-        // 2. Unscaled Sportsbooks fallback spells plural possessive "Sportsbooks' price" (never "Sportsbooks's price").
+        // 2. Unscaled Sportsbooks fallback spells plural possessive "Sportsbooks' probability" (never "Sportsbooks's probability").
         let unscaledSportsbooks = SourceMark(
             state: .single,
             sources: [.init(key: "betting", name: "Sportsbooks", probability: 0.195, observedAt: nil, count: 5)],
             method: nil
         )
-        XCTAssertEqual(SourceMarkSheet.method(unscaledSportsbooks), "Sportsbooks' price")
+        XCTAssertEqual(SourceMarkSheet.method(unscaledSportsbooks), "Sportsbooks' probability")
 
-        // 3. Blank served method on Sportsbooks also falls back to "Sportsbooks' price".
+        // 3. Blank served method on Sportsbooks also falls back to "Sportsbooks' probability".
         let blankSportsbooks = SourceMark(
             state: .single,
             sources: [.init(key: "betting", name: "Sportsbooks", probability: 0.195, observedAt: nil, count: 5)],
             method: "   "
         )
-        XCTAssertEqual(SourceMarkSheet.method(blankSportsbooks), "Sportsbooks' price")
+        XCTAssertEqual(SourceMarkSheet.method(blankSportsbooks), "Sportsbooks' probability")
     }
 
     func testTheMarkIsTheInfoRing() throws {

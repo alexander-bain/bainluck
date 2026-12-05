@@ -473,7 +473,7 @@ final class RaceChartTests: XCTestCase {
         // A LIVE board with no price keeps its frame and says why: the race is
         // still on and the reader is waiting for a number that is coming.
         let chart = try XCTUnwrap(board.chart)
-        XCTAssertEqual(chart.emptyNote, "No contender on this board has a price to chart.")
+        XCTAssertEqual(chart.emptyNote, "No contender on this board has a probability to chart.")
         XCTAssertTrue(chart.series.isEmpty)
     }
 
