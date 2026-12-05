@@ -1153,8 +1153,8 @@ CALIBRATION_CORRECTIONS = [
         "title": "Polymarket hockey sign-flip",
         "rows": 36207,
         "description": "Player-threshold props stored the OVER probability against "
-                       "the Under/No side (gotcha #17). Re-graded the Polymarket half "
-                       "(poly MCE 4.68 → 4.01).",
+                       "the Under/No side (gotcha #17). Re-graded the affected prediction-market half "
+                       "(MCE 4.68 → 4.01).",
     },
     {
         "date": "2026-07-08",
@@ -1197,7 +1197,7 @@ CALIBRATION_CORRECTIONS = [
         "rows": None,  # live count in payload.golf_placeholder_filter.excluded
         "description": "Golf winner/round-leader outcomes at >=0.80 in a "
                        "mutually-exclusive market with >=2 such outcomes are "
-                       "Kalshi one-sided-ask placeholders (mex probs can't have "
+                       "one-sided-ask placeholders (mex probs can't have "
                        "two 80%+ outcomes; 98.6% lose). Excluded; genuine single "
                        "leaders (82% win) stay in. Read-side only, no regrade.",
     },
@@ -1249,7 +1249,7 @@ CALIBRATION_CORRECTIONS = [
         "date": "2026-07-12",
         "title": "Esports match-bundle exclusion",
         "rows": None,  # live count in payload.esports_multi_bundle_filter.excluded
-        "description": "Polymarket packs a whole esports match (cumulative "
+        "description": "One prediction market packs a whole esports match (cumulative "
                        "Total-Kills Over/Under ladders per game, per-game winners, "
                        "first-blood props) into one non-partition market with >=3 "
                        "outcomes. Cumulative Over rungs legitimately resolve many "
@@ -1266,10 +1266,10 @@ CALIBRATION_CORRECTIONS = [
         "date": "2026-07-13",
         "title": "Kalshi player-prop threshold exclusion — corrected discriminator (Queue #186)",
         "rows": None,  # live count in payload.kalshi_prop_threshold_filter.excluded
-        "description": "Kalshi player-prop 'Player: N+' OVER markets (points/"
+        "description": "Player-prop 'Player: N+' OVER markets (points/"
                        "assists/goals/total-bases/hits/HR/strikeouts/rebounds/"
                        "blocks) capture a settled post-game quote as the closing "
-                       "line (Kalshi commence_time ≈ resolution time, gotcha #14) "
+                       "line (scheduled close ≈ resolution time, gotcha #14) "
                        "— '6+ total bases' at 0.96, impossible as a real OVER. "
                        "Queue #186 (2026-07-13) corrects the Queue #167 filter: a "
                        "snapshot-level verify over the Calibration Sentinel's "
@@ -1294,10 +1294,10 @@ CALIBRATION_CORRECTIONS = [
         "date": "2026-09-12",
         "title": "Prices nobody could have traded at",
         "rows": None,  # live count in payload.writer_bar_filter.excluded
-        "description": "Kalshi records an opening price only when there is a "
+        "description": "The exchange records an opening price only when there is a "
                        "real bid and the gap between buy and sell is under 50 "
                        "cents. Our scoring was less strict than that, so it was "
-                       "grading opening prices that Kalshi's own rule would "
+                       "grading opening prices that the exchange's own rule would "
                        "never have written down — a number on the screen that "
                        "no one could have traded at. Those are no longer "
                        "scored. Golf and entertainment were the worst affected: "
@@ -1582,17 +1582,17 @@ def kalshi_writer_bar_met_sql(
 KALSHI_WRITER_BAR_MET = kalshi_writer_bar_met_sql()
 
 KALSHI_WRITER_BAR_RULE_TEXT = (
-    "Excludes Kalshi outcomes whose opening probability no snapshot ever justified: "
+    "Excludes this source's outcomes whose opening probability no snapshot ever justified: "
     "the poller records an opening only when a real bid exists and the bid-ask "
     "spread is under 0.50, and these rows meet neither in any snapshot. The "
     "curve does not publish an opening its own writer would have refused. "
-    "Applied to Kalshi only; never mutates resolutions."
+    "Applied to this source only; never mutates resolutions."
 )
 
 KALSHI_LIQUIDITY_RULE_TEXT = (
     "Excludes outcomes that never showed a real bid (yes_bid > 0) or trade "
     "(last trade > 0) in any snapshot — pure one-sided, never-traded placeholder "
-    "probabilities. Applied to Kalshi only; never mutates resolutions."
+    "probabilities. Applied to this source only; never mutates resolutions."
 )
 
 #: #5355. The SQL is written inside ``_calibration_population_ctes`` (so the
@@ -1610,11 +1610,11 @@ DATAGOLF_OPENING_TIMING_RULE_TEXT = (
 #: ``_calibration_population_ctes`` so the fingerprints hash it, and this is the
 #: sentence that rides beside its count on the payload.
 GOLF_ROUND_TIMING_RULE_TEXT = (
-    "Excludes Kalshi golf round markets (round leader and round top-N) because "
+    "Excludes this source's golf round markets (round leader and round top-N) because "
     "no stored time places their probability before the round began: the only start "
-    "time Kalshi gives them is the round's close, so the stored probability can be a "
+    "time the source gives them is the round's close, so the stored probability can be a "
     "quote taken during or after the round. Tournament-long golf markets are "
-    "kept. Applied to Kalshi golf only; never mutates resolutions."
+    "kept. Applied to this golf source only; never mutates resolutions."
 )
 
 # L2-76 (#151/#997): curve-side exclusion of the Polymarket no-bid PLACEHOLDER
@@ -1699,11 +1699,11 @@ POLY_PLACEHOLDER_EXCLUDE = (
 )
 
 POLY_PLACEHOLDER_RULE_TEXT = (
-    "Excludes Polymarket outcomes near 0.50 (cp in [0.45, 0.55]) that never showed "
-    "a real bid or trade in any snapshot — Gamma synthetic placeholder probabilities, not "
+    "Excludes this source's outcomes near 0.50 (cp in [0.45, 0.55]) that never showed "
+    "a real bid or trade in any snapshot — synthetic placeholder probabilities, not "
     "genuine coin-flips (#151 census: no-bid near-0.50 resolve at 0.10–0.28 vs "
     "has-bid at 0.43–0.55). Pair-symmetric: on a two-outcome market the partner of "
-    "an excluded leg is excluded with it, because Polymarket writes only the Over "
+    "an excluded leg is excluded with it, because the source writes only the Over "
     "side from a real sportsbook and publishing the survivor alone grades half a pair. "
     "Read-side only; never mutates resolutions."
 )
@@ -2783,7 +2783,7 @@ NONEXCLUSIVE_BUNDLE_FILTER_RULE_TEXT = (
     "published probabilities sum past 1.15: a genuine partition sums to ~1 whatever it "
     "resolves to, so the sum identifies a bundle even on a day it happened to "
     "land on a single rung. Scoped per ruled (source, category) cell — never by "
-    "category alone, which was measured to take polymarket/economics from 3.91 to "
+    "category alone, which was measured to take one economics cell from 3.91 to "
     "17.75 pp. The rows are dropped from the curve, never re-graded: the many-YES "
     "grading of a cumulative ladder is correct. Read-side only; never mutates "
     "resolutions."

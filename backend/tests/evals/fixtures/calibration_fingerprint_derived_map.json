@@ -1086,7 +1086,7 @@
   ],
   "schema": "calibration-fingerprint-derived/v1",
   "source": "backend/app/tasks/precompute_calibration.py",
-  "source_sha256": "d07061982eb0b6b31a55f29519c55e8a5e5bafa9316e2d33cbc1509eb2a8f261",
+  "source_sha256": "1cec9c3032ad8e750df134117452b30d06f64d0a75e8d0ef8a390b77af42c833",
   "uncovered_behavior_or_evidence": 51,
   "uncovered_count": 78,
   "uncovered_sql_shaping": 27
