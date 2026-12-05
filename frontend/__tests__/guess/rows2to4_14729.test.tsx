@@ -270,7 +270,9 @@ describe("#14729 rows 2, 3, 4 — waiting screen vs start over, send today's gam
     });
     await flushUi();
     expect(homeSend?.textContent).toContain("Guess the Chance. Your turn:");
-    expect(homeSend?.textContent).toContain("https://bainluck.com/guess");
+    expect(homeSend?.textContent).toContain(
+      "https://www.bainluck.com/guess?utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
+    );
 
     await act(async () => {
       invokeClick(findByTestId(host, "start-over")!);
@@ -333,7 +335,9 @@ describe("#14729 rows 2, 3, 4 — waiting screen vs start over, send today's gam
 
     expect(revealSend?.textContent).toContain("They play the same cards and see your answers if you have played any so far.");
     expect(revealSend?.textContent).toContain("Guess the Chance. Your turn:");
-    expect(revealSend?.textContent).toContain("https://bainluck.com/guess");
+    expect(revealSend?.textContent).toContain(
+      "https://www.bainluck.com/guess?utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
+    );
     expect(revealSend?.textContent).toContain("#g=");
 
     const copyBtn = findByTestId(revealSend!, "reveal-send-game-panel-copy");
