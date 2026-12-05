@@ -324,7 +324,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     expect(host.querySelector('[data-testid="winner"]')).toBeNull();
     expect(host.textContent).not.toContain("🏆");
     expect(host.textContent).not.toContain("🪙");
-    expect(host.textContent).toMatch(/coin flip|tied a coin flip/i);
+    expect(host.textContent).toMatch(/beat Pure Luck by|Pure Luck beat you|You tied Pure Luck/);
   });
 
   it("hides winner headline and trophy when tied at top with another board player while keeping 1st of N place line", async () => {

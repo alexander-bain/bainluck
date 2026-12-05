@@ -108,7 +108,7 @@ import {
   type DailyCheckInState,
 } from "@/lib/guess/dailyCheckIn";
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
-import { clearGame, loadGame, loadLastPlayerName, saveGame, saveLastPlayerName, type Phase, type SavedGame } from "@/lib/guess/storage";
+import { clearGame, hasAnsweredBetCheck, loadGame, loadLastPlayerName, saveBetCheckAnswer, saveGame, saveLastPlayerName, type Phase, type SavedGame } from "@/lib/guess/storage";
 import {
   defaultReturnForecastConfig,
   evaluateReturnForecast,
@@ -960,6 +960,25 @@ export default function ChanceGame({
   const [pitchDismissed, setPitchDismissed] = useState<boolean>(() =>
     isMomentDismissed("first_guess_finish"),
   );
+  const [betCheckVisible, setBetCheckVisible] = useState(false);
+  const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
+
+  useEffect(() => {
+    if (game.phase === "reveal" && game.index === 0) {
+      if (betCheckAnswer === null && !hasAnsweredBetCheck()) {
+        setBetCheckVisible(true);
+      }
+      return;
+    }
+    setBetCheckVisible(false);
+    setBetCheckAnswer(null);
+  }, [game.phase, game.index, betCheckAnswer]);
+
+  const handleBetCheck = useCallback((answer: "yes" | "no") => {
+    saveBetCheckAnswer(answer);
+    setBetCheckAnswer(answer);
+    recordFunnelStep("G", answer === "yes" ? "bet_check_yes" : "bet_check_no", { flushImmediately: true });
+  }, []);
 
   useEffect(() => {
     setCheckInState(loadDailyCheckInState(pack.id, dailyCheckIn));
@@ -1832,14 +1851,14 @@ export default function ChanceGame({
       <div className="px-1 pb-4">
         <div className="mx-auto max-w-md space-y-4">
           <div className="pt-4 text-center">
-            <div className="mb-2 inline-flex items-center justify-center gap-2 text-5xl">
+            <div className="mb-2 inline-flex items-center justify-center text-5xl">
               <BainLuckMark size={44} />
-              <span aria-hidden="true">🎲</span>
             </div>
             <h1 className="text-3xl font-black text-text-primary">Guess the Chance</h1>
             <p className="mt-1 text-base text-text-secondary">
               {total} cards in {pack.steps.length} steps. Guess what the world thinks will happen.
             </p>
+            <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
           </div>
 
           {boardError && (
@@ -2053,7 +2072,7 @@ export default function ChanceGame({
             </li>
             <li className="flex gap-2">
               <span aria-hidden="true">🪙</span>
-              <span>The Coin plays too. It flips for every tap and leaves every slider in the middle. Beat it.</span>
+              <span>Pure Luck plays too. It flips a coin for every tap and leaves every slider in the middle. Beat it.</span>
             </li>
             <li className="flex gap-2">
               <span aria-hidden="true">🔗</span>
@@ -2213,6 +2232,44 @@ export default function ChanceGame({
             <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
               {nextWord}
             </button>
+            {game.index === 0 && betCheckVisible && (
+              <div
+                className="rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2.5"
+                data-testid="bet-check-card"
+              >
+                {betCheckAnswer === null ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-text-primary">
+                      Quick one: can you bet on anything here?
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleBetCheck("yes")}
+                        data-testid="bet-check-yes"
+                        className="min-h-[34px] rounded-lg border border-surface-border bg-surface-card px-3 text-xs font-bold text-text-primary"
+                      >
+                        Yes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBetCheck("no")}
+                        data-testid="bet-check-no"
+                        className="min-h-[34px] rounded-lg border border-surface-border bg-surface-card px-3 text-xs font-bold text-text-primary"
+                      >
+                        No
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs font-bold text-text-primary" data-testid="bet-check-reply">
+                    {betCheckAnswer === "yes"
+                      ? "Nope. Nothing to bet, nothing to buy."
+                      : "Right. Nothing to bet, nothing to buy."}
+                  </p>
+                )}
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="card-rating-bar">
               <span className="text-xs font-bold text-text-primary">Was this a good card?</span>
               <div className="flex items-center gap-1.5">
@@ -2422,13 +2479,13 @@ export default function ChanceGame({
         : `Together you scored ${together}. That beats ${report.beat} of the ${people.length} of you.`;
   const coinLine =
     together > report.coin
-      ? `The Coin scored ${report.coin}. Together you beat it by ${together - report.coin}.`
+      ? `Pure Luck scored ${report.coin}. Together you beat it by ${together - report.coin}.`
       : together < report.coin
-        ? `The Coin scored ${report.coin}. It beat the lot of you by ${report.coin - together}.`
-        : `The Coin scored ${report.coin}. A tie with a coin.`;
+        ? `Pure Luck scored ${report.coin}. It beat the lot of you by ${report.coin - together}.`
+        : `Pure Luck scored ${report.coin}. A tie.`;
   const withoutLine = report.without
     ? `Without ${report.without.name}, together you score ${report.without.score}.${
-        together <= report.coin && report.without.score > report.coin ? " You would have beaten the Coin." : ""
+        together <= report.coin && report.without.score > report.coin ? " You would have beaten Pure Luck." : ""
       }`
     : "";
 
@@ -2515,7 +2572,7 @@ export default function ChanceGame({
                 </div>
                 <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
                   {winners.length === 1 && winners[0] === COIN_NAME
-                    ? "The Coin wins. Ouch."
+                    ? "Pure Luck wins. Ouch."
                     : winners.length === 1 && winners[0] === "You"
                       ? "You win."
                       : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
@@ -2525,10 +2582,10 @@ export default function ChanceGame({
             {solo && me && (
               <p className="mt-1 text-base text-text-secondary">
                 {totalPoints(pack, me) > coinPoints
-                  ? `You beat a coin flip by ${totalPoints(pack, me) - coinPoints}.`
+                  ? `You beat Pure Luck by ${totalPoints(pack, me) - coinPoints}.`
                   : totalPoints(pack, me) < coinPoints
-                    ? `A coin flip beat you by ${coinPoints - totalPoints(pack, me)}. It happens to the best.`
-                    : "You tied a coin flip."}
+                    ? `Pure Luck beat you by ${coinPoints - totalPoints(pack, me)}. It happens to the best.`
+                    : "You tied Pure Luck."}
               </p>
             )}
           </div>
@@ -2776,7 +2833,7 @@ export default function ChanceGame({
 
         {!solo && (
           <section className={PANEL} data-testid="together">
-            <div className="text-sm font-black text-text-primary">All of you against the Coin</div>
+            <div className="text-sm font-black text-text-primary">All of you against Pure Luck</div>
             <p className="mt-1 text-sm text-text-primary">{togetherLine}</p>
             <p className="mt-1 text-sm text-text-primary">{coinLine}</p>
             {withoutLine && (
