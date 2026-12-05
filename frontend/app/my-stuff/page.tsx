@@ -7,7 +7,7 @@ import useSWR from "swr";
 import { useAuthContext } from "@/components/AuthProvider";
 import AccountPitchCard from "@/components/AccountPitchCard";
 import { dismissMoment, isMomentDismissed } from "@/lib/accountPitchMoments";
-import { fetchFeed, fetchMyTeamFutures } from "@/lib/api";
+import { fetchFeed, fetchMyTeamFutures, type SettledBatchResult } from "@/lib/api";
 import { sourceHex } from "@/lib/sourceColors";
 import type { FeedItem, FeedEventData, FeedFuturesData, FeedTournamentData, TeamFutureItem } from "@/lib/types";
 import FeedCard, { type FeedCardPinBinding } from "@/components/FeedCard";
@@ -97,6 +97,15 @@ export default function MyStuffPage() {
 // Signed-out view (State A — #14536 Places 2 & 3)
 // ---------------------------------------------------------------------------
 
+function unwrapPinnedBatch<T>(
+  raw: SettledBatchResult<T> | T[] | undefined,
+  fallbackFailedIds: number[],
+): { items: T[] | undefined; failedIds: number[] } {
+  if (!raw) return { items: undefined, failedIds: fallbackFailedIds };
+  if (Array.isArray(raw)) return { items: raw, failedIds: [] };
+  return { items: raw.items, failedIds: raw.failedIds };
+}
+
 function SignedOutMyStuffView({
   onSignInGoogle,
   onSignInApple,
@@ -132,12 +141,14 @@ function SignedOutMyStuffView({
     () => readPinnedFuturesBatch(pinnedFuturesIds),
   );
 
-  const pinnedEvents = pinnedEventsBatch?.items;
-  const failedPinnedEventIds =
-    pinnedEventsBatch?.failedIds ?? (pinnedEventsBatchError ? pinnedIds : []);
-  const pinnedFutures = pinnedFuturesBatch?.items;
-  const failedPinnedFuturesIds =
-    pinnedFuturesBatch?.failedIds ?? (pinnedFuturesBatchError ? pinnedFuturesIds : []);
+  const { items: pinnedEvents, failedIds: failedPinnedEventIds } = unwrapPinnedBatch(
+    pinnedEventsBatch,
+    pinnedEventsBatchError ? pinnedIds : [],
+  );
+  const { items: pinnedFutures, failedIds: failedPinnedFuturesIds } = unwrapPinnedBatch(
+    pinnedFuturesBatch,
+    pinnedFuturesBatchError ? pinnedFuturesIds : [],
+  );
 
   const pinnedHostCues = hostCuesForEvents(pinnedEvents ?? []);
   const hasPinned = pinnedIds.length > 0 || pinnedFuturesIds.length > 0;
@@ -349,14 +360,14 @@ function MyTeamsFeed({ principal }: { principal: string }) {
     missingPinnedIds.length > 0 ? myStuffKey(principal, "pinned-events", missingPinnedIds) : null,
     async () => bindToPrincipal(principal, await readPinnedEventsBatch(missingPinnedIds)),
   );
-  const fetchedPinnedEventsBatch = dataForPrincipal(fetchedPinnedEventsRecord, principal);
-  const fetchedPinnedEvents = fetchedPinnedEventsBatch?.items;
+  const fetchedPinnedEventsRaw = dataForPrincipal(fetchedPinnedEventsRecord, principal);
+  const { items: fetchedPinnedEvents, failedIds: rawFailedPinnedEventIds } = unwrapPinnedBatch(
+    fetchedPinnedEventsRaw,
+    fetchedPinnedEventsError ? missingPinnedIds : [],
+  );
   const failedPinnedEventIds = useMemo(
-    () =>
-      (fetchedPinnedEventsBatch?.failedIds ?? (fetchedPinnedEventsError ? missingPinnedIds : [])).filter(
-        (id) => !feedEventIds.has(id),
-      ),
-    [fetchedPinnedEventsBatch, fetchedPinnedEventsError, missingPinnedIds, feedEventIds],
+    () => rawFailedPinnedEventIds.filter((id) => !feedEventIds.has(id)),
+    [rawFailedPinnedEventIds, feedEventIds],
   );
 
   const pinnedEvents = useMemo(() => {
@@ -454,14 +465,14 @@ function MyTeamsFeed({ principal }: { principal: string }) {
       : null,
     async () => bindToPrincipal(principal, await readPinnedFuturesBatch(missingPinnedFuturesIds)),
   );
-  const fetchedPinnedFuturesBatch = dataForPrincipal(fetchedPinnedFuturesRecord, principal);
-  const fetchedPinnedFutures = fetchedPinnedFuturesBatch?.items;
+  const fetchedPinnedFuturesRaw = dataForPrincipal(fetchedPinnedFuturesRecord, principal);
+  const { items: fetchedPinnedFutures, failedIds: rawFailedPinnedFuturesIds } = unwrapPinnedBatch(
+    fetchedPinnedFuturesRaw,
+    fetchedPinnedFuturesError ? missingPinnedFuturesIds : [],
+  );
   const failedPinnedFuturesIds = useMemo(
-    () =>
-      (fetchedPinnedFuturesBatch?.failedIds ?? (fetchedPinnedFuturesError ? missingPinnedFuturesIds : [])).filter(
-        (id) => !feedFuturesIds.has(id),
-      ),
-    [fetchedPinnedFuturesBatch, fetchedPinnedFuturesError, missingPinnedFuturesIds, feedFuturesIds],
+    () => rawFailedPinnedFuturesIds.filter((id) => !feedFuturesIds.has(id)),
+    [rawFailedPinnedFuturesIds, feedFuturesIds],
   );
 
   const pinnedFutures = useMemo(() => {
