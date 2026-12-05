@@ -23,16 +23,19 @@ export function ConsentBanner() {
   }
 
   return (
-    <div className="fixed bottom-20 md:bottom-4 left-0 right-0 z-[100] p-2 sm:p-4 animate-slide-up">
+    <div
+      className="fixed bottom-[57px] md:bottom-4 left-0 right-0 z-[100] px-2 pb-1 sm:p-4 animate-slide-up"
+      data-testid="consent-banner"
+    >
       <div className="max-w-4xl mx-auto bg-surface-card rounded-xl shadow-2xl border border-surface-border overflow-hidden">
-        {/* Main Banner */}
-        <div className="p-3 sm:p-6">
-          <div className="flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4">
+        {/* Main Banner — one slim horizontal row directly above BottomNav on phones (#14729 Row 1) */}
+        <div className="px-3 py-2 sm:p-6">
+          <div className="flex flex-row items-center justify-between gap-2 sm:items-start sm:gap-4">
             {/* Icon and Text */}
-            <div className="flex-1">
-              <div className="flex items-center gap-2 mb-1 sm:mb-2">
-                <span className="text-base sm:text-xl">🍪</span>
-                <h3 className="text-sm sm:text-base font-semibold text-text-primary">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 sm:gap-2 sm:mb-2">
+                <span className="text-sm sm:text-xl" aria-hidden="true">🍪</span>
+                <h3 className="text-xs sm:text-base font-semibold text-text-primary whitespace-nowrap truncate">
                   We value your privacy
                 </h3>
               </div>
@@ -42,17 +45,17 @@ export function ConsentBanner() {
               </p>
               <button
                 onClick={() => setShowDetails(!showDetails)}
-                className="mt-1 sm:mt-2 text-xs sm:text-sm text-blue-600 hover:text-blue-700 underline underline-offset-2"
+                className="hidden sm:inline-block mt-2 text-sm text-blue-600 hover:text-blue-700 underline underline-offset-2"
               >
                 {showDetails ? 'Hide details' : 'Learn more'}
               </button>
             </div>
 
             {/* Buttons */}
-            <div className="flex flex-row gap-2 sm:gap-3 flex-shrink-0">
+            <div className="flex flex-row gap-1.5 sm:gap-3 flex-shrink-0">
               <button
                 onClick={() => setConsent('none')}
-                className="px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-text-secondary bg-charcoal/10 hover:bg-charcoal/20 rounded-lg transition-colors"
+                className="px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-text-secondary bg-charcoal/10 hover:bg-charcoal/20 rounded-lg transition-colors whitespace-nowrap"
               >
                 Decline
               </button>
@@ -64,7 +67,7 @@ export function ConsentBanner() {
               </button>
               <button
                 onClick={() => setConsent('all')}
-                className="px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-white bg-graphite hover:bg-ink rounded-lg transition-colors"
+                className="px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-white bg-graphite hover:bg-ink rounded-lg transition-colors whitespace-nowrap"
               >
                 Accept
               </button>

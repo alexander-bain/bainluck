@@ -36,15 +36,15 @@ function dialogClass(): string {
 describe("#10404 the fullscreen chart sits above the first-visit privacy banner", () => {
   it("its layer is strictly higher than the banner's, read from the banner's source", () => {
     const banner = readFileSync(join(process.cwd(), "components/Analytics/ConsentBanner.tsx"), "utf8");
-    const bannerClass = banner.match(/className="(fixed bottom-20[^"]*)"/);
+    const bannerClass = banner.match(/className="(fixed bottom-[^"]*)"/);
     expect(bannerClass).not.toBeNull();
     // Strictly greater: an equal layer is the defect, because DOM order then
     // decides and the banner is mounted later.
     expect(zOf(dialogClass())).toBeGreaterThan(zOf(bannerClass![1]));
   });
 
-  it("CONTROL — the banner itself is untouched: it still shows, at its own layer, once the dialog closes", () => {
+  it("CONTROL — the banner itself still sits anchored above mobile nav at its own z-[100] layer", () => {
     const banner = readFileSync(join(process.cwd(), "components/Analytics/ConsentBanner.tsx"), "utf8");
-    expect(banner).toContain('className="fixed bottom-20 md:bottom-4 left-0 right-0 z-[100] p-2 sm:p-4 animate-slide-up"');
+    expect(banner).toContain('className="fixed bottom-[57px] md:bottom-4 left-0 right-0 z-[100] px-2 pb-1 sm:p-4 animate-slide-up"');
   });
 });
