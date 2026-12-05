@@ -838,4 +838,24 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
             to: outDir.appendingPathComponent("futures-atlas-a11y-390px.png")
         )
     }
+
+    func testBuildWithRepeatedOutcomeIdInLockedOrderKeepsFirstPositionWithoutTrapping() {
+        let market = makeMarket(
+            id: 65521799,
+            name: "Duplicate ID Field",
+            outcomes: [
+                makeOutcomeDict(id: 1, name: "Candidate A", probability: 0.70),
+                makeOutcomeDict(id: 2, name: "Candidate B", probability: 0.30),
+            ]
+        )
+
+        // Repeated id 2 at index 2 must keep its first position (index 0, ahead of id 1).
+        let presentation = FuturesAtlasPresentation11666.build(
+            market: market,
+            now: referenceNow,
+            lockedOutcomeOrder: [2, 1, 2]
+        )
+
+        XCTAssertEqual(presentation.body.listedRows.map(\.id), [2, 1])
+    }
 }
