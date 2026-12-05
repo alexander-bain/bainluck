@@ -24,7 +24,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
-import { saveGame } from "@/lib/guess/storage";
+import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import {
   TOO_FEW_PLAYERS_LINE,
   evaluateReturnForecast,
@@ -167,6 +167,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date("2026-12-04T20:00:00Z") });
     localStorage.clear();
+    saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,

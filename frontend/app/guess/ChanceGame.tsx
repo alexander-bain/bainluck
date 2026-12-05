@@ -108,7 +108,7 @@ import {
   type DailyCheckInState,
 } from "@/lib/guess/dailyCheckIn";
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
-import { clearGame, loadGame, loadLastPlayerName, saveGame, saveLastPlayerName, type Phase, type SavedGame } from "@/lib/guess/storage";
+import { clearGame, hasAnsweredBetCheck, loadGame, loadLastPlayerName, saveBetCheckAnswer, saveGame, saveLastPlayerName, type Phase, type SavedGame } from "@/lib/guess/storage";
 import {
   defaultReturnForecastConfig,
   evaluateReturnForecast,
@@ -489,22 +489,27 @@ function StepTable({
   );
 }
 
-/** The message to send, with a button to share it and one to copy it. */
+/** The message to send, with a phone share-sheet view or desktop text-box fallback (#14729 652: A). */
 function SharePanel({
   message,
+  shareUrl,
+  shareText,
   canShare,
   testId,
   onShared,
 }: {
   message: string;
+  shareUrl: string;
+  shareText?: string;
   canShare: boolean;
   testId: string;
   onShared?: (method: "native_share" | "copy") => void;
 }) {
   const [copied, setCopied] = useState<"" | "yes" | "select">("");
+  const [sent, setSent] = useState(false);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(message);
+      await navigator.clipboard.writeText(canShare ? shareUrl : message);
       setCopied("yes");
       onShared?.("copy");
     } catch {
@@ -513,12 +518,40 @@ function SharePanel({
   };
   const share = async () => {
     try {
-      await navigator.share({ text: message });
+      await navigator.share({
+        url: shareUrl,
+        text: shareText ?? "Play today's Guess the Chance.",
+      });
+      setSent(true);
       onShared?.("native_share");
     } catch {
       // The person closed the share sheet. Nothing to do.
     }
   };
+  const linkHasGroup = /[?&]group=[^&#]+/.test(shareUrl);
+  if (canShare) {
+    return (
+      <div data-testid={testId} className="mt-2">
+        <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
+          Send to a friend
+        </button>
+        {sent && (
+          <p className="mt-2 text-xs font-semibold text-accent-success" data-testid={`${testId}-sent`}>
+            {linkHasGroup ? "Sent. When they finish, their score shows up on this board." : "Sent."}
+          </p>
+        )}
+        <button
+          type="button"
+          className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
+          onClick={copy}
+          data-testid={`${testId}-copy`}
+        >
+          {copied === "yes" ? "Link copied" : "Copy link"}
+        </button>
+        {copied === "select" && <p className="mt-1 text-center text-xs text-text-secondary">Copying is blocked here.</p>}
+      </div>
+    );
+  }
   return (
     <div data-testid={testId}>
       <textarea
@@ -531,17 +564,40 @@ function SharePanel({
         className="mt-2 w-full rounded-2xl border-2 border-surface-border bg-surface-elevated p-3 text-sm text-text-primary [overflow-wrap:anywhere]"
       />
       <div className="mt-2 flex gap-2">
-        {canShare && (
-          <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
-            Share
-          </button>
-        )}
-        <button type="button" className={canShare ? QUIET : PRIMARY} onClick={copy} data-testid={`${testId}-copy`}>
+        <button type="button" className={PRIMARY} onClick={copy} data-testid={`${testId}-copy`}>
           {copied === "yes" ? "Copied" : "Copy"}
         </button>
       </div>
       {copied === "select" && <p className="mt-2 text-sm text-text-secondary">Copying is blocked here. Tap the message, select all, and copy it.</p>}
     </div>
+  );
+}
+
+/** Collapsible "Send today's game" share box shared by Home and card reveals (#14729). */
+function SendTodaysGame({
+  message,
+  shareUrl,
+  shareText,
+  canShare,
+  testId,
+  onShared,
+}: {
+  message: string;
+  shareUrl: string;
+  shareText?: string;
+  canShare: boolean;
+  testId: string;
+  onShared: (method: "native_share" | "copy") => void;
+}) {
+  return (
+    <details
+      className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
+      data-testid={testId}
+    >
+      <summary className="min-h-[28px] cursor-pointer font-bold">Send today&apos;s game</summary>
+      <p className="mt-1 text-text-secondary">They play the same cards and see your answers if you have played any so far.</p>
+      <SharePanel message={message} shareUrl={shareUrl} shareText={shareText} canShare={canShare} testId={`${testId}-panel`} onShared={onShared} />
+    </details>
   );
 }
 
@@ -960,6 +1016,15 @@ export default function ChanceGame({
   const [pitchDismissed, setPitchDismissed] = useState<boolean>(() =>
     isMomentDismissed("first_guess_finish"),
   );
+  const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask" | "replied">("hidden");
+  const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
+
+  const handleBetCheck = useCallback((answer: "yes" | "no") => {
+    saveBetCheckAnswer(answer);
+    setBetCheckAnswer(answer);
+    setBetCheckStage("replied");
+    recordFunnelStep("G", answer === "yes" ? "bet_check_yes" : "bet_check_no", { flushImmediately: true });
+  }, []);
 
   useEffect(() => {
     setCheckInState(loadDailyCheckInState(pack.id, dailyCheckIn));
@@ -1287,8 +1352,10 @@ export default function ChanceGame({
 
   // The clock for a decision starts when the card is in front of the player.
   useEffect(() => {
-    if (game.phase === "play" && shownAt.current.at !== draftAt) shownAt.current = { at: draftAt, time: Date.now() };
-  }, [game.phase, draftAt]);
+    if (game.phase === "play" && betCheckStage === "hidden" && shownAt.current.at !== draftAt) {
+      shownAt.current = { at: draftAt, time: Date.now() };
+    }
+  }, [game.phase, betCheckStage, draftAt]);
 
   // ---- actions -------------------------------------------------------------
 
@@ -1330,6 +1397,12 @@ export default function ChanceGame({
     setPendingJoinBoard(false);
     setSaveStatus("idle");
     setSaveError(null);
+    if (!hasAnsweredBetCheck()) {
+      setBetCheckAnswer(null);
+      setBetCheckStage("ask");
+    } else {
+      setBetCheckStage("hidden");
+    }
     trackGuessGameStart({
       guess_day: pack.id,
       player_count: all.length,
@@ -1349,6 +1422,12 @@ export default function ChanceGame({
     setShowStartBoard(false);
     setPublicPage(1);
     setPendingJoinBoard(false);
+    if (saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
+      setBetCheckAnswer(null);
+      setBetCheckStage("ask");
+    } else {
+      setBetCheckStage("hidden");
+    }
     setGame({ phase: saved.phase, index: saved.index, turn: saved.turn, here: saved.here, link: saved.link });
     setSaved(null);
   }, [saved, isLegacyPack, groupCode, loadBoard, effectiveReturnStage]);
@@ -1367,6 +1446,8 @@ export default function ChanceGame({
     autoSubmittedRef.current = null;
     setSaveStatus("idle");
     setSaveError(null);
+    setBetCheckStage("hidden");
+    setBetCheckAnswer(null);
     setGame((g) => ({ ...FRESH, link: g.link }));
   }, [pack.id]);
 
@@ -1832,14 +1913,14 @@ export default function ChanceGame({
       <div className="px-1 pb-4">
         <div className="mx-auto max-w-md space-y-4">
           <div className="pt-4 text-center">
-            <div className="mb-2 inline-flex items-center justify-center gap-2 text-5xl">
+            <div className="mb-2 inline-flex items-center justify-center text-5xl">
               <BainLuckMark size={44} />
-              <span aria-hidden="true">🎲</span>
             </div>
             <h1 className="text-3xl font-black text-text-primary">Guess the Chance</h1>
             <p className="mt-1 text-base text-text-secondary">
               {total} cards in {pack.steps.length} steps. Guess what the world thinks will happen.
             </p>
+            <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
           </div>
 
           {boardError && (
@@ -1910,72 +1991,92 @@ export default function ChanceGame({
                 <button type="button" className={PRIMARY} onClick={carryOn} data-testid="carry-on">
                   Carry on
                 </button>
-                <button type="button" className={QUIET} onClick={startOver}>
+                <button type="button" className={QUIET} onClick={startOver} data-testid="start-over">
                   Start over
                 </button>
               </div>
             </div>
           )}
 
-          <div className={PANEL}>
-            <label htmlFor="guess-name" className="text-sm font-black text-text-primary">
-              Who is playing on this phone?
-            </label>
-            {names.length > 0 && (
-              <ul className="mt-2 flex flex-wrap gap-2">
-                {names.map((n) => (
-                  <li key={n} className="flex items-center gap-1 rounded-full bg-surface-elevated py-1 pl-3 pr-1 text-sm font-bold text-text-primary">
-                    {n}
-                    <button
-                      type="button"
-                      aria-label={`Remove ${n}`}
-                      onClick={() => setNames((all) => all.filter((x) => x !== n))}
-                      className="flex h-7 w-7 items-center justify-center rounded-full text-text-secondary"
-                    >
-                      ✕
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="mt-2 flex gap-2">
-              <input
-                id="guess-name"
-                data-testid="name-input"
-                value={nameDraft}
-                onChange={(e) => setNameDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") addName();
-                }}
-                maxLength={12}
-                autoComplete="given-name"
-                placeholder={names.length === 0 ? "Your first name" : "Another name"}
-                className="min-h-[48px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-base font-bold text-text-primary placeholder:text-text-muted"
-              />
-              <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || names.length >= MAX_HERE}>
-                Add
+          {!saved && (
+            <div className={PANEL} data-testid="start-panel">
+              <label htmlFor="guess-name" className="text-sm font-black text-text-primary">
+                Who is playing on this phone?
+              </label>
+              {names.length > 0 && (
+                <ul className="mt-2 flex flex-wrap gap-2">
+                  {names.map((n) => (
+                    <li key={n} className="flex items-center gap-1 rounded-full bg-surface-elevated py-1 pl-3 pr-1 text-sm font-bold text-text-primary">
+                      {n}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${n}`}
+                        onClick={() => setNames((all) => all.filter((x) => x !== n))}
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-text-secondary"
+                      >
+                        ✕
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="mt-2 flex gap-2">
+                <input
+                  id="guess-name"
+                  data-testid="name-input"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") addName();
+                  }}
+                  maxLength={12}
+                  autoComplete="given-name"
+                  placeholder={names.length === 0 ? "Your first name" : "Add a second player (optional)"}
+                  className="min-h-[48px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-bold text-text-primary placeholder:text-sm placeholder:text-text-muted"
+                />
+                <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || names.length >= MAX_HERE} data-testid="add-name-button">
+                  Add
+                </button>
+              </div>
+              <p className="mt-2 text-sm text-text-secondary" data-testid="name-board-notice">
+                {isLegacyPack
+                  ? "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
+                  : `No name needed. Add one to be on ${dayPossessive} public board, or add several to pass one phone around. A nickname is fine.`}
+              </p>
+              {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
+                <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
+                  Letters, numbers, spaces, periods, apostrophes, and hyphens only.
+                </p>
+              )}
+              <button
+                type="button"
+                className={`${PRIMARY} mt-3`}
+                onClick={start}
+                disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
+                data-testid="start-button"
+              >
+                Start
               </button>
             </div>
-            <p className="mt-2 text-sm text-text-secondary" data-testid="name-board-notice">
-              {isLegacyPack
-                ? "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
-                : `No name needed. Add one to be on ${dayPossessive} public board, or add several to pass one phone around. A nickname is fine.`}
-            </p>
-            {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
-              <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
-                Letters, numbers, spaces, periods, apostrophes, and hyphens only.
-              </p>
-            )}
-            <button
-              type="button"
-              className={`${PRIMARY} mt-3`}
-              onClick={start}
-              disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
-              data-testid="start-button"
-            >
-              Start
-            </button>
-          </div>
+          )}
+
+          <SendTodaysGame
+            message={shareMessage([], 0, url)}
+            shareUrl={url}
+            shareText="Think you can beat Pure Luck today?"
+            canShare={canShare}
+            testId="home-send-game"
+            onShared={(method) => {
+              recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+              trackGuessLinkShare({
+                guess_day: pack.id,
+                share_method: method,
+                share_surface: "home",
+                has_group: Boolean(groupCode),
+                is_legacy_pack: isLegacyPack,
+              });
+            }}
+          />
 
           {!isLegacyPack && (
             <div className="space-y-3" data-testid="start-board-section">
@@ -2053,7 +2154,7 @@ export default function ChanceGame({
             </li>
             <li className="flex gap-2">
               <span aria-hidden="true">🪙</span>
-              <span>The Coin plays too. It flips for every tap and leaves every slider in the middle. Beat it.</span>
+              <span>Pure Luck plays too. It flips a coin for every tap and leaves every slider in the middle. Beat it.</span>
             </li>
             <li className="flex gap-2">
               <span aria-hidden="true">🔗</span>
@@ -2094,6 +2195,67 @@ export default function ChanceGame({
   );
 
   if (game.phase === "play") {
+    if (game.index === 0 && betCheckStage !== "hidden") {
+      return (
+        <div className="px-1 pb-4">
+          <div className="mx-auto max-w-md space-y-2">
+            {boardError && (
+              <BoardErrorBanner
+                message={boardError}
+                canRetry={Boolean(groupCode)}
+                onRetry={() => {
+                  if (groupCode) void loadBoard(groupCode);
+                }}
+              />
+            )}
+            <Board rows={rows} />
+            <section className={`${PANEL} mt-2 space-y-4`} data-testid="bet-check-gate">
+              {betCheckStage === "ask" ? (
+                <>
+                  <h2 className="text-lg font-black leading-snug text-text-primary">
+                    Quick one before you start: can you bet on anything here?
+                  </h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleBetCheck("yes")}
+                      data-testid="bet-check-yes"
+                      className="min-h-[52px] rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary active:scale-95"
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBetCheck("no")}
+                      data-testid="bet-check-no"
+                      className="min-h-[52px] rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary active:scale-95"
+                    >
+                      No
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-lg font-black leading-snug text-text-primary" data-testid="bet-check-reply">
+                    {betCheckAnswer === "yes"
+                      ? "Nope. Nothing to bet, nothing to buy."
+                      : "Right. Nothing to bet, nothing to buy."}
+                  </p>
+                  <button
+                    type="button"
+                    className={PRIMARY}
+                    onClick={() => setBetCheckStage("hidden")}
+                    data-testid="bet-check-begin"
+                  >
+                    Start card 1
+                  </button>
+                </>
+              )}
+            </section>
+          </div>
+        </div>
+      );
+    }
     const who = game.here[game.turn];
     const earlier = people.filter((p) => p.from !== "here" && p.guesses[game.index] !== null).map((p) => p.name);
     // A tap card has nothing to lock in until something is tapped.
@@ -2113,6 +2275,11 @@ export default function ChanceGame({
           )}
           <Board rows={rows} />
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
+            {game.index === 0 && game.here.length >= 2 && (
+              <p className="rounded-2xl bg-surface-elevated px-3 py-2 text-sm font-bold text-text-primary" data-testid="pass-phone-notice">
+                Pass the phone: {game.here[0].name} goes first, then {game.here[1].name}.
+              </p>
+            )}
             {cardHead(false)}
             <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={setDraft} />
           </section>
@@ -2264,6 +2431,23 @@ export default function ChanceGame({
                 </div>
               </div>
             )}
+            <SendTodaysGame
+              message={shareMessage([], 0, url)}
+              shareUrl={url}
+              shareText="Think you can beat Pure Luck today?"
+              canShare={canShare}
+              testId="reveal-send-game"
+              onShared={(method) => {
+                recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+                trackGuessLinkShare({
+                  guess_day: pack.id,
+                  share_method: method,
+                  share_surface: "card_reveal",
+                  has_group: Boolean(groupCode),
+                  is_legacy_pack: isLegacyPack,
+                });
+              }}
+            />
           </section>
         </div>
       </div>
@@ -2335,6 +2519,8 @@ export default function ChanceGame({
               <p className="mt-1 text-text-secondary">They play the same cards and see your answers as they go. You can carry on here either way.</p>
               <SharePanel
                 message={stepMessage}
+                shareUrl={url}
+                shareText={`Play ${info.name} on Guess the Chance.`}
                 canShare={canShare}
                 testId="step-share-panel"
                 onShared={(method) => {
@@ -2422,13 +2608,13 @@ export default function ChanceGame({
         : `Together you scored ${together}. That beats ${report.beat} of the ${people.length} of you.`;
   const coinLine =
     together > report.coin
-      ? `The Coin scored ${report.coin}. Together you beat it by ${together - report.coin}.`
+      ? `Pure Luck scored ${report.coin}. Together you beat it by ${together - report.coin}.`
       : together < report.coin
-        ? `The Coin scored ${report.coin}. It beat the lot of you by ${report.coin - together}.`
-        : `The Coin scored ${report.coin}. A tie with a coin.`;
+        ? `Pure Luck scored ${report.coin}. It beat the lot of you by ${report.coin - together}.`
+        : `Pure Luck scored ${report.coin}. A tie.`;
   const withoutLine = report.without
     ? `Without ${report.without.name}, together you score ${report.without.score}.${
-        together <= report.coin && report.without.score > report.coin ? " You would have beaten the Coin." : ""
+        together <= report.coin && report.without.score > report.coin ? " You would have beaten Pure Luck." : ""
       }`
     : "";
 
@@ -2515,7 +2701,7 @@ export default function ChanceGame({
                 </div>
                 <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
                   {winners.length === 1 && winners[0] === COIN_NAME
-                    ? "The Coin wins. Ouch."
+                    ? "Pure Luck wins. Ouch."
                     : winners.length === 1 && winners[0] === "You"
                       ? "You win."
                       : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
@@ -2525,10 +2711,10 @@ export default function ChanceGame({
             {solo && me && (
               <p className="mt-1 text-base text-text-secondary">
                 {totalPoints(pack, me) > coinPoints
-                  ? `You beat a coin flip by ${totalPoints(pack, me) - coinPoints}.`
+                  ? `You beat Pure Luck by ${totalPoints(pack, me) - coinPoints}.`
                   : totalPoints(pack, me) < coinPoints
-                    ? `A coin flip beat you by ${coinPoints - totalPoints(pack, me)}. It happens to the best.`
-                    : "You tied a coin flip."}
+                    ? `Pure Luck beat you by ${coinPoints - totalPoints(pack, me)}. It happens to the best.`
+                    : "You tied Pure Luck."}
               </p>
             )}
           </div>
@@ -2597,6 +2783,12 @@ export default function ChanceGame({
           )}
           <SharePanel
             message={message}
+            shareUrl={url}
+            shareText={
+              winners.length === 1
+                ? `${winners[0]} scored ${final[0].points} on Guess the Chance.`
+                : "Play today's Guess the Chance."
+            }
             canShare={canShare}
             testId="share-panel"
             onShared={(method) => {
@@ -2776,7 +2968,7 @@ export default function ChanceGame({
 
         {!solo && (
           <section className={PANEL} data-testid="together">
-            <div className="text-sm font-black text-text-primary">All of you against the Coin</div>
+            <div className="text-sm font-black text-text-primary">All of you against Pure Luck</div>
             <p className="mt-1 text-sm text-text-primary">{togetherLine}</p>
             <p className="mt-1 text-sm text-text-primary">{coinLine}</p>
             {withoutLine && (
