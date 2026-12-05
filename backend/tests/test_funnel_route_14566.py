@@ -519,3 +519,50 @@ async def test_funnel_count_accepts_all_18_return_basis_steps_with_closed_6_fiel
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_funnel_count_accepts_bet_check_steps_on_door_g(monkeypatch):
+    """#14729 row 9 — bet_check_yes and bet_check_no are closed Door G steps."""
+    monkeypatch.setenv("ADMIN_SECRET", "top-secret-admin-value-for-test-only-12345")
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "alex@bainluck.com")
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[FunnelStepCounter.__table__])
+    session_factory = sessionmaker(engine, expire_on_commit=False)
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    from app.routes import funnel as funnel_route
+
+    app.dependency_overrides[get_db_rw] = _override_db
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[funnel_route.admin_account_identity] = lambda: MagicMock(
+        id=1, email="alex@bainluck.com"
+    )
+    try:
+        with patch("app.main.init_db", new_callable=AsyncMock):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                r = await client.post(
+                    "/api/funnel/count",
+                    json={
+                        "items": [
+                            {"step": "bet_check_yes", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "count": 1},
+                            {"step": "bet_check_no", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "count": 1},
+                        ]
+                    },
+                )
+                assert r.status_code == 202
+                summary = await client.get(
+                    "/api/admin/funnel-summary?days=1&end_day=2026-12-04",
+                    headers={"Authorization": "Bearer top-secret-admin-value-for-test-only-12345"},
+                )
+                assert summary.status_code == 200
+                doors = {d["door"]: d["totals"] for d in summary.json()["doors"]}
+                assert doors["G"]["bet_check_yes"] == 1
+                assert doors["G"]["bet_check_no"] == 1
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
