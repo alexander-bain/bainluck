@@ -42,6 +42,78 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
         XCTAssertEqual(comps.minute, 0)
     }
 
+    func testEastOfPacificClockEitherSideOfPacificMidnightUsesPacificDay() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+
+        // 01:00 EST on Dec 6 == 22:00 PST on Dec 5 (before Pacific midnight):
+        // having played Dec 5's set must still remind at 9:00 AM EST on Dec 6 for Dec 6's set.
+        let beforePTMidnight = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 1, minute: 0)))
+        let eastBeforePlayed = DailyGameMorningReminder14725.nextFireDateComponents(
+            now: beforePTMidnight, playedToday: true, calendar: cal
+        )
+        XCTAssertEqual(eastBeforePlayed.year, 2026)
+        XCTAssertEqual(eastBeforePlayed.month, 12)
+        XCTAssertEqual(eastBeforePlayed.day, 6)
+        XCTAssertEqual(eastBeforePlayed.hour, 9)
+
+        let eastBeforeUnplayed = DailyGameMorningReminder14725.nextFireDateComponents(
+            now: beforePTMidnight, playedToday: false, calendar: cal
+        )
+        XCTAssertEqual(eastBeforeUnplayed.day, 6)
+        XCTAssertEqual(eastBeforeUnplayed.hour, 9)
+
+        // 03:30 EST on Dec 6 == 00:30 PST on Dec 6 (after Pacific midnight):
+        // Dec 6 is now the active Pacific set, so playedToday skips Dec 6 and picks Dec 7.
+        let afterPTMidnight = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 3, minute: 30)))
+        let eastAfterPlayed = DailyGameMorningReminder14725.nextFireDateComponents(
+            now: afterPTMidnight, playedToday: true, calendar: cal
+        )
+        XCTAssertEqual(eastAfterPlayed.day, 7)
+        XCTAssertEqual(eastAfterPlayed.hour, 9)
+
+        let eastAfterUnplayed = DailyGameMorningReminder14725.nextFireDateComponents(
+            now: afterPTMidnight, playedToday: false, calendar: cal
+        )
+        XCTAssertEqual(eastAfterUnplayed.day, 6)
+        XCTAssertEqual(eastAfterUnplayed.hour, 9)
+    }
+
+    func testWestOfPacificClockEitherSideOfPacificMidnightUsesPacificDay() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try XCTUnwrap(TimeZone(identifier: "Pacific/Honolulu"))
+
+        // 21:30 HST on Dec 5 == 23:30 PST on Dec 5 (before Pacific midnight):
+        // Dec 5 PT played -> Dec 6 9:00 AM HST (== Dec 6 11:00 AM PST) is the next Pacific day.
+        let beforePTMidnight = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 21, minute: 30)))
+        let westBeforePlayed = DailyGameMorningReminder14725.nextFireDateComponents(
+            now: beforePTMidnight, playedToday: true, calendar: cal
+        )
+        XCTAssertEqual(westBeforePlayed.day, 6)
+        XCTAssertEqual(westBeforePlayed.hour, 9)
+
+        let westBeforeUnplayed = DailyGameMorningReminder14725.nextFireDateComponents(
+            now: beforePTMidnight, playedToday: false, calendar: cal
+        )
+        XCTAssertEqual(westBeforeUnplayed.day, 6)
+        XCTAssertEqual(westBeforeUnplayed.hour, 9)
+
+        // 22:30 HST on Dec 5 == 00:30 PST on Dec 6 (after Pacific midnight):
+        // Dec 6 PT is already active and played -> next reminder must wait until Dec 7 (not Dec 6).
+        let afterPTMidnight = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 22, minute: 30)))
+        let westAfterPlayed = DailyGameMorningReminder14725.nextFireDateComponents(
+            now: afterPTMidnight, playedToday: true, calendar: cal
+        )
+        XCTAssertEqual(westAfterPlayed.day, 7)
+        XCTAssertEqual(westAfterPlayed.hour, 9)
+
+        let westAfterUnplayed = DailyGameMorningReminder14725.nextFireDateComponents(
+            now: afterPTMidnight, playedToday: false, calendar: cal
+        )
+        XCTAssertEqual(westAfterUnplayed.day, 6)
+        XCTAssertEqual(westAfterUnplayed.hour, 9)
+    }
+
     func testStrip7CopyWithAndWithoutStreakContainsNoRuledWords() {
         let zero = DailyGameMorningReminder14725.notificationContent(streak: 0)
         XCTAssertEqual(zero.title, "Today's 15 cards are ready")
