@@ -26,6 +26,21 @@ NOW = datetime(2026, 12, 4, 23, 0, tzinfo=timezone.utc)
 GROUPINGS_DIR = Path(__file__).resolve().parents[1] / "data" / "groupings"
 
 
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz is not None else NOW.replace(tzinfo=None)
+
+    @classmethod
+    def utcnow(cls):
+        return NOW.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.utils.container_machinery.datetime", _FrozenDateTime)
+
+
 def _ai_math_sample_markets(lead_count: str = "0") -> list[dict]:
     lead_prob = 0.53
     other_prob = 0.38 if lead_count != "1" else 0.28
