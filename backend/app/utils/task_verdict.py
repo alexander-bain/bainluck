@@ -736,6 +736,9 @@ ENFORCED_TASKS = frozenset({
     # #14564 / 606: A, 609: A: return forecast + morning grading.
     "compute_guess_return_forecast",   # terminal + status + estimated_cost_usd
     "grade_guess_return_forecast",     # terminal + n_graded + model_beats_plain
+    # #14183 5(a): live-feed 30s republisher; returns complete (all published or idle
+    # no_live_shapes), partial (pass_wall_cap / subset), failed (0 of N), skipped (disabled).
+    "prewarm_live_feed_shapes",        # terminal + shapes_published + shapes_targeted
 })
 
 
