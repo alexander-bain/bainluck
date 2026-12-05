@@ -885,29 +885,49 @@ final class IPadAndMacPassSat7Tests: XCTestCase {
         .environment(\.followManager295A, emptyProofFollows)
         let img = captureViewport(myStuffIPad, size: CGSize(width: 834, height: 1194), scale: 1.0, window: window)
         let cg = try XCTUnwrap(img.cgImage)
-        let data = try XCTUnwrap(cg.dataProvider?.data) as Data
-        let bpr = cg.bytesPerRow
-        var widestInkRun = 0
-        // Look for the button's dark ink fill across the viewport. Its position
-        // and color changed when the account card replaced the old prompt.
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let bitmap = try XCTUnwrap(CGContext(
+            data: nil,
+            width: cg.width,
+            height: cg.height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        bitmap.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        let bytesPerRow = bitmap.bytesPerRow
+        let pixels = Data(bytes: try XCTUnwrap(bitmap.data), count: bytesPerRow * cg.height)
+
+        let traits = UITraitCollection(userInterfaceStyle: .light)
+        let fill = UIColor(DS.textPrimary).resolvedColor(with: traits).cgColor
+        let fillComponents = try XCTUnwrap(
+            fill.converted(to: colorSpace, intent: .defaultIntent, options: nil)?.components
+        )
+        let fillRed = Int((fillComponents[0] * 255).rounded())
+        let fillGreen = Int((fillComponents[1] * 255).rounded())
+        let fillBlue = Int((fillComponents[2] * 255).rounded())
+        let channelTolerance = 4
+        var widestFillRun = 0
         for y in 0..<cg.height {
             var run = 0
             for x in 0..<cg.width {
-                let off = y * bpr + x * 4
-                let r = data[off], g = data[off + 1], b = data[off + 2]
-                if r < 48 && g < 48 && b < 48 {
+                let offset = y * bytesPerRow + x * 4
+                if abs(Int(pixels[offset]) - fillRed) <= channelTolerance,
+                   abs(Int(pixels[offset + 1]) - fillGreen) <= channelTolerance,
+                   abs(Int(pixels[offset + 2]) - fillBlue) <= channelTolerance {
                     run += 1
-                    widestInkRun = max(widestInkRun, run)
+                    widestFillRun = max(widestFillRun, run)
                 } else {
                     run = 0
                 }
             }
         }
-        XCTAssertGreaterThanOrEqual(widestInkRun, 440, "Continue with Apple must render at about 492 pt wide")
+        XCTAssertGreaterThanOrEqual(widestFillRun, 440, "Continue with Apple must render at about 492 pt wide")
         XCTAssertLessThanOrEqual(
-            widestInkRun,
+            widestFillRun,
             510,
-            "Continue with Apple must fit inside the centered column, got \(widestInkRun) pt"
+            "Continue with Apple must fit inside the centered column, got \(widestFillRun) pt"
         )
 
         // Also export a 390×844 compact iPhone control render of PreferencesView
