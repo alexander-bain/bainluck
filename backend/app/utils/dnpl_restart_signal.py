@@ -68,17 +68,15 @@ class IdentityChangedRestartController:
         """Request clean drain+exit on live `identity_changed` iff safe."""
         if self._triggered:
             return False
-        if (
-            current_primary is not None
-            and self._latched_failed_primary is not None
-            and current_primary == self._latched_failed_primary
+        if self._latched_failed_primary is not None and (
+            current_primary is None or current_primary == self._latched_failed_primary
         ):
             if not self._suppressed_logged:
                 self._suppressed_logged = True
                 logger.warning(
                     "DNPL identity_changed (%s) suppressed: primary %s already failed startup auto-rebind; staying on committed delivery",
                     source,
-                    format_primary(current_primary),
+                    format_primary(self._latched_failed_primary),
                 )
             return False
         uptime = self.uptime_s
