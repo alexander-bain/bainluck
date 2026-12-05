@@ -117,7 +117,7 @@ final class DailyGameBetCheck632Tests: XCTestCase {
         XCTAssertFalse(day2VM.showsBetCheckBeforeCard1)
     }
 
-    func testCopyExcludesDisallowedFillerAndArrowAndKeepsSwitchOff() throws {
+    func testCopyExcludesDisallowedFillerAndArrowAndFeatureSwitchFailsClosed() throws {
         XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
         XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
         XCTAssertEqual(DailyGameCopy12619.nextCardButton, "Next card")
