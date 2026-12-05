@@ -17364,11 +17364,14 @@ async def _score_futures(
             # both database arms are `IN`-list reads keyed on a bookmaker, so
             # `withheld_price_outcome_ids_for_markets` batches the Kalshi arm to
             # one call and the midpoint arm to one per venue. See its docstring.
+            from app.utils.futures_price_screen import load_thin_midpoint_trades
+
+            thin_trades = await load_thin_midpoint_trades(db, loaded)
+            withheld = await withheld_price_outcome_ids_for_markets(
+                db, loaded, **({"thin_midpoint_trades": thin_trades} if thin_trades else {})
+            )
             plain_rows = _futures_snapshot.to_plain(
-                loaded,
-                withheld_by_market=await withheld_price_outcome_ids_for_markets(
-                    db, loaded
-                ),
+                loaded, withheld_by_market=withheld, thin_midpoint_trades=thin_trades
             )
             outcome_rows = [
                 outcome

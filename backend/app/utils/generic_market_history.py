@@ -77,6 +77,7 @@ SCALE = "venue_yes_probability_raw"
 #: Sources with a history endpoint. Anything else has no venue series to fetch
 #: and its captures are all there is.
 VENUE_SOURCES = ("kalshi", "polymarket")
+TRADE_EXECUTION_TIER = "venue_trade_execution"
 
 #: A cached point may not claim to have been observed after the payload that
 #: carries it was built. The slack absorbs venue/our clock skew and a candle
@@ -327,15 +328,19 @@ def build_payload(
     outcomes: dict[str, dict] = {}
     for outcome_id, entry in entries.items():
         points: Sequence[VenuePoint] = entry.get("points") or []
-        if not points:
+        executions = entry.get("executions") or []
+        if not points and not executions:
             continue
-        outcomes[str(int(outcome_id))] = {
+        item = {
             "outcome_id": int(outcome_id),
             "contract": entry["contract"],
             "points": [p.as_row() for p in points],
-            "observed_through": points[-1].observed_at.isoformat(),
+            "observed_through": points[-1].observed_at.isoformat() if points else None,
         }
-    status = "degraded" if degraded else ("ok" if outcomes else "empty")
+        if executions:
+            item["executions"] = [trade.as_row() for trade in executions]
+        outcomes[str(int(outcome_id))] = item
+    status = "degraded" if degraded else ("ok" if any(e["points"] for e in outcomes.values()) else "empty")
     return {
         "schema": SCHEMA,
         "version": CACHE_VERSION,

@@ -13,7 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+from app.services.durable_snapshot_reads import read_snapshots
 from app.utils.feed_market_quality import is_empty_book_midpoint
+from app.utils.futures_dated_trades import marked_trade_outcome_ids
 from app.utils.futures_unsupported_price import (
     MIDPOINT_TRADE_SOURCES,
     field_names_two_favourites,
@@ -30,6 +32,13 @@ from app.utils.futures_unsupported_price import (
     price_refuted_by_live_book,
     row_carries_a_verdict,
     unsupported_legs_above_the_supported_head,
+)
+from app.utils.generic_market_history import (
+    CACHE_VERSION,
+    TRADE_EXECUTION_TIER,
+    VenuePoint,
+    durable_identity,
+    validate_payload,
 )
 from app.utils.kalshi_empty_book import KALSHI_BOOKMAKER
 from app.utils.outcome_display import open_kalshi_yes_bid
@@ -484,6 +493,94 @@ async def _newest_venue_trade_rows(
     return out
 
 
+async def _read_durable_histories(
+    db: AsyncSession, market_ids: list[int], *, now: datetime
+) -> dict[int, dict]:
+    """Read retained trade evidence for marked boards with one bounded query."""
+    if not market_ids:
+        return {}
+    identities = {durable_identity(market_id): market_id for market_id in market_ids}
+    try:
+        nested = await db.begin_nested()
+        try:
+            reads = await read_snapshots(
+                db,
+                list(identities),
+                expected_version=CACHE_VERSION,
+                max_age_s=float("inf"),
+                now=now,
+            )
+        finally:
+            # The read's SET LOCAL timeout must end with this savepoint.
+            await nested.rollback()
+    except Exception:
+        logger.warning("could not read the candidate boards' venue history", exc_info=True)
+        return {}
+    return {
+        identities[identity]: read.envelope.payload
+        for identity, read in reads.items()
+        if read.ok and read.envelope is not None
+    }
+
+
+async def load_thin_midpoint_trades(
+    db: AsyncSession, markets: Sequence[FuturesMarket], *, now: datetime | None = None,
+) -> dict[int, VenuePoint | None]:
+    """Read the latest dated execution for each open, trade-backed outcome.
+
+    A candidate with no verified execution has a null value so every surface
+    can withhold it. A book capture's last-price field has no execution time.
+    """
+    candidates: dict[int, tuple[FuturesMarket, list[FuturesOutcome]]] = {}
+    for market in markets:
+        venue = getattr(market, "source", None)
+        status = getattr(market, "status", None)
+        if venue not in MIDPOINT_TRADE_SOURCES or status not in {"open", "active"}:
+            continue
+        outcomes = []
+        try:
+            marked = marked_trade_outcome_ids(market)
+            for outcome in market.outcomes:
+                if (
+                    outcome.id not in marked
+                    or getattr(outcome, "is_winner", None) is True
+                    or row_carries_a_verdict(getattr(outcome, "resolution_source", None))
+                ):
+                    continue
+                bid = _as_float(getattr(outcome, "current_yes_bid", None))
+                if venue == KALSHI_BOOKMAKER and bid == 0:
+                    continue  # Ruling 418-A already withholds the no-bid row.
+                outcomes.append(outcome)
+        except Exception:
+            logger.warning(
+                "thin-midpoint screen could not read market %s",
+                getattr(market, "id", None),
+                exc_info=True,
+            )
+            continue
+        if outcomes:
+            candidates[market.id] = (market, outcomes)
+
+    if not candidates:
+        return {}
+    now = now or datetime.now(timezone.utc)
+    banks = await _read_durable_histories(db, list(candidates), now=now)
+    selected: dict[int, VenuePoint | None] = {}
+    for market_id, (market, outcomes) in candidates.items():
+        series, _refusals = validate_payload(banks.get(market_id), market, outcomes)
+        for outcome in outcomes:
+            selected[outcome.id] = next(
+                (
+                    point for point in reversed(series.get(outcome.id, ()))
+                    if point.tier == TRADE_EXECUTION_TIER
+                    and point.observed_at <= now
+                    and 0 < point.probability < 1
+                ),
+                None,
+            )
+    return selected
+
+
 def _closest_trade_by_outcome(candidates: list, rows: list) -> dict:
     """Per leg, the newest-capture trade nearest its served midpoint (#7632 split).
 
@@ -935,6 +1032,7 @@ async def withheld_price_outcome_ids_for_markets(
     only_outcome_ids_by_market: dict[int, set[int]] | None = None,
     partial_market_ids_out: set[int] | None = None,
     team_recommendation_refusals: dict[int, set[int]] | None = None,
+    thin_midpoint_trades: dict[int, VenuePoint | None] | None = None,
 ) -> dict[int, set[int]]:
     """`_withheld_price_outcome_ids` over MANY boards, in a constant query count.
 
@@ -1000,10 +1098,16 @@ async def withheld_price_outcome_ids_for_markets(
     kalshi_ids: list[int] = []
     venue_ids: dict[str, list[int]] = {}
     unreadable: set[int] = set()
+    trades = thin_midpoint_trades or {}
 
     for market in markets:
         try:
             free_ids = free_per_leg_withheld_outcome_ids(market)
+            if trades:
+                free_ids.update(
+                    outcome.id for outcome in market.outcomes
+                    if outcome.id in trades and trades[outcome.id] is None
+                )
             scoped_oids: set[int] | None = None
             if (
                 only_outcome_ids_by_market is not None
@@ -1018,7 +1122,8 @@ async def withheld_price_outcome_ids_for_markets(
                 o for o in _unsupported_price_candidates(market) if o.id not in free_ids
             ]
             raw_midpoint = [
-                o for o in _refuted_midpoint_candidates(market) if o.id not in free_ids
+                o for o in _refuted_midpoint_candidates(market)
+                if o.id not in free_ids and o.id not in trades
             ]
             # Scoped callers already keep proved exclusive fields whole. For
             # the other team fields, read unchecked peers only if they can
