@@ -53,7 +53,7 @@ class TestLiquiditySQL:
     def test_rule_text_describes_the_filter(self):
         assert "bid" in KALSHI_LIQUIDITY_RULE_TEXT.lower()
         assert "trade" in KALSHI_LIQUIDITY_RULE_TEXT.lower()
-        assert "kalshi" in KALSHI_LIQUIDITY_RULE_TEXT.lower()
+        assert "never mutates" in KALSHI_LIQUIDITY_RULE_TEXT.lower()
 
     def test_main_precompute_query_embeds_filter_and_counts(self):
         import inspect
