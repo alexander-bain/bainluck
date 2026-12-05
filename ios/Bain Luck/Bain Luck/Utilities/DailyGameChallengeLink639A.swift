@@ -1,0 +1,81 @@
+import Foundation
+
+/// Builds `/guess` challenge links carrying `n` and `s` query parameters (`Decision 639: A` / `#14649`).
+nonisolated enum DailyGameChallengeLink639A {
+    static let baseURLString = "https://bainluck.com/guess"
+
+    /// Mirrors `cleanDailyNickname` (`frontend/lib/guess/api.ts`) and suppresses empty/`"you"` names
+    /// so unnamed or placeholder senders omit `n` from challenge links.
+    static func cleanNickname(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+
+        var replacedControls = ""
+        replacedControls.reserveCapacity(raw.count)
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x1F || v == 0x7F {
+                replacedControls.append(" ")
+            } else {
+                replacedControls.unicodeScalars.append(scalar)
+            }
+        }
+
+        let nfc = replacedControls.precomposedStringWithCanonicalMapping
+        let foldedQuotes = nfc
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{02BC}", with: "'")
+
+        let collapsed = foldedQuotes
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !collapsed.isEmpty else { return nil }
+
+        let cappedScalars = String.UnicodeScalarView(collapsed.unicodeScalars.prefix(12))
+        let capped = String(cappedScalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !capped.isEmpty, capped.lowercased() != "you" else {
+            return nil
+        }
+        return capped
+    }
+
+    /// Builds `https://bainluck.com/guess` with optional `group`, `day`, `n`, and valid `s` query fields.
+    static func buildURL(
+        score: Int,
+        maxScore: Int,
+        playerName: String? = nil,
+        day: String? = nil,
+        groupCode: String? = nil
+    ) -> URL {
+        var components = URLComponents(string: baseURLString)!
+        var items: [URLQueryItem] = []
+
+        if let groupCode {
+            let trimmedGroup = groupCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedGroup.isEmpty {
+                items.append(URLQueryItem(name: "group", value: trimmedGroup))
+            }
+        }
+
+        if let day {
+            let trimmedDay = day.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedDay.isEmpty {
+                items.append(URLQueryItem(name: "day", value: trimmedDay))
+            }
+        }
+
+        if let cleanedName = cleanNickname(playerName) {
+            items.append(URLQueryItem(name: "n", value: cleanedName))
+        }
+
+        if score >= 0 && (maxScore <= 0 || score <= maxScore) {
+            items.append(URLQueryItem(name: "s", value: String(score)))
+        }
+
+        components.queryItems = items.isEmpty ? nil : items
+        return components.url ?? URL(string: baseURLString)!
+    }
+}
