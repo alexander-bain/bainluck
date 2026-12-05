@@ -334,5 +334,5 @@ async def execute_rerank_with_tracking(
         stmt, params = blocking_execution(ids)
         res = await session.execute(stmt, params)
     else:
-        res = await session.execute(rerank_market_fields_stmt(ids))
+        res = await session.execute(rerank_market_fields_stmt(ids, skip_locked=skip_locked))
     return int(getattr(res, "rowcount", 0) or 0), set()

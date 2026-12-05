@@ -7259,7 +7259,7 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             # the runner relaunch a consumer the process is stopping), but the
             # prices it strands must be REPORTED on the way out rather than
             # vanishing at the silent `errors=0, requeued=0` CERT-659 measured.
-            stranded = len(price_buffer)
+            stranded = len(price_buffer) + len(catalog_boundary.pending_rerank_markets)
             if stranded:
                 stats["final_flush_dropped"] += stranded
                 logger.error(
@@ -7269,7 +7269,7 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                 )
             raise
         async with buffer_lock:
-            stranded = len(price_buffer)
+            stranded = len(price_buffer) + len(catalog_boundary.pending_rerank_markets)
             stranded_ids = list(price_buffer)
         if stranded:
             # Loud: this is the one place a price genuinely cannot be retried
@@ -7282,7 +7282,7 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             )
             # #10090 `preview_at_receipt`: no preview outlives a lost write.
             revoke = getattr(blend_refresher, "revoke_receipt_previews", None)
-            if revoke is not None:
+            if revoke is not None and stranded_ids:
                 await revoke(stranded_ids)
 
     async def join_flushes_then_drain():

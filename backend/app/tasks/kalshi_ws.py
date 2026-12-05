@@ -3241,7 +3241,11 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
             # the runner relaunch a consumer the process is stopping), but the
             # prices it strands must be REPORTED on the way out rather than
             # vanishing at the silent `errors=0, requeued=0` CERT-659 measured.
-            stranded = len(price_buffer) + len(prices.ask_ceilings)
+            stranded = (
+                len(price_buffer)
+                + len(prices.ask_ceilings)
+                + len(prices.pending_rerank_markets)
+            )
             if stranded:
                 stats["final_flush_dropped"] += stranded
                 logger.error(
@@ -3251,7 +3255,11 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
                 )
             raise
         async with buffer_lock:
-            stranded = len(price_buffer) + len(prices.ask_ceilings)
+            stranded = (
+                len(price_buffer)
+                + len(prices.ask_ceilings)
+                + len(prices.pending_rerank_markets)
+            )
         if stranded:
             # Loud: this is the one place a price genuinely cannot be retried
             # again, so it must never be inferable only from a silence.

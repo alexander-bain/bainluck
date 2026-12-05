@@ -204,3 +204,32 @@ async def test_kalshi_quiet_book_and_ask_ceiling_drain_pending_rerank_markets(mo
     )
     assert state_obj.pending_rerank_markets == set()
     assert executed[-1][0] is False  # blocking path on final_drain
+
+
+def test_ws_drain_stranded_counts_include_pending_rerank_markets():
+    import ast
+    from pathlib import Path
+
+    backend = Path(__file__).resolve().parents[1]
+    for rel, expected_name in (
+        ("app/tasks/kalshi_ws.py", "pending_rerank_markets"),
+        ("app/tasks/polymarket_ws.py", "pending_rerank_markets"),
+    ):
+        source = (backend / rel).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        drain_fn = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "drain_prices":
+                drain_fn = node
+                break
+        assert drain_fn is not None, f"{rel} missing drain_prices"
+        assignments = [
+            ast.get_source_segment(source, stmt.value) or ""
+            for stmt in ast.walk(drain_fn)
+            if isinstance(stmt, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "stranded" for t in stmt.targets)
+        ]
+        # Both CancelledError and post-attempt exhaustion paths must include pending_rerank_markets.
+        assert len(assignments) == 2, f"{rel} expected 2 stranded assignments, saw {assignments}"
+        for expr in assignments:
+            assert "price_buffer" in expr and expected_name in expr, f"{rel}: {expr}"
