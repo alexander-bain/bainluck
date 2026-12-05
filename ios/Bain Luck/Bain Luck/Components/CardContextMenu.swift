@@ -33,6 +33,7 @@ struct CardContextMenu: View {
         } else if let setSlug = Self.collectionSlug(for: item) {
             CollectionContextMenuItems(
                 slug: setSlug,
+                shareSentence: feedItemShareMessage(item),
                 showsDividerBeforeShareSection: showsShareSectionDivider,
                 onCopyLink: { onCopyLink?(item) },
                 onShare: { onShare?(item) }
@@ -100,7 +101,11 @@ struct CardContextMenu: View {
             Label("Copy Link", systemImage: "link")
         }
 
-        ShareLink(item: URL(string: url) ?? bainLuckFallbackURL) {
+        ShareLink(
+            item: URL(string: url) ?? bainLuckFallbackURL,
+            subject: Text("\(event.awayTeam) vs \(event.homeTeam)"),
+            message: Text(eventShareMessage(for: event))
+        ) {
             Label("Share", systemImage: "square.and.arrow.up")
         }
 
@@ -157,7 +162,11 @@ struct CardContextMenu: View {
             Label("Copy Link", systemImage: "link")
         }
 
-        ShareLink(item: URL(string: url) ?? bainLuckFallbackURL) {
+        ShareLink(
+            item: URL(string: url) ?? bainLuckFallbackURL,
+            subject: Text(futures.name),
+            message: Text(futuresShareMessage(for: futures))
+        ) {
             Label("Share", systemImage: "square.and.arrow.up")
         }
     }
@@ -169,6 +178,7 @@ struct CardContextMenu: View {
 /// callback and `MENU_SITES` (#5525) stays unchanged.
 struct CollectionContextMenuItems: View {
     let slug: String
+    var shareSentence: String? = nil
     var showsDividerBeforeShareSection = false
     var onCopyLink: (() -> Void)?
     var onShare: (() -> Void)?
@@ -190,7 +200,7 @@ struct CollectionContextMenuItems: View {
 
         Button {
             onShare?()
-            SetShareSheetPresenter13103.shared.present(urlString: url)
+            SetShareSheetPresenter13103.shared.present(urlString: url, message: shareSentence)
         } label: {
             Label("Share", systemImage: "square.and.arrow.up")
         }

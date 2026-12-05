@@ -348,6 +348,11 @@ struct EventDetailView: View {
         URL(string: eventShareURL(eventId)) ?? bainLuckFallbackURL
     }
 
+    private var shareMessage: String {
+        guard let event = vm.event else { return "Bain Luck." }
+        return eventPageShareMessage(for: event, headlineModel: Self.resolvedHeadlineModel(for: event))
+    }
+
     /// #4974 — every page load the reader starts: appearance, pull to refresh
     /// and Refresh now (`EventDetailView.loadPage(pageEventId:vm:caller:)`).
     private func loadPage() async {
@@ -410,7 +415,11 @@ struct EventDetailView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         HStack(spacing: 4) {
-                            ShareLink(item: shareURL) {
+                            ShareLink(
+                                item: shareURL,
+                                subject: Text(vm.event.map { "\($0.awayTeam) vs \($0.homeTeam)" } ?? "Bain Luck"),
+                                message: Text(shareMessage)
+                            ) {
                                 // #11177 — Pin's 44 pt tap target (`#10880` / `5d3931e735`):
                                 // `.plain` escapes the toolbar's 36 pt cap so the control is
                                 // 44×44, and `.primary` keeps Share's toolbar ink instead of

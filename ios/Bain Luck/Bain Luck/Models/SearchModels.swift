@@ -232,6 +232,8 @@ nonisolated struct SearchFuturesMarket: Decodable, Identifiable, Sendable {
     /// whose own card is in the same response. The row then links to the
     /// questions instead of printing a second favourite beside the game card.
     var relatedGameListing: RelatedGameListing? = nil
+    /// #14758: optional short label emitted on question-named sibling_family members.
+    var shortLabel: String? = nil
 
     /// #9963: date-ordered search outcomes are a ladder, not a ranked field.
     /// Name the earliest date at or above even, using Discover's existing rule.
@@ -486,6 +488,8 @@ nonisolated struct TypeaheadSuggestion: Decodable, Identifiable, Sendable {
     /// #10298 — the same key as ``SearchFuturesMarket/relatedGameListing``, on
     /// a futures row whose game is among the dropdown's event rows.
     var relatedGameListing: RelatedGameListing? = nil
+    /// #14758: optional short label emitted on question-named sibling_family members.
+    var shortLabel: String? = nil
     /// #10598 — `home_score` / `away_score`, served by `_typeahead_final_score`
     /// (#9226) on a FINISHED event row with both sides reported, and absent
     /// everywhere else. Without them the phone decoded the row and dropped the
