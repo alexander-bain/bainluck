@@ -22,6 +22,7 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         static let lastPingSentDayPT = "bl_12619_last_ping_sent_day_pt"
         static let localAnswersDayPT = "bl_12619_local_answers_day_pt"
         static let localAnswersData = "bl_12619_local_answers_json"
+        static let betCheckAnswered = "bl_12619_bet_check_answered"
     }
 
     typealias PayloadSender = @Sendable (
@@ -169,6 +170,18 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         return try? JSONDecoder().decode(CompletionSnapshot.self, from: data)
     }
 
+    var hasAnsweredBetCheck: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults.bool(forKey: StorageKey.betCheckAnswered)
+    }
+
+    func recordBetCheckAnswered() {
+        lock.lock()
+        defaults.set(true, forKey: StorageKey.betCheckAnswered)
+        lock.unlock()
+    }
+
     func resetForTests() {
         lock.lock()
         defaults.removeObject(forKey: StorageKey.firstPlayedDayPT)
@@ -176,6 +189,7 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         defaults.removeObject(forKey: StorageKey.lastPingSentDayPT)
         defaults.removeObject(forKey: StorageKey.localAnswersDayPT)
         defaults.removeObject(forKey: StorageKey.localAnswersData)
+        defaults.removeObject(forKey: StorageKey.betCheckAnswered)
         lock.unlock()
     }
 }

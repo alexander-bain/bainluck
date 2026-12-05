@@ -75,6 +75,27 @@ enum DailyGameCopy12619 {
     static let timedOutNoSelectionLabel = "No pick locked in before 0:00"
     static let nextCardButton = "Next card"
 
+    // MARK: - Decision 632 (Post-Card-1 Check)
+    static let betCheckPrompt = "Quick one: can you bet on anything here?"
+
+    static func betCheckOptionLabel(_ choice: DailyGameBetCheckChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Yes"
+        case .no:
+            return "No"
+        }
+    }
+
+    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Nope. Nothing to bet, nothing to buy."
+        case .no:
+            return "Right. Nothing to bet, nothing to buy."
+        }
+    }
+
     static func seeStepSummaryButton(stepName: String) -> String {
         "See \(stepName) summary"
     }
