@@ -289,7 +289,8 @@ final class SportsLeagueHeadings401BTests: XCTestCase {
             let view = FeedView(
                 viewModel: vm,
                 leagueExpansionDefaults: defaults,
-                sportAffinitiesOverride: [:]
+                sportAffinitiesOverride: [:],
+                dayRowNowOverride: now
             )
                 .environmentObject(NavigationCoordinator())
                 .environmentObject(PinManager(
@@ -298,6 +299,7 @@ final class SportsLeagueHeadings401BTests: XCTestCase {
                     serverLoad: { PinsResponse(events: [], futures: []) },
                     serverSync: { _, _, _ in }
                 ))
+                .environment(\.followManager295A, FollowManager295A(defaults: defaults))
                 .environment(\.horizontalSizeClass, .compact)
                 .environment(\.colorScheme, cfg.scheme)
 
@@ -349,6 +351,7 @@ final class SportsLeagueHeadings401BTests: XCTestCase {
         window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
         window.rootViewController = host
         window.isHidden = false
+        window.makeKeyAndVisible()
         defer {
             window.isHidden = true
             window.rootViewController = nil
