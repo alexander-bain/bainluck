@@ -6,9 +6,10 @@ observations cannot create preview chains in the recovered domain.
 """
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 import json
-from typing import Any
+import os
+from typing import Any, Optional
 
 from app.services.dnpl_authority import Authority
 from app.utils.blend_preview import (
@@ -356,3 +357,93 @@ class AuthorityLedgerRegistry(LedgerRegistry):
         return await super().prepare(
             [item for item in items if item is not None], call, stats
         )
+
+
+PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX = "bainluck:preview_authority_stopped:"
+PREVIEW_AUTHORITY_HEALTH_TTL_S = 300
+PREVIEW_AUTHORITY_MARKER_TIMEOUT_S = 0.5
+PREVIEW_AUTHORITY_HEALTH_SOURCES = ("kalshi", "polymarket")
+ALLOWED_HALT_REASONS: frozenset[str] = frozenset(
+    {
+        "identity_changed",
+        "guard_refused",
+        "guard_lost",
+        "dirty_result",
+        "lost",
+        "lost_admission",
+        "policy_mismatch",
+        "authority_stopped",
+    }
+)
+
+
+def sanitize_halt_reason(reason: Optional[str]) -> str:
+    """Allow-list halt reasons so arbitrary strings can never reach /api/health (#6404)."""
+    if isinstance(reason, str) and reason in ALLOWED_HALT_REASONS:
+        return reason
+    return "authority_stopped"
+
+
+def build_preview_authority_stopped_marker(
+    source: str,
+    reason: Optional[str],
+    *,
+    dyno: Optional[str] = None,
+    reported_at: Optional[str] = None,
+) -> Optional[tuple[str, str, int]]:
+    """Build ``(key, json_payload, ttl_s)`` for an async stopped-preview marker (#14652)."""
+    if source not in PREVIEW_AUTHORITY_HEALTH_SOURCES:
+        return None
+    payload = {
+        "stop_reported": True,
+        "source": source,
+        "reason": sanitize_halt_reason(reason),
+        "dyno": dyno if dyno is not None else (os.getenv("DYNO") or None),
+        "reported_at": reported_at or datetime.now(timezone.utc).isoformat(),
+    }
+    return (
+        f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{source}",
+        json.dumps(payload),
+        PREVIEW_AUTHORITY_HEALTH_TTL_S,
+    )
+
+
+def read_preview_authority_health(redis_client) -> Optional[dict[str, Any]]:
+    """Read active stopped-preview markers in one MGET on an existing Redis client.
+
+    ``stop_reported: False`` means no stop was reported in the last ``window_s``
+    seconds (not positive proof that every preview worker is active).
+    """
+    if redis_client is None:
+        return None
+    try:
+        keys = [
+            f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"
+            for src in PREVIEW_AUTHORITY_HEALTH_SOURCES
+        ]
+        raw_values = redis_client.mget(keys)
+        stopped_sources: dict[str, dict[str, Any]] = {}
+        for src, raw in zip(PREVIEW_AUTHORITY_HEALTH_SOURCES, raw_values):
+            if raw is None:
+                continue
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="replace")
+            if not isinstance(raw, str):
+                continue
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                continue
+            dyno_val = data.get("dyno")
+            reported_val = data.get("reported_at")
+            stopped_sources[src] = {
+                "reason": sanitize_halt_reason(data.get("reason")),
+                "dyno": dyno_val if isinstance(dyno_val, str) else None,
+                "reported_at": reported_val if isinstance(reported_val, str) else None,
+            }
+        return {
+            "stop_reported": bool(stopped_sources),
+            "window_s": PREVIEW_AUTHORITY_HEALTH_TTL_S,
+            "sources": stopped_sources,
+        }
+    except Exception:
+        return None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 from types import SimpleNamespace
@@ -102,6 +103,7 @@ async def test_authority_halt_records_reason_and_backoff_throttles_without_trace
     assert "identity_changed" in first_warnings[0].getMessage()
     assert first_warnings[0].exc_info is None
 
+    await asyncio.sleep(0)
     caplog.clear()
     client_checkouts = 0
     redis_calls.clear()
@@ -184,3 +186,181 @@ async def test_non_authority_stopped_errors_still_log_traceback(monkeypatch, cap
     records = [r for r in caplog.records if r.name == LOGGER]
     assert len(records) == 1
     assert records[0].exc_info is not None
+
+
+class _AsyncAndSyncMemoryHealthRedis:
+    def __init__(self):
+        self.kv: dict[str, str] = {}
+        self.set_calls: list[tuple[str, str, int | None]] = []
+
+    def ping(self):
+        return True
+
+    async def set(self, key: str, value: str, ex: int | None = None):
+        self.kv[key] = value
+        self.set_calls.append((key, value, ex))
+        return True
+
+    def mget(self, keys):
+        return [self.kv.get(k) for k in keys]
+
+
+class _FailingPingRedis:
+    def ping(self):
+        raise ConnectionError("redis://:s3cr3t-do-not-leak@example.com:6379/0")
+
+
+@pytest.mark.asyncio
+async def test_authority_halt_marker_throttled_and_surfaced_on_api_health(monkeypatch):
+    import json
+    from app.routes import health as health_route
+    from app.services import database as db_mod
+    from app.tasks import redis_state as redis_state_mod
+    from app.utils.dnpl_authority_registry import PREVIEW_AUTHORITY_HEALTH_TTL_S
+
+    class _Conn:
+        async def execute(self, *_a, **_k):
+            return None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+    monkeypatch.setattr(db_mod, "engine", SimpleNamespace(connect=lambda: _Conn()))
+
+    mem_redis = _AsyncAndSyncMemoryHealthRedis()
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda: mem_redis)
+
+    now_s = [100.0]
+    monkeypatch.setattr(live_blend_refresh, "_mono", lambda: now_s[0])
+
+    # Before any stop is reported, /api/health reports stop_reported=False with its window.
+    resp_clear = await health_route.api_health_check()
+    body_clear = json.loads(resp_clear.body)
+    assert body_clear["status"] == "ok"
+    assert body_clear["preview_authority"] == {
+        "stop_reported": False,
+        "window_s": PREVIEW_AUTHORITY_HEALTH_TTL_S,
+        "sources": {},
+    }
+
+    reg = _make_registry()
+    reg._halted = True
+    reg._halt_reason = "identity_changed"
+    worker = LiveBlendRefresher("kalshi")
+    monkeypatch.setattr(worker, "_client", lambda: mem_redis)
+
+    worker._note_preview_authority_stopped("claim", reg)
+    assert worker._authority_marker_task is not None
+    await worker._authority_marker_task
+    assert len(mem_redis.set_calls) == 1
+    key0, _, ttl0 = mem_redis.set_calls[0]
+    assert key0.endswith(":kalshi")
+    assert ttl0 == PREVIEW_AUTHORITY_HEALTH_TTL_S
+
+    # Suppressed calls inside 60s do not write to Redis repeatedly.
+    now_s[0] = 120.0
+    worker._note_preview_authority_stopped("publish", reg)
+    worker._note_preview_authority_stopped("settlement", reg)
+    await asyncio.sleep(0)
+    assert len(mem_redis.set_calls) == 1
+
+    # Summary interval schedules a second async write.
+    now_s[0] = 161.0
+    worker._note_preview_authority_stopped("publish", reg)
+    assert worker._authority_marker_task is not None
+    await worker._authority_marker_task
+    assert len(mem_redis.set_calls) == 2
+
+    resp_halted = await health_route.api_health_check()
+    body_halted = json.loads(resp_halted.body)
+    assert body_halted["status"] == "ok"
+    assert body_halted["db"] is True
+    assert body_halted["redis"] is True
+    pa = body_halted["preview_authority"]
+    assert pa["stop_reported"] is True
+    assert pa["window_s"] == PREVIEW_AUTHORITY_HEALTH_TTL_S
+    assert pa["sources"]["kalshi"]["reason"] == "identity_changed"
+    assert pa["sources"]["kalshi"]["reported_at"]
+
+    # When Redis ping fails, preview_authority degrades cleanly to None without leaking URLs.
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda: _FailingPingRedis())
+    resp_down = await health_route.api_health_check()
+    body_down = json.loads(resp_down.body)
+    assert body_down["redis"] is False
+    assert body_down["preview_authority"] is None
+    assert "s3cr3t-do-not-leak" not in resp_down.body.decode("utf-8")
+
+
+@pytest.mark.asyncio
+async def test_hanging_redis_marker_write_never_blocks_refresher_loop(monkeypatch):
+    never_set = asyncio.Event()
+
+    class _HangingAsyncRedis:
+        async def set(self, key: str, value: str, ex: int | None = None):
+            await never_set.wait()
+
+    monkeypatch.setattr(live_blend_refresh, "PREVIEW_AUTHORITY_MARKER_TIMEOUT_S", 0.05)
+
+    reg = _make_registry()
+    reg._halted = True
+    reg._halt_reason = "identity_changed"
+    worker = LiveBlendRefresher("kalshi")
+    monkeypatch.setattr(blend_preview, "registry", lambda: reg)
+    monkeypatch.setattr(worker, "_client", lambda: _HangingAsyncRedis())
+
+    worker._note_preview_authority_stopped("claim", reg)
+    assert worker._authority_marker_task is not None
+    assert not worker._authority_marker_task.done()
+
+    # Next batch continues without waiting on the hanging Redis set.
+    await worker._publish_previews(
+        [],
+        prepare_frames=lambda: pytest.fail("prepare_frames ran while authority halted"),
+    )
+    assert not worker._authority_marker_task.done()
+
+    await worker._authority_marker_task
+    assert worker.preview_stats["authority_marker_errors"] == 1
+
+
+@pytest.mark.asyncio
+async def test_preview_authority_health_sanitizes_unexpected_reason_secrets(monkeypatch):
+    import json
+    from app.routes import health as health_route
+    from app.services import database as db_mod
+    from app.tasks import redis_state as redis_state_mod
+    from app.utils.dnpl_authority_registry import (
+        PREVIEW_AUTHORITY_HEALTH_TTL_S,
+        build_preview_authority_stopped_marker,
+    )
+
+    class _Conn:
+        async def execute(self, *_a, **_k):
+            return None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+    monkeypatch.setattr(db_mod, "engine", SimpleNamespace(connect=lambda: _Conn()))
+    mem_redis = _AsyncAndSyncMemoryHealthRedis()
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda: mem_redis)
+
+    secret = "s3cr3t-unexpected-reason-value"
+    built = build_preview_authority_stopped_marker("polymarket", secret)
+    assert built is not None
+    key, payload_json, ttl_s = built
+    await mem_redis.set(key, payload_json, ex=ttl_s)
+
+    resp = await health_route.api_health_check()
+    raw = resp.body.decode("utf-8")
+    assert secret not in raw
+    body = json.loads(raw)
+    assert body["preview_authority"]["stop_reported"] is True
+    assert body["preview_authority"]["window_s"] == PREVIEW_AUTHORITY_HEALTH_TTL_S
+    assert body["preview_authority"]["sources"]["polymarket"]["reason"] == "authority_stopped"
