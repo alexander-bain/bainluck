@@ -7,7 +7,7 @@ import { feedContextSnippet, feedExpandedContext, resolvesLabel } from "./utils"
 import { DismissBtn, TrendBadge, ExpandableContextText, ActionBar, SignalBars, ForYouChip, dismissCornerPad } from "./shared";
 import { forYouCue } from "@/lib/discover/forYouCue";
 import type { ActionBarProps, CardActionCallbacks } from "./types";
-import { buildOutgoingShareUrl, formatShareProbability } from "@/lib/share";
+import { buildOutgoingShareUrl } from "@/lib/share";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 interface ComparisonCardProps extends CardActionCallbacks {
