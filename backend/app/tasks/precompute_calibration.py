@@ -3076,7 +3076,7 @@ ORPHAN_PARTITION_RULE_TEXT = (
     "Excludes 'field' markets (>2 named competitors, one wins) that captured "
     "<=1 member — an orphan half of a partition whose siblings are missing, so "
     "its lone price is a fragment of a distribution never observed and its "
-    "result cannot be checked against the rest of the field. Scoped to the field "
+    "result cannot be verified against the rest of the field. Scoped to the field "
     "shape only: a standalone Yes/No claim with one outcome is a complete "
     "prediction and stays in. Read-side only; never mutates resolutions."
 )

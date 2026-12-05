@@ -102,6 +102,12 @@ export function useCategoryInterests() {
   // change and the reload effect shows nothing rather than the previous account.
   const [state, setState] = useState<OwnedInterests>({ bucket: null, interests: {} });
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const retryLoad = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
 
   const debouncerRef = useRef(createPrincipalDebouncer<Interests>(SAVE_DEBOUNCE_MS));
 
@@ -134,6 +140,7 @@ export function useCategoryInterests() {
   useEffect(() => {
     if (scope.kind === "pending") {
       publish({ bucket: null, interests: {} });
+      setLoadError(false);
       setIsLoading(true);
       return;
     }
@@ -146,11 +153,13 @@ export function useCategoryInterests() {
 
     if (scope.kind === "anonymous") {
       publish({ bucket: key, interests: parseInterests(store?.getItem(key) ?? null) });
+      setLoadError(false);
       setIsLoading(false);
       return;
     }
 
     let cancelled = false;
+    setLoadError(false);
     setIsLoading(true);
 
     fetchUserPreferences()
@@ -158,23 +167,28 @@ export function useCategoryInterests() {
         // A response that resolved after the account changed must not paint.
         if (cancelled) return;
         publish({ bucket: key, interests: (prefs.sport_affinities as Interests) || {} });
+        setLoadError(false);
         setIsLoading(false);
       })
       .catch(() => {
         if (cancelled) return;
+        setLoadError(true);
         setIsLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [scope]);
+  }, [scope, reloadNonce, publish]);
 
   const setInterest = useCallback(
-    (category: string, value: number) => {
-      // No stable owner yet — refuse rather than attribute the edit to the
-      // wrong account.
-      if (!bucket) return;
+    (category: string, value: number): boolean => {
+      // #14655: never build a server PUT from `{}` after a failed preferences
+      // read — PUT replaces `sport_affinities` wholesale and would erase saved interests.
+      if (!bucket) return false;
+      if (scope.kind === "principal" && (loadError || isLoading || stateRef.current.bucket !== bucket)) {
+        return false;
+      }
 
       const current = stateRef.current.bucket === bucket ? stateRef.current.interests : {};
       const updated = { ...current, [category]: value };
@@ -203,9 +217,10 @@ export function useCategoryInterests() {
       } else {
         browserStore()?.setItem(bucket, serializeInterests(updated));
       }
+      return true;
     },
-    [bucket, scope, publish]
+    [bucket, scope, loadError, isLoading, publish]
   );
 
-  return { interests, setInterest, isLoading };
+  return { interests, setInterest, isLoading, loadError, retryLoad };
 }

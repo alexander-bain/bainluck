@@ -7,6 +7,8 @@ import SwiftUI
 struct DailyGameView12619: View {
     @ObservedObject var vm: DailyGameViewModel12619
     let isSignedIn: Bool
+    let playerName: String?
+    let groupCode: String?
     let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async -> Bool)?
 
@@ -18,11 +20,15 @@ struct DailyGameView12619: View {
     init(
         vm: DailyGameViewModel12619,
         isSignedIn: Bool = false,
+        playerName: String? = nil,
+        groupCode: String? = nil,
         onRequestSignIn: (() async -> Bool)? = nil,
         onRequestReminder: (() async -> Bool)? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
+        self.playerName = playerName
+        self.groupCode = groupCode
         self.onRequestSignIn = onRequestSignIn
         self.onRequestReminder = onRequestReminder
     }
@@ -603,19 +609,25 @@ struct DailyGameView12619: View {
                     .foregroundStyle(DS.textSecondaryReadable)
             }
 
-            Button {
-                vm.advanceAfterReveal()
-            } label: {
-                Text(buttonTitle)
-                    .font(.headline)
-                    .foregroundStyle(DS.textOnAccent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .background(DS.blueReadable)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if vm.showsBetCheckOnCurrentReveal {
+                betCheckCard(choice: vm.betCheckChoice)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("dailyGame.nextAfterReveal")
+
+            if vm.canAdvanceCurrentReveal {
+                Button {
+                    vm.advanceAfterReveal()
+                } label: {
+                    Text(buttonTitle)
+                        .font(.headline)
+                        .foregroundStyle(DS.textOnAccent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(DS.blueReadable)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dailyGame.nextAfterReveal")
+            }
         }
         .padding(14)
         .background(DS.cardBg)
@@ -624,6 +636,74 @@ struct DailyGameView12619: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(DS.border, lineWidth: 1.5)
         )
+    }
+
+    @ViewBuilder
+    private func betCheckCard(choice: DailyGameBetCheckChoice12619?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(DailyGameCopy12619.betCheckPrompt)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let choice {
+                HStack(spacing: 8) {
+                    Text(DailyGameCopy12619.betCheckReply(choice))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.greenReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
+            } else {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(spacing: 8) {
+                            betCheckButtons
+                        }
+                    } else {
+                        HStack(spacing: 10) {
+                            betCheckButtons
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityIdentifier("dailyGame12619.betCheckCard")
+    }
+
+    @ViewBuilder
+    private var betCheckButtons: some View {
+        ForEach(DailyGameBetCheckChoice12619.allCases) { option in
+            Button {
+                vm.selectBetCheck(option)
+            } label: {
+                Text(DailyGameCopy12619.betCheckOptionLabel(option))
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 12)
+                    .foregroundStyle(DS.textPrimary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(DS.cardBg)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(DS.border, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dailyGame12619.betCheck.\(option.rawValue)")
+        }
     }
 
     private func roastLine(for card: DailyGameCard12619, guess: Int?) -> String? {
@@ -896,7 +976,10 @@ struct DailyGameView12619: View {
     private var challengeAskCard: some View {
         let shareText = DailyGameCopy12619.challengeShareText(
             score: vm.totalPoints,
-            maxScore: vm.maxPossiblePoints
+            maxScore: vm.maxPossiblePoints,
+            playerName: playerName,
+            day: vm.edition?.day ?? vm.pack?.id,
+            groupCode: groupCode
         )
         return VStack(alignment: .leading, spacing: 10) {
             Text(DailyGameCopy12619.challengeHeading(score: vm.totalPoints))

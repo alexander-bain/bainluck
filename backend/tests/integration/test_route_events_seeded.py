@@ -624,7 +624,7 @@ class TestEventDetailShape:
         # writers are what would have made it universal — which is why the
         # serializer normalises rather than the writers backing off.
         assert betting["value"] == 0.65
-        assert betting["display_name"] == "Betting Odds"
+        assert betting["display_name"] == "Sportsbooks"
         assert betting["type"] == "market"
         assert betting["color"].startswith("#")
 

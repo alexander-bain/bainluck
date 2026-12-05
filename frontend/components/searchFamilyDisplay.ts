@@ -3,6 +3,7 @@
 // the D1 rule (probabilities only — never odds) is enforced in one place.
 
 import type { FuturesFamily, FuturesMarket, FuturesOutcome } from "@/lib/types";
+import { formatDeclaredOrInstantDate } from "@/lib/gameTimeLabel";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { stripSeasonYear } from "@/lib/searchSuggestionDisplay";
 import { answerRung, inThresholdOrder } from "@/lib/discover/leaderOrder";
@@ -55,7 +56,7 @@ export function resolutionLabel(date: string | null | undefined): string | null 
   if (!date) return null;
   const days = (new Date(date).getTime() - Date.now()) / 86_400_000;
   if (isNaN(days) || days < 0 || days > 30) return null;
-  return new Date(date).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return formatDeclaredOrInstantDate(date, { month: "short", day: "numeric" }) || null;
 }
 
 /**

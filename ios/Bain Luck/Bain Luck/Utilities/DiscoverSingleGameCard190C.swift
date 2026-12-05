@@ -257,10 +257,16 @@ enum DiscoverSingleGameCard190C {
                let awayP = CompactGameCard12616.usableProbability(event.currentOdds?.awayProbability),
                let drawP = CompactGameCard12616.usableProbability(event.currentOdds?.drawProbability),
                let homeP = CompactGameCard12616.usableProbability(event.currentOdds?.homeProbability) {
+                let allServed: (away: Int, draw: Int, home: Int)? = {
+                    guard let a = event.currentOdds?.awayRenderedPercent,
+                          let d = event.currentOdds?.drawRenderedPercent,
+                          let h = event.currentOdds?.homeRenderedPercent else { return nil }
+                    return (a, d, h)
+                }()
                 return (
-                    away: formatProbability(awayP, renderedPercent: nil),
-                    draw: formatProbability(drawP, renderedPercent: nil),
-                    home: formatProbability(homeP, renderedPercent: nil)
+                    away: formatProbability(awayP, renderedPercent: allServed?.away),
+                    draw: formatProbability(drawP, renderedPercent: allServed?.draw),
+                    home: formatProbability(homeP, renderedPercent: allServed?.home)
                 )
             }
             guard let printable = printableCurrent else { return (nil, nil, nil) }

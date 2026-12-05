@@ -293,24 +293,6 @@ export default function GolfPage() {
     ? nextMajor.start_date || nextMajor.commence_time
     : null;
 
-  // Per-tour follow state (localStorage)
-  const [followedTours, setFollowedTours] = useState<Set<string>>(new Set(["pga"]));
-  useEffect(() => {
-    try {
-      const stored = localStorage.getItem("bainluck_golf_followed_tours");
-      if (stored) setFollowedTours(new Set(JSON.parse(stored)));
-    } catch {}
-  }, []);
-  const toggleFollow = (tour: string) => {
-    setFollowedTours((prev) => {
-      const next = new Set(prev);
-      if (next.has(tour)) next.delete(tour);
-      else next.add(tour);
-      try { localStorage.setItem("bainluck_golf_followed_tours", JSON.stringify([...next])); } catch {}
-      return next;
-    });
-  };
-
   return (
     <div className="min-h-screen">
       {/* Hero */}
@@ -456,8 +438,6 @@ export default function GolfPage() {
                 tour={section.tour}
                 label={section.label}
                 tournaments={section.tournaments}
-                isFollowing={followedTours.has(section.tour)}
-                onToggleFollow={() => toggleFollow(section.tour)}
               />
             ))}
 
@@ -715,38 +695,21 @@ function TourSection({
   tour,
   label,
   tournaments,
-  isFollowing,
-  onToggleFollow,
 }: {
   tour: string;
   label: string;
   tournaments: GolfTournament[];
-  isFollowing: boolean;
-  onToggleFollow: () => void;
 }) {
   const emoji = TOUR_EMOJI[tour] || "\u26F3";
   const isMajors = tour === "major";
 
   return (
     <section>
-      {/* Tour header with follow button */}
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-xl font-bold text-text-primary flex items-center gap-2">
           <span className="text-[#006747]">{emoji}</span>
           {isMajors ? "The Majors" : label}
         </h2>
-        {!isMajors && (
-          <button
-            onClick={onToggleFollow}
-            className={`text-xs font-medium px-3 py-1.5 rounded-full border transition-all ${
-              isFollowing
-                ? "text-[#006747] bg-[#006747]/10 border-[#006747]/30"
-                : "text-text-muted bg-surface-card border-surface-border hover:border-[#006747]/30 hover:text-[#006747]"
-            }`}
-          >
-            {isFollowing ? "\u2713 Following" : "+ Follow"}
-          </button>
-        )}
       </div>
 
       {/* Tournament cards — same Variant 3 card used in feed */}

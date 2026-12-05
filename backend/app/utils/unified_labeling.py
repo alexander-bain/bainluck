@@ -20,6 +20,15 @@ from app.utils.daily_label_set import (
     filter_batch_spec_by_categories,
     mix_spec_items,
 )
+from app.utils.outside_test_set import (
+    BATCH_OUTSIDE_TEST_100,
+    SURFACE_LABEL_OUTSIDE_100,
+    build_outside_100_batch_spec,
+    choices_for_kind,
+    decode_outside_grade,
+    encode_outside_grade,
+    mix_outside_100_items,
+)
 from app.utils.label_batch_mixing import (
     compute_check_score,
     compute_peer_agreement,
@@ -37,6 +46,7 @@ LABEL_SURFACES: tuple[str, ...] = (
     SURFACE_LABEL_CLAIM,
     SURFACE_LABEL_COMPARE,
     SURFACE_LABEL_TRIAGE,
+    SURFACE_LABEL_OUTSIDE_100,
 )
 
 # Lossless 1-to-1 bijections onto RankingGrade.grade CHECK constraint
@@ -57,28 +67,55 @@ _TRIAGE_TO_DB: dict[str, str] = {
     "fix": "interesting",
     "drop": "neither",
 }
+_DISCOVER_SINGLE_TO_DB: dict[str, str] = {
+    "shareable": "shareable",
+    "interesting": "interesting",
+    "neither": "neither",
+}
 
 DB_TO_CLAIM_ANSWER: dict[str, str] = {v: k for k, v in _CLAIM_TO_DB.items()}
 DB_TO_COMPARE_ANSWER: dict[str, str] = {v: k for k, v in _COMPARE_TO_DB.items()}
 DB_TO_TRIAGE_ANSWER: dict[str, str] = {v: k for k, v in _TRIAGE_TO_DB.items()}
+DB_TO_DISCOVER_SINGLE_ANSWER: dict[str, str] = {v: k for k, v in _DISCOVER_SINGLE_TO_DB.items()}
 
 SURFACE_TO_DB_MAP: dict[str, dict[str, str]] = {
     SURFACE_LABEL_CLAIM: _CLAIM_TO_DB,
     SURFACE_LABEL_COMPARE: _COMPARE_TO_DB,
     SURFACE_LABEL_TRIAGE: _TRIAGE_TO_DB,
+    SURFACE_LABEL_OUTSIDE_100: _DISCOVER_SINGLE_TO_DB,
 }
 
 SURFACE_FROM_DB_MAP: dict[str, dict[str, str]] = {
     SURFACE_LABEL_CLAIM: DB_TO_CLAIM_ANSWER,
     SURFACE_LABEL_COMPARE: DB_TO_COMPARE_ANSWER,
     SURFACE_LABEL_TRIAGE: DB_TO_TRIAGE_ANSWER,
+    SURFACE_LABEL_OUTSIDE_100: DB_TO_DISCOVER_SINGLE_ANSWER,
 }
 
 DEFAULT_BATCH_ID = "label-claim-v1"
 
 
-def decode_label_grade(surface: str, raw_grade: str) -> str:
+def encode_label_grade(
+    surface: str,
+    answer: str,
+    *,
+    item_kind: str | None = None,
+) -> str | None:
+    """Map domain `answer` (per `item_kind` for mixed decks) onto `ranking_grades.grade`."""
+    if surface == SURFACE_LABEL_OUTSIDE_100 and item_kind:
+        return encode_outside_grade(item_kind, answer)
+    return SURFACE_TO_DB_MAP.get(surface, {}).get(answer.strip().lower())
+
+
+def decode_label_grade(
+    surface: str,
+    raw_grade: str,
+    *,
+    item_kind: str | None = None,
+) -> str:
     """Map stored ``ranking_grades.grade`` back to its domain answer."""
+    if surface == SURFACE_LABEL_OUTSIDE_100 and item_kind:
+        return decode_outside_grade(item_kind, raw_grade)
     return SURFACE_FROM_DB_MAP.get(surface, {}).get(raw_grade, raw_grade)
 
 
@@ -1216,6 +1253,10 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "planted_items": list(_TRIAGE_PLANTED_ITEMS),
         "known_clean_items": list(_TRIAGE_KNOWN_CLEAN_ITEMS),
     },
+    BATCH_OUTSIDE_TEST_100: build_outside_100_batch_spec(
+        triage_items=_TRIAGE_REAL_ITEMS,
+        compare_items=_COMPARE_REAL_ITEMS,
+    ),
 }
 
 
@@ -1234,6 +1275,8 @@ def get_mixed_batch_items(
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
     if allowed_categories:
         spec = filter_batch_spec_by_categories(spec, allowed_categories)
+    if spec.get("custom_mixer") == "outside_100":
+        return mix_outside_100_items(spec)
     return mix_spec_items(spec, seed_override=f"506a:{batch_id}")
 
 
@@ -1270,6 +1313,9 @@ def build_batch_payload(
         else [item for item in mixed if item["item_key"] not in done_keys]
     )
     items = strip_check_answers(visible_raw)
+    if spec["surface"] == SURFACE_LABEL_OUTSIDE_100:
+        for item in items:
+            item["choices"] = choices_for_kind(str(item.get("kind") or "discover_single"))
     return {
         "batch_id": spec["batch_id"],
         "surface": spec["surface"],
@@ -1361,15 +1407,67 @@ def _parse_graded_at(raw: Any) -> tuple[float, str]:
 
 _ANSWER_REVIEW_PRIORITY: dict[str, int] = {
     "drop": 0,
+    "no": 0,
+    "neither": 1,
     "fix": 1,
     "false": 2,
     "cant_tell": 3,
+    "fine": 4,
     "b": 4,
+    "interesting": 5,
     "tie": 5,
     "a": 6,
     "keep": 7,
+    "amazing": 7,
+    "shareable": 8,
     "true": 8,
 }
+
+
+def compute_owner_agreement(
+    answers_by_key: Mapping[str, str],
+    owner_answers: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    """Compute exact 3-way and positive/negative agreement against owner answers."""
+    if not owner_answers:
+        return {
+            "owner_overlap_items": 0,
+            "owner_exact_matched_items": 0,
+            "owner_agreement_rate": None,
+            "owner_binary_matched_items": 0,
+            "owner_binary_agreement_rate": None,
+        }
+    overlap = 0
+    exact_matches = 0
+    binary_matches = 0
+    positive = {"shareable", "interesting"}
+    for key, owner_raw in owner_answers.items():
+        if key not in answers_by_key:
+            continue
+        helper_ans = str(answers_by_key[key] or "").strip().lower()
+        owner_ans = str(owner_raw or "").strip().lower()
+        if not helper_ans or not owner_ans:
+            continue
+        overlap += 1
+        if helper_ans == owner_ans:
+            exact_matches += 1
+        if (helper_ans in positive) == (owner_ans in positive):
+            binary_matches += 1
+    if overlap == 0:
+        return {
+            "owner_overlap_items": 0,
+            "owner_exact_matched_items": 0,
+            "owner_agreement_rate": None,
+            "owner_binary_matched_items": 0,
+            "owner_binary_agreement_rate": None,
+        }
+    return {
+        "owner_overlap_items": overlap,
+        "owner_exact_matched_items": exact_matches,
+        "owner_agreement_rate": round(exact_matches / overlap, 4),
+        "owner_binary_matched_items": binary_matches,
+        "owner_binary_agreement_rate": round(binary_matches / overlap, 4),
+    }
 
 
 def summarize_batch_rows(
@@ -1380,6 +1478,7 @@ def summarize_batch_rows(
     include_all_labelers: bool = True,
     spec_override: Mapping[str, Any] | None = None,
     allowed_categories: list[str] | None = None,
+    owner_answers: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Summarize completion, peer agreement, check metrics, and expert-vs-helper split."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
@@ -1425,6 +1524,7 @@ def summarize_batch_rows(
     for g, bucket in sorted(by_labeler.items(), key=lambda kv: (-len(kv[1]["answers"]), kv[0].lower())):
         checks = score_labeler_checks(bucket["answers"], check_specs)
         peer = compute_peer_agreement(g, valid_rows)
+        owner_stats = compute_owner_agreement(bucket["answers"], owner_answers)
         labeler_rows.append(
             {
                 "grader": g,
@@ -1436,6 +1536,7 @@ def summarize_batch_rows(
                 "peer_matched_items": peer["peer_matched_items"],
                 "peer_agreement_rate": peer["peer_agreement_rate"],
                 **checks,
+                **owner_stats,
             }
         )
 
@@ -1512,9 +1613,11 @@ def build_owner_label_results(
     *,
     user_labels: Mapping[str, str] | None = None,
     extra_specs: Mapping[str, Mapping[str, Any]] | None = None,
+    owner_answers_by_batch: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Assemble owner-only per-helper summaries and per-card answers across all label sets (#14559, #14562)."""
     labels_map = dict(user_labels or {})
+    owner_maps = dict(owner_answers_by_batch or {})
     batches_out: list[dict[str, Any]] = []
     helper_index: dict[str, dict[str, Any]] = {}
 
@@ -1527,11 +1630,13 @@ def build_owner_label_results(
 
     for batch_id, spec in ordered_specs:
         raw_rows = list(rows_by_batch.get(batch_id) or [])
+        batch_owner_map = owner_maps.get(batch_id)
         summary = summarize_batch_rows(
             batch_id,
             raw_rows,
             include_all_labelers=True,
             spec_override=spec,
+            owner_answers=batch_owner_map,
         )
         mixed = get_mixed_batch_items(batch_id, spec_override=spec)
         mixed_by_key = {item["item_key"]: item for item in mixed}
@@ -1610,6 +1715,7 @@ def build_owner_label_results(
                     "is_check": is_check,
                     "check_kind": check_kind,
                     "expected_answer": item.get("expected_answer") if is_check else None,
+                    "owner_answer": (batch_owner_map or {}).get(item["item_key"]) if not is_check else None,
                     "answers": item_answers,
                 }
             )

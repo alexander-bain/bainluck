@@ -335,8 +335,7 @@ final class TournamentHubPropsTests: XCTestCase {
         XCTAssertTrue(p.props.isEmpty)
         XCTAssertEqual(
             p.propsEmptyNote,
-            "No curated markets on this tournament yet — they appear here as "
-            + "Kalshi and Polymarket open them.")
+            "No markets on this tournament yet. They appear here as they open.")
         XCTAssertNil(p.propsTrimNote)
         XCTAssertNil(
             p.wholePayloadEmptyNote,

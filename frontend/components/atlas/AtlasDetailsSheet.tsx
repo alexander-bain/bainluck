@@ -5,6 +5,7 @@ import { formatProbabilityPercent } from '@/lib/probabilityDisplay';
 import {
   ATLAS_STATE_COPY,
   formatAtlasAttribution,
+  formatAtlasScheduledResolutionPT,
   formatAtlasTimestampPT,
   resolveOriginalMarketUrl,
 } from './atlasStateCopy';
@@ -118,7 +119,7 @@ export default function AtlasDetailsSheet({
   const lastObservedLabel = formatAtlasTimestampPT(lastObservedAt, {
     includeSeconds: true,
   });
-  const scheduledResolutionLabel = formatAtlasTimestampPT(resolutionDate, {
+  const scheduledResolutionLabel = formatAtlasScheduledResolutionPT(resolutionDate, {
     includeSeconds: false,
   });
   // Hold back settlement time unless an authoritative settled_at is supplied (#12047).

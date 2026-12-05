@@ -231,7 +231,8 @@ final class DiscoverSwipeTests: XCTestCase {
             copy.lowercased().contains("pull"),
             "this card renders at the BOTTOM of the feed, where pull-to-refresh cannot be performed"
         )
-        XCTAssertTrue(copy.contains("couple of hours"), "the honest cadence line is kept")
+        XCTAssertFalse(copy.contains("couple of hours"), "end card must not make an unkept cadence promise (#14708)")
+        XCTAssertEqual(copy, "That is every market in your feed right now.")
     }
 
     func testEndCardWithoutAnActionStillNamesTheGesture() {

@@ -1,5 +1,7 @@
 'use client';
 
+import { formatDeclaredOrInstantDate, isDeclaredCalendarDay } from '@/lib/gameTimeLabel';
+
 /**
  * Shared state wording and formatting helpers for the event-page and futures-page
  * atlas adoption (#883, #11974).
@@ -88,6 +90,10 @@ export function formatAtlasDatePT(iso: string | null | undefined): string | null
  * Formats an ISO date or timestamp in Pacific Time with an explicit "PT" suffix.
  * When the input is a bare YYYY-MM-DD string, returns the calendar date in PT.
  */
+/**
+ * Formats an ISO date or timestamp in Pacific Time with an explicit "PT" suffix.
+ * When the input is a bare YYYY-MM-DD string, returns the calendar date in PT.
+ */
 export function formatAtlasTimestampPT(
   iso: string | null | undefined,
   options?: { includeSeconds?: boolean },
@@ -119,6 +125,30 @@ export function formatAtlasTimestampPT(
     ...(includeSeconds ? { second: '2-digit' } : {}),
   }).format(date);
   return `${formatted} PT`;
+}
+
+/**
+ * Format a market's resolution date for Atlas metadata and details sheets (#14700):
+ * declared calendar days (bare YYYY-MM-DD or exact UTC midnight) render as their
+ * preserved calendar day without shifting into Pacific 4 PM of the prior day;
+ * non-midnight timestamps render as exact Pacific time with a "PT" suffix.
+ */
+export function formatAtlasScheduledResolutionPT(
+  iso: string | null | undefined,
+  options?: { includeSeconds?: boolean },
+): string | null {
+  if (!iso || typeof iso !== 'string') return null;
+  const trimmed = iso.trim();
+  if (!trimmed) return null;
+  if (isDeclaredCalendarDay(trimmed)) {
+    const formatted = formatDeclaredOrInstantDate(
+      trimmed,
+      { month: 'short', day: 'numeric', year: 'numeric' },
+      'en-US',
+    );
+    return formatted || null;
+  }
+  return formatAtlasTimestampPT(trimmed, options);
 }
 
 /**

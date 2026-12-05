@@ -50,7 +50,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSnapshot
+from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSnapshot, User
 from app.routes.admin_utils import _check_admin_secret
 from app.services.database import get_db, get_db_rw
 from app.utils.game_nuggets import reader_league_name
@@ -79,12 +79,15 @@ from app.utils.daily_label_set import (
     today_daily_date_str,
 )
 from app.utils.unified_labeling import (
+    BATCH_OUTSIDE_TEST_100,
     LABEL_SURFACES,
+    SURFACE_LABEL_OUTSIDE_100,
     SURFACE_LABEL_TRIAGE,
     SURFACE_TO_DB_MAP,
     build_batch_payload,
     compute_check_score,
     decode_label_grade,
+    encode_label_grade,
     evaluate_single_check_answer,
     get_batch_spec,
     build_owner_label_results,
@@ -550,8 +553,14 @@ async def post_grade(
     return {"status": "ok"}
 
 
-def _decode_grade_row(r) -> dict[str, Any]:
+def _decode_grade_row(
+    r,
+    *,
+    item_kinds_by_key: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     raw_grade = str(r.grade or "")
+    item_key = str(r.item_key or "")
+    item_kind = (item_kinds_by_key or {}).get(item_key)
     grade_out = (
         _DB_TO_GROUPING_GRADE.get(raw_grade, raw_grade)
         if r.surface == SURFACE_GROUPING
@@ -559,7 +568,7 @@ def _decode_grade_row(r) -> dict[str, Any]:
         if r.surface == "pair"
         else _DB_TO_GAME_NUGGET_GRADE.get(raw_grade, raw_grade)
         if r.surface == SURFACE_GAME_NUGGETS
-        else decode_label_grade(r.surface, raw_grade)
+        else decode_label_grade(r.surface, raw_grade, item_kind=item_kind)
         if r.surface in LABEL_SURFACES
         else raw_grade
     )
@@ -576,25 +585,40 @@ def _decode_grade_row(r) -> dict[str, Any]:
     }
 
 
-def latest_grades(rows) -> list[dict]:
+def latest_grades(
+    rows,
+    *,
+    item_kinds_by_key: Mapping[str, str] | None = None,
+) -> list[dict]:
     """One grade per (slate, grader, card): the most recent wins."""
     latest: dict[tuple, dict] = {}
     for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
-        latest[(r.slate_id, r.grader, r.item_key)] = _decode_grade_row(r)
+        latest[(r.slate_id, r.grader, r.item_key)] = _decode_grade_row(
+            r, item_kinds_by_key=item_kinds_by_key
+        )
     return list(latest.values())
 
 
-def first_grades(rows) -> list[dict]:
+def first_grades(
+    rows,
+    *,
+    item_kinds_by_key: Mapping[str, str] | None = None,
+) -> list[dict]:
     """One grade per (slate, grader, card): the first submitted answer wins (#14562)."""
     first: dict[tuple, dict] = {}
     for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
         key = (r.slate_id, r.grader, r.item_key)
         if key not in first:
-            first[key] = _decode_grade_row(r)
+            first[key] = _decode_grade_row(r, item_kinds_by_key=item_kinds_by_key)
     return list(first.values())
 
 
-def grades_for_label_scoring(rows, check_keys: Iterable[str] = ()) -> list[dict]:
+def grades_for_label_scoring(
+    rows,
+    check_keys: Iterable[str] = (),
+    *,
+    item_kinds_by_key: Mapping[str, str] | None = None,
+) -> list[dict]:
     """Use first answer for hidden check cards and latest answer for real cards (#14562)."""
     chk_set = {str(k) for k in check_keys}
     selected: dict[tuple, dict] = {}
@@ -604,7 +628,7 @@ def grades_for_label_scoring(rows, check_keys: Iterable[str] = ()) -> list[dict]
         is_chk = item_key in chk_set or item_key.startswith(("triage:", "chk-"))
         if is_chk and key in selected:
             continue
-        selected[key] = _decode_grade_row(r)
+        selected[key] = _decode_grade_row(r, item_kinds_by_key=item_kinds_by_key)
     return list(selected.values())
 
 
@@ -3527,6 +3551,17 @@ async def get_unified_label_batch(
         owner_kept_cards=owner_kept_cards,
     )
 
+    mixed = get_mixed_batch_items(
+        batch_id,
+        spec_override=spec_override,
+        allowed_categories=allowed_categories,
+    )
+    item_kinds = (
+        {str(it["item_key"]): str(it.get("kind") or "") for it in mixed}
+        if spec["surface"] == SURFACE_LABEL_OUTSIDE_100
+        else None
+    )
+
     completed_keys: set[str] = set()
     answered_map: dict[str, str] = {}
     if clean_grader:
@@ -3539,7 +3574,7 @@ async def get_unified_label_batch(
                 )
             )
         ).scalars().all()
-        first_decoded = first_grades(rows)
+        first_decoded = first_grades(rows, item_kinds_by_key=item_kinds)
         completed_keys = {str(r.item_key) for r in rows}
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
 
@@ -3547,11 +3582,6 @@ async def get_unified_label_batch(
         batch_id,
         completed_keys=completed_keys,
         include_completed=include_completed is True,
-        spec_override=spec_override,
-        allowed_categories=allowed_categories,
-    )
-    mixed = get_mixed_batch_items(
-        batch_id,
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
@@ -3610,9 +3640,6 @@ async def post_unified_label_answer(
 
     answer = body.answer.strip().lower()
     surface = spec["surface"]
-    grade_map = SURFACE_TO_DB_MAP[surface]
-    if answer not in grade_map:
-        raise HTTPException(status_code=422, detail=f"answer must be one of {tuple(grade_map.keys())}")
 
     mixed = get_mixed_batch_items(
         body.batch_id,
@@ -3623,6 +3650,11 @@ async def post_unified_label_answer(
     item = by_key.get(body.item_key)
     if item is None or item["position"] != body.position:
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
+
+    item_kind = str(item.get("kind") or "")
+    encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)
+    if encoded_grade is None:
+        raise HTTPException(status_code=422, detail="answer is not valid for this card")
 
     from app.routes.admin_utils import account_access_level
 
@@ -3641,12 +3673,17 @@ async def post_unified_label_answer(
             expert=is_expert,
             position=body.position,
             item_key=body.item_key,
-            grade=grade_map[answer],
+            grade=encoded_grade,
             note=(body.note or "").strip() or None,
         )
     )
     await db.commit()
 
+    item_kinds = (
+        {str(it["item_key"]): str(it.get("kind") or "") for it in mixed}
+        if surface == SURFACE_LABEL_OUTSIDE_100
+        else None
+    )
     grader_rows = (
         await db.execute(
             select(RankingGrade).where(
@@ -3656,7 +3693,7 @@ async def post_unified_label_answer(
             )
         )
     ).scalars().all()
-    first_rows = first_grades(grader_rows)
+    first_rows = first_grades(grader_rows, item_kinds_by_key=item_kinds)
     first_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_rows}
     first_answer = first_map.get(body.item_key, answer)
     check_feedback = evaluate_single_check_answer(item, first_answer)
@@ -3732,7 +3769,19 @@ async def get_unified_label_summary(
         )
         if chk.get("item_key")
     }
-    decoded = grades_for_label_scoring(rows, check_keys)
+    item_kinds = (
+        {
+            str(it["item_key"]): str(it.get("kind") or "")
+            for it in get_mixed_batch_items(
+                batch_id,
+                spec_override=spec_override,
+                allowed_categories=allowed_categories,
+            )
+        }
+        if spec["surface"] == SURFACE_LABEL_OUTSIDE_100
+        else None
+    )
+    decoded = grades_for_label_scoring(rows, check_keys, item_kinds_by_key=item_kinds)
     out = summarize_batch_rows(
         batch_id,
         decoded,
@@ -4180,9 +4229,70 @@ async def get_unified_label_results(
             )
             if chk.get("item_key")
         }
-        rows_by_batch[bid] = grades_for_label_scoring(batch_rows, b_checks)
+        item_kinds = (
+            {
+                str(it["item_key"]): str(it.get("kind") or "")
+                for it in get_mixed_batch_items(bid)
+            }
+            if bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100
+            else None
+        )
+        rows_by_batch[bid] = grades_for_label_scoring(
+            batch_rows, b_checks, item_kinds_by_key=item_kinds
+        )
     daily_decoded, daily_specs = await _build_daily_owner_result_specs(db, rows)
     rows_by_batch.update(daily_decoded)
+
+    outside_spec = get_batch_spec(BATCH_OUTSIDE_TEST_100) or {}
+    expected_slate_by_key = {
+        str(it["item_key"]): str(it["slate_id"])
+        for it in (outside_spec.get("real_items") or ())
+        if it.get("kind") == "discover_single"
+        and it.get("item_key")
+        and it.get("slate_id")
+    }
+    outside_single_keys = list(expected_slate_by_key.keys())
+    owner_answers_by_batch: dict[str, dict[str, str]] = {}
+    if outside_single_keys:
+        owner_users = (
+            await db.execute(
+                select(User).where(func.lower(User.access_level) == "owner")
+            )
+        ).scalars().all()
+        owner_grader_names: set[str] = set()
+        for owner_user in owner_users:
+            if getattr(owner_user, "id", None) is not None:
+                owner_grader_names.add(f"user:{int(owner_user.id)}")
+            disp = " ".join(str(getattr(owner_user, "display_name", "") or "").split()).lower()
+            if disp:
+                owner_grader_names.add(disp)
+                owner_grader_names.add(disp.split()[0])
+        if not owner_grader_names:
+            owner_grader_names.add("owner")
+
+        owner_rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_DISCOVER,
+                    RankingGrade.expert.is_(True),
+                    func.lower(RankingGrade.grader).in_(owner_grader_names),
+                    RankingGrade.slate_id.in_(set(expected_slate_by_key.values())),
+                    RankingGrade.item_key.in_(outside_single_keys),
+                )
+            )
+        ).scalars().all()
+        if owner_rows:
+            owner_decoded = latest_grades(owner_rows)
+            owner_map: dict[str, str] = {}
+            for entry in sorted(
+                owner_decoded,
+                key=lambda e: str(e.get("graded_at") or ""),
+            ):
+                item_key = str(entry["item_key"])
+                if str(entry.get("slate_id") or "") == expected_slate_by_key.get(item_key):
+                    owner_map[item_key] = str(entry["grade"])
+            if owner_map:
+                owner_answers_by_batch[BATCH_OUTSIDE_TEST_100] = owner_map
 
     user_labels = await _load_user_display_labels(db, rows_by_batch)
     flagged_lists = await _build_daily_flagged_lists(
@@ -4196,6 +4306,7 @@ async def get_unified_label_results(
         rows_by_batch,
         user_labels=user_labels,
         extra_specs=daily_specs or None,
+        owner_answers_by_batch=owner_answers_by_batch or None,
     )
     out["flagged_lists"] = flagged_lists
     return out

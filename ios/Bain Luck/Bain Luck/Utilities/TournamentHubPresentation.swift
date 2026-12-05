@@ -242,13 +242,27 @@ nonisolated struct TournamentHubPresentation: Equatable, Sendable {
         // Newest first. The feed serves results oldest-first, and a hub whose
         // "Latest results" opens on a qualifying match from nine days ago is
         // worse than useless — it reads as a dead page.
-        let finished = (response.results?.matches ?? [])
+        let rawResults = response.results?.matches ?? []
+        let finished = rawResults
             .sorted { ($0.completedAt ?? "") > ($1.completedAt ?? "") }
             .prefix(Self.resultsLimit)
             .compactMap { Self.resultRow($0, eventId: $0.espnCompetitionId.flatMap { byEspn[$0] }) }
 
+        let allBoardsDecided = !response.boards.isEmpty
+            && response.boards.allSatisfy { $0.decided != nil }
+
         results = Array(finished)
-        resultsEmptyNote = finished.isEmpty ? "No completed matches yet." : nil
+        if finished.isEmpty {
+            if !rawResults.isEmpty {
+                resultsEmptyNote = "We have results for this tournament but can't show them right now."
+            } else if allBoardsDecided {
+                resultsEmptyNote = "No completed matches were recorded for this tournament."
+            } else {
+                resultsEmptyNote = "No completed matches yet."
+            }
+        } else {
+            resultsEmptyNote = nil
+        }
 
         // The chart's two windows are facts about the TOURNAMENT, not about a
         // board, so they are read once here and handed to every board.
@@ -271,10 +285,13 @@ nonisolated struct TournamentHubPresentation: Equatable, Sendable {
         let allProps = response.props
         let shownProps = allProps.prefix(Self.propsLimit).map { Self.propRow($0) }
         props = Array(shownProps)
-        propsEmptyNote = shownProps.isEmpty
-            ? "No curated markets on this tournament yet — they appear here as "
-              + "Kalshi and Polymarket open them."
-            : nil
+        if shownProps.isEmpty {
+            propsEmptyNote = allBoardsDecided
+                ? "No markets were opened for this tournament."
+                : "No markets on this tournament yet. They appear here as they open."
+        } else {
+            propsEmptyNote = nil
+        }
         propsTrimNote = allProps.count > shownProps.count
             ? "Showing \(shownProps.count) of \(allProps.count) markets"
             : nil

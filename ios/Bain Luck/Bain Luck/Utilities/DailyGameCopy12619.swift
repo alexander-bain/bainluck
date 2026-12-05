@@ -75,6 +75,27 @@ enum DailyGameCopy12619 {
     static let timedOutNoSelectionLabel = "No pick locked in before 0:00"
     static let nextCardButton = "Next card"
 
+    // MARK: - Decision 632 (Post-Card-1 Check)
+    static let betCheckPrompt = "Quick one: can you bet on anything here?"
+
+    static func betCheckOptionLabel(_ choice: DailyGameBetCheckChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Yes"
+        case .no:
+            return "No"
+        }
+    }
+
+    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Nope. Nothing to bet, nothing to buy."
+        case .no:
+            return "Right. Nothing to bet, nothing to buy."
+        }
+    }
+
     static func seeStepSummaryButton(stepName: String) -> String {
         "See \(stepName) summary"
     }
@@ -162,8 +183,21 @@ enum DailyGameCopy12619 {
     static let challengeBody = "Send today's 15-card run to a friend and see how their picks compare."
     static let challengeShareCTA = "Send challenge"
 
-    static func challengeShareText(score: Int, maxScore: Int) -> String {
-        "I scored \(score) / \(maxScore) on today's Bain Luck. Think you can beat it?"
+    static func challengeShareText(
+        score: Int,
+        maxScore: Int,
+        playerName: String? = nil,
+        day: String? = nil,
+        groupCode: String? = nil
+    ) -> String {
+        let url = DailyGameChallengeLink639A.buildURL(
+            score: score,
+            maxScore: maxScore,
+            playerName: playerName,
+            day: day,
+            groupCode: groupCode
+        )
+        return "I scored \(score) / \(maxScore) on today's Bain Luck. Think you can beat it?\n\(url.absoluteString)"
     }
 
     static let followBridgeHeading = "Follow what you picked"

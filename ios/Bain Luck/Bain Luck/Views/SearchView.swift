@@ -671,7 +671,7 @@ struct SearchView: View {
                             .foregroundStyle(.secondary.opacity(0.5))
                         Text("Try searching for a team name, player, or market")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                             .multilineTextAlignment(.center)
                     }
                     Spacer()
@@ -1513,11 +1513,36 @@ struct SearchView: View {
                 .noteReviewPromptTrouble12304()
 
             case .empty:
-                ContentUnavailableView(
-                    "No Results",
-                    systemImage: "magnifyingglass",
-                    description: Text("No results found for \"\(results.query)\".")
-                )
+                VStack(spacing: 16) {
+                    ContentUnavailableView {
+                        Label("No Results", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("We couldn't find any teams, games, or markets matching \"\(results.query)\".")
+                    } actions: {
+                        if !viewModel.selectedSport.isEmpty {
+                            Button("Clear sport filter") {
+                                viewModel.selectedSport = ""
+                                Task { await viewModel.search() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+
+                    VStack(spacing: 10) {
+                        Text("Try searching for")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                        FlowLayout(spacing: 8) {
+                            ForEach(quickSearches) { item in
+                                quickSearchChip(icon: item.icon, label: item.label) {
+                                    viewModel.query = item.query
+                                    Task { await viewModel.search() }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.bottom, 8)
+                }
                 .listRowBackground(Color.clear)
             }
         }
@@ -1651,6 +1676,7 @@ struct SearchView: View {
                           oddsHome: event.currentOdds?.homeProbability,
                           servedAway: event.currentOdds?.awayRenderedPercent,
                           servedHome: event.currentOdds?.homeRenderedPercent,
+                          servedDraw: event.currentOdds?.drawRenderedPercent,
                           heroAway: event.heroProbabilityAway,
                           heroHome: event.heroProbability,
                           sport: event.sport

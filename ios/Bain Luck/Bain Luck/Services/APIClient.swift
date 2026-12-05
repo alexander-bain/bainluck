@@ -1892,4 +1892,67 @@ actor APIClient {
             throw APIError.decodingError(underlying: error)
         }
     }
+
+    /// Fetches stored finished entries for a daily game group board (`GET /api/guess/groups/{group_code}`).
+    func fetchDailyGameGroupBoard12619(
+        groupCode: String,
+        day: String? = nil
+    ) async throws -> DailyGameGroupBoardResponse12619 {
+        let encodedCode = groupCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupCode
+        var components = URLComponents(string: baseURL + "/api/guess/groups/\(encodedCode)")
+        if let day, !day.isEmpty {
+            components?.queryItems = [URLQueryItem(name: "day", value: day)]
+        }
+        guard let url = components?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(DailyGameGroupBoardResponse12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
+
+    /// Submits a finished daily game entry to a group board (`POST /api/guess/groups/{group_code}/entries`).
+    func submitDailyGameGroupEntry12619(
+        groupCode: String,
+        submission: DailyGameGroupEntrySubmission12619
+    ) async throws -> DailyGameGroupBoardResponse12619 {
+        let encodedCode = groupCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupCode
+        guard let url = URL(string: baseURL + "/api/guess/groups/\(encodedCode)/entries") else {
+            throw APIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(submission)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(DailyGameGroupBoardResponse12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
 }

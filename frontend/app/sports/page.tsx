@@ -384,7 +384,12 @@ export default function SportsPage() {
   // Interest signals — thumbs up/down step through affinity levels
   // =========================================================================
 
-  const { interests, setInterest } = useCategoryInterests();
+  const {
+    interests,
+    setInterest,
+    loadError: interestsLoadError,
+    retryLoad: retryInterestsLoad,
+  } = useCategoryInterests();
   const [toast, setToast] = useState<string | null>(null);
   const toastTimeoutRef = useRef<NodeJS.Timeout>();
 
@@ -401,20 +406,26 @@ export default function SportsPage() {
     const current = interests[category] ?? 0;
     const next = stepUp(current);
     if (next !== current) {
-      setInterest(category, next);
-      showToast(`Showing more ${category}`);
+      if (setInterest(category, next) !== false) {
+        showToast(`Showing more ${category}`);
+      } else if (interestsLoadError) {
+        showToast("Couldn't load your saved interests.");
+      }
     }
-  }, [interests, setInterest, showToast]);
+  }, [interests, interestsLoadError, setInterest, showToast]);
 
   const handleThumbsDown = useCallback((category: string) => {
     sharedAnonEligibleRef.current = false;
     const current = interests[category] ?? 0;
     const next = stepDown(current);
     if (next !== current) {
-      setInterest(category, next);
-      showToast(`Showing less ${category}`);
+      if (setInterest(category, next) !== false) {
+        showToast(`Showing less ${category}`);
+      } else if (interestsLoadError) {
+        showToast("Couldn't load your saved interests.");
+      }
     }
-  }, [interests, setInterest, showToast]);
+  }, [interests, interestsLoadError, setInterest, showToast]);
 
   // =========================================================================
   // The renderable, fresh feed — everything below reads THIS, not mergedItems
@@ -765,6 +776,22 @@ export default function SportsPage() {
 
       {/* League Navigation */}
       <LeagueChips />
+
+      {isAuthenticated && interestsLoadError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary"
+        >
+          <span>Couldn&apos;t load your saved interests.</span>
+          <button
+            type="button"
+            onClick={() => retryInterestsLoad()}
+            className="font-medium text-accent-brand hover:underline"
+          >
+            Try again
+          </button>
+        </div>
+      )}
 
       {/* Loading State. L2-241: the skeleton is owned by the foreground-terminal
           decision, so a slow initial request past an approved budget flips to an
