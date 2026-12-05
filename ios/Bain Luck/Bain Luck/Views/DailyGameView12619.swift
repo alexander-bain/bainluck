@@ -18,6 +18,7 @@ struct DailyGameView12619: View {
 
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var finishedScoreFontSize: CGFloat = 32
     @Environment(\.scenePhase) private var scenePhase
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
@@ -965,8 +966,9 @@ struct DailyGameView12619: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DS.textSecondaryReadable)
                 Text(DailyGameCopy12619.scoreRatioLabel(points: vm.totalPoints, maxPoints: vm.maxPossiblePoints))
-                    .font(.system(size: 32, weight: .heavy).monospacedDigit())
+                    .font(.system(size: finishedScoreFontSize, weight: .heavy).monospacedDigit())
                     .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
                 Text(DailyGameCopy12619.keptOnPhoneNote)
                     .font(.caption)

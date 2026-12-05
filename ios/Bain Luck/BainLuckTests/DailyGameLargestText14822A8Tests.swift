@@ -88,13 +88,14 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
         return nil
     }
 
-    private func captureAX5<V: View>(
-        _ view: V,
-        fileName: String,
+    private func captureResultObservations(
+        _ view: some View,
+        fileName: String? = nil,
+        dynamicType: DynamicTypeSize = .accessibility5,
         width: CGFloat = 390,
-        height: CGFloat = 1500,
+        height: CGFloat = 2200,
         scrollFullContent: Bool = false
-    ) throws -> (UIImage, [String]) {
+    ) throws -> (UIImage, [VNRecognizedTextObservation]) {
         // Keep the UIWindow height <= 2700pt (8100px at 3x) so Metal backing stores stay within 8192px.
         let windowHeight = min(height, 2600)
         let bounds = CGRect(x: 0, y: 0, width: width, height: windowHeight)
@@ -104,7 +105,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             .environment(\.colorScheme, .light)
             .environment(\.horizontalSizeClass, .compact)
 
-        let host = hostForMeasurement(wrapped, at: .accessibility5)
+        let host = hostForMeasurement(wrapped, at: dynamicType)
         host.safeAreaRegions = []
         host.overrideUserInterfaceStyle = .light
         host.traitOverrides.horizontalSizeClass = .compact
@@ -185,7 +186,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             }
         }
 
-        if let outDir = renderOutDir(), let png = image.pngData() {
+        if let fileName, let outDir = renderOutDir(), let png = image.pngData() {
             try png.write(to: outDir.appendingPathComponent(fileName))
         }
 
@@ -194,7 +195,26 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
         req.recognitionLevel = .accurate
         req.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        let observations = req.results ?? []
+        return (image, observations)
+    }
+
+    private func captureAX5<V: View>(
+        _ view: V,
+        fileName: String,
+        width: CGFloat = 390,
+        height: CGFloat = 1500,
+        scrollFullContent: Bool = false
+    ) throws -> (UIImage, [String]) {
+        let (image, obs) = try captureResultObservations(
+            view,
+            fileName: fileName,
+            dynamicType: .accessibility5,
+            width: width,
+            height: height,
+            scrollFullContent: scrollFullContent
+        )
+        let lines = obs.compactMap { $0.topCandidates(1).first?.string }
         return (image, lines)
     }
 
@@ -240,7 +260,10 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 height: 2700
             )
             let joined = lines.joined(separator: " | ")
-            XCTAssertTrue(joined.contains("Lock in") || joined.contains("0%"), "Hard card controls missing: \(joined)")
+            XCTAssertTrue(
+                joined.contains("Slide to the") && joined.contains("Lock in") && joined.contains("50%"),
+                "Hard card controls missing: \(joined)"
+            )
             XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Hard AX5: \(joined)")
         }
 
@@ -263,15 +286,39 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             let finishedAnswers = [0, 1, 0, 1, 1, 1, 0, 1, 0, 2, 64, 38, 70, 75, 80]
             vm.seedForTesting(edition, startAtIndex: 14, answers: finishedAnswers, phase: .finished, postResultAsk: .challenge)
-            let (_, lines) = try captureAX5(
+            let (ax5Image, ax5Obs) = try captureResultObservations(
                 NavigationStack { DailyGameView12619(vm: vm, isSignedIn: true, playerName: "Sam") },
                 fileName: "a8-5-result.png",
+                dynamicType: .accessibility5,
                 height: 2200,
                 scrollFullContent: true
             )
+            let lines = ax5Obs.compactMap { $0.topCandidates(1).first?.string }
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Pure Luck"), "Finished coin comparison missing: \(joined)")
             XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Finished AX5: \(joined)")
+
+            // #14848 review: finished score scales with Dynamic Type and stays larger than the caption above it at AX5.
+            let (_, defaultObs) = try captureResultObservations(
+                NavigationStack { DailyGameView12619(vm: vm, isSignedIn: true, playerName: "Sam") },
+                dynamicType: .large,
+                height: 1200,
+                scrollFullContent: false
+            )
+            let scoreObservationAX5 = try XCTUnwrap(
+                ax5Obs.first { ($0.topCandidates(1).first?.string ?? "").contains("225 pts") },
+                "Missing score observation in Finished AX5: \(joined)"
+            )
+            let scoreHeightAX5 = scoreObservationAX5.boundingBox.height * ax5Image.size.height
+            let defaultScoreObs = try XCTUnwrap(
+                defaultObs.first { ($0.topCandidates(1).first?.string ?? "").contains("225 pts") }
+            )
+            let scoreHeightDefault = defaultScoreObs.boundingBox.height * 1200.0
+            XCTAssertGreaterThan(
+                scoreHeightAX5,
+                scoreHeightDefault * 1.25,
+                "Finished score must scale up at AX5 (default pt \(scoreHeightDefault), AX5 pt \(scoreHeightAX5))"
+            )
         }
 
         // 6. Group board (`DailyGameGroupBoardCard12619`)
