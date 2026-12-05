@@ -20,7 +20,7 @@ import { SkeletonGrid } from "@/components/SkeletonCard";
 import ErrorMessage from "@/components/ErrorMessage";
 import { getCategoryForLeague } from "@/lib/sportCategories";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
-import { FailedReadNotice, PinnedReadFailureNotice } from "@/components/FailedReadNotice";
+import { PinnedReadFailureNotice } from "@/components/FailedReadNotice";
 import type { Event, FuturesMarketDetailResponse } from "@/lib/types";
 import EventCard from "@/components/EventCard";
 import { hostCuesForEvents } from "@/lib/sameFixtureHostCue";
