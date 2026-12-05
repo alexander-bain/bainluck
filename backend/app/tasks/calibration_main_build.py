@@ -88,6 +88,10 @@ logger = logging.getLogger(__name__)
 
 LEDGER_IDENTITY = "calibration:main:phase_ledger"
 CHECKPOINT_IDENTITY = "calibration:main:checkpoint"
+#: #14845: cap on unbanked market_ids carried across _run_deferred_rebuild so a
+#: cold/mostly-empty census still falls back to a fresh stream rather than
+#: holding a full-population assignment dict across publish + finalize.
+DEFERRED_HANDOFF_MAX_MARKETS = 500_000
 #: Queue 300D Item 0. Kept apart from ``CHECKPOINT_IDENTITY`` on purpose: the
 #: phase checkpoint carries WHOLE finished phases, this one carries progress
 #: INSIDE the futures phase. Sharing a row would mean a partial futures phase
@@ -814,14 +818,22 @@ class PhaseRunner:
         """
         self.rebuild_deferred = True
 
+    def should_stash_deferred_plan(self, market_count: int) -> bool:
+        """Whether unbanked handoff size fits inside the bounded handoff cap (#14845)."""
+        return 0 < market_count <= DEFERRED_HANDOFF_MAX_MARKETS
+
     def stash_deferred_rebuild_plan(
         self,
         gen_digest: str,
         chunks: list,
         assignment: dict[int, tuple[str, bool]],
-    ) -> None:
+    ) -> bool:
         """Stash planned chunks + unbanked assignments for _deferred_rebuild_pass (#14845)."""
+        if not self.should_stash_deferred_plan(len(assignment)):
+            self._deferred_rebuild_plan = None
+            return False
         self._deferred_rebuild_plan = (gen_digest, chunks, assignment)
+        return True
 
     def take_deferred_rebuild_plan(
         self,

@@ -673,10 +673,6 @@ _MAIN_LAST_GOOD_TTL = 604800
 # unaffected and byte-identical; a cancelled one raises QueryCanceledError mid-CTE
 # -> unpublishable -> fail-closed (last-good preserved), never a partial publish.
 _MAIN_COMPUTE_STMT_TIMEOUT_MS = 1500 * 1000
-#: #14845: cap on unbanked market_ids carried across _run_deferred_rebuild so a
-#: cold/mostly-empty census still falls back to a fresh stream rather than
-#: holding a full-population assignment dict across publish + finalize.
-_DEFERRED_HANDOFF_MAX_MARKETS = 500_000
 
 
 def _sql_str_tuple(values) -> str:
@@ -6657,9 +6653,11 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
                 # only the unbanked markets when bounded so _deferred_rebuild_pass
                 # skips re-streaming the full roster.
                 assignment = {}
+                can_stash_fn = getattr(runner, "should_stash_deferred_plan", None)
                 stash_plan_fn = getattr(runner, "stash_deferred_rebuild_plan", None)
                 if (
-                    0 < len(needed_market_ids) <= _DEFERRED_HANDOFF_MAX_MARKETS
+                    callable(can_stash_fn)
+                    and can_stash_fn(len(needed_market_ids))
                     and callable(stash_plan_fn)
                 ):
                     handoff_assignment = {

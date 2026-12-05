@@ -210,7 +210,7 @@ async def test_deferred_rebuild_caps_statement_timeout_to_window_ms_when_falling
     """Fallback roster reads arm statement_timeout <= window_ms rather than 1,500,000 ms."""
     roster = _roster(60)
     _chunks, _partial_cursor, _store = await _install_cursor_store(monkeypatch, roster, bank_fraction=0.5)
-    monkeypatch.setattr(pc, "_DEFERRED_HANDOFF_MAX_MARKETS", 1)
+    monkeypatch.setattr(cmb, "DEFERRED_HANDOFF_MAX_MARKETS", 1)
 
     runner = _make_phase_runner(total_budget_ms=42_500)
     db_pub = _FakeDB(roster)
@@ -233,7 +233,7 @@ async def test_deferred_rebuild_records_statement_timeout_as_interrupted_and_cle
     """A statement_timeout inside fallback rebuild records interruption (never error) and clears stash."""
     roster = _roster(60)
     _chunks, _partial_cursor, _store = await _install_cursor_store(monkeypatch, roster, bank_fraction=0.5)
-    monkeypatch.setattr(pc, "_DEFERRED_HANDOFF_MAX_MARKETS", 1)
+    monkeypatch.setattr(cmb, "DEFERRED_HANDOFF_MAX_MARKETS", 1)
 
     runner = _make_phase_runner(total_budget_ms=10_000)
     db_pub = _FakeDB(roster)
