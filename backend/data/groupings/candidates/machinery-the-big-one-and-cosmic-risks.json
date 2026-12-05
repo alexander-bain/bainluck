@@ -38,7 +38,7 @@
       {
         "key": "cosmic_risk_moves",
         "title": "Meteor Impact Odds Over 7 Days",
-        "fallback_title": "Near-Earth Meteor Strike Risks",
+        "fallback_title": "2026 Meteor Impact Odds",
         "item_noun": "charts",
         "preserve_note": true,
         "note": "This chart tracks the probability of a 5-kiloton meteor strike in 2026 over the past week.",
