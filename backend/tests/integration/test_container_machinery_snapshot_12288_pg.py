@@ -1176,6 +1176,8 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
         (58492242, "PMB9-OINTL", "Oscars 2027: Best International Feature Film Winner", "entertainment", False, [("La Bola Negra", 0.83, 0.81), ("All of a Sudden", 0.05, 0.06)]),
         (58492241, "PMB9-OSCORE", "Oscars 2027: Best Original Score Winner", "entertainment", False, [("The Odyssey", 0.69, 0.71), ("Dune: Part Three", 0.12, 0.10)]),
         (65536307, "PMB9-CCPIC", "Critics Choice Awards: Best Picture", "entertainment", False, [("You Can See Everything", 0.66, 0.64), ("The Odyssey", 0.20, 0.21)]),
+        (72150366, "PMB9-CCPIC27", "Critics Choice Awards 2027: Best Picture Winner", "entertainment", False, [("You Can See Everything", 0.66, 0.64), ("The Odyssey", 0.20, 0.21), ("Dune: Part Three", 0.14, 0.15)]),
+        (57313556, "PMB9-OSCPIC27", "Oscars 2027: Best Picture Winner", "entertainment", False, [("The Odyssey", 0.42, 0.40), ("You Can See Everything", 0.24, 0.25), ("Dune: Part Three", 0.15, 0.16)]),
         (58495122, "PMB9-OADAPT", "Oscars 2027: Best Adapted Screenplay Winner", "entertainment", False, [("La Bola Negra", 0.62, 0.50), ("The Invite", 0.24, 0.24)]),
         (71652319, "PMB9-GRMSOTY", "Grammy Winner: Song Of The Year", "entertainment", False, [("Choosin' Texas", 0.50, 0.48), ("the cure", 0.30, 0.31)]),
         (62368098, "PMB9-GRMRNB", "Grammy Winner: Best R&B Solo Performance", "entertainment", False, [("What You Need", 0.48, 0.45), ("Out The Window", 0.26, 0.27)]),

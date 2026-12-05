@@ -224,10 +224,10 @@ async def test_item3_fed_and_macro_surfaces_resolution_date_when_year_missing() 
     from app.utils.container_machinery import _resolved_month_year_label
 
     # Real year-end close stored as next-day 04:59Z (11:59 PM ET Dec 31) renders Dec of closing year
-    assert _resolved_month_year_label("2027-01-01T04:59:00+00:00") == "Dec 2026"
+    assert _resolved_month_year_label("2025-01-01T04:59:00+00:00") == "Dec 2024"
     # Declared UTC calendar days preserve their UTC day without backward shift
-    assert _resolved_month_year_label("2026-12-31T00:00:00Z") == "Dec 2026"
-    assert _resolved_month_year_label("2027-01-01T00:00:00Z") == "Jan 2027"
+    assert _resolved_month_year_label("2024-12-31T00:00:00Z") == "Dec 2024"
+    assert _resolved_month_year_label("2025-01-01T00:00:00Z") == "Jan 2025"
 
 
 @pytest.mark.asyncio
