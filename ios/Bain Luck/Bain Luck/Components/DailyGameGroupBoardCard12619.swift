@@ -7,6 +7,8 @@ struct DailyGameGroupBoardCard12619: View {
     let groupCode: String
     let day: String?
     let currentPlayerNickname: String?
+    let addScoreTitle: String?
+    let onAddScore: (() -> Void)?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -14,12 +16,16 @@ struct DailyGameGroupBoardCard12619: View {
         vm: DailyGameGroupBoardViewModel12619,
         groupCode: String,
         day: String? = nil,
-        currentPlayerNickname: String? = nil
+        currentPlayerNickname: String? = nil,
+        addScoreTitle: String? = nil,
+        onAddScore: (() -> Void)? = nil
     ) {
         self.vm = vm
         self.groupCode = groupCode
         self.day = day
         self.currentPlayerNickname = currentPlayerNickname
+        self.addScoreTitle = addScoreTitle
+        self.onAddScore = onAddScore
     }
 
     var body: some View {
@@ -36,6 +42,16 @@ struct DailyGameGroupBoardCard12619: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DS.danger)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let onAddScore, let addScoreTitle {
+                Button(addScoreTitle) {
+                    onAddScore()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DS.blueReadable)
+                .disabled(vm.isSubmitting)
+                .accessibilityIdentifier("dailyGame12619.groupBoard.addScore")
             }
         }
         .padding(14)
