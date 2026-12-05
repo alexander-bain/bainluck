@@ -3676,7 +3676,7 @@ jobs:
         # SQLAlchemy/asyncpg pair selects. Reuses the #837 database provisioned
         # above; same skip detection plus a count.
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
-        run: "set -o pipefail\npython -m pytest tests/integration/test_kalshi_price_lock_budget_pg_10661.py \\\n  tests/integration/test_kalshi_skip_locked_row_10090_pg.py \\\n  tests/integration/test_kalshi_ask_ceiling_lock_timeout_pg_14651.py \\\n  -v -rs 2>&1 | tee /tmp/pricelock10661.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/pricelock10661.txt; then\n  echo \"::error::#10661 price lock budget gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]14 passed[,[:space:]]\" /tmp/pricelock10661.txt || {\n  echo \"::error::#10661 price lock budget gate did not run all fourteen cases\"\n  exit 1\n}\n"
+        run: "set -o pipefail\npython -m pytest tests/integration/test_kalshi_price_lock_budget_pg_10661.py \\\n  tests/integration/test_kalshi_skip_locked_row_10090_pg.py \\\n  tests/integration/test_kalshi_ask_ceiling_lock_timeout_pg_14651.py \\\n  -v -rs 2>&1 | tee /tmp/pricelock10661.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/pricelock10661.txt; then\n  echo \"::error::#10661 price lock budget gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]15 passed[,[:space:]]\" /tmp/pricelock10661.txt || {\n  echo \"::error::#10661 price lock budget gate did not run all fifteen cases\"\n  exit 1\n}\n"
       - name: "#10090 a live quote is written beside a slow non-live transaction (real Postgres)"
         id: db_200_10090_a_live_quote_is_written_beside_a_s
         # A live Kalshi quote is written beside a running non-live transaction,
