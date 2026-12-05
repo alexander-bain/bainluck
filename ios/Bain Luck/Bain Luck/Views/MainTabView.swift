@@ -59,6 +59,19 @@ struct MainTabView: View {
                 }
                 .tag(AppTab.discover)
 
+            if ReleaseSurfaces.dailyGameEnabled {
+                DailyGameTabHost12619()
+                    .tabItem {
+                        Label("Play", systemImage: "percent")
+                    }
+                    .tag(AppTab.play)
+                    .badge(
+                        DailyGameBadge625A.playTabBadgeText(
+                            isPlayedToday: navCoordinator.isDailyGamePlayedToday625A
+                        )
+                    )
+            }
+
             FeedView()
                 .tabItem {
                     Label("Sports", systemImage: "rectangle.stack.fill")
@@ -66,11 +79,13 @@ struct MainTabView: View {
                 .tag(AppTab.feed)
                 .badge(navCoordinator.liveGameCount > 0 ? "\(navCoordinator.liveGameCount) live" : nil)
 
-            LeaguesView()
-                .tabItem {
-                    Label("Browse", systemImage: "square.grid.2x2")
-                }
-                .tag(AppTab.leagues)
+            if !ReleaseSurfaces.dailyGameEnabled {
+                LeaguesView()
+                    .tabItem {
+                        Label("Browse", systemImage: "square.grid.2x2")
+                    }
+                    .tag(AppTab.leagues)
+            }
 
             SearchView()
                 .tabItem {
@@ -156,6 +171,12 @@ struct MainTabView: View {
                 FeedView()
             case .discover:
                 DiscoverView()
+            case .play:
+                if ReleaseSurfaces.dailyGameEnabled {
+                    DailyGameTabHost12619()
+                } else {
+                    DiscoverView()
+                }
             case .leagues:
                 LeaguesView()
             case .search:
@@ -198,6 +219,7 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
     @ObservedObject var followManager: FollowManager295A
     @ObservedObject var alertsPrompt: GameAlertsPromptController295A
     @Binding var didApplyLaunchLanding295A: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
         content
@@ -205,6 +227,7 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                 followManager.setAuthenticated(authManager.isAuthenticated)
                 Task {
                     await followManager.backfillMissingTeamSportKeys14514()
+                    await navCoordinator.refreshDailyGamePlayedToday625A()
                 }
                 guard !didApplyLaunchLanding295A else { return }
                 didApplyLaunchLanding295A = true
@@ -213,6 +236,13 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                     pinnedCount: pinManager.savedPins.count,
                     hasPersistedServerFollows: followManager.hasPersistedServerFollows
                 )
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    Task {
+                        await navCoordinator.refreshDailyGamePlayedToday625A()
+                    }
+                }
             }
             .onChange(of: authManager.isAuthenticated) { _, authed in
                 followManager.setAuthenticated(authed)
