@@ -190,10 +190,11 @@ function bundleShareMember(member: FeedItem): BundleShareMember {
   // `> 0` and not just non-null: the row itself renders an em dash for a zero
   // (FuturesCard.tsx, `FuturesCompactRow`), and an em dash is not a share sentence.
   if (!leader || prob == null || !(prob > 0)) {
-    return { name: data.name, leaderLabel: null, percent: null };
+    return { name: data.name, shortLabel: data.short_label ?? null, leaderLabel: null, percent: null };
   }
   return {
     name: data.name,
+    shortLabel: data.short_label ?? null,
     leaderLabel: leader.name,
     percent: formatProbabilityPercent(prob, { rendered: renderedLeaderPercent(data.top_outcomes, leader) }),
   };

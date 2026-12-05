@@ -413,12 +413,18 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
             lead && prob != null && prob > 0
               ? {
                   name: data.name,
+                  shortLabel: member.shortLabel ?? data.short_label ?? null,
                   leaderLabel: lead.name,
                   percent: formatProbabilityPercent(prob, {
                     rendered: renderedLeaderPercent(data.top_outcomes, lead),
                   }),
                 }
-              : { name: data?.name ?? "Market", leaderLabel: null, percent: null },
+              : {
+                  name: data?.name ?? "Market",
+                  shortLabel: member.shortLabel ?? data?.short_label ?? null,
+                  leaderLabel: null,
+                  percent: null,
+                },
           );
         }
         const totalMarkets =

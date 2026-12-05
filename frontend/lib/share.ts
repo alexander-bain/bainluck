@@ -529,6 +529,8 @@ export function buildLadderShareText(
 export interface BundleShareMember {
   /** The market's question, exactly as the bundle's row prints it. */
   name: string;
+  /** Server-supplied short label for a row inside a question-named set (e.g. `"Colorado Avalanche"`). */
+  shortLabel?: string | null;
   /** The outcome the percent speaks for — `heroOutcome`'s pick — or null when unpriced. */
   leaderLabel: string | null;
   /**
@@ -602,17 +604,21 @@ function pickBundleComparisonLeader(
       return { leaderName: rawLeader, percent: safePercent };
     }
     if (/^yes$/i.test(rawLeader)) {
-      const candidateRowName = member.name.replace(/\s+/g, " ").trim();
-      const looksLikeOutcomeLabel =
-        candidateRowName.length > 0 &&
-        candidateRowName.length <= 48 &&
-        candidateRowName.toLowerCase() !== normalizedTitle &&
-        !candidateRowName.endsWith("?") &&
-        !/^(?:will|who|which|what|when|where|how|is|are|does|do|can|could|should|would)\b/i.test(
-          candidateRowName,
-        );
-      if (looksLikeOutcomeLabel) {
-        return { leaderName: candidateRowName, percent: safePercent };
+      const candidates = [member.shortLabel, member.name]
+        .map((value) => (value ?? "").replace(/\s+/g, " ").trim())
+        .filter((value, idx, arr) => value.length > 0 && arr.indexOf(value) === idx);
+      for (const candidateRowName of candidates) {
+        const looksLikeOutcomeLabel =
+          candidateRowName.length > 0 &&
+          candidateRowName.length <= 48 &&
+          candidateRowName.toLowerCase() !== normalizedTitle &&
+          !candidateRowName.endsWith("?") &&
+          !/^(?:will|who|which|what|when|where|how|is|are|does|do|can|could|should|would)\b/i.test(
+            candidateRowName,
+          );
+        if (looksLikeOutcomeLabel) {
+          return { leaderName: candidateRowName, percent: safePercent };
+        }
       }
     }
   }

@@ -735,4 +735,148 @@ describe("Fable 3:54 AM PT CHANGES (#14800)", () => {
     });
     expect(unpricedNonQuestion).toBe("NBA Champion on Bain Luck.");
   });
+
+  it("Job 3 (#14758): parses server short_name and row short_label into ruled share sentences", () => {
+    const oscarsHub = parseCollection(
+      {
+        state: "published",
+        slug: "roundup-oscars-best-picture",
+        revision: 123,
+        container: {
+          slug: "roundup-oscars-best-picture",
+          name: "Best Picture: who gets nominated, who wins",
+          short_name: "Oscars Best Picture",
+          kind: "roundup",
+          category: "entertainment",
+          status: "open",
+        },
+        sections: [
+          {
+            class: "title",
+            title: "Best Picture",
+            layout: "field",
+            count: 1,
+            members: [
+              {
+                type: "market",
+                id: 9001,
+                destination: {
+                  kind: "market",
+                  id: 9001,
+                  web: "/futures/9001",
+                  api: "/api/futures/9001",
+                },
+                card: {
+                  id: 9001,
+                  name: "Oscars Best Picture Winner",
+                  status: "open",
+                  top_outcomes: [
+                    { name: "The Odyssey", probability: 0.48, rendered_percent: 48 },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      "roundup-oscars-best-picture",
+    );
+    expect(oscarsHub.shortName).toBe("Oscars Best Picture");
+    const oscarsShare = buildCollectionPageShareSentence({
+      title: oscarsHub.title,
+      shortName: oscarsHub.shortName,
+      members: [
+        {
+          name: "Oscars Best Picture Winner",
+          leaderLabel: "The Odyssey",
+          percent: "48%",
+        },
+      ],
+      totalMarkets: 1,
+    });
+    expect(oscarsShare.sentence).toBe("Oscars Best Picture: The Odyssey, 48% chance.");
+
+    const nhlHub = parseCollection(
+      {
+        state: "published",
+        slug: "nhl-playoffs-2026-27",
+        revision: 456,
+        container: {
+          slug: "nhl-playoffs-2026-27",
+          name: "Which team will make the 2026-27 NHL Playoffs?",
+          kind: "roundup",
+          category: "hockey",
+          status: "open",
+        },
+        sections: [
+          {
+            class: "deadline_2027_04_20",
+            title: "2026-27 season",
+            layout: "field",
+            count: 1,
+            members: [
+              {
+                type: "market",
+                id: 101,
+                short_label: "Colorado Avalanche",
+                destination: {
+                  kind: "market",
+                  id: 101,
+                  web: "/futures/101",
+                  api: "/api/futures/101",
+                },
+                card: {
+                  id: 101,
+                  name: "Will the Colorado Avalanche make the 2026-27 NHL Playoffs?",
+                  short_label: "Colorado Avalanche",
+                  status: "open",
+                  top_outcomes: [
+                    { name: "Yes", probability: 0.92, rendered_percent: 92 },
+                    { name: "No", probability: 0.08, rendered_percent: 8 },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      "nhl-playoffs-2026-27",
+    );
+    expect(nhlHub.shortName).toBeNull();
+    const parsedShortLabel = nhlHub.sections[0]?.members[0]?.shortLabel;
+    expect(parsedShortLabel).toBe("Colorado Avalanche");
+
+    const nhlPageSentence = buildCollectionPageShareSentence({
+      title: nhlHub.title,
+      shortName: nhlHub.shortName,
+      members: [
+        {
+          name: "Will the Colorado Avalanche make the 2026-27 NHL Playoffs?",
+          shortLabel: parsedShortLabel ?? null,
+          leaderLabel: "Yes",
+          percent: "92%",
+        },
+      ],
+      totalMarkets: 32,
+    });
+    expect(nhlPageSentence.sentence).toBe(
+      "Which team will make the 2026-27 NHL Playoffs? Colorado Avalanche, 92% chance.",
+    );
+
+    const nhlCardSentence = buildBundleShareText(
+      nhlHub.title ?? "",
+      [
+        {
+          name: "Will the Colorado Avalanche make the 2026-27 NHL Playoffs?",
+          shortLabel: "Colorado Avalanche",
+          leaderLabel: "Yes",
+          percent: "92%",
+        },
+      ],
+      32,
+    );
+    expect(nhlCardSentence).toBe(
+      "Which team will make the 2026-27 NHL Playoffs? Colorado Avalanche, 92% chance.",
+    );
+  });
 });
