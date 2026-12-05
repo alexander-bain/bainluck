@@ -77,7 +77,7 @@ BADGES = [
     ("total_25", "Regular", "📊📊", 25),
     ("total_50", "Dedicated", "📊📊📊", 50),
     ("total_100", "Centurion", "💯", 100),
-    ("accuracy_75", "Sharp Eye", "🎯", None),
+    ("accuracy_75", "On Target", "🎯", None),
 ]
 
 
@@ -101,7 +101,7 @@ def _compute_badges(total: int, correct: int, best_streak: int) -> list[dict]:
     if total >= 100:
         badges.append({"id": "total_100", "name": "Centurion", "emoji": "💯"})
     if total >= 10 and accuracy >= 0.75:
-        badges.append({"id": "accuracy_75", "name": "Sharp Eye", "emoji": "🎯"})
+        badges.append({"id": "accuracy_75", "name": "On Target", "emoji": "🎯"})
     return badges
 
 
