@@ -214,7 +214,7 @@ final class SourceMarkRenderedPercent13326Tests: XCTestCase {
                 subject: noOutcome.name,
                 now: fixedNow
             ),
-            fixedHeight: 360
+            fixedHeight: 520
         )
         let sheetLines = try ocrStrings(sheetImg)
         let sheetText = sheetLines.joined(separator: " ")

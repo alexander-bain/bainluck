@@ -253,8 +253,8 @@ describe("#14655 useCategoryInterests refuses to overwrite saved interests after
       jest.doMock("@/lib/api", () => ({
         fetchUserPreferences: async () => ({ favorites: [] }),
         removeFavorite: async () => {},
-        fetchEventsByIds: async () => [],
-        fetchFuturesByIds: async () => [],
+        fetchEventsByIdsSettled: async () => ({ items: [], failedIds: [] }),
+        fetchFuturesByIdsSettled: async () => ({ items: [], failedIds: [] }),
       }));
       jest.doMock("swr", () => ({
         __esModule: true,

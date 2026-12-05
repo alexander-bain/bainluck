@@ -65,10 +65,11 @@ jest.mock("@/hooks", () => ({
 }));
 
 jest.mock("@/lib/api", () => ({
-  fetchEventsByIds: jest.fn(async (ids: number[]) =>
-    ids.map((id) => mockEventsById[id]).filter(Boolean),
-  ),
-  fetchFuturesByIds: jest.fn(async () => []),
+  fetchEventsByIdsSettled: jest.fn(async (ids: number[]) => ({
+    items: ids.map((id) => mockEventsById[id]).filter(Boolean),
+    failedIds: [],
+  })),
+  fetchFuturesByIdsSettled: jest.fn(async () => ({ items: [], failedIds: [] })),
   fetchFeed: jest.fn(async () => ({ items: [] })),
   fetchMyTeamFutures: jest.fn(async () => ({ markets: [] })),
 }));

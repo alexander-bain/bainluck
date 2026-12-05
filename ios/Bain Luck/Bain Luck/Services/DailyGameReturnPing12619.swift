@@ -35,6 +35,19 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         let dayPT: String
         let answers: [Int?]
         let timedOutIndices: [Int]
+        let stepTimes: [Int]?
+
+        init(
+            dayPT: String,
+            answers: [Int?],
+            timedOutIndices: [Int],
+            stepTimes: [Int]? = nil
+        ) {
+            self.dayPT = dayPT
+            self.answers = answers
+            self.timedOutIndices = timedOutIndices
+            self.stepTimes = stepTimes
+        }
     }
 
     private let defaults: UserDefaults

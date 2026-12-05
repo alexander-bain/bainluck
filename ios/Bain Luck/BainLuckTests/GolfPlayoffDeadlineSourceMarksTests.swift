@@ -429,7 +429,7 @@ final class GolfPlayoffDeadlineSourceMarksTests: XCTestCase {
                 showsTenths: leader.probabilityLabel.contains("."),
                 now: fixedNow
             ),
-            fixedHeight: 380,
+            fixedHeight: 520,
             scheme: .light
         )
         let darkSheet = captureView(
@@ -440,7 +440,7 @@ final class GolfPlayoffDeadlineSourceMarksTests: XCTestCase {
                 showsTenths: leader.probabilityLabel.contains("."),
                 now: fixedNow
             ),
-            fixedHeight: 380,
+            fixedHeight: 520,
             scheme: .dark
         )
         let sheetLines = try ocrLines(lightSheet)
@@ -543,8 +543,8 @@ final class GolfPlayoffDeadlineSourceMarksTests: XCTestCase {
         XCTAssertTrue(joined.contains("94%") && joined.contains("6%"),
                       "Deadline card must render both No (94%) and Yes (6%): \(lines)")
 
-        let lightYesSheet = captureView(SourceMarkSheet(mark: yesMark, number: 0.06, subject: "Yes", now: fixedNow), fixedHeight: 320, scheme: .light)
-        let darkYesSheet = captureView(SourceMarkSheet(mark: yesMark, number: 0.06, subject: "Yes", now: fixedNow), fixedHeight: 320, scheme: .dark)
+        let lightYesSheet = captureView(SourceMarkSheet(mark: yesMark, number: 0.06, subject: "Yes", now: fixedNow), fixedHeight: 520, scheme: .light)
+        let darkYesSheet = captureView(SourceMarkSheet(mark: yesMark, number: 0.06, subject: "Yes", now: fixedNow), fixedHeight: 520, scheme: .dark)
         let sheetLines = try ocrLines(lightYesSheet)
         XCTAssertTrue(sheetLines.joined(separator: " ").contains("6.5%"),
                       "Yes deadline sheet must explain half-point rounding from 6.5% to 6%: \(sheetLines)")
