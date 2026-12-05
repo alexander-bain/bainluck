@@ -5181,6 +5181,10 @@ jobs:
             echo "::error::#14564 return forecast savepoint gate did not pass"
             exit 1
           }
+      - name: "#14829 skipped-lock sibling rerank tracking and quiet-book convergence (real Postgres)"
+        id: db_14829_skipped_rerank_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-12612-pg-gates.sh rerank14829 tests/integration/test_ws_skipped_rerank_drain_pg_14829.py
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.

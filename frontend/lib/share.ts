@@ -2,14 +2,17 @@
 // here) moved to `lib/siteUrl.ts` so the site names ONE host. A share link is
 // the single most load-bearing caller — it is the URL a stranger actually
 // receives — so it must not be the one that still says the apex.
+import { heroOutcome } from "./discover/heroOutcome";
 import {
   ABOVE_NINETY_NINE_PERCENT,
   BELOW_ONE_PERCENT,
   formatProbabilityPercent,
 } from "./probabilityDisplay";
 import type { HeadlineModel199 } from "./headlineModel199";
+import { renderedLeaderPercent } from "./renderedPercent";
 import { getSiteUrl } from "./siteUrl";
 import type {
+  FeedFuturesData,
   OutgoingShareContentType,
   OutgoingShareLinkInput,
   OutgoingShareSurface,
@@ -485,8 +488,12 @@ export const SHARE_SENTENCE_TEMPLATES = {
     `${shareTitlePrefix(title)}${yesPercent} chance.`,
   multiOutcomeMarket: (title: string, leaderName: string, percent: string) =>
     `${shareTitlePrefix(title)}${leaderName}, ${percent} chance.`,
-  settledMarket: (title: string, winner: string | null) =>
-    winner ? `${shareTitlePrefix(title)}${winner} won.` : formatMarketFallback(title),
+  settledMarket: (title: string, winner: string | null) => {
+    if (!winner) return formatMarketFallback(title);
+    if (/^yes$/i.test(winner)) return `${shareTitlePrefix(title)}Happened.`;
+    if (/^no$/i.test(winner)) return `${shareTitlePrefix(title)}Did not happen.`;
+    return `${shareTitlePrefix(title)}${winner} won.`;
+  },
   openGameTwoWay: (
     firstLabel: string,
     firstPercent: string,
@@ -529,6 +536,8 @@ export function buildLadderShareText(
 export interface BundleShareMember {
   /** The market's question, exactly as the bundle's row prints it. */
   name: string;
+  /** Server-supplied short label for a row inside a question-named set (e.g. `"Colorado Avalanche"`). */
+  shortLabel?: string | null;
   /** The outcome the percent speaks for — `heroOutcome`'s pick — or null when unpriced. */
   leaderLabel: string | null;
   /**
@@ -549,6 +558,87 @@ export interface BundleShareMember {
    * the reader cannot find on the card it came from.
    */
   percent: string | null;
+  /** Raw leader probability (`0..1`) used to pick the leading open member of a set. */
+  probability?: number | null;
+  /** True once a market has settled so an open set share never quotes a historical result. */
+  settled?: boolean;
+}
+
+/**
+ * Determine whether a futures payload represents a settled/resolved market so
+ * set-level open-market shares never quote a settled member's historical winner.
+ */
+export function isFuturesDataSettled(
+  data:
+    | {
+        status?: string | null;
+        settled_winner?: string | null;
+        winning_outcome?: string | null;
+        is_settled?: boolean;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!data) return false;
+  if (typeof data.settled_winner === "string" && data.settled_winner.trim() !== "") return true;
+  if (typeof data.winning_outcome === "string" && data.winning_outcome.trim() !== "") return true;
+  if (data.is_settled === true) return true;
+  return /^(?:settled|resolved|closed|final)$/i.test((data.status ?? "").trim());
+}
+
+/**
+ * Reduce a futures market payload to `BundleShareMember`, preserving its
+ * open-leader probability and settled flag for both `CollectionHub` and Discover
+ * `BundleActionBar`.
+ */
+export function toBundleShareMemberFromFutures(
+  data:
+    | (FeedFuturesData & {
+        settled_winner?: string | null;
+        winning_outcome?: string | null;
+        is_settled?: boolean;
+      })
+    | null
+    | undefined,
+  options?: { shortLabel?: string | null; forceSettled?: boolean },
+): BundleShareMember {
+  const shortLabel = options?.shortLabel ?? data?.short_label ?? null;
+  const settled = Boolean(options?.forceSettled) || isFuturesDataSettled(data);
+  if (!data) {
+    return { name: "Market", shortLabel, leaderLabel: null, percent: null, probability: null, settled };
+  }
+  const fallbackLead = heroOutcome(data.top_outcomes, data.name);
+  const lead = pickMarketShareOutcome(data.top_outcomes, fallbackLead).outcome;
+  const prob = lead?.probability;
+  if (!lead || prob == null || !(prob > 0)) {
+    return { name: data.name, shortLabel, leaderLabel: null, percent: null, probability: null, settled };
+  }
+  return {
+    name: data.name,
+    shortLabel,
+    leaderLabel: lead.name,
+    percent: formatProbabilityPercent(prob, {
+      rendered: renderedLeaderPercent(data.top_outcomes, lead),
+    }),
+    probability: prob,
+    settled,
+  };
+}
+
+function resolveBundleMemberProbability(
+  probability: number | null | undefined,
+  safePercent: string,
+): number {
+  if (probability !== null && probability !== undefined && Number.isFinite(probability) && probability > 0) {
+    return probability;
+  }
+  const compact = safePercent.replace(/\s+/g, "");
+  if (compact.startsWith("<")) return 0.005;
+  if (compact.startsWith(">")) return 0.995;
+  const parsed = Number.parseFloat(
+    compact.endsWith("%") ? compact.slice(0, -1) : compact,
+  );
+  return Number.isFinite(parsed) ? parsed / 100 : 0;
 }
 
 /** The most members a bundle share will name, however short their names are. */
@@ -593,30 +683,42 @@ function pickBundleComparisonLeader(
   members: readonly BundleShareMember[],
 ): { leaderName: string; percent: string } | null {
   const normalizedTitle = shortTitle.replace(/\s+/g, " ").trim().toLowerCase();
+  let best: { leaderName: string; percent: string; rankProb: number } | null = null;
   for (const member of members) {
+    if (member.settled === true) continue;
     const safePercent = formatOpenSharePercentDisplay(member.percent);
     if (!safePercent) continue;
     const rawLeader = member.leaderLabel?.trim() ?? "";
     if (!rawLeader) continue;
+    let leaderName: string | null = null;
     if (!/^(?:yes|no)$/i.test(rawLeader)) {
-      return { leaderName: rawLeader, percent: safePercent };
-    }
-    if (/^yes$/i.test(rawLeader)) {
-      const candidateRowName = member.name.replace(/\s+/g, " ").trim();
-      const looksLikeOutcomeLabel =
-        candidateRowName.length > 0 &&
-        candidateRowName.length <= 48 &&
-        candidateRowName.toLowerCase() !== normalizedTitle &&
-        !candidateRowName.endsWith("?") &&
-        !/^(?:will|who|which|what|when|where|how|is|are|does|do|can|could|should|would)\b/i.test(
-          candidateRowName,
-        );
-      if (looksLikeOutcomeLabel) {
-        return { leaderName: candidateRowName, percent: safePercent };
+      leaderName = rawLeader;
+    } else if (/^yes$/i.test(rawLeader)) {
+      const candidates = [member.shortLabel, member.name]
+        .map((value) => (value ?? "").replace(/\s+/g, " ").trim())
+        .filter((value, idx, arr) => value.length > 0 && arr.indexOf(value) === idx);
+      for (const candidateRowName of candidates) {
+        const looksLikeOutcomeLabel =
+          candidateRowName.length > 0 &&
+          candidateRowName.length <= 48 &&
+          candidateRowName.toLowerCase() !== normalizedTitle &&
+          !candidateRowName.endsWith("?") &&
+          !/^(?:will|who|which|what|when|where|how|is|are|does|do|can|could|should|would)\b/i.test(
+            candidateRowName,
+          );
+        if (looksLikeOutcomeLabel) {
+          leaderName = candidateRowName;
+          break;
+        }
       }
     }
+    if (!leaderName) continue;
+    const rankProb = resolveBundleMemberProbability(member.probability, safePercent);
+    if (!best || rankProb > best.rankProb) {
+      best = { leaderName, percent: safePercent, rankProb };
+    }
   }
-  return null;
+  return best ? { leaderName: best.leaderName, percent: best.percent } : null;
 }
 
 export interface BundleShareOptions {

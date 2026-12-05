@@ -13,6 +13,7 @@ export interface CollectionMember {
   eventId: number | null;
   linkPresentation?: "game" | "inline" | "secondary";
   relatedMarketCount?: number;
+  shortLabel?: string;
 }
 export interface MachinerySubjectArt {
   url: string | null;
@@ -165,12 +166,18 @@ function member(value: unknown, quiet = false): CollectionMember | null {
   const data = type === "event" ? shown as unknown as FeedEventData : shown as unknown as FeedFuturesData;
   const item: FeedItem = { type: type === "event" ? "event" : "futures", score: 0, reason: "", headline: null, data };
   const linkPresentation = card.collection_link_presentation;
+  const shortLabel = text(row.short_label)
+    ? row.short_label.trim()
+    : text(card.short_label)
+      ? card.short_label.trim()
+      : null;
   return { key: `${type}:${row.id}`, id: row.id, type, href, item,
     questionIds: Array.isArray(row.question_ids) ? row.question_ids.filter(positive) : [],
     eventId: positive(row.event_id) ? row.event_id : null,
     relatedMarketCount: type === "event" && count(row.related_count) ? row.related_count : undefined,
     linkPresentation: linkPresentation === "game" || linkPresentation === "inline" || linkPresentation === "secondary"
-      ? linkPresentation : undefined };
+      ? linkPresentation : undefined,
+    ...(shortLabel ? { shortLabel } : {}) };
 }
 
 const sectionTitles: Record<string, string> = {

@@ -357,7 +357,7 @@ struct EventDetailView: View {
     }
 
     private var shareURL: URL {
-        URL(string: eventShareURL(eventId)) ?? bainLuckFallbackURL
+        URL(string: eventShareURL(eventId, surface: .page)) ?? bainLuckFallbackURL
     }
 
     private var shareMessage: String? {

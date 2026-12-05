@@ -113,14 +113,17 @@ every loser onto one number.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any, Callable, Optional
 
 from sqlalchemy import func, select, update
 
 from app.models.models import FuturesOutcome
 
 __all__ = [
+    "execute_rerank_with_tracking",
     "field_rank_expr",
     "rerank_market_field_stmt",
+    "rerank_market_fields_skip_locked_with_skipped_stmt",
     "rerank_market_fields_stmt",
 ]
 
@@ -235,3 +238,101 @@ def rerank_market_field_skip_locked_stmt(market_id: int):
     ``IS DISTINCT FROM``, so this is the rule above and not a second opinion.
     """
     return rerank_market_fields_stmt([market_id], skip_locked=True)
+
+
+def rerank_market_fields_skip_locked_with_skipped_stmt(market_ids: Sequence[int]):
+    """Skip-locked whole-field rerank returning per-stale-row skip flags (#12281/#14790).
+
+    Uses :func:`field_rank_expr` in one PostgreSQL CTE round-trip:
+    ``rank_stale`` finds every row whose stored ``rank`` disagrees with the field,
+    ``rank_locked`` locks only unlocked stale rows ``FOR NO KEY UPDATE OF ... SKIP LOCKED``,
+    ``rank_updated`` updates those unlocked rows, and the final ``LEFT OUTER JOIN``
+    reports each stale row with ``skipped = (rank_updated.id IS NULL)`` so callers
+    know which markets still have a held sibling leg to retry once the lock clears.
+    """
+    ranked = (
+        select(
+            FuturesOutcome.id.label("id"),
+            FuturesOutcome.market_id.label("market_id"),
+            field_rank_expr().label("rnk"),
+        )
+        .where(FuturesOutcome.market_id.in_(market_ids))
+        .cte("field_rank")
+    )
+    stale = (
+        select(
+            FuturesOutcome.id.label("id"),
+            FuturesOutcome.market_id.label("market_id"),
+            ranked.c.rnk.label("rnk"),
+        )
+        .join(ranked, ranked.c.id == FuturesOutcome.id)
+        .where(FuturesOutcome.rank.is_distinct_from(ranked.c.rnk))
+        .cte("rank_stale")
+    )
+    lockable = FuturesOutcome.__table__.alias("rank_lockable")
+    locked = (
+        select(
+            lockable.c.id.label("id"),
+            stale.c.rnk.label("rnk"),
+        )
+        .join(stale, stale.c.id == lockable.c.id)
+        .with_for_update(of=lockable, skip_locked=True, key_share=True)
+        .cte("rank_locked")
+    )
+    updated = (
+        update(FuturesOutcome)
+        .where(FuturesOutcome.id == locked.c.id)
+        .values(rank=locked.c.rnk)
+        .returning(
+            FuturesOutcome.id.label("id"),
+            FuturesOutcome.market_id.label("market_id"),
+        )
+        .cte("rank_updated")
+    )
+    return (
+        select(
+            stale.c.id.label("id"),
+            stale.c.market_id.label("market_id"),
+            updated.c.id.is_(None).label("skipped"),
+        )
+        .outerjoin(updated, updated.c.id == stale.c.id)
+    )
+
+
+async def execute_rerank_with_tracking(
+    session: Any,
+    market_ids: Sequence[int],
+    *,
+    skip_locked: bool = False,
+    blocking_execution: Optional[Callable[[Sequence[int]], tuple[Any, dict[str, Any]]]] = None,
+    skip_tracking_execution: Optional[
+        Callable[[Sequence[int]], tuple[Any, dict[str, Any]]]
+    ] = None,
+) -> tuple[int, set[int]]:
+    """Run whole-field rerank on ``market_ids`` and return ``(updated_count, skipped_market_ids)``."""
+    ids = [int(mid) for mid in market_ids]
+    if not ids:
+        return 0, set()
+    bind = getattr(session, "bind", None)
+    is_pg = getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+    if skip_locked and is_pg:
+        if skip_tracking_execution is not None:
+            stmt, params = skip_tracking_execution(ids)
+            res = await session.execute(stmt, params)
+        else:
+            res = await session.execute(
+                rerank_market_fields_skip_locked_with_skipped_stmt(ids)
+            )
+        mappings_fn = getattr(res, "mappings", None)
+        if callable(mappings_fn):
+            rows = list(mappings_fn().all())
+            updated = sum(1 for row in rows if not row["skipped"])
+            skipped_markets = {int(row["market_id"]) for row in rows if row["skipped"]}
+            return updated, skipped_markets
+        return int(getattr(res, "rowcount", 0) or 0), set()
+    if blocking_execution is not None:
+        stmt, params = blocking_execution(ids)
+        res = await session.execute(stmt, params)
+    else:
+        res = await session.execute(rerank_market_fields_stmt(ids, skip_locked=skip_locked))
+    return int(getattr(res, "rowcount", 0) or 0), set()

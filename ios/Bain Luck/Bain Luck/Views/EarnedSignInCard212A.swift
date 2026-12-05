@@ -46,8 +46,12 @@ struct EarnedSignInCard212A: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity, minHeight: 46)
-                    .foregroundStyle(colorScheme == .dark ? Color(hex: "#0F172A") : .white)
-                    .background(DS.textPrimary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .foregroundStyle(Color.white)
+                    .background(Color.black, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1)
+                    )
                 }
                 .buttonStyle(.plain)
                 .disabled(isSigningIn)

@@ -58,14 +58,14 @@ final class CalendarEntry10880Tests: XCTestCase {
         XCTAssertEqual(d.planningDuration, 3.5 * 3_600)
         XCTAssertEqual(d.end, Self.kickoff.addingTimeInterval(12_600))
         XCTAssertEqual(d.url.absoluteString, "https://bainluck.com/events/15327537")
-        XCTAssertEqual(d.url.absoluteString, eventShareURL(15_327_537),
-                       "the entry must carry the same canonical link Share and Copy Link use")
+        XCTAssertEqual(d.url.absoluteString, GameContinuation.url(eventID: 15_327_537)?.absoluteString,
+                       "the entry must carry the canonical untagged event URL")
     }
 
     func testTheCalendarLinkIgnoresTheCardsCampaignStyle() throws {
         let d = try XCTUnwrap(draft(subject()))
         XCTAssertNil(d.url.query, "a calendar entry is not a share campaign")
-        XCTAssertNotEqual(d.url.absoluteString, eventShareURL(15_327_537, style: .nativeCard))
+        XCTAssertNotEqual(d.url.absoluteString, eventShareURL(15_327_537, surface: .card))
     }
 
     func testTheNotesSayItIsOneTimeAndTheLengthIsAnEstimate() throws {

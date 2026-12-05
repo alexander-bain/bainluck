@@ -40,6 +40,7 @@ struct DailyGameView12619: View {
     private struct DailyGameShareItem12619: Identifiable {
         let id = UUID()
         let text: String
+        let dayPT: String
     }
 
     init(
@@ -97,6 +98,17 @@ struct DailyGameView12619: View {
                 .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DS.surface)
+
+            case .betCheckGate:
+                if let pack = vm.pack {
+                    dailyGameScrollPage {
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerSection(pack: pack)
+                            stepStrip(pack: pack)
+                            betCheckCard(choice: vm.betCheckChoice)
+                        }
+                    }
+                }
 
             case .playingCard:
                 if let pack = vm.pack, let card = vm.currentCard {
@@ -161,8 +173,9 @@ struct DailyGameView12619: View {
         }
         .onChange(of: vm.isPlayedToday) { played in
             guard played else { return }
+            let streak = vm.currentStreak
             Task {
-                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: 0)
+                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
             }
         }
         .sheet(
@@ -184,6 +197,14 @@ struct DailyGameView12619: View {
             }
         ) { item in
             DailyGameShareSheet12619(text: item.text)
+                .onAppear {
+                    AnalyticsService.trackShareOpened(
+                        contentType: OutgoingShareContentType14758.game.rawValue,
+                        itemId: item.dayPT,
+                        method: "native",
+                        sourceSection: OutgoingShareSurface14758.game.rawValue
+                    )
+                }
         }
     }
 
@@ -719,10 +740,6 @@ struct DailyGameView12619: View {
                     .foregroundStyle(DS.textSecondaryReadable)
             }
 
-            if vm.showsBetCheckOnCurrentReveal {
-                betCheckCard(choice: vm.betCheckChoice)
-            }
-
             if vm.canAdvanceCurrentReveal {
                 Button {
                     vm.advanceAfterReveal()
@@ -757,14 +774,27 @@ struct DailyGameView12619: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if let choice {
-                HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 12) {
                     Text(DailyGameCopy12619.betCheckReply(choice))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DS.greenReadable)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                        .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
+
+                    Button {
+                        vm.beginCard1AfterBetCheck()
+                    } label: {
+                        Text(DailyGameCopy12619.betCheckBeginButton)
+                            .font(.headline)
+                            .foregroundStyle(DS.textOnAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(DS.blueReadable)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dailyGame12619.betCheck.begin")
                 }
-                .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
             } else {
                 Group {
                     if dynamicTypeSize.isAccessibilitySize {
@@ -1354,7 +1384,7 @@ struct DailyGameView12619: View {
             groupCode: result.groupCode
         )
         vm.recordChallengeInviteSent()
-        let shareItem = DailyGameShareItem12619(text: shareText)
+        let shareItem = DailyGameShareItem12619(text: shareText, dayPT: dayPT)
         if boardNamePromptPurpose != nil {
             queuedShareItemAfterNameSheet = shareItem
             boardNamePromptPurpose = nil
@@ -1582,7 +1612,7 @@ struct DailyGameView12619: View {
         }
         if accepted {
             morningReminder.setEnabled(true)
-            await morningReminder.sync(playedToday: playedToday, streak: 0)
+            await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
         }
         vm.recordReminderOutcome(accepted: accepted)
         vm.advancePostResultAsk(isSignedIn: isSignedIn)

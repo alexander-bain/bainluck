@@ -41,7 +41,8 @@ final class CalendarDetail10880Tests: XCTestCase {
         XCTAssertEqual(d.start, Date(timeIntervalSince1970: 1_792_191_600), "2026-10-16T23:00:00Z")
         XCTAssertEqual(d.title, "Boston Celtics vs Philadelphia 76ers")
         XCTAssertEqual(d.url.absoluteString, "https://bainluck.com/events/15327537")
-        XCTAssertEqual(d.url.absoluteString, eventShareURL(Self.pageId), "the link Share sends")
+        XCTAssertEqual(d.url.absoluteString, GameContinuation.url(eventID: Self.pageId)?.absoluteString, "canonical untagged event link")
+        XCTAssertNil(d.url.query)
         XCTAssertFalse(d.title.contains("%"), "no probability in a static title")
     }
 

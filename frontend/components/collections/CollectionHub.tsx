@@ -16,11 +16,9 @@ import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import { AsOfStamp } from "@/components/AsOfStamp";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import PageShareControl from "@/components/PageShareControl";
-import { heroOutcome } from "@/lib/discover/heroOutcome";
-import { renderedLeaderPercent } from "@/lib/renderedPercent";
 import {
   buildCollectionPageShareSentence,
-  pickMarketShareOutcome,
+  toBundleShareMemberFromFutures,
   type BundleShareMember,
 } from "@/lib/share";
 import type { PairedMetricSet } from "@/lib/discover/visualForms";
@@ -405,20 +403,18 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
         for (const member of ordered) {
           if (member.type !== "market" || seenKeys.has(member.key)) continue;
           seenKeys.add(member.key);
-          const data = member.item.data as FeedFuturesData;
-          const fallbackLead = data?.top_outcomes ? heroOutcome(data.top_outcomes, data.name) : null;
-          const lead = pickMarketShareOutcome(data?.top_outcomes, fallbackLead).outcome;
-          const prob = lead?.probability;
+          const liveMember = priced(member);
+          const initialData = member.item.data as FeedFuturesData | undefined;
+          const data = liveMember.item.data as FeedFuturesData & {
+            settled_winner?: string | null;
+            winning_outcome?: string | null;
+            is_settled?: boolean;
+          };
           marketMembers.push(
-            lead && prob != null && prob > 0
-              ? {
-                  name: data.name,
-                  leaderLabel: lead.name,
-                  percent: formatProbabilityPercent(prob, {
-                    rendered: renderedLeaderPercent(data.top_outcomes, lead),
-                  }),
-                }
-              : { name: data?.name ?? "Market", leaderLabel: null, percent: null },
+            toBundleShareMemberFromFutures(data, {
+              shortLabel: member.shortLabel ?? data?.short_label ?? initialData?.short_label ?? null,
+              forceSettled: servedSettledMember(member),
+            }),
           );
         }
         const totalMarkets =

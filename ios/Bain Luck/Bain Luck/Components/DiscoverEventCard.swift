@@ -300,7 +300,7 @@ struct NativeEventDiscoverCard: View {
     }
 
     private var shareURL: URL {
-        URL(string: eventShareURL(event.id, style: .nativeCard)) ?? bainLuckFallbackURL
+        URL(string: eventShareURL(event.id, surface: .card)) ?? bainLuckFallbackURL
     }
 
     private var shareMessage: String {

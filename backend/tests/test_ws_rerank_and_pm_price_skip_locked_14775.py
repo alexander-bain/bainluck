@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -110,3 +111,125 @@ async def test_pm_single_unit_standalone_chunk_waits_then_counts_timeout_without
     assert state_game.skip == [False]
     assert r_game.ns["stats"]["errors"] == 1
     assert not r_game.ns["stats"].get("price_lock_timeouts")
+
+
+def test_rerank_skip_locked_tracking_cte_compiles_with_field_rank_expr():
+    from app.utils.futures_rank import rerank_market_fields_skip_locked_with_skipped_stmt
+
+    stmt = rerank_market_fields_skip_locked_with_skipped_stmt([10, 20])
+    sql = str(stmt.compile(dialect=dialect()))
+    assert "FOR NO KEY UPDATE OF rank_lockable SKIP LOCKED" in sql
+    assert "PARTITION BY futures_outcomes.market_id" in sql
+    assert "DESC NULLS LAST" in sql
+    assert "rank_updated.id IS NULL" in sql
+
+    cached_stmt, cached_params = pm.pm_rerank_skip_locked_tracking_execution([10, 20])
+    assert cached_params == {"market_ids": [10, 20]}
+    expanded = cached_stmt.compile(dialect=dialect()).construct_expanded_state(cached_params)
+    assert "FOR NO KEY UPDATE OF rank_lockable SKIP LOCKED" in expanded.statement
+
+
+@pytest.mark.asyncio
+async def test_kalshi_quiet_book_and_ask_ceiling_drain_pending_rerank_markets(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from app.tasks import kalshi as kalshi_mod
+    from app.tasks import kalshi_ws as kws
+    from app.tasks import live_blend_refresh as lbr
+
+    state_obj = kws._KalshiPriceOwner()
+    state_obj.ask_ceilings[101] = (55, "KX-101", 0.42)
+    buffer_lock = asyncio.Lock()
+    stats = {"errors": 0, "ranks_rederived": 0}
+    blend_refresher = SimpleNamespace(publish_market_changes=lambda _s: asyncio.sleep(0))
+
+    async def fake_publish(_s):
+        return None
+
+    blend_refresher.publish_market_changes = fake_publish
+    async def fake_rec(*_a, **_kw):
+        return {101: datetime(2020, 1, 1, tzinfo=timezone.utc)}
+
+    monkeypatch.setattr(lbr, "forget_preview_outcomes", lambda *_a, **_kw: None)
+    monkeypatch.setattr(kws, "queue_market_change", lambda *_a, **_kw: None)
+    monkeypatch.setattr(kalshi_mod, "record_kalshi_ask_ceilings", fake_rec)
+
+    executed: list[tuple[bool, tuple[int, ...]]] = []
+
+    @asynccontextmanager
+    async def pg_session():
+        class _S:
+            bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+            async def execute(self, stmt, _params=None):
+                sql_str = str(stmt)
+                if "SET LOCAL" in sql_str or "set_config" in sql_str:
+                    return SimpleNamespace(rowcount=1)
+                is_skip_cte = "rank_updated" in sql_str
+                executed.append((is_skip_cte, tuple(state_obj.pending_rerank_markets)))
+                if is_skip_cte and len(executed) == 1:
+                    return SimpleNamespace(
+                        mappings=lambda: SimpleNamespace(
+                            all=lambda: [{"id": 102, "market_id": 55, "skipped": True}]
+                        )
+                    )
+                if is_skip_cte:
+                    return SimpleNamespace(
+                        mappings=lambda: SimpleNamespace(
+                            all=lambda: [{"id": 102, "market_id": 55, "skipped": False}]
+                        )
+                    )
+                return SimpleNamespace(rowcount=1)
+
+        yield _S()
+
+    # Pass 1: ask-ceiling write commits, sibling leg is skipped -> market 55 queued.
+    await state_obj.flush_ask_ceilings(
+        pg_session, buffer_lock, blend_refresher, stats, final_drain=False
+    )
+    assert state_obj.pending_rerank_markets == {55}
+
+    # Pass 2: book is completely quiet, flush_pending_reranks retries market 55 and clears it.
+    assert await state_obj.flush_pending_reranks(
+        pg_session, buffer_lock, stats, final_drain=False
+    )
+    assert state_obj.pending_rerank_markets == set()
+    assert stats["ranks_rederived"] == 1
+
+    # Pass 3: if market 55 is still pending on final_drain, blocking statement runs and clears it.
+    state_obj.pending_rerank_markets.add(55)
+    assert await state_obj.flush_pending_reranks(
+        pg_session, buffer_lock, stats, final_drain=True
+    )
+    assert state_obj.pending_rerank_markets == set()
+    assert executed[-1][0] is False  # blocking path on final_drain
+
+
+def test_ws_drain_stranded_counts_include_pending_rerank_markets():
+    import ast
+    from pathlib import Path
+
+    backend = Path(__file__).resolve().parents[1]
+    for rel, expected_name in (
+        ("app/tasks/kalshi_ws.py", "pending_rerank_markets"),
+        ("app/tasks/polymarket_ws.py", "pending_rerank_markets"),
+    ):
+        source = (backend / rel).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        drain_fn = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "drain_prices":
+                drain_fn = node
+                break
+        assert drain_fn is not None, f"{rel} missing drain_prices"
+        assignments = [
+            ast.get_source_segment(source, stmt.value) or ""
+            for stmt in ast.walk(drain_fn)
+            if isinstance(stmt, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "stranded" for t in stmt.targets)
+        ]
+        # Both CancelledError and post-attempt exhaustion paths must include pending_rerank_markets.
+        assert len(assignments) == 2, f"{rel} expected 2 stranded assignments, saw {assignments}"
+        for expr in assignments:
+            assert "price_buffer" in expr and expected_name in expr, f"{rel}: {expr}"
