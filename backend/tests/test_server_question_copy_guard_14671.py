@@ -47,7 +47,7 @@ def test_calibration_corrections_and_bundle_rule_avoid_question_wording():
             "Multi-candidate probability normalization",
             "A price ladder is one forecast, not forty",
         }
-        or row["title"].startswith("Soccer prices since ")
+        or row["title"].startswith(("Soccer prices since ", "Soccer probabilities since "))
     ]
     assert len(matching) == 3
     for row in matching:
