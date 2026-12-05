@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 
 import pytest
@@ -107,6 +107,7 @@ def _seed_event_and_kept_pub(
     espn_win_prob_home: float | None,
     opening_home_probability: float | None,
     evidence: dict | None = None,
+    recorded_at: datetime | None = None,
 ) -> dict:
     sport = Sport(id=1, key="basketball_nba", name="NBA", group="Basketball", active=True)
     event = Event(
@@ -133,6 +134,7 @@ def _seed_event_and_kept_pub(
         observations=[_obs("betting", None, sources, rev=rev, evidence=evidence)],
         queued_frame=None,
     )
+    recorded_at = recorded_at or datetime.now(timezone.utc)
     with Session(engine) as s:
         if s.get(Sport, 1) is None:
             s.add(sport)
@@ -140,8 +142,8 @@ def _seed_event_and_kept_pub(
         s.add(
             ProbabilityPublication(
                 **pub,
-                txn_started_at=datetime.now(timezone.utc),
-                recorded_at=datetime.now(timezone.utc),
+                txn_started_at=recorded_at - timedelta(seconds=1),
+                recorded_at=recorded_at,
             )
         )
         s.commit()
@@ -253,6 +255,7 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
     engine = _sqlite_session_factory()
     try:
         bag = {"kalshi": 0.8, "betting": 0.4}
+        kept_recorded_at = datetime(2000, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
         kept_pub = _seed_event_and_kept_pub(
             engine,
             event_id=99001,
@@ -262,6 +265,7 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
             espn_win_prob_home=None,
             opening_home_probability=None,
             evidence=evidence,
+            recorded_at=kept_recorded_at,
         )
         # Status flips live -> completed without rev moving; kalshi drops out so blend shifts 0.6 -> 0.4.
         with Session(engine) as s:
@@ -292,6 +296,7 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
         assert f"kept_writer={kept_writer} " in msg
         assert "refused_writer=espn_game_sync " in msg
         assert "kept_tier=sources refused_tier=sources" in msg
+        assert "kept_recorded_at=2000-01-02T03:04:05 " in msg
         assert "blend" in msg
         assert "status" in msg
         assert kept_pub["payload_sha256"] in msg

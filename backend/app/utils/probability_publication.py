@@ -528,6 +528,7 @@ def record_committing_publications(
                                     table.c.blend_tier,
                                     table.c.blend_method,
                                     table.c.observations,
+                                    table.c.recorded_at,
                                 ).where(
                                     table.c.event_id == p["event_id"],
                                     table.c.rev == p["rev"],
@@ -571,6 +572,7 @@ def record_committing_publications(
                             "event=%s rev=%s kept_blend=%s refused_blend=%s "
                             "kept_status=%s refused_status=%s fields=%s "
                             "kept_tier=%s refused_tier=%s kept_writer=%s refused_writer=%s "
+                            "kept_recorded_at=%s "
                             "kept=%s refused=%s coverage=%s — the blend changed "
                             "without the bag revision moving (a non-bag blend input "
                             "changed, or the revision trigger is absent); the "
@@ -586,6 +588,7 @@ def record_committing_publications(
                             p["blend_tier"],
                             ",".join(sorted(kept_writers)) or "unknown",
                             ",".join(sorted(refused_writers)),
+                            existing["recorded_at"].isoformat(),
                             existing_sha,
                             p["payload_sha256"],
                             p["coverage"],
