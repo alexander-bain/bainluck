@@ -2327,6 +2327,7 @@ async def write_espn_win_probability(session, event, ee, match_method, claimed_e
     from app.utils.nonvenue_live_push import write_nonvenue_probability
     await write_nonvenue_probability(
         session, event, "espn", round(ee.home_win_probability, 4), values=_update_vals,
+        publication_writer="espn_game_sync",
         trace_inputs=lambda: _espn_witness(ee),
     )
 
@@ -2426,6 +2427,7 @@ async def retire_priorless_stat_model(session, event, *, mirror_orm: bool) -> bo
     from app.utils.nonvenue_live_push import write_nonvenue_probability
     await write_nonvenue_probability(
         session, event, "stat_model", None,
+        publication_writer="espn_game_sync",
         trace_inputs=lambda: {"decision": "priorless_retired"},
     )
     return True
@@ -2582,6 +2584,7 @@ async def compute_and_write_stat_model(session, event, ee, sport_key, stats):
                 from app.utils.nonvenue_live_push import write_nonvenue_probability
                 await write_nonvenue_probability(
                     session, event, "stat_model", round(stat_wp, 4),
+                    publication_writer="espn_game_sync",
                     trace_inputs=lambda: {
                         "model_inputs": "espn_pass", "home_score": ee.home_score,
                         "away_score": ee.away_score, "clock": model_clock,
@@ -2748,6 +2751,7 @@ async def create_events_from_unmatched_espn(session, our_events, espn_events, sp
                 from app.utils.nonvenue_live_push import write_nonvenue_probability
                 await write_nonvenue_probability(
                     session, event, "espn", round(ee.home_win_probability, 4),
+                    publication_writer="espn_game_sync",
                     values={"espn_win_prob_home": ee.home_win_probability},
                     trace_inputs=lambda: _espn_witness(ee),
                 )

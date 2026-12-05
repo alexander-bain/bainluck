@@ -218,6 +218,19 @@ def _diff_hashed_fields(
     return sorted(diffs) or ["unknown"]
 
 
+def _saved_writer(observation: Any) -> str:
+    """Name a producer only when its saved eligibility evidence identifies it."""
+    if isinstance(observation, Mapping):
+        evidence = observation.get("evidence")
+        if isinstance(evidence, Mapping):
+            source = observation.get("source")
+            if source == "betting" and evidence.get("rule") == "median":
+                return "odds_poll"
+            if source == "espn" and evidence.get("basis") == "espn_predictor":
+                return "espn_predictor"
+    return "unknown"
+
+
 def _note_same_blend_divergence(event_id: int, diff_fields: list[str]) -> None:
     """Count hash mismatches whose blend did not change, summarizing at most 1/min."""
     emit_payload = None
@@ -514,6 +527,7 @@ def record_committing_publications(
                                     table.c.sources,
                                     table.c.blend_tier,
                                     table.c.blend_method,
+                                    table.c.observations,
                                 ).where(
                                     table.c.event_id == p["event_id"],
                                     table.c.rev == p["rev"],
@@ -544,10 +558,19 @@ def record_committing_publications(
                     if _claim_blend_divergent_log(
                         p["event_id"], p["rev"], p["payload_sha256"]
                     ):
+                        kept_writers = {
+                            _saved_writer(observation)
+                            for observation in existing["observations"] or ()
+                        }
+                        refused_writers = {
+                            observation.get("publication_writer") or "unknown"
+                            for observation in by_event[p["event_id"]]
+                        }
                         logger.error(
                             "probability publication DIVERGENT under one identity: "
                             "event=%s rev=%s kept_blend=%s refused_blend=%s "
                             "kept_status=%s refused_status=%s fields=%s "
+                            "kept_tier=%s refused_tier=%s kept_writer=%s refused_writer=%s "
                             "kept=%s refused=%s coverage=%s — the blend changed "
                             "without the bag revision moving (a non-bag blend input "
                             "changed, or the revision trigger is absent); the "
@@ -559,6 +582,10 @@ def record_committing_publications(
                             existing["event_status"],
                             p["event_status"],
                             ",".join(diff_fields),
+                            existing["blend_tier"],
+                            p["blend_tier"],
+                            ",".join(sorted(kept_writers)) or "unknown",
+                            ",".join(sorted(refused_writers)),
                             existing_sha,
                             p["payload_sha256"],
                             p["coverage"],
