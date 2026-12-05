@@ -15,7 +15,7 @@ import Link from "next/link";
 import {
   buildMarketShareSentence,
   buildOutgoingShareUrl,
-  formatShareProbability,
+  formatOpenShareProbability,
 } from "@/lib/share";
 import { eventPath } from "@/lib/eventKey";
 import type { FeedConceptData } from "@/lib/types";
@@ -82,7 +82,7 @@ export function ConceptCard({
   const shareText = buildMarketShareSentence({
     name: data.name,
     leaderName: leader?.name ?? null,
-    percent: formatShareProbability(leader?.probability),
+    percent: formatOpenShareProbability(leader?.probability),
     resolved: whatHit,
     winner: whatHit ? winner : null,
   });

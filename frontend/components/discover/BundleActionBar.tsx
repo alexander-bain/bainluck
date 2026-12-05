@@ -11,6 +11,7 @@ import { renderedLeaderPercent } from "@/lib/renderedPercent";
 import {
   buildBundleShareText,
   buildOutgoingShareUrl,
+  pickMarketShareOutcome,
   type BundleShareMember,
   type ShareContentType,
 } from "@/lib/share";
@@ -179,7 +180,8 @@ function bundleShareMember(member: FeedItem): BundleShareMember {
     return { name: member.headline || "Market", leaderLabel: null, percent: null };
   }
   const data = member.data as FeedFuturesData;
-  const leader = heroOutcome(data.top_outcomes, data.name);
+  const fallbackLead = heroOutcome(data.top_outcomes, data.name);
+  const leader = pickMarketShareOutcome(data.top_outcomes, fallbackLead).outcome;
   const prob = leader?.probability;
   // `> 0` and not just non-null: the row itself renders an em dash for a zero
   // (FuturesCard.tsx, `FuturesCompactRow`), and an em dash is not a share sentence.

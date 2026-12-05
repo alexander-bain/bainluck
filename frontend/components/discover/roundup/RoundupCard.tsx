@@ -144,8 +144,8 @@ export function RoundupCard({
           <div className="mt-[10px]">
             <BundleActionBar
               items={items}
-              title={paired.title || title}
-              sharedQuestion={paired.title || title}
+              title={destination?.name || paired.title || title}
+              sharedQuestion={destination?.name || title}
               storyKey={storyKey ?? bundleId}
               setId={canonicalSetId}
               positionIndex={positionIndex}
@@ -172,8 +172,8 @@ export function RoundupCard({
           <div className="mt-[10px]">
             <BundleActionBar
               items={items}
-              title={contract.machinery_card.title || title}
-              sharedQuestion={contract.machinery_card.title || title}
+              title={destination?.name || contract.machinery_card.title || title}
+              sharedQuestion={destination?.name || contract.machinery_card.title || title}
               storyKey={storyKey ?? bundleId}
               setId={canonicalSetId}
               positionIndex={positionIndex}
@@ -304,8 +304,8 @@ export function RoundupCard({
       <div className="mt-[10px]">
         <BundleActionBar
           items={items}
-          title={model.title}
-          sharedQuestion={model.title}
+          title={destination?.name || model.title}
+          sharedQuestion={destination?.name || model.title}
           storyKey={storyKey ?? bundleId}
           setId={canonicalSetId}
           positionIndex={positionIndex}

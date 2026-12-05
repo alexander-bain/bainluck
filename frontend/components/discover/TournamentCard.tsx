@@ -5,7 +5,7 @@ import Link from "next/link";
 import {
   buildMarketShareSentence,
   buildOutgoingShareUrl,
-  formatShareProbability,
+  formatOpenShareProbability,
 } from "@/lib/share";
 import { tournamentEventKey, eventPath } from "@/lib/eventKey";
 import { formatTournamentTimingLabel } from "@/lib/gameTimeLabel";
@@ -51,7 +51,7 @@ export function TournamentCard({ data, liked, setLiked, onDismiss, onDetailClick
     "person",
   );
   const effectiveImageUrl = imgErrored ? null : visual.imageUrl;
-  const leaderProbability = formatShareProbability(leader?.probability);
+  const leaderProbability = formatOpenShareProbability(leader?.probability);
   // L2-159 / #235 Item 4: just-settled marquee tournament (T+36h WHAT-HIT window)
   // leads result-first — the leader is the CHAMPION, live movement is suppressed,
   // settled-means-settled grammar ("cards show results").

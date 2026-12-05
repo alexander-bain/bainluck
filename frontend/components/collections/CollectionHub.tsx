@@ -18,7 +18,31 @@ import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import PageShareControl from "@/components/PageShareControl";
 import { heroOutcome } from "@/lib/discover/heroOutcome";
 import { renderedLeaderPercent } from "@/lib/renderedPercent";
-import { buildBundleShareText, type BundleShareMember } from "@/lib/share";
+import {
+  buildBundleShareText,
+  pickMarketShareOutcome,
+  type BundleShareMember,
+} from "@/lib/share";
+
+function shortCollectionShareTitle(hub: Hub): string {
+  const rawTitle = hub.title?.trim() ?? "";
+  const isLongHeadline = rawTitle.length > 48 || /\bleads\b/i.test(rawTitle);
+  if (rawTitle && !isLongHeadline) return rawTitle;
+  const kicker = hub.pairedMetricSet?.kicker?.trim();
+  if (kicker && kicker.includes("·")) {
+    const parts = kicker.split("·").map((part) => part.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      const toWords = (s: string) =>
+        s
+          .toLowerCase()
+          .replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+      const leftClean = toWords(parts[0].replace(/\b\d{4}\b/g, "").replace(/\s+/g, " ").trim());
+      const rightClean = toWords(parts[parts.length - 1]);
+      if (leftClean && rightClean) return `${leftClean} ${rightClean}`;
+    }
+  }
+  return hub.parent?.name?.trim() || hub.edition?.trim() || rawTitle || "Collection";
+}
 import type { PairedMetricSet } from "@/lib/discover/visualForms";
 import type { FeedFuturesData, FeedItem } from "@/lib/types";
 import { useDiscoverPriceStream } from "@/hooks/useDiscoverPriceStream";
@@ -402,7 +426,8 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
           if (member.type !== "market" || seenKeys.has(member.key)) continue;
           seenKeys.add(member.key);
           const data = member.item.data as FeedFuturesData;
-          const lead = data?.top_outcomes ? heroOutcome(data.top_outcomes, data.name) : null;
+          const fallbackLead = data?.top_outcomes ? heroOutcome(data.top_outcomes, data.name) : null;
+          const lead = pickMarketShareOutcome(data?.top_outcomes, fallbackLead).outcome;
           const prob = lead?.probability;
           marketMembers.push(
             lead && prob != null && prob > 0
@@ -416,15 +441,12 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
               : { name: data?.name ?? "Market", leaderLabel: null, percent: null },
           );
         }
-        const setTitle = shown.title ?? "Collection";
+        const setTitle = shortCollectionShareTitle(shown);
         const totalMarkets =
           shown.theme && typeof shown.theme.totalCount === "number" && shown.theme.totalCount > 0
             ? shown.theme.totalCount
             : marketMembers.length;
-        const shareSentence =
-          totalMarkets > 0
-            ? buildBundleShareText(setTitle, marketMembers, totalMarkets)
-            : `See ${setTitle} on Bain Luck.`;
+        const shareSentence = buildBundleShareText(setTitle, marketMembers, totalMarkets);
         return (
           <PageShareControl
             path={`/collections/${slug}`}

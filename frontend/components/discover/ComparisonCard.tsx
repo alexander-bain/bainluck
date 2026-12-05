@@ -10,7 +10,8 @@ import type { ActionBarProps, CardActionCallbacks } from "./types";
 import {
   buildMarketShareSentence,
   buildOutgoingShareUrl,
-  formatShareProbability,
+  formatOpenShareProbability,
+  pickMarketShareOutcome,
 } from "@/lib/share";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
@@ -49,12 +50,15 @@ export function ComparisonCard({
   const contextSnippet = feedContextSnippet(item, resolveText);
   const expandedContext = feedExpandedContext(item);
   const outcomes = data.top_outcomes || [];
-  const topOutcome = [...outcomes].sort((a, b) => (b.probability ?? -1) - (a.probability ?? -1))[0];
+  const sortedOutcomes = [...outcomes].sort((a, b) => (b.probability ?? -1) - (a.probability ?? -1));
+  const sharePick = pickMarketShareOutcome(outcomes, sortedOutcomes[0]);
+  const topOutcome = sharePick.outcome;
   const shareUrl = buildOutgoingShareUrl({ path: `/futures/${data.id}`, surface: "card", contentType: "futures", itemId: data.id });
   const shareText = buildMarketShareSentence({
     name: data.name,
     leaderName: topOutcome?.name ?? null,
-    percent: formatShareProbability(topOutcome?.probability),
+    percent: formatOpenShareProbability(topOutcome?.probability),
+    isBinaryYesNo: sharePick.isBinaryYesNo,
   });
 
   // UX-P248 / CERT-678 repair. This is the SECOND time this card has been the

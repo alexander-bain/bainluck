@@ -1,14 +1,19 @@
 /**
- * #14758 item 3 + riding items:
+ * #14758 item 3 + Decision 656: A + Fable's 3:29 AM PT CHANGES:
  *   1. `PageShareControl` (652: A) renders native "Send to a friend" + "Copy link"
- *      on phones (no text box) and toggle + "Copy link" -> message box + "Copy"
+ *      on phones (no text box) and toggle + "Copy link" -> auto-growing message box + "Copy"
  *      on desktop, with every outgoing URL built via `buildOutgoingShareUrl`.
  *   2. Game (`/events/[id]`), market (`/futures/[id]`), and set (`/collections/[slug]`)
  *      pages mount `<PageShareControl />` cleanly.
  *   3. Set cards on Discover (`RoundupCard`, `ThemeBundleCard`) route shared links to
- *      the set's own `/collections/<slug>` page with `content_type=collection`.
- *   4. Card and page share sentences read as plain 592: A sentences (`"% chance"`),
- *      without long dashes (`—`) or `?.`.
+ *      the set's own `/collections/<slug>` page with `content_type=collection` and
+ *      use the set's short name.
+ *   4. Every share sentence uses the Decision 656: A flat table in `lib/share.ts`:
+ *      - 3-way game with draw matches exact headline order and values
+ *      - 2-way game on rounding edge matches `EventPageHeadline199` (#14707 parity)
+ *      - Open games clamp 100% / 0% to `>99%` / `<1%`
+ *      - Binary Yes/No market ALWAYS quotes Yes side (never "chance of No")
+ *      - Non-question titles take a colon, never an added `?`, zero `—`, zero Follow/Track.
  */
 
 import React from "react";
@@ -63,14 +68,84 @@ import PageShareControl from "@/components/PageShareControl";
 import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
 import { ThemeBundleCard } from "@/components/discover/ThemeBundleCard";
 import {
+  resolveEventPageHeadline199,
+  type ResolveEventPageHeadline199Input,
+} from "@/lib/eventPageHeadline199";
+import {
   buildBundleShareText,
+  buildEventPageShareSentence,
   buildGameShareSentence,
   buildLadderShareText,
   buildMarketShareSentence,
+  pickMarketShareOutcome,
 } from "@/lib/share";
-import type { FeedItem } from "@/lib/types";
+import type { EventDetailResponse, FeedItem } from "@/lib/types";
 
 const FRONTEND_ROOT = join(__dirname, "../..");
+
+function makeHeadlineInput(
+  overrides: Omit<Partial<ResolveEventPageHeadline199Input>, "event"> & {
+    event?: Partial<EventDetailResponse>;
+  } = {},
+): ResolveEventPageHeadline199Input {
+  const { event: eventOverrides, ...rest } = overrides;
+  const event = {
+    id: 15353047,
+    sport: "soccer_spain_la_liga",
+    sport_key: "soccer_spain_la_liga",
+    home_team: "Real Racing Club de Santander",
+    away_team: "Deportivo La Coruña",
+    status: "scheduled",
+    commence_time: new Date(Date.now() + 86_400_000).toISOString(),
+    home_score: null,
+    away_score: null,
+    current_odds: {
+      home_probability: 0.42,
+      away_probability: 0.32,
+      home_rendered_percent: 42,
+      away_rendered_percent: 32,
+      draw_probability: 0.26,
+      draw_rendered_percent: 26,
+      captured_at: null,
+      spread: null,
+      over_under: null,
+      projected_home_score: null,
+      projected_away_score: null,
+    },
+    ...eventOverrides,
+  } as EventDetailResponse;
+
+  return {
+    event,
+    effectivelyLive: false,
+    isLive: false,
+    isFinished: false,
+    isSuspended: false,
+    venueVoided: false,
+    venueSettledSentence: null,
+    stoppageLabel: null,
+    sourceStoppageLabel: null,
+    silentWithinLive: false,
+    startClock: "clock",
+    pregameStateLabel: null,
+    liveClockLabel: null,
+    bestHomeScore: null,
+    bestAwayScore: null,
+    heroScorePairPresent: false,
+    heroScoreIsStoppageFiller: false,
+    projectedPairRaw: null,
+    projectedPairAdmitted: false,
+    homeProb: event.current_odds?.home_probability ?? null,
+    servedAwayProb: event.current_odds?.away_probability ?? null,
+    homePct: event.current_odds?.home_rendered_percent ?? null,
+    servedAwayPct: event.current_odds?.away_rendered_percent ?? null,
+    probSourceLabel: null,
+    tenthsOptIn: false,
+    settledWinnerSide: null,
+    gameMarkets: null,
+    ...rest,
+  };
+}
 
 describe("#14758 item 3 — PageShareControl (652: A)", () => {
   const originalSiteUrl = process.env.NEXT_PUBLIC_SITE_URL;
@@ -105,14 +180,14 @@ describe("#14758 item 3 — PageShareControl (652: A)", () => {
     expect(html).not.toContain("<textarea");
   });
 
-  it("desktop mode reveals read-only message box with 592: A sentence and tagged page URL", () => {
+  it("desktop mode reveals auto-growing message box (no clipping/scroll classes) with tagged page URL", () => {
     const html = renderToStaticMarkup(
       <PageShareControl
         path="/collections/machinery-oscars-best-picture"
         contentType="collection"
         itemId="machinery-oscars-best-picture"
         title="Oscars Best Picture"
-        shareSentence="Oscars Best Picture. The Odyssey leads at 48% chance across 8 markets."
+        shareSentence="Oscars Best Picture: The Odyssey, 48% chance."
         sourceSection="collection_page"
         forceCanShare={false}
         defaultDesktopOpen
@@ -122,7 +197,8 @@ describe("#14758 item 3 — PageShareControl (652: A)", () => {
     expect(html).toContain("Send to a friend");
     expect(html).toContain("Copy link");
     expect(html).toContain("<textarea");
-    expect(html).toContain("Oscars Best Picture. The Odyssey leads at 48% chance across 8 markets.");
+    expect(html).toContain("resize-none overflow-hidden");
+    expect(html).toContain("Oscars Best Picture: The Odyssey, 48% chance.");
     expect(html).toContain(
       "https://www.bainluck.com/collections/machinery-oscars-best-picture?utm_source=share&amp;utm_medium=web&amp;utm_campaign=page&amp;content_type=collection&amp;item_id=machinery-oscars-best-picture",
     );
@@ -142,7 +218,7 @@ describe("#14758 item 3 — PageShareControl (652: A)", () => {
   });
 });
 
-describe("#14758 — set card links open the set page with canonical tags", () => {
+describe("#14758 — set card links open the set page with short name and canonical tags", () => {
   const sampleItem = {
     type: "futures",
     id: 901,
@@ -158,7 +234,7 @@ describe("#14758 — set card links open the set page with canonical tags", () =
     mockBars.length = 0;
   });
 
-  it("RoundupCard shares /collections/<slug> with content_type=collection", () => {
+  it("RoundupCard shares /collections/<slug> and uses short collectionRef.name rather than long editorial headline", () => {
     renderToStaticMarkup(
       <RoundupCard
         title="Oscars Best Picture"
@@ -166,7 +242,7 @@ describe("#14758 — set card links open the set page with canonical tags", () =
         storyKey="roundup:machinery-oscars-best-picture"
         items={[sampleItem]}
         contract={{
-          title: "Oscars Best Picture",
+          title: "The Odyssey leads Best Picture, with 7 films at 75% or better to be nominated",
           kicker: "Oscars",
           rows: [
             { market_id: 901, label: "The Odyssey", probability: 0.48 },
@@ -174,16 +250,10 @@ describe("#14758 — set card links open the set page with canonical tags", () =
             { market_id: 903, label: "Sinners", probability: 0.14 },
           ],
           footer: "8 markets",
-          machinery_card: {
-            version: 1,
-            slug: "machinery-oscars-best-picture",
-            family_fingerprint: "oscars",
-            page_fingerprint: "oscars-best-picture",
-            title: "Oscars Best Picture",
-            kicker: "Oscars",
-            section_count: 1,
-            variants: ["rows"],
-            sections: [],
+          paired_metric_set: {
+            set_id: "oscars-2027-best-picture",
+            title: "The Odyssey leads Best Picture, with 7 films at 75% or better to be nominated",
+            entries: [{ subject: "The Odyssey", stage_1_probability: 0.99, stage_2_probability: 0.48 }],
           },
         } as never}
         collectionRef={{
@@ -203,6 +273,7 @@ describe("#14758 — set card links open the set page with canonical tags", () =
     expect(url.searchParams.get("utm_campaign")).toBe("card");
     expect(url.searchParams.get("content_type")).toBe("collection");
     expect(url.searchParams.get("item_id")).toBe("machinery-oscars-best-picture");
+    expect(mockBars[0].shareText).toBe("Oscars Best Picture: The Odyssey, 48% chance.");
   });
 
   it("ThemeBundleCard with admitted collectionRef shares /collections/<slug>", () => {
@@ -210,7 +281,7 @@ describe("#14758 — set card links open the set page with canonical tags", () =
       <ThemeBundleCard
         items={[sampleItem]}
         title="Oscars 2027"
-        sharedQuestion="Who wins at the 2027 Oscars?"
+        sharedQuestion="Who wins at the Oscars?"
         storyKey="story:oscars_2027"
         bundleId="bundle:oscars_2027"
         collectionRef={{
@@ -227,72 +298,194 @@ describe("#14758 — set card links open the set page with canonical tags", () =
     expect(url.pathname).toBe("/collections/oscars-2027");
     expect(url.searchParams.get("content_type")).toBe("collection");
     expect(url.searchParams.get("item_id")).toBe("oscars-2027");
+    expect(mockBars[0].shareText).toBe("Oscars 2027: The Odyssey, 48% chance.");
   });
 });
 
-describe("#14758 — plain 592: A share sentences (no long dash)", () => {
-  it("formats binary, multi-outcome, and resolved markets as plain sentences", () => {
-    const binary = buildMarketShareSentence({
-      name: "Will Example Co IPO next year?",
-      leaderName: "Yes",
-      percent: "37%",
+describe("Decision 656: A & Fable CHANGES — game draw, rounding edges, market Yes, and sentence table", () => {
+  it("quotes three-way soccer game in exact headline row order with lowercase draw", () => {
+    const model = resolveEventPageHeadline199(
+      makeHeadlineInput({
+        event: {
+          id: 15353047,
+          sport: "soccer_spain_la_liga",
+          home_team: "Real Racing Club de Santander",
+          away_team: "Deportivo La Coruña",
+          current_odds: {
+            home_probability: 0.42,
+            away_probability: 0.32,
+            home_rendered_percent: 42,
+            away_rendered_percent: 32,
+            draw_probability: 0.26,
+            draw_rendered_percent: 26,
+          } as EventDetailResponse["current_odds"],
+        },
+        gameMarkets: {
+          event_id: 15353047,
+          game_question_matrix: {
+            home_draw_away: {
+              home_probability: 0.42,
+              draw_probability: 0.26,
+              away_probability: 0.32,
+            },
+          },
+          other: [],
+        } as never,
+      }),
+    );
+
+    const sentence = buildEventPageShareSentence(model, {
+      awayLabel: "Deportivo La Coruña",
+      homeLabel: "Santander",
+      isFinished: false,
     });
-    const multi = buildMarketShareSentence({
-      name: "Who wins the NBA Finals?",
-      leaderName: "Boston Celtics",
-      percent: "74%",
+
+    expect(model.rows.map((r) => `${r.shortName}:${r.cells[r.cells.length - 1]}`)).toEqual([
+      "Santander:42%",
+      "Deportivo La Coruña:32%",
+      "Draw:26%",
+    ]);
+    expect(sentence).toBe("Santander 42% chance, Deportivo La Coruña 32%, draw 26%.");
+  });
+
+  it("matches headline rounding on a .5 edge (#14707 class — headline 53/47 stays 53/47 in share sentence)", () => {
+    const model = resolveEventPageHeadline199(
+      makeHeadlineInput({
+        event: {
+          id: 9001,
+          sport: "basketball_nba",
+          home_team: "Boston Celtics",
+          away_team: "New York Knicks",
+          current_odds: {
+            home_probability: 0.525,
+            away_probability: 0.475,
+            home_rendered_percent: 53,
+            away_rendered_percent: 47,
+          } as EventDetailResponse["current_odds"],
+        },
+      }),
+    );
+
+    const sentence = buildEventPageShareSentence(model, {
+      awayLabel: "Knicks",
+      homeLabel: "Celtics",
+      isFinished: false,
     });
-    const settled = buildMarketShareSentence({
-      name: "NBA Champion?",
-      resolved: true,
-      winner: "Boston Celtics",
+
+    expect(sentence).toBe("Knicks 47% chance, Celtics 53%.");
+  });
+
+  it("clamps open game 100% and 0% edges to >99% and <1% (never 100% or 0%)", () => {
+    const model = resolveEventPageHeadline199(
+      makeHeadlineInput({
+        event: {
+          id: 9002,
+          sport: "basketball_nba",
+          home_team: "Boston Celtics",
+          away_team: "New York Knicks",
+          current_odds: {
+            home_probability: 1,
+            away_probability: 0,
+            home_rendered_percent: 100,
+            away_rendered_percent: 0,
+          } as EventDetailResponse["current_odds"],
+        },
+      }),
+    );
+
+    const pageSentence = buildEventPageShareSentence(model, {
+      awayLabel: "Knicks",
+      homeLabel: "Celtics",
+      isFinished: false,
     });
-    expect(binary).toBe("Will Example Co IPO next year? 37% chance.");
-    expect(multi).toBe("Who wins the NBA Finals? Boston Celtics leads at 74% chance.");
-    expect(settled).toBe("NBA Champion? Boston Celtics won.");
-    for (const s of [binary, multi, settled]) {
-      expect(s).not.toContain("—");
-      expect(s).not.toContain("?.");
+    const helperSentence = buildGameShareSentence({
+      awayLabel: "Knicks",
+      homeLabel: "Celtics",
+      awayPct: 0,
+      homePct: 100,
+    });
+
+    for (const sentence of [pageSentence, helperSentence]) {
+      expect(sentence).toContain("<1%");
+      expect(sentence).toContain(">99%");
+      expect(sentence).not.toMatch(/\b100%\b|\b0%\b/);
     }
   });
 
-  it("formats open and finished games cleanly", () => {
-    expect(
-      buildGameShareSentence({
-        awayLabel: "Knicks",
-        homeLabel: "Celtics",
-        awayPct: 38,
-        homePct: 62,
-      }),
-    ).toBe("Celtics 62% chance, Knicks 38% chance.");
-    expect(
-      buildGameShareSentence({
-        awayLabel: "Knicks",
-        homeLabel: "Celtics",
-        awayPct: 38,
-        homePct: 62,
-        isFinished: true,
-        winnerName: "Boston Celtics",
-      }),
-    ).toBe("Boston Celtics won Knicks vs Celtics.");
+  it("always quotes the Yes side of a binary Yes/No market (even when No leads at 63%)", () => {
+    const outcomes = [
+      { id: 1, name: "No", probability: 0.63 },
+      { id: 2, name: "Yes", probability: 0.37 },
+    ];
+    const pick = pickMarketShareOutcome(outcomes, outcomes[0]);
+    expect(pick.isBinaryYesNo).toBe(true);
+    expect(pick.outcome?.name).toBe("Yes");
+
+    const sentence = buildMarketShareSentence({
+      name: "Will Example Co IPO next year?",
+      leaderName: pick.outcome?.name,
+      percent: "37%",
+      isBinaryYesNo: pick.isBinaryYesNo,
+    });
+    expect(sentence).toBe("Will Example Co IPO next year? 37% chance.");
+    expect(sentence).not.toContain("chance of No");
   });
 
-  it("formats sets and ladders cleanly with 592: A wording and no long dash", () => {
-    const bundleSentence = buildBundleShareText(
-      "Oscars Best Picture",
-      [{ name: "Oscar Winner: Best Picture", leaderLabel: "The Odyssey", percent: "48%" }],
-      8,
-    );
-    const ladderSentence = buildLadderShareText(
-      "Microsoft closes above ___?",
-      "$490",
-      0.74,
-      5,
-      "threshold",
-    );
-    expect(bundleSentence).toBe("Oscars Best Picture. The Odyssey leads at 48% chance across 8 markets.");
-    expect(ladderSentence).toBe("Microsoft closes above ___? $490 leads at 74% chance across 5 outcomes.");
-    expect(bundleSentence).not.toContain("—");
-    expect(ladderSentence).not.toContain("—");
+  it("formats every remaining Decision 656: A shape with colon for non-question titles and zero Follow/Track/—", () => {
+    const samples = [
+      buildMarketShareSentence({
+        name: "Who wins the NBA Finals?",
+        leaderName: "Boston Celtics",
+        percent: "74%",
+      }),
+      buildMarketShareSentence({
+        name: "NBA Champion",
+        resolved: true,
+        winner: "Boston Celtics",
+      }),
+      buildLadderShareText("Microsoft closes above ___?", "$490", 0.74, 5, "threshold"),
+      buildBundleShareText(
+        "Oscars Best Picture",
+        [{ name: "Oscar Winner: Best Picture", leaderLabel: "The Odyssey", percent: "48%" }],
+        8,
+      ),
+      buildMarketShareSentence({
+        name: "Hero World Challenge",
+        leaderName: "Scottie Scheffler",
+        percent: "53%",
+      }),
+      buildMarketShareSentence({
+        name: "Tour de France",
+        resolved: true,
+        winner: "Tadej Pogačar",
+      }),
+      buildGameShareSentence({
+        awayLabel: "Knicks",
+        homeLabel: "Celtics",
+        isFinished: true,
+        winnerName: "Celtics",
+      }),
+      buildGameShareSentence({
+        awayLabel: "Deportivo La Coruña",
+        homeLabel: "Santander",
+      }),
+    ];
+
+    expect(samples).toEqual([
+      "Who wins the NBA Finals? Boston Celtics, 74% chance.",
+      "NBA Champion: Boston Celtics won.",
+      "Microsoft closes above ___? $490, 74% chance.",
+      "Oscars Best Picture: The Odyssey, 48% chance.",
+      "Hero World Challenge: Scottie Scheffler, 53% chance.",
+      "Tour de France: Tadej Pogačar won.",
+      "Knicks at Celtics: Celtics won.",
+      "Deportivo La Coruña vs Santander on Bain Luck.",
+    ]);
+
+    for (const s of samples) {
+      expect(s).not.toContain("—");
+      expect(s).not.toContain("?.");
+      expect(s).not.toMatch(/\b(Follow|Track)\b/);
+    }
   });
 });

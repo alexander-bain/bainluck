@@ -114,7 +114,11 @@ import { historyFillPending } from "@/lib/futuresHistoryFill";
 import { useFuturesHistoryFillRetry } from "@/hooks/useFuturesHistoryFillRetry";
 import { PinButton } from "@/components/PinButton";
 import PageShareControl from "@/components/PageShareControl";
-import { buildMarketShareSentence, formatOpenShareProbability } from "@/lib/share";
+import {
+  buildMarketShareSentence,
+  formatOpenShareProbability,
+  pickMarketShareOutcome,
+} from "@/lib/share";
 import { resolveShape, SHAPE_DUEL, SHAPE_QUANTITY } from "@/lib/marketShape";
 import { numericalScaleOrderIndices, orderByNumericalScale } from "@/lib/numericalScaleOrder";
 import {
@@ -1555,20 +1559,28 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           noun="market"
           variant="labelled"
         />
-        <PageShareControl
-          path={`/futures/${market.id}`}
-          contentType="futures"
-          itemId={market.id}
-          title={editionTitle(market.name, market.edition_year)}
-          shareSentence={buildMarketShareSentence({
-            name: editionTitle(market.name, market.edition_year),
-            leaderName: heroOutcome ? boardOutcomeLabel(heroOutcome.name, market.name) : null,
-            percent: !isResolved && heroOutcome ? formatOpenShareProbability(heroOutcome.probability) : null,
-            resolved: isResolved,
-            winner: gradedChampion ? boardOutcomeLabel(gradedChampion.name, market.name) : null,
-          })}
-          sourceSection="futures_page"
-        />
+        {(() => {
+          const marketTitle = editionTitle(market.name, market.edition_year);
+          const sharePick = pickMarketShareOutcome(market.outcomes, heroOutcome);
+          const shareOutcome = sharePick.outcome;
+          return (
+            <PageShareControl
+              path={`/futures/${market.id}`}
+              contentType="futures"
+              itemId={market.id}
+              title={marketTitle}
+              shareSentence={buildMarketShareSentence({
+                name: marketTitle,
+                leaderName: shareOutcome ? boardOutcomeLabel(shareOutcome.name, market.name) : null,
+                percent: !isResolved && shareOutcome ? formatOpenShareProbability(shareOutcome.probability) : null,
+                resolved: isResolved,
+                winner: gradedChampion ? boardOutcomeLabel(gradedChampion.name, market.name) : null,
+                isBinaryYesNo: sharePick.isBinaryYesNo,
+              })}
+              sourceSection="futures_page"
+            />
+          );
+        })()}
       </div>
 
       {/* #883 blend-only: cross-source CombinedMarketCard removed — one blended

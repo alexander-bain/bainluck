@@ -140,9 +140,9 @@ describe("#4428 — the 2028 bundle's share", () => {
     expect(bar.shareTitle).not.toBe("2028 Election");
   });
 
-  it("🔴 the sentence names the lead outcome as a plain chance sentence without a long dash", () => {
+  it("🔴 the sentence names the lead outcome under Decision 656: A without a long dash", () => {
     expect(bar.shareText).toBe(
-      "Who wins in 2028? J.D. Vance leads at 23% chance across 2 markets.",
+      "Who wins in 2028? J.D. Vance, 23% chance.",
     );
     expect(bar.shareText).not.toContain("—");
   });
@@ -169,11 +169,11 @@ describe("#4428 — a bundle wider than the share cap", () => {
     expect(bar.shareText!.length).toBeLessThanOrEqual(180);
     expect(bar.shareText).not.toContain("...");
     expect(bar.shareText).not.toContain("—");
-    expect(bar.shareText).toContain("Hike 25bps leads at 56% chance across 3 markets.");
+    expect(bar.shareText).toContain("Hike 25bps, 56% chance.");
   });
 
-  it("🔴 and still says how many markets there are", () => {
-    expect(bar.shareText).toContain("across 3 markets.");
+  it("🔴 uses Decision 656: A shape without 'across N markets'", () => {
+    expect(bar.shareText).not.toContain("across");
   });
 });
 
@@ -213,7 +213,7 @@ describe("#4428 — a percent the two roundings disagree about", () => {
   });
 
   it("🔴 the share quotes the row's number, not its own rounding", () => {
-    expect(bar.shareText).toContain("J.D. Vance leads at >99% chance");
+    expect(bar.shareText).toContain("J.D. Vance, >99% chance.");
     expect(bar.shareText).not.toContain("100%");
   });
 });
@@ -228,19 +228,25 @@ describe("#4428 — the builder's own edges", () => {
       ],
       2
     );
-    expect(text).toBe("Who wins in 2028? Jon Ossoff leads at 17% chance across 2 markets.");
+    expect(text).toBe("Who wins in 2028? Jon Ossoff, 17% chance.");
   });
 
-  it("a bundle with nothing priced still shares its question as a plain sentence", () => {
+  it("a bundle with nothing priced still shares its title cleanly without Follow/Track", () => {
     const text = buildBundleShareText(
       "Where is the Middle East conflict heading?",
       [{ name: "Ceasefire by December?", leaderLabel: null, percent: null }],
       4
     );
-    expect(text).toBe("Where is the Middle East conflict heading? See all 4 markets on Bain Luck.");
+    expect(text).toBe("Where is the Middle East conflict heading? on Bain Luck.");
   });
 
-  it("one market is not 'markets'", () => {
-    expect(buildBundleShareText("Who wins?", [], 1)).toContain("1 market on Bain Luck.");
+  it("uses a colon for a non-question short set title", () => {
+    expect(
+      buildBundleShareText(
+        "Oscars Best Picture",
+        [{ name: "Best Picture", leaderLabel: "The Odyssey", percent: "48%" }],
+        8,
+      ),
+    ).toBe("Oscars Best Picture: The Odyssey, 48% chance.");
   });
 });

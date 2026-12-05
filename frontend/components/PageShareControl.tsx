@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Share2 } from "lucide-react";
 import { trackEvent } from "@/lib/analytics";
 import { buildOutgoingShareUrl, type ShareContentType } from "@/lib/share";
@@ -42,6 +42,7 @@ export default function PageShareControl({
   const [desktopOpen, setDesktopOpen] = useState(defaultDesktopOpen);
   const [copiedState, setCopiedState] = useState<"" | "link" | "message" | "blocked">("");
   const [sent, setSent] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     setDetectedCanShare(
@@ -57,6 +58,20 @@ export default function PageShareControl({
     itemId,
   });
   const message = `${shareSentence}\n${shareUrl}`;
+
+  useEffect(() => {
+    if (canShare || !desktopOpen) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight + 2}px`;
+    };
+    syncHeight();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncHeight) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [canShare, desktopOpen, message]);
 
   const trackShare = (method: "native" | "clipboard") => {
     trackEvent(
@@ -176,13 +191,14 @@ export default function PageShareControl({
           className="w-full max-w-lg rounded-xl border border-surface-border bg-surface-card p-3 space-y-2 shadow-sm"
         >
           <textarea
+            ref={textareaRef}
             readOnly
             value={message}
-            rows={4}
+            rows={2}
             onFocus={(e) => e.currentTarget.select()}
             data-testid="page-share-text"
             aria-label="The message to send"
-            className="w-full rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-sm text-text-primary [overflow-wrap:anywhere] focus:outline-none focus:ring-2 focus:ring-accent-brand/40"
+            className="w-full resize-none overflow-hidden rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-sm text-text-primary [overflow-wrap:anywhere] focus:outline-none focus:ring-2 focus:ring-accent-brand/40"
           />
           <div className="flex items-center gap-3">
             <button

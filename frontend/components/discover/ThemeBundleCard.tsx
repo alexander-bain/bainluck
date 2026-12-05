@@ -142,7 +142,7 @@ export function ThemeBundleCard({
           model={deadlineModel}
           items={items}
           title={title}
-          sharedQuestion={sharedQuestion}
+          sharedQuestion={collection?.name || sharedQuestion}
           storyKey={storyKey}
           setId={setId ?? bundleId ?? storyKey}
           positionIndex={positionIndex}
@@ -250,7 +250,7 @@ export function ThemeBundleCard({
       <BundleActionBar
         items={items}
         title={title}
-        sharedQuestion={sharedQuestion}
+        sharedQuestion={collection?.name || sharedQuestion}
         storyKey={storyKey}
         setId={setId ?? bundleId ?? storyKey}
         positionIndex={positionIndex}

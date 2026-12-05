@@ -7,7 +7,8 @@ import {
   buildLadderShareText,
   buildMarketShareSentence,
   buildOutgoingShareUrl,
-  formatShareProbability,
+  formatOpenShareProbability,
+  pickMarketShareOutcome,
 } from "@/lib/share";
 import type { LadderKind } from "@/lib/share";
 import { marketEventKey, eventPath } from "@/lib/eventKey";
@@ -244,11 +245,14 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
     );
   }
   const shareUrl = buildOutgoingShareUrl({ path: detailHref, surface: "card", contentType: "futures", itemId: data.id });
-  const leaderProbability = prob != null ? formatShareProbability(prob) : null;
+  const sharePick = pickMarketShareOutcome(data.top_outcomes, leader);
+  const shareOutcome = sharePick.outcome;
+  const shareProbability = shareOutcome?.probability != null ? formatOpenShareProbability(shareOutcome.probability) : null;
   const shareText = buildMarketShareSentence({
     name: data.name,
-    leaderName: leader?.name ?? null,
-    percent: leaderProbability,
+    leaderName: shareOutcome?.name ?? null,
+    percent: shareProbability,
+    isBinaryYesNo: sharePick.isBinaryYesNo,
   });
   const now = new Date();
   const heatmapCells = heatmapShownCells(data, now);
