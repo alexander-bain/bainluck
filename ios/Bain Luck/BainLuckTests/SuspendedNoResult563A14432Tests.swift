@@ -248,6 +248,91 @@ final class SuspendedNoResult563A14432Tests: XCTestCase {
         XCTAssertEqual(vm.liveUpdateStatus, .hidden)
     }
 
+    func testEventDetailPageUpdateStatusUsesDisplayClockInsteadOfWallClockForSuspendedGame() async throws {
+        // Wall clock is NOW, while the page's display clock is pinned to `commence + 30m`
+        // (inside MLS's live window even though wall clock is days past) or `commence + 18h`.
+        let oldCommenceISO = "2026-12-01T00:00:00Z"
+        let oldCommence = try XCTUnwrap(ISO8601DateFormatter().date(from: oldCommenceISO))
+        let oldDetail = try decodeEventDetail("""
+        {
+          "id": 15355872,
+          "sport": "soccer_usa_mls",
+          "sport_name": "MLS",
+          "home_team": "St. Louis CITY SC",
+          "away_team": "Los Angeles FC",
+          "commence_time": "\(oldCommenceISO)",
+          "status": "suspended"
+        }
+        """)
+        let oldHistory = try decodeHistory([
+            "event_id": 15355872,
+            "home_team": "St. Louis CITY SC",
+            "away_team": "Los Angeles FC",
+            "status": "suspended",
+            "history": [],
+        ])
+        let oldVM = EventDetailViewModel(
+            eventId: 15355872,
+            client: EndedNoResultClient14432(oldDetail, oldHistory)
+        )
+        await oldVM.load()
+        oldVM.stopRefresh()
+        // Without the page display clock, wall clock Date() is days after commence -> .hidden.
+        XCTAssertEqual(oldVM.liveUpdateStatus, .hidden)
+
+        // Initializing EventDetailView with displayAsOf inside the live window overrides wall clock `Date()`.
+        _ = EventDetailView(
+            eventId: 15355872,
+            viewModel: oldVM,
+            displayAsOf: oldCommence.addingTimeInterval(30 * 60)
+        )
+        XCTAssertEqual(
+            oldVM.liveUpdateStatus, .autoRefresh,
+            "Page display clock inside live window must keep update status active even when wall clock is days later"
+        )
+
+        // Inverse: commence_time is 30m before wall-clock Date() (within live window on wall clock),
+        // while the page's display clock is 18h past commence_time (outside live window).
+        let recentCommence = Date().addingTimeInterval(-30 * 60)
+        let recentCommenceISO = ISO8601DateFormatter().string(from: recentCommence)
+        let recentDetail = try decodeEventDetail("""
+        {
+          "id": 15355873,
+          "sport": "soccer_usa_mls",
+          "sport_name": "MLS",
+          "home_team": "St. Louis CITY SC",
+          "away_team": "Los Angeles FC",
+          "commence_time": "\(recentCommenceISO)",
+          "status": "suspended"
+        }
+        """)
+        let recentHistory = try decodeHistory([
+            "event_id": 15355873,
+            "home_team": "St. Louis CITY SC",
+            "away_team": "Los Angeles FC",
+            "status": "suspended",
+            "history": [],
+        ])
+        let recentVM = EventDetailViewModel(
+            eventId: 15355873,
+            client: EndedNoResultClient14432(recentDetail, recentHistory)
+        )
+        await recentVM.load()
+        recentVM.stopRefresh()
+        // On wall clock alone, recentCommence is within live window -> .autoRefresh.
+        XCTAssertEqual(recentVM.liveUpdateStatus, .autoRefresh)
+
+        _ = EventDetailView(
+            eventId: 15355873,
+            viewModel: recentVM,
+            displayAsOf: recentCommence.addingTimeInterval(18 * 3600)
+        )
+        XCTAssertEqual(
+            recentVM.liveUpdateStatus, .hidden,
+            "Page display clock past live window must hide update status even when wall clock is within live window"
+        )
+    }
+
     func testOddsChartEndLabelIncludesTimeForEndedNoResult() {
         let pt = TimeZone(identifier: "America/Los_Angeles")!
         let ahlEnd = ISO8601DateFormatter().date(from: "2026-12-03T02:36:00Z")! // 6:36 PM PT
