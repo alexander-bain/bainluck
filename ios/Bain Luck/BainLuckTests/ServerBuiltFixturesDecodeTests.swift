@@ -109,6 +109,39 @@ final class ServerBuiltFixturesDecodeTests: XCTestCase {
                 "guess_today.json slider cards must exercise token \(token)"
             )
         }
+        // Every slider card's high and low miss line renders through the app's real
+        // token filler (`DailyGameRoast14803`) with zero braces remaining.
+        let sliderCards = edition.pack.cards.filter { $0.kind == .chance }
+        XCTAssertEqual(sliderCards.count, 5)
+        for card in sliderCards {
+            let answer = try XCTUnwrap(card.answer)
+            for name in [nil, "Quinn"] as [String?] {
+                let highLine = try XCTUnwrap(
+                    DailyGameRoast14803.renderLine(
+                        for: card,
+                        guess: min(99, answer + 25),
+                        playerName: name
+                    ),
+                    "Expected rendered high roast line for \(card.id)"
+                )
+                XCTAssertFalse(
+                    highLine.contains("{") || highLine.contains("}"),
+                    "Unfilled brace in \(card.id) high line: \(highLine)"
+                )
+                let lowLine = try XCTUnwrap(
+                    DailyGameRoast14803.renderLine(
+                        for: card,
+                        guess: max(1, answer - 25),
+                        playerName: name
+                    ),
+                    "Expected rendered low roast line for \(card.id)"
+                )
+                XCTAssertFalse(
+                    lowLine.contains("{") || lowLine.contains("}"),
+                    "Unfilled brace in \(card.id) low line: \(lowLine)"
+                )
+            }
+        }
 
         // 2. Group board (`GET /api/guess/groups/{code}`).
         let board = try await client.fetchDailyGameGroupBoard12619(groupCode: "fixture-board")

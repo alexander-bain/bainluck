@@ -466,7 +466,7 @@ class TestNeverRetained:
             r._redis = redis
             frame = TestStreamForwarding()._preview()
             await r._publish_previews([frame])
-            assert r.preview_stats == {"published": 1, "revoked": 0, "fenced": 0, "publish_errors": 0, "authority_stopped": 0}
+            assert r.preview_stats == {"published": 1, "revoked": 0, "fenced": 0, "publish_errors": 0, "authority_stopped": 0, "authority_marker_errors": 0}
             assert r.stats["published"] == 0, "never counted as a committed publication"
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
             assert json.loads(message["data"]) == frame

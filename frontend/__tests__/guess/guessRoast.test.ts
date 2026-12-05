@@ -309,4 +309,26 @@ describe("/guess — playing alone, and the lines about the whole table", () => 
     expect(sayNames(["A", "B"], true)).toBe("A and B");
     expect(fillLine("{n} said so. Tell {n}.", ["A", "B", "C"], {}, true)).toBe("All of you said so. Tell all of you.");
   });
+
+  it('agrees plural verbs with lone unnamed "You" and keeps mid-sentence "you" lowercase (#14803 Row 4)', () => {
+    expect(fillLine("Dead on at {g}. {n} {has} clearly played this before.", ["You"], { g: 62 })).toBe(
+      "Dead on at 62. You have clearly played this before.",
+    );
+    expect(
+      fillLine("{n} said {g}. The world says {w}. Either {n} {is} a genius or {n} {is} the world.", ["You"], {
+        g: 62,
+        w: 62,
+      }),
+    ).toBe("You said 62. The world says 62. Either you are a genius or you are the world.");
+    expect(fillLine("{n} matched the world to the point. Check {n} for notes.", ["You"])).toBe(
+      "You matched the world to the point. Check you for notes.",
+    );
+    expect(fillLine("Pure Luck beat {n} on that one. It was not even listening.", ["You"], {}, true)).toBe(
+      "Pure Luck beat you on that one. It was not even listening.",
+    );
+    expect(fillLine("{n} {was} close. {n} think{s} so.", ["You"])).toBe("You were close. You think so.");
+    expect(fillLine("{n} matched the world to the point. Check {n} for notes.", ["Ann"])).toBe(
+      "Ann matched the world to the point. Check Ann for notes.",
+    );
+  });
 });

@@ -604,7 +604,7 @@ export interface MarketMapInteractParams {
 }
 
 export interface ShareParams {
-  content_type: 'event' | 'futures' | 'grid';
+  content_type: 'event' | 'futures' | 'grid' | 'collection';
   item_id: number | string;
   method: string;
   item_name?: string;

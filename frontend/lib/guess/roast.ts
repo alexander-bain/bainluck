@@ -82,8 +82,9 @@ export function fillLine(
   values: Record<string, string | number> = {},
   everyone: boolean = false,
 ): string {
-  const many = names.length > 1;
   const said = sayNames(names, everyone);
+  const isYou = names.length === 1 && said.trim().toLowerCase() === "you";
+  const many = names.length > 1 || isYou;
   const map: Record<string, string> = {
     s: many ? "" : "s",
     has: many ? "have" : "has",
@@ -97,6 +98,9 @@ export function fillLine(
     if (key === "n") {
       const before = template.slice(0, at).trimEnd();
       const opensSentence = before === "" || /[.!?]$/.test(before);
+      if (isYou) {
+        return opensSentence ? "You" : "you";
+      }
       return opensSentence ? said.charAt(0).toUpperCase() + said.slice(1) : said;
     }
     return key in map ? map[key] : whole;

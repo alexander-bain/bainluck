@@ -71,33 +71,40 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
         return (title, body)
     }
 
-    /// Computes 9:00 AM local calendar components for either today (if before 9:00 AM
-    /// and not yet played) or tomorrow (skipping today when already played).
+    /// Computes 9:00 AM local calendar components for the next morning after `now`
+    /// that falls on a fresh Pacific game day (`America/Los_Angeles`) when `playedToday`
+    /// is true, or today/tomorrow 9:00 AM local when `playedToday` is false.
     nonisolated static func nextFireDateComponents(
         now: Date,
         playedToday: Bool,
         calendar: Calendar = .current
     ) -> DateComponents {
         let startOfToday = calendar.startOfDay(for: now)
-        var todayNine = calendar.dateComponents([.year, .month, .day], from: startOfToday)
-        todayNine.hour = morningHour
-        todayNine.minute = 0
-        todayNine.second = 0
+        let currentPacificDay = pacificDayString(from: now)
 
-        let targetDay: Date
-        if playedToday {
-            targetDay = calendar.date(byAdding: .day, value: 1, to: startOfToday) ?? startOfToday
-        } else if let fireToday = calendar.date(from: todayNine), now < fireToday {
-            targetDay = startOfToday
-        } else {
-            targetDay = calendar.date(byAdding: .day, value: 1, to: startOfToday) ?? startOfToday
+        for dayOffset in 0...3 {
+            guard let day = calendar.date(byAdding: .day, value: dayOffset, to: startOfToday) else {
+                continue
+            }
+            var candidate = calendar.dateComponents([.year, .month, .day], from: day)
+            candidate.hour = morningHour
+            candidate.minute = 0
+            candidate.second = 0
+            guard let candidateDate = calendar.date(from: candidate), candidateDate > now else {
+                continue
+            }
+            if playedToday && pacificDayString(from: candidateDate) <= currentPacificDay {
+                continue
+            }
+            return candidate
         }
 
-        var result = calendar.dateComponents([.year, .month, .day], from: targetDay)
-        result.hour = morningHour
-        result.minute = 0
-        result.second = 0
-        return result
+        let fallbackDay = calendar.date(byAdding: .day, value: 1, to: startOfToday) ?? startOfToday
+        var fallback = calendar.dateComponents([.year, .month, .day], from: fallbackDay)
+        fallback.hour = morningHour
+        fallback.minute = 0
+        fallback.second = 0
+        return fallback
     }
 
     nonisolated static func pacificDayString(from date: Date = Date()) -> String {

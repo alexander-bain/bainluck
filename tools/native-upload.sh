@@ -37,15 +37,16 @@
 # Connect will receive, not the number we asked for.
 #
 # USAGE
-#   tools/native-upload.sh --dry-run            # preflight only; runs no build
+#   tools/native-upload.sh --dry-run                       # preflight only; runs no build
 #   tools/native-upload.sh --archive --build 8
-#   tools/native-upload.sh --export  --build 8  # archive + .ipa  (no credential)
-#   tools/native-upload.sh --validate --build 8 # + App Store validation (key)
-#   tools/native-upload.sh --upload  --build 8  # + TestFlight delivery   (key)
+#   tools/native-upload.sh --export  --build 8             # archive + .ipa  (no credential)
+#   tools/native-upload.sh --validate --build 8            # + App Store validation (key)
+#   tools/native-upload.sh --upload --internal-only --build 8  # + internal TestFlight delivery (key)
 #   tools/native-upload.sh --export --reuse-archive
 #
 #   --repo PATH          archive that tree instead of the script's own
 #   --allow-stale-tree   build anyway from a tree that is behind master or dirty
+#   --internal-only      allow BL_DAILY_GAME_ENABLED != NO for internal TestFlight only (refused for --validate)
 #
 # CREDENTIALS (upload/validate only; never committed, never printed)
 #   ASC_KEY_ID     App Store Connect API key id       (e.g. ABCD123456)
@@ -112,6 +113,8 @@ PROFILE_DIR="${NATIVE_PROFILE_DIR:-$HOME/Library/Developer/Xcode/UserData/Provis
 MODE=""
 BUILD_NUMBER=""
 REUSE_ARCHIVE=0
+INTERNAL_ONLY=0
+CALL148_RECORD_PATH="${NATIVE_CALL148_RECORD_PATH:-$HOME/.bainluck/call148-build-record.json}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -122,6 +125,7 @@ while [ $# -gt 0 ]; do
     --upload)              MODE="upload" ;;
     --reuse-archive)       REUSE_ARCHIVE=1 ;;
     --allow-stale-tree)    ALLOW_STALE_TREE=1 ;;
+    --internal-only)       INTERNAL_ONLY=1 ;;
     --repo)                shift ;;  # already consumed above, before REPO_ROOT derived
     --build)               shift; BUILD_NUMBER="${1:-}" ;;
     -h|--help)             sed -n '1,59p' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -512,6 +516,46 @@ elif [ "$fail" -eq 0 ]; then
   note "spm     : no store under $DERIVED_DATA_ROOT — the archive will resolve packages itself"
 fi
 
+# Call 148: fail closed unless BL_DAILY_GAME_ENABLED = NO in every config,
+# or --internal-only is explicitly requested for an internal TestFlight build.
+# --internal-only is refused for --validate (App Store Connect submission validation).
+if [ "$INTERNAL_ONLY" -eq 1 ] && [ "$MODE" = "validate" ]; then
+  echo
+  echo "PREFLIGHT: FAIL — --internal-only is refused for --validate (Call 148)." >&2
+  note "App Store review builds must have BL_DAILY_GAME_ENABLED = NO without --internal-only."
+  exit 2
+fi
+
+GAME_SWITCH_INFO=$(/usr/bin/python3 -c '
+import re, sys
+path = sys.argv[1]
+try:
+    text = open(path, encoding="utf-8", errors="replace").read()
+except OSError:
+    print("UNREADABLE")
+    sys.exit(0)
+vals = [m.group(1).strip().strip("\"") for m in re.finditer(r"BL_DAILY_GAME_ENABLED\s*=\s*([^;\n]+);", text)]
+if not vals:
+    print("MISSING")
+elif all(v.upper() == "NO" for v in vals):
+    print("NO")
+else:
+    uniq = ",".join(dict.fromkeys(vals))
+    print(uniq)
+' "$PBXPROJ" 2>/dev/null)
+GAME_SWITCH_INFO=${GAME_SWITCH_INFO:-UNREADABLE}
+note "game sw : BL_DAILY_GAME_ENABLED=$GAME_SWITCH_INFO (internal_only=$INTERNAL_ONLY)"
+
+PBX_GAME_OFF=0
+if [ "$GAME_SWITCH_INFO" = "NO" ]; then
+  PBX_GAME_OFF=1
+elif [ "$INTERNAL_ONLY" -ne 1 ]; then
+  echo
+  echo "PREFLIGHT: FAIL — Call 148 blocks non-internal builds when BL_DAILY_GAME_ENABLED is not NO (saw '$GAME_SWITCH_INFO')." >&2
+  note "Set BL_DAILY_GAME_ENABLED = NO in every configuration, or pass --internal-only for internal TestFlight only."
+  exit 2
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo
   echo "PREFLIGHT: FAIL — nothing was built."
@@ -735,6 +779,23 @@ else
       fail=1
       echo "FAIL: the .ipa carries build $i_build, not $EFFECTIVE_BUILD — export renumbered it."
     fi
+    i_game=$(/usr/libexec/PlistBuddy -c "Print :BLDailyGameEnabled" "$ipa_plist" 2>/dev/null || echo "missing")
+    note "game pl : BLDailyGameEnabled=$i_game"
+    IPA_GAME_OFF=0
+    case "$(printf '%s' "$i_game" | tr '[:upper:]' '[:lower:]')" in
+      false|no|0) IPA_GAME_OFF=1 ;;
+      *)
+        IPA_GAME_OFF=0
+        if [ "$INTERNAL_ONLY" -ne 1 ]; then
+          fail=1
+          echo "FAIL: exported .ipa has BLDailyGameEnabled=$i_game (expected false/NO) without --internal-only (Call 148)."
+        fi
+        if [ "$MODE" = "validate" ]; then
+          fail=1
+          echo "FAIL: Call 148 forbids validating a build whose .ipa has BLDailyGameEnabled=$i_game."
+        fi
+        ;;
+    esac
     if [ "$HAS_APP_CLIP" = "1" ]; then
       /usr/bin/unzip -qq -o "$IPA" 'Payload/*/AppClips/*' -d "$tmp_ipa_dir" 2>/dev/null || true
       verify_embedded_clip "$tmp_ipa_dir/Payload" "$i_ver" "ipa"
@@ -779,6 +840,47 @@ else
   ALTOOL_VERB="--upload-app"
   ITMS_MODE="upload"
 fi
+
+record_call148_build() {
+  local game_enabled_py="True"
+  if [ "${IPA_GAME_OFF:-$PBX_GAME_OFF}" -eq 1 ] && [ "$PBX_GAME_OFF" -eq 1 ]; then
+    game_enabled_py="False"
+  fi
+  local internal_only_py="False"
+  if [ "$INTERNAL_ONLY" -eq 1 ]; then
+    internal_only_py="True"
+  fi
+  /usr/bin/python3 -c '
+import datetime, json, os, sys, tempfile
+rec_path, build_num, sha, game_flag, internal_flag = sys.argv[1:6]
+parent = os.path.dirname(os.path.abspath(rec_path))
+os.makedirs(parent, exist_ok=True)
+data = {"builds": {}}
+if os.path.exists(rec_path):
+    try:
+        loaded = json.load(open(rec_path, encoding="utf-8"))
+        if isinstance(loaded, dict) and isinstance(loaded.get("builds"), dict):
+            data = loaded
+    except Exception:
+        data = {"builds": {}}
+data["builds"][str(build_num)] = {
+    "daily_game_enabled": (game_flag == "True"),
+    "internal_only": (internal_flag == "True"),
+    "sha": sha,
+    "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+}
+fd, tmp = tempfile.mkstemp(dir=parent, prefix=".call148.", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    os.replace(tmp, rec_path)
+except Exception:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+    raise
+' "$CALL148_RECORD_PATH" "$EFFECTIVE_BUILD" "${TREE_SHA:-unknown}" "$game_enabled_py" "$internal_only_py"
+}
 
 # ─── WHICH DELIVERY TOOL, AND WHY IT IS NOT ALWAYS altool ────────────────────
 #
@@ -857,6 +959,7 @@ if [ -n "$PROXY_HOST" ] && [ -x "$ITMS" ]; then
     if [ "$MODE" = "validate" ]; then
       echo "VALIDATE: PASS — build $EFFECTIVE_BUILD would be accepted."
     else
+      record_call148_build
       echo "UPLOAD: PASS — build $EFFECTIVE_BUILD delivered."
       note "Processing takes ~10 minutes before it appears in TestFlight."
       note "Confirm it landed rather than assuming: the ASC builds endpoint"
@@ -914,6 +1017,7 @@ echo
 if [ "$MODE" = "validate" ]; then
   echo "VALIDATE: PASS — build $EFFECTIVE_BUILD would be accepted."
 else
+  record_call148_build
   echo "UPLOAD: PASS — build $EFFECTIVE_BUILD delivered."
   note "Processing takes ~10 minutes before it appears in TestFlight."
 fi

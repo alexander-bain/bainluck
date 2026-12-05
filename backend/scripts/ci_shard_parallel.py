@@ -31,10 +31,12 @@ import ci_shard  # noqa: E402
 DEFAULT_WORKERS = 4
 
 # Explicitly named tests that must NOT execute concurrently beside sibling
-# workers in the same container (e.g. allocator/VmRSS comparison benchmarks).
+# workers in the same container (e.g. allocator/VmRSS comparison benchmarks or
+# sub-100ms socket-accept timing guards like #14813).
 SERIAL_ONLY_TESTS: tuple[str, ...] = (
     "tests/test_pm_receiver_resident_glibc_10663.py",
     "tests/test_ws_catalog_heap_trim_11218.py",
+    "tests/test_sse_shares_one_pubsub_connection_6515.py",
 )
 
 

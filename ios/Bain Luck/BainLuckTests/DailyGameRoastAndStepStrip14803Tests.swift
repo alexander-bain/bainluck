@@ -1,0 +1,255 @@
+import SwiftUI
+import UIKit
+import Vision
+import XCTest
+@testable import Bain_Luck
+
+@MainActor
+final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
+
+    // MARK: - Row 1: Token fill matching frontend/lib/guess/roast.ts
+
+    func testFillsAllSupportedTokensForNamedSoloPlayer() {
+        let high = DailyGameRoast14803.fillLine(
+            "{g}% on that?! {n} {is} way too optimistic — the world {has} it at {w}%, off by {d}. Check {n}.",
+            names: ["Sam"],
+            values: ["g": "88", "w": "42", "d": "46"]
+        )
+        XCTAssertEqual(
+            high,
+            "88% on that?! Sam is way too optimistic — the world has it at 42%, off by 46. Check Sam."
+        )
+
+        let verbs = DailyGameRoast14803.fillLine(
+            "{n} {was} convinced and still believe{s} it.",
+            names: ["Sam"]
+        )
+        XCTAssertEqual(verbs, "Sam was convinced and still believes it.")
+    }
+
+    func testFillsUnnamedSoloAsYouWithPluralVerbAgreement() {
+        let card = DailyGameCard12619(
+            id: "c-low",
+            kind: .chance,
+            flavor: "straight",
+            ours: false,
+            topic: "Sports",
+            emoji: "🏀",
+            prompt: "Hawks reach 50 wins",
+            short: "Hawks 50 wins",
+            context: "Season win total.",
+            answer: 70,
+            roastHigh: "{g}% is steep, {n}!",
+            roastLow: "{n} {is} skeptical at {g}% — {n} think{s} differently."
+        )
+
+        let unnamedLow = DailyGameRoast14803.renderLine(for: card, guess: 20, playerName: nil)
+        XCTAssertEqual(unnamedLow, "You are skeptical at 20% — you think differently.")
+
+        let youPlaceholderLow = DailyGameRoast14803.renderLine(for: card, guess: 20, playerName: "You")
+        XCTAssertEqual(youPlaceholderLow, "You are skeptical at 20% — you think differently.")
+
+        let namedLow = DailyGameRoast14803.renderLine(for: card, guess: 20, playerName: "  Sam  Lee ")
+        XCTAssertEqual(namedLow, "Sam Lee is skeptical at 20% — Sam Lee thinks differently.")
+    }
+
+    func testUnknownOrMalformedTokenFailsClosedToNil() {
+        XCTAssertNil(
+            DailyGameRoast14803.fillLine(
+                "{n} guessed {mystery}% on this one.",
+                names: ["Sam"],
+                values: ["g": "75"]
+            )
+        )
+        XCTAssertNil(
+            DailyGameRoast14803.fillLine(
+                "{g}% left an unclosed {brace",
+                names: ["Sam"],
+                values: ["g": "75"]
+            )
+        )
+        XCTAssertNil(
+            DailyGameRoast14803.fillLine(
+                "{g}% left an unmatched brace}",
+                names: ["Sam"],
+                values: ["g": "75"]
+            )
+        )
+    }
+
+    func testAllServerShapedTokenLinesSubstituteWithZeroBracesRemaining() throws {
+        let decoder = JSONDecoder()
+
+        let payload = """
+        {
+          "day": "2025-04-15",
+          "today_day": "2025-04-15",
+          "is_today": true,
+          "edition_code": "T1",
+          "frozen_at": "2025-04-15T12:00:00Z",
+          "pack": {
+            "id": "2025-04-15",
+            "code": "T1",
+            "asOf": "Tue Apr 15, 5:00 AM PT",
+            "perRound": 2,
+            "steps": [
+              {"name": "Easy", "how": "Above or below 50%."},
+              {"name": "Medium", "how": "Pick one of four."},
+              {"name": "Hard", "how": "Slide to the number. Closest wins."}
+            ],
+            "topics": ["Sports", "Stars", "Odd stuff"],
+            "cards": [
+              {"id": "e1", "kind": "side", "flavor": "side", "ours": false, "topic": "Sports", "emoji": "⚾", "extras": ["🏟️", "🧢"], "prompt": "Club A reaches 90 wins", "short": "Club A 90 wins", "context": "Season market.", "answer": 58},
+              {"id": "m1", "kind": "four", "flavor": "four", "ours": false, "topic": "Stars", "emoji": "🎬", "extras": ["🎭", "🏆"], "prompt": "Title B wins top award", "short": "Title B award", "context": "Awards market.", "answer": 35, "options": [15, 35, 55, 75]},
+              {"id": "h1", "kind": "chance", "flavor": "straight", "ours": false, "topic": "Sports", "emoji": "🏈", "prompt": "Team C wins division", "short": "Team C division", "context": "Division market.", "answer": 45, "roastHigh": "{g}%? {n} {is} all in against {w}% (off by {d}).", "roastLow": "{n} said {g}% and think{s} Team C fades ({w}%)."},
+              {"id": "h2", "kind": "chance", "flavor": "straight", "ours": false, "topic": "Odd stuff", "emoji": "🌧️", "prompt": "Rain hits 2 inches", "short": "Rain 2 inches", "context": "Weather market.", "answer": 50, "roastHigh": "{g}% on rain — {n} {has} an umbrella budget of {d}.", "roastLow": "{n} {was} dry at {g}% against {w}%."}
+            ],
+            "coinTaps": [1, 0, null, null]
+          }
+        }
+        """
+
+        let today = try decoder.decode(DailyGameEdition12619.self, from: Data(payload.utf8))
+        let sliders = today.pack.cards.filter { $0.kind == .chance }
+        XCTAssertEqual(sliders.count, 2)
+
+        for card in sliders {
+            let answer = try XCTUnwrap(card.answer)
+            for name in [nil, "Jordan"] as [String?] {
+                let highLine = try XCTUnwrap(
+                    DailyGameRoast14803.renderLine(for: card, guess: min(99, answer + 25), playerName: name),
+                    "Missing high line for \(card.id)"
+                )
+                XCTAssertFalse(highLine.contains("{") || highLine.contains("}"), "Unfilled brace in: \(highLine)")
+
+                let lowLine = try XCTUnwrap(
+                    DailyGameRoast14803.renderLine(for: card, guess: max(1, answer - 25), playerName: name),
+                    "Missing low line for \(card.id)"
+                )
+                XCTAssertFalse(lowLine.contains("{") || lowLine.contains("}"), "Unfilled brace in: \(lowLine)")
+            }
+        }
+    }
+
+    // MARK: - Row 2: Call 158 between-rounds instruction
+
+    func testBetweenRoundsInstructionMatchesCall158ForMediumAndHard() {
+        XCTAssertEqual(
+            DailyGameCopy12619.nextRoundInstruction(nextStepName: "Medium", serverHow: "Pick one of four."),
+            "Next round, Medium: pick one of four."
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.nextRoundInstruction(
+                nextStepName: "Hard",
+                serverHow: "Slide to the number. Closest wins."
+            ),
+            "Next round, Hard: slide to the number. Closest wins."
+        )
+    }
+
+    // MARK: - Row 3: Step strip round names never truncate at narrowest width or largest text size
+
+    func testStepStripShowsFullRoundNamesAtNarrowWidthDefaultAndAX5() async throws {
+        let editionJSON = """
+        {
+          "day": "2025-04-15",
+          "today_day": "2025-04-15",
+          "is_today": true,
+          "edition_code": "T1",
+          "frozen_at": "2025-04-15T12:00:00Z",
+          "pack": {
+            "id": "2025-04-15",
+            "code": "T1",
+            "asOf": "Tue Apr 15, 5:00 AM PT",
+            "perRound": 5,
+            "steps": [
+              {"name": "Easy", "how": "Above or below 50%."},
+              {"name": "Medium", "how": "Pick one of four."},
+              {"name": "Hard", "how": "Slide to the number. Closest wins."}
+            ],
+            "topics": ["Sports"],
+            "cards": [
+              {"id": "e1", "kind": "side", "flavor": "side", "ours": false, "topic": "Sports", "emoji": "🏀", "prompt": "Fixture prompt", "short": "Fixture short", "context": "Fixture context", "answer": 60}
+            ],
+            "coinTaps": [1]
+          }
+        }
+        """
+        let edition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(editionJSON.utf8))
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+
+        for size in [DynamicTypeSize.large, DynamicTypeSize.accessibility5] {
+            let suiteName = "StepStrip14803.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            let vm = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+            await vm.load()
+
+            let view = DailyGameView12619(vm: vm, groupStore: store)
+                .environment(\.colorScheme, .light)
+                .frame(width: 320, height: 680, alignment: .top)
+                .background(Color.white)
+
+            let host = hostForMeasurement(view, at: size)
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 320, height: 680)
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            host.view.frame = window.bounds
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            host.view.layoutIfNeeded()
+
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 680), format: format)
+            let image = renderer.image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            guard let cgImage = image.cgImage else {
+                XCTFail("Missing snapshot image for size \(size)")
+                continue
+            }
+
+            let lines = try recognizeTextLines(in: cgImage)
+            let joined = lines.joined(separator: " | ")
+            XCTAssertTrue(
+                lines.contains { $0.contains("Easy") },
+                "Expected full 'Easy' at \(size); OCR saw: \(joined)"
+            )
+            XCTAssertTrue(
+                lines.contains { $0.contains("Medium") },
+                "Expected full 'Medium' without ellipsis at \(size); OCR saw: \(joined)"
+            )
+            XCTAssertTrue(
+                lines.contains { $0.contains("Hard") },
+                "Expected full 'Hard' at \(size); OCR saw: \(joined)"
+            )
+            XCTAssertFalse(
+                lines.contains { $0.contains("Medi…") || $0.contains("Medi...") },
+                "Round tab 'Medium' truncated at \(size); OCR saw: \(joined)"
+            )
+        }
+    }
+
+    private func recognizeTextLines(in image: CGImage) throws -> [String] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try handler.perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    }
+}

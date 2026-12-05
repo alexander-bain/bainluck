@@ -239,7 +239,6 @@ describe("#14758 — source-scan guards", () => {
       "app/challenge/[id]/page.tsx",
       "app/daily/page.tsx",
       "app/discover/stats/page.tsx",
-      "app/guess/ChanceGame.tsx",
       "app/my-stuff/page.tsx",
     ].sort();
 

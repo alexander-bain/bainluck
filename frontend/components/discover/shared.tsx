@@ -730,6 +730,7 @@ export function useSwipe(
 export interface AdmittedCollectionRef {
   href: string;
   name: string;
+  shortName?: string | null;
   count: number;
 }
 
@@ -752,8 +753,9 @@ export function admitCollectionRef(ref: FeedThemeCollectionRef | null | undefine
   const servedHref = typeof ref.href === "string" ? ref.href.trim() : "";
   const href = servedHref && SAFE_TEAM_HREF_RE.test(servedHref) ? servedHref : baseHref;
   const name = typeof ref.name === "string" ? ref.name.trim() : "";
+  const shortName = typeof ref.short_name === "string" && ref.short_name.trim() ? ref.short_name.trim() : null;
   if (!href || !baseHref || !name || !isPositiveInt(ref.revision) || !isPositiveInt(ref.collection_count)) return null;
-  return { href, name, count: ref.collection_count };
+  return shortName ? { href, name, shortName, count: ref.collection_count } : { href, name, count: ref.collection_count };
 }
 
 const THEME_RETURN_KEY = "discover-theme-collection-return";
