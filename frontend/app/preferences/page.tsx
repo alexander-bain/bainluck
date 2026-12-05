@@ -16,6 +16,7 @@ import { PinnedReadFailureNotice } from "@/components/FailedReadNotice";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { trackFollowTeam } from "@/lib/analytics/followPin";
 import { useCategoryInterests, getInterestLabel, isChosenLevel } from "@/hooks/useCategoryInterests";
+import { getTeamRowSportLabel } from "@/lib/sportCategories";
 import {
   resolvePrincipal,
   resolveScope,
@@ -35,9 +36,8 @@ import SignInToPersonalizeInvite from "@/components/discover/SignInToPersonalize
 import { Button } from "@/components/ui/button";
 import type { UserFavoriteItem } from "@/lib/types";
 
-// All categories (sports + beyond)
-const ALL_CATEGORIES: { key: string; label: string; emoji: string }[] = [
-  // Sports — split pro vs college for football + basketball
+// Sports vs non-sports separated (#14726) while keeping all 24 categories.
+const SPORT_CATEGORIES_LIST: { key: string; label: string; emoji: string }[] = [
   { key: "nfl", label: "NFL", emoji: "🏈" },
   { key: "college_football", label: "College Football", emoji: "🏈" },
   { key: "nba", label: "NBA", emoji: "🏀" },
@@ -52,7 +52,11 @@ const ALL_CATEGORIES: { key: string; label: string; emoji: string }[] = [
   { key: "motorsports", label: "Motorsports", emoji: "🏎️" },
   { key: "cricket", label: "Cricket", emoji: "🏏" },
   { key: "rugby", label: "Rugby", emoji: "🏉" },
-  // Beyond sports
+  { key: "esports", label: "Esports", emoji: "🎮" },
+  { key: "lacrosse", label: "Lacrosse", emoji: "🥍" },
+];
+
+const OTHER_CATEGORIES_LIST: { key: string; label: string; emoji: string }[] = [
   { key: "politics", label: "Politics", emoji: "🏛️" },
   { key: "entertainment", label: "Entertainment", emoji: "🎬" },
   { key: "economics", label: "Economics", emoji: "📈" },
@@ -60,10 +64,10 @@ const ALL_CATEGORIES: { key: string; label: string; emoji: string }[] = [
   { key: "weather", label: "Weather", emoji: "🌤️" },
   { key: "geopolitics", label: "Geopolitics", emoji: "🌍" },
   { key: "culture", label: "Culture", emoji: "🎭" },
-  { key: "esports", label: "Esports", emoji: "🎮" },
-  { key: "lacrosse", label: "Lacrosse", emoji: "🥍" },
   { key: "chess", label: "Chess", emoji: "♟️" },
 ];
+
+const ALL_CATEGORIES = [...SPORT_CATEGORIES_LIST, ...OTHER_CATEGORIES_LIST];
 
 const LEVEL_OPTIONS = [
   { label: "More", value: 1.0 },
@@ -168,21 +172,49 @@ export default function PreferencesPage() {
 
   const handleRefresh = () => mutatePrefs();
 
-  const localTeams = prefs?.favorites.filter(f => f.relation_type === "local") ?? [];
   const followTeams = prefs?.favorites.filter(f => f.relation_type === "follow") ?? [];
+  const followTeamIds = new Set(followTeams.map((t) => t.team_id));
+  const localTeams = (prefs?.favorites.filter(f => f.relation_type === "local") ?? []).filter(
+    (t) => !followTeamIds.has(t.team_id),
+  );
   const almaMaterTeams = prefs?.favorites.filter(f => f.relation_type === "alma_mater") ?? [];
   const rivalTeams = prefs?.favorites.filter(f => f.relation_type === "rival") ?? [];
 
+  const renderCategoryRows = (
+    categories: { key: string; label: string; emoji: string }[],
+    variant: "mobile" | "desktop",
+  ) => (
+    <div className="space-y-1 md:grid md:grid-cols-2 md:gap-x-6 md:gap-y-1.5 md:space-y-0">
+      {categories.map((cat) => (
+        <InterestRow
+          key={cat.key}
+          category={cat.key}
+          label={cat.label}
+          emoji={cat.emoji}
+          value={interests[cat.key]}
+          onUpdate={setInterest}
+          variant={variant}
+        />
+      ))}
+    </div>
+  );
+
   return (
     <ErrorBoundary fallback={<div className="p-8 text-center"><h2>Something went wrong</h2><button onClick={() => window.location.reload()} className="mt-2 text-sm text-accent-brand hover:underline">Reload page</button></div>}>
-    <div className="max-w-lg mx-auto space-y-6">
+    <div className="max-w-lg lg:max-w-none mx-auto space-y-6" data-testid="preferences-shell">
       <h1 className="text-xl font-bold text-text-primary">Preferences</h1>
 
+      <div
+        data-testid="preferences-layout"
+        className={`space-y-6 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start ${
+          isAuthenticated ? "lg:grid-rows-[auto_auto_1fr]" : "lg:grid-rows-[auto_1fr]"
+        }`}
+      >
       {/* ================================================================
           Your Teams (auth'd only)
           ================================================================ */}
       {isAuthenticated && prefs && (
-        <section className="bg-surface-card rounded-xl border border-surface-border p-4">
+        <section className="bg-surface-card rounded-xl border border-surface-border p-4 lg:col-start-1 lg:col-span-5 lg:row-start-1" data-testid="preferences-teams-section">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide">
               Your Teams
@@ -200,27 +232,33 @@ export default function PreferencesPage() {
             { label: "Local", teams: localTeams, variant: "default" as const, type: "local" },
             { label: "Alma maters", teams: almaMaterTeams, variant: "default" as const, type: "alma_mater" },
             { label: "Rivals", teams: rivalTeams, variant: "rival" as const, type: "rival" },
-          ].map(section => (
-            section.teams.length > 0 && (
-              <div key={section.type} className="mb-3 last:mb-0">
-                <p className="text-xs text-text-muted font-medium mb-1.5">{section.label}</p>
+          ].map(section => {
+            if (section.teams.length === 0) return null;
+            const nameCounts = new Map<string, number>();
+            for (const t of section.teams) {
+              nameCounts.set(t.team_name, (nameCounts.get(t.team_name) ?? 0) + 1);
+            }
+            return (
+              <div key={section.type} className="mb-3 last:mb-0" data-testid={`teams-group-${section.type}`}>
+                <p className="text-xs text-text-secondary font-medium mb-1.5">{section.label}</p>
                 <div className="flex flex-wrap gap-1.5">
                   {section.teams.map(team => (
                     <TeamChip
                       key={`${team.team_id}-${section.type}`}
                       team={team}
+                      sportLabel={(nameCounts.get(team.team_name) ?? 0) > 1 ? getTeamRowSportLabel(team.sport_key) : null}
                       variant={section.variant}
                       onRemove={handleRefresh}
                     />
                   ))}
                 </div>
               </div>
-            )
-          ))}
+            );
+          })}
 
           {followTeams.length === 0 && localTeams.length === 0 && almaMaterTeams.length === 0 && rivalTeams.length === 0 && (
             <div className="text-center py-3">
-              <p className="text-xs text-text-muted mb-2">No teams yet</p>
+              <p className="text-xs text-text-secondary mb-2">No teams yet</p>
               <Link
                 href="/onboarding"
                 className="text-xs text-accent-brand font-medium"
@@ -233,21 +271,26 @@ export default function PreferencesPage() {
       )}
 
       {/* ================================================================
-          Your Interests (#14346: More · Normal · Less · Hide; Call 130: signed out shows 1 line + Sign in)
+          Your Interests (#14346: More · Normal · Less · Hide; #14726 desktop 4 buttons & split)
           ================================================================ */}
-      <section className="bg-surface-card rounded-xl border border-surface-border p-4">
+      <section
+        className={`bg-surface-card rounded-xl border border-surface-border p-4 lg:col-start-6 lg:col-span-7 lg:row-start-1 ${
+          isAuthenticated ? "lg:row-span-3" : ""
+        }`}
+        data-testid="preferences-interests-section"
+      >
         <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-1">
           Your Interests
         </h2>
 
         {isAuthenticated && user ? (
           <>
-            <p className="text-xs text-text-muted mb-3">
+            <p className="text-xs text-text-secondary mb-3">
               How much of each you see on Discover.
             </p>
 
             {interestsLoadError ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-text-muted">
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-text-secondary">
                 <span>Couldn&apos;t load your saved interests.</span>
                 <button
                   type="button"
@@ -259,51 +302,60 @@ export default function PreferencesPage() {
               </div>
             ) : (
               <>
-                {!showFineTune && (
-                  <div className="space-y-1 mb-2">
-                    {ALL_CATEGORIES.some((cat) => interests[cat.key] !== undefined) ? (
-                      ALL_CATEGORIES.filter((cat) => interests[cat.key] !== undefined).map((cat) => (
-                        <InterestRow
-                          key={cat.key}
-                          category={cat.key}
-                          label={cat.label}
-                          emoji={cat.emoji}
-                          value={interests[cat.key]}
-                          onUpdate={setInterest}
-                        />
-                      ))
-                    ) : (
-                      <p className="text-xs text-text-secondary py-1">
-                        Every sport is set to Normal right now.
-                      </p>
-                    )}
-                  </div>
-                )}
+                <div className="md:hidden">
+                  {!showFineTune && (
+                    <div className="space-y-1 mb-2">
+                      {ALL_CATEGORIES.some((cat) => interests[cat.key] !== undefined) ? (
+                        ALL_CATEGORIES.filter((cat) => interests[cat.key] !== undefined).map((cat) => (
+                          <InterestRow
+                            key={cat.key}
+                            category={cat.key}
+                            label={cat.label}
+                            emoji={cat.emoji}
+                            value={interests[cat.key]}
+                            onUpdate={setInterest}
+                            variant="mobile"
+                          />
+                        ))
+                      ) : (
+                        <p className="text-xs text-text-secondary py-1">
+                          Every sport is set to Normal right now.
+                        </p>
+                      )}
+                    </div>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={() => setShowFineTune((prev) => !prev)}
-                  aria-expanded={showFineTune}
-                  className="w-full flex items-center justify-between text-xs font-medium text-accent-brand hover:underline py-1.5 border-t border-surface-border/60"
-                >
-                  <span>Fine-tune each sport</span>
-                  <span>{showFineTune ? "Close" : `All ${ALL_CATEGORIES.length} ›`}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFineTune((prev) => !prev)}
+                    aria-expanded={showFineTune}
+                    className="w-full flex items-center justify-between text-xs font-medium text-accent-brand hover:underline py-1.5 border-t border-surface-border/60"
+                  >
+                    <span>Fine-tune each sport</span>
+                    <span>{showFineTune ? "Close" : `All ${ALL_CATEGORIES.length} ›`}</span>
+                  </button>
 
-                {showFineTune && (
-                  <div className="space-y-1 mt-2 pt-2 border-t border-surface-border/40">
-                    {ALL_CATEGORIES.map((cat) => (
-                      <InterestRow
-                        key={cat.key}
-                        category={cat.key}
-                        label={cat.label}
-                        emoji={cat.emoji}
-                        value={interests[cat.key]}
-                        onUpdate={setInterest}
-                      />
-                    ))}
+                  {showFineTune && (
+                    <div className="space-y-3 mt-2 pt-2 border-t border-surface-border/40">
+                      <div data-testid="interests-group-sports-mobile">
+                        {renderCategoryRows(SPORT_CATEGORIES_LIST, "mobile")}
+                      </div>
+                      <div className="pt-2 border-t border-surface-border/60" data-testid="interests-group-other-mobile">
+                        {renderCategoryRows(OTHER_CATEGORIES_LIST, "mobile")}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="hidden md:block space-y-3" data-testid="interests-desktop-groups">
+                  <div data-testid="interests-group-sports">
+                    <p className="text-xs font-semibold text-text-secondary uppercase tracking-wide mb-2">Sports</p>
+                    {renderCategoryRows(SPORT_CATEGORIES_LIST, "desktop")}
                   </div>
-                )}
+                  <div className="pt-3 border-t border-surface-border" data-testid="interests-group-other">
+                    {renderCategoryRows(OTHER_CATEGORIES_LIST, "desktop")}
+                  </div>
+                </div>
               </>
             )}
           </>
@@ -335,7 +387,12 @@ export default function PreferencesPage() {
           Pinned Items
           ================================================================ */}
       {(pinnedIds.length > 0 || pinnedFuturesIds.length > 0) && (
-        <section className="bg-surface-card rounded-xl border border-surface-border p-4">
+        <section
+          className={`bg-surface-card rounded-xl border border-surface-border p-4 lg:col-start-6 lg:col-span-7 ${
+            isAuthenticated ? "lg:row-start-4" : "lg:row-start-2"
+          }`}
+          data-testid="preferences-pinned-section"
+        >
           <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
             Pinned
           </h2>
@@ -378,7 +435,10 @@ export default function PreferencesPage() {
           Account (auth'd only; signed-out visitors use YOUR INTERESTS above)
           ================================================================ */}
       {isAuthenticated && user && (
-        <section className="bg-surface-card rounded-xl border border-surface-border p-4">
+        <section
+          className="bg-surface-card rounded-xl border border-surface-border p-4 lg:col-start-1 lg:col-span-5 lg:row-start-2"
+          data-testid="preferences-account-section"
+        >
           <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
             Account
           </h2>
@@ -423,12 +483,17 @@ export default function PreferencesPage() {
 
       {/* ================================================================
           Privacy & analytics — the reachable telemetry control (L2-220 /
-          #1453). The consent banner only ever appears when no choice is
-          stored, so this is the only way back after Accept or Decline.
-          Shown to signed-in and anonymous visitors alike: the choice is a
-          property of the browser, not the account.
+          #1453).
           ================================================================ */}
-      <TelemetryPreferences />
+      <div
+        data-testid="preferences-telemetry-section"
+        className={`lg:col-start-1 lg:col-span-5 ${
+          isAuthenticated ? "lg:row-start-3" : "lg:row-start-1 lg:row-span-2"
+        }`}
+      >
+        <TelemetryPreferences />
+      </div>
+      </div>
 
       <SignInToPersonalizeInvite
         open={showSignInModal}
@@ -451,6 +516,7 @@ function InterestRow({
   emoji,
   value,
   onUpdate,
+  variant,
 }: {
   category: string;
   label: string;
@@ -458,43 +524,57 @@ function InterestRow({
   /** `undefined` = never chosen. See `getInterestLabel` (#2586). */
   value: number | undefined;
   onUpdate: (category: string, value: number) => void;
+  variant: "mobile" | "desktop";
 }) {
   const [isEditing, setIsEditing] = useState(false);
 
   const currentLabel = getInterestLabel(value);
+  const renderButtons = (collapseOnSelect: boolean) => (
+    <div className="flex gap-1">
+      {LEVEL_OPTIONS.map((opt) => (
+        <button
+          key={opt.value}
+          type="button"
+          onClick={() => {
+            onUpdate(category, opt.value);
+            if (collapseOnSelect) setIsEditing(false);
+          }}
+          className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+            isChosenLevel(value, opt.value)
+              ? "bg-text-primary text-surface-deep"
+              : "bg-surface-elevated text-text-secondary hover:bg-surface-border"
+          }`}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
-    <div className="flex items-center justify-between text-xs py-1">
+    <div className="flex items-center justify-between gap-2 text-xs py-1" data-testid={`interest-row-${category}`}>
       <span className="flex items-center gap-1.5 text-text-primary font-medium">
         <span>{emoji}</span>
         {label}
       </span>
-      {isEditing ? (
-        <div className="flex gap-1">
-          {LEVEL_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => {
-                onUpdate(category, opt.value);
-                setIsEditing(false);
-              }}
-              className={`px-2 py-0.5 rounded text-[10px] transition-colors ${
-                isChosenLevel(value, opt.value)
-                  ? "bg-text-primary text-surface-deep"
-                  : "bg-surface-elevated text-text-secondary hover:bg-surface-border"
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+      {variant === "desktop" ? (
+        <div className="hidden md:flex shrink-0" data-testid={`interest-desktop-choices-${category}`}>
+          {renderButtons(false)}
         </div>
       ) : (
-        <button
-          onClick={() => setIsEditing(true)}
-          className="text-text-secondary hover:text-text-primary transition-colors"
-        >
-          {currentLabel} ›
-        </button>
+        <div className="md:hidden">
+          {isEditing ? (
+            renderButtons(true)
+          ) : (
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className="text-text-secondary hover:text-text-primary transition-colors"
+            >
+              {currentLabel} ›
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -506,10 +586,12 @@ function InterestRow({
 
 function TeamChip({
   team,
+  sportLabel,
   variant = "default",
   onRemove,
 }: {
   team: UserFavoriteItem;
+  sportLabel?: string | null;
   variant?: "default" | "rival" | "follow";
   onRemove: () => void;
 }) {
@@ -550,6 +632,7 @@ function TeamChip({
         <img src={team.logo_url} alt="" className="w-3.5 h-3.5 object-contain" />
       )}
       {team.team_name}
+      {sportLabel ? ` · ${sportLabel}` : ""}
       <button
         onClick={handleRemove}
         disabled={removing}
