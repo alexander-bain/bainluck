@@ -63,17 +63,12 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Proposed daily labeling reminder copy (zero ruled words).
-    nonisolated static func notificationContent(remainingCount: Int) -> (title: String, body: String) {
-        let title = "Today's labeling set is ready"
-        let body: String
-        if remainingCount > 0 {
-            let noun = remainingCount == 1 ? "card" : "cards"
-            body = "\(remainingCount) \(noun) waiting for your review."
-        } else {
-            body = "Open Bain Luck to review today's cards."
-        }
-        return (title, body)
+    /// Proposed daily labeling reminder copy (zero ruled words, no snapshot count).
+    nonisolated static func notificationContent() -> (title: String, body: String) {
+        (
+            title: "Today's labeling set is ready",
+            body: "Open Bain Luck to review today's cards."
+        )
     }
 
     /// Schedules 9:15 AM local time today when before 9:15 AM with remaining cards;
@@ -124,7 +119,7 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
 
         cancelAll()
 
-        let copy = Self.notificationContent(remainingCount: remainingCount)
+        let copy = Self.notificationContent()
         let content = UNMutableNotificationContent()
         content.title = copy.title
         content.body = copy.body

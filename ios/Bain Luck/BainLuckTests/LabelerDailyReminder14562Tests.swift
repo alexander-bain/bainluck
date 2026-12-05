@@ -57,8 +57,11 @@ final class LabelerDailyReminder14562Tests: XCTestCase {
         XCTAssertTrue(scheduled)
         XCTAssertEqual(added.count, 1)
         XCTAssertEqual(added[0].content.title, "Today's labeling set is ready")
-        XCTAssertEqual(added[0].content.body, "3 cards waiting for your review.")
+        XCTAssertEqual(added[0].content.body, "Open Bain Luck to review today's cards.")
         XCTAssertEqual(added[0].content.userInfo["route"] as? String, LabelerDailyReminder14562.routeKey)
+        let contentCopy = LabelerDailyReminder14562.notificationContent()
+        XCTAssertEqual(contentCopy.title, "Today's labeling set is ready")
+        XCTAssertEqual(contentCopy.body, "Open Bain Luck to review today's cards.")
 
         let trigger = try XCTUnwrap(added[0].trigger as? UNCalendarNotificationTrigger)
         XCTAssertEqual(trigger.dateComponents.day, 5)

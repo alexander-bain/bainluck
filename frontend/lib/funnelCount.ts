@@ -38,6 +38,8 @@ export const FUNNEL_STEPS = [
   "reminder_no",
   "account_yes",
   "account_no",
+  "bet_check_yes",
+  "bet_check_no",
   "invite_sent",
   "opened_next_day",
   "opened_within_week",

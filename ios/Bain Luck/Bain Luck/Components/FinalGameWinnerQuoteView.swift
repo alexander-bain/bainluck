@@ -12,7 +12,7 @@ struct FinalGameWinnerQuoteView: View {
         self.quote = quote
     }
 
-    static let caption = "Last market price. The result is the score above."
+    static let caption = "Last market probability. The result is the score above."
 
     static func header(source: String) -> String {
         (source == "kalshi" ? "Kalshi" : "Polymarket") + " winner market"
@@ -48,7 +48,7 @@ struct FinalGameWinnerQuoteView: View {
                     Text(outcome.name)
                         .font(.subheadline)
                     Spacer(minLength: 8)
-                    PriceAgeMarkView(observedAt: outcome.observedAt, cadence: .live)
+                    PriceAgeMarkView(observedAt: outcome.observedAt, cadence: .live, isSettled: true)
                     // Quotes at the endpoints stay <1%/>99%; only the separate
                     // authoritative result can claim certainty.
                     Text(quote.printableProbabilities[outcome.outcomeId] ?? "—")

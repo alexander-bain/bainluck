@@ -5,8 +5,10 @@ import XCTest
 @MainActor
 final class DailyGameTabAndBadge624A625ATests: XCTestCase {
 
-    func testDailyGameSwitchStaysOffFor108() {
-        XCTAssertFalse(ReleaseSurfaces.dailyGameEnabled)
+    func testDailyGameSwitchReadsBuildSettingAndFailsClosed() {
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
+        XCTAssertTrue(ReleaseSurfaces.dailyGameEnabled)
     }
 
     func testPhoneTabsAddPlayAndMergeBrowseIntoSearchWhenEnabled() {

@@ -449,7 +449,7 @@ struct DailyLabelingView14562: View {
             set: { desired in toggleDailyReminder(desired) }
         )) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Daily morning reminder")
+                Text("Daily labeling reminder")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                 Text("One on-device alert at 9:15 AM that opens Today's Labeling.")

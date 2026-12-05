@@ -373,6 +373,7 @@ struct Bain_LuckApp: App {
                     } else {
                         LabelerDailyReminder14562.shared.cancelAll()
                     }
+                    await DailyGameMorningReminder14725.shared.syncFromDeviceState()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in

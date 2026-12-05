@@ -12,11 +12,16 @@ struct DailyGameView12619: View {
     let groupCode: String?
     let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async -> Bool)?
+    @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
+    private let crownSwitch: DailyGameWinnerCrownSwitch640A
 
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
+    @State private var lastLoadedBoardKey: String?
+    @State private var canReloadExistingBoard = false
 
     init(
         vm: DailyGameViewModel12619,
@@ -24,7 +29,9 @@ struct DailyGameView12619: View {
         playerName: String? = nil,
         groupCode: String? = nil,
         onRequestSignIn: (() async -> Bool)? = nil,
-        onRequestReminder: (() async -> Bool)? = nil
+        onRequestReminder: (() async -> Bool)? = nil,
+        groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
+        crownSwitch: DailyGameWinnerCrownSwitch640A = .shared
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -32,6 +39,8 @@ struct DailyGameView12619: View {
         self.groupCode = groupCode
         self.onRequestSignIn = onRequestSignIn
         self.onRequestReminder = onRequestReminder
+        self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
+        self.crownSwitch = crownSwitch
     }
 
     var body: some View {
@@ -68,53 +77,45 @@ struct DailyGameView12619: View {
 
             case .playingCard:
                 if let pack = vm.pack, let card = vm.currentCard {
-                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                    dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             stepStrip(pack: pack)
                             clockBanner
                             cardPlaySection(card: card, pack: pack)
                         }
-                        .padding(DailyChallengeLayout.pagePadding)
                     }
-                    .background(DS.surface)
                 }
 
             case .revealedCard(let reveal):
                 if let pack = vm.pack, let card = vm.currentCard {
-                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                    dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             stepStrip(pack: pack)
                             cardRevealSection(card: card, pack: pack, reveal: reveal)
                         }
-                        .padding(DailyChallengeLayout.pagePadding)
                     }
-                    .background(DS.surface)
                 }
 
             case .stepComplete(let stepIndex):
                 if let pack = vm.pack {
-                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                    dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             stepCompleteSection(pack: pack, stepIndex: stepIndex)
                         }
-                        .padding(DailyChallengeLayout.pagePadding)
                     }
-                    .background(DS.surface)
                 }
 
             case .finished:
                 if let pack = vm.pack {
-                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                    dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             finishedSection(pack: pack)
                         }
-                        .padding(DailyChallengeLayout.pagePadding)
                     }
-                    .background(DS.surface)
                 }
             }
         }
@@ -125,6 +126,24 @@ struct DailyGameView12619: View {
         .onAppear {
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
         }
+        .onChange(of: vm.isPlayedToday) { played in
+            guard played else { return }
+            Task {
+                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: 0)
+            }
+        }
+    }
+
+    /// Top-aligned scrolling page wrapper so shorter reveal/summary phases stay directly
+    /// under the navigation title instead of floating mid-screen (`#14709`).
+    private func dailyGameScrollPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .padding(DailyChallengeLayout.pagePadding)
+                .frame(maxWidth: DailyChallengeLayout.maxContentWidth, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .background(DS.surface)
     }
 
     // MARK: - Header & Steps
@@ -809,6 +828,28 @@ struct DailyGameView12619: View {
 
             postResultAskCard(pack: pack)
 
+            if let activeGroupCode = activeGroupBoardCode {
+                DailyGameGroupBoardCard12619(
+                    vm: groupBoardVM,
+                    groupCode: activeGroupCode,
+                    day: effectiveGroupDay,
+                    currentPlayerNickname: playerName
+                )
+                .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
+                    await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        Task {
+                            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+                        }
+                    }
+                }
+                .onChange(of: groupBoardVM.state) { _, _ in
+                    syncWinnerCrownFromLoadedBoard()
+                }
+            }
+
             VStack(alignment: .leading, spacing: 8) {
                 Text(DailyGameCopy12619.stepBreakdownHeading)
                     .font(.caption.weight(.bold))
@@ -877,6 +918,54 @@ struct DailyGameView12619: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
             }
+        }
+    }
+
+    // MARK: - Group Board & Winner Crown (`#12619` Slice 2 + `640: A`)
+
+    private var activeGroupBoardCode: String? {
+        guard let groupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
+            return nil
+        }
+        return groupCode
+    }
+
+    private var effectiveGroupDay: String? {
+        vm.edition?.day
+    }
+
+    private func syncGroupBoardAndWinnerCrown(groupCode activeGroupCode: String, day: String?) async {
+        let boardKey = "\(activeGroupCode)|\(day ?? "")"
+        let needsLoad: Bool = {
+            if case .idle = groupBoardVM.state { return true }
+            if canReloadExistingBoard { return true }
+            return lastLoadedBoardKey != nil && lastLoadedBoardKey != boardKey
+        }()
+        if needsLoad {
+            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: day)
+        } else {
+            syncWinnerCrownFromLoadedBoard()
+        }
+    }
+
+    private func reloadGroupBoardAndCrown(groupCode activeGroupCode: String, day: String?) async {
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(activeGroupCode)|\(day ?? "")"
+        await groupBoardVM.load(groupCode: activeGroupCode, day: day)
+        syncWinnerCrownFromLoadedBoard()
+    }
+
+    private func syncWinnerCrownFromLoadedBoard() {
+        guard case .loaded(let board) = groupBoardVM.state else { return }
+        let isWinner = DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
+            entries: board.entries,
+            playerNickname: playerName
+        )
+        Task {
+            _ = try? await crownSwitch.syncForGroupStanding(
+                dayPT: board.day,
+                isDayGroupWinner: isWinner
+            )
         }
     }
 
@@ -1216,20 +1305,45 @@ struct DailyGameView12619: View {
         .accessibilityIdentifier("dailyGame12619.ask.reminder")
     }
 
+    @MainActor
+    @discardableResult
+    static func performReminderOptIn14725(
+        vm: DailyGameViewModel12619,
+        isSignedIn: Bool,
+        playedToday: Bool,
+        onRequestReminder: (() async -> Bool)?,
+        morningReminder: DailyGameMorningReminder14725 = .shared,
+        fallbackPermissionRequester: () async -> Bool = {
+            let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+            return GameAlertsPreference13083.isNotificationAuthorized(status)
+        }
+    ) async -> Bool {
+        let accepted: Bool
+        if let onRequestReminder {
+            accepted = await onRequestReminder()
+        } else {
+            accepted = await fallbackPermissionRequester()
+        }
+        if accepted {
+            morningReminder.setEnabled(true)
+            await morningReminder.sync(playedToday: playedToday, streak: 0)
+        }
+        vm.recordReminderOutcome(accepted: accepted)
+        vm.advancePostResultAsk(isSignedIn: isSignedIn)
+        return accepted
+    }
+
     private func triggerReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
         Task {
             defer { isReminderBusy = false }
-            let accepted: Bool
-            if let onRequestReminder {
-                accepted = await onRequestReminder()
-            } else {
-                let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
-                accepted = GameAlertsPreference13083.isNotificationAuthorized(status)
-            }
-            vm.recordReminderOutcome(accepted: accepted)
-            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+            await Self.performReminderOptIn14725(
+                vm: vm,
+                isSignedIn: isSignedIn,
+                playedToday: vm.isPlayedToday,
+                onRequestReminder: onRequestReminder
+            )
         }
     }
 
@@ -1311,12 +1425,15 @@ struct DailyGameTabHost12619: View {
     @StateObject private var vm = DailyGameViewModel12619()
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
             DailyGameView12619(
                 vm: vm,
                 isSignedIn: authManager.isAuthenticated,
+                playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
+                groupCode: navCoordinator.activeDailyGameGroupCode,
                 onRequestReminder: {
                     let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
                         options: [.alert, .sound, .badge]
@@ -1335,14 +1452,27 @@ struct DailyGameTabHost12619: View {
             #endif
         }
         .task {
-            if case .loading = vm.phase {
-                await vm.load(restoreSavedCompletion: true)
+            await reloadIfPacificDayChanged()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await reloadIfPacificDayChanged() }
             }
-            await syncBadgeState(playedToday: vm.isPlayedToday)
+        }
+        .onChange(of: navCoordinator.selectedTab) { _, tab in
+            if tab == .play {
+                Task { await reloadIfPacificDayChanged() }
+            }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
         }
+    }
+
+    @MainActor
+    private func reloadIfPacificDayChanged() async {
+        await vm.reloadIfPacificDayChanged()
+        await syncBadgeState(playedToday: vm.isPlayedToday)
     }
 
     @MainActor

@@ -128,6 +128,7 @@ const CATEGORIES = [
   ["Entertainment", "/entertainment"],
   ["Economics", "/economics"],
   ["Weather", "/weather"],
+  ["AI", "/collections/ai"],
   ["About", "/about"],
 ];
 
@@ -390,11 +391,11 @@ describe("#12090 desktop and phone Browse retain hubs without collection entries
   test.each([
     ["desktop", () => <DesktopNav />, "desktop-browse-panel"],
     ["phone", () => <BottomNav />, "mobile-browse-panel"],
-  ])("%s: collection entries are absent and the remaining destinations keep their order", (_label, render, panelId) => {
+  ])("%s: only AI leads to /collections/, dynamic feed collections stay absent, and order holds", (_label, render, panelId) => {
     const html = renderToStaticMarkup(render());
     const hrefs = hrefsIn(html);
-    expect(hrefs.filter((href) => href.startsWith("/collections/"))).toEqual([]);
-    const kept = CATEGORIES.filter(([, href]) => !href.startsWith("/collections/"));
+    expect(hrefs.filter((href) => href.startsWith("/collections/"))).toEqual(["/collections/ai"]);
+    const kept = CATEGORIES.filter(([, href]) => href === "/collections/ai" || !href.startsWith("/collections/"));
     const categories = kept.map(([, href]) => hrefs.indexOf(href));
     expect(categories.every((i) => i >= 0)).toBe(true);
     expect(categories).toEqual([...categories].sort((a, b) => a - b));

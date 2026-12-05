@@ -46,7 +46,7 @@ final class TournamentHubPresentationTests: XCTestCase {
             p.upcomingMatches.first { $0.noPriceNote != nil },
             "the fixture carries one unpriced match on purpose")
 
-        XCTAssertEqual(unpriced.noPriceNote, "No price on this match yet.")
+        XCTAssertEqual(unpriced.noPriceNote, "No probability on this match yet.")
         for side in unpriced.sides {
             XCTAssertFalse(side.hasPrice)
             XCTAssertEqual(
@@ -578,7 +578,7 @@ final class TournamentHubPresentationTests: XCTestCase {
         XCTAssertTrue(p.results.isEmpty)
         XCTAssertEqual(p.resultsEmptyNote, "No completed matches yet.")
         XCTAssertTrue(p.boards.isEmpty)
-        XCTAssertEqual(p.boardsEmptyNote, "Nobody is priced to win the title yet.")
+        XCTAssertEqual(p.boardsEmptyNote, "Nobody has a probability to win the title yet.")
         XCTAssertEqual(
             p.wholePayloadEmptyNote,
             "The tournament feed returned nothing for this event.")
@@ -612,16 +612,16 @@ final class TournamentHubPresentationTests: XCTestCase {
         // branching on what time it runs (gotcha #44).
         XCTAssertEqual(
             TournamentHubPresentation.priceAgeNote(hours: 3.99),
-            "Match prices last updated 4 hours ago.")
+            "Match probabilities last updated 4 hours ago.")
         XCTAssertEqual(
             TournamentHubPresentation.priceAgeNote(hours: 1.0),
-            "Match prices last updated 1 hour ago.")
+            "Match probabilities last updated 1 hour ago.")
         XCTAssertEqual(
             TournamentHubPresentation.priceAgeNote(hours: 0.5),
-            "Match prices last updated 30 minutes ago.")
+            "Match probabilities last updated 30 minutes ago.")
         XCTAssertEqual(
             TournamentHubPresentation.priceAgeNote(hours: 0.0001),
-            "Match prices updated just now.")
+            "Match probabilities updated just now.")
         XCTAssertNil(
             TournamentHubPresentation.priceAgeNote(hours: nil),
             "no reported age is not the same claim as fresh")
@@ -630,7 +630,7 @@ final class TournamentHubPresentationTests: XCTestCase {
     func testTheLivePayloadSurfacesItsFourHourOldPrices() throws {
         XCTAssertEqual(
             try liveFixture().priceAgeNote,
-            "Match prices last updated 4 hours ago.",
+            "Match probabilities last updated 4 hours ago.",
             "eight matches were being played and the slate's newest observation "
             + "was four hours old; the screen must not hide that")
     }

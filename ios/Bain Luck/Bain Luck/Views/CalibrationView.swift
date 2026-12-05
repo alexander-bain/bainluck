@@ -292,13 +292,9 @@ struct CalibrationSurfaceView: View {
             let updatedSuffix = viewModel.updatedLabel.map { " \u{00B7} Updated \($0)" } ?? ""
             Text(rangeOrOutcomes + updatedSuffix)
                 .font(.caption2).foregroundStyle(.tertiary)
-                // Mirrors web's `data-testid="calibration-generated-at"` /
-                // `data-generated-at`: the RAW ISO timestamp, not the "Aug 2" a
-                // reader sees. The formatted string is a display decision and
-                // differs between the two platforms' date formatters; the
-                // instant it names must not.
+                // Keep the identifier for view lookup, but let VoiceOver read the
+                // human-formatted label instead of the raw ISO timestamp string.
                 .accessibilityIdentifier(Self.generatedAtHook)
-                .accessibilityValue(viewModel.parity.generatedAt)
         }.padding(.top, 8)
     }
 
@@ -354,11 +350,11 @@ struct CalibrationSurfaceView: View {
         .frame(maxWidth: .infinity).padding(.vertical, 16)
         .background(Color.systemGray6, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityIdentifier(Self.eceHook)
-        // ECE and the per-bucket mean together, because web's ECE card publishes
-        // both and the pair is the claim — an ECE quoted without it is the
-        // number this page exists to stop people reading alone. The key stays
-        // `mce`: it is compared against web's `data-mce` by name (#7174).
-        .accessibilityValue(String(format: "%.4f %.4f", viewModel.parity.ece, viewModel.parity.mce))
+        .accessibilityValue(Self.eceAccessibilityValue(ece: viewModel.cohortECE, mce: viewModel.cohortMCE))
+    }
+
+    static func eceAccessibilityValue(ece: Double, mce: Double) -> String {
+        "n-weighted \(String(format: "%.1f", ece)) percentage points, per-bucket \(String(format: "%.1f", mce)) percentage points"
     }
 
     private func miniStatCard(_ label: String, _ value: String, _ icon: String, _ color: Color) -> some View {
@@ -640,8 +636,8 @@ struct CalibrationSurfaceView: View {
             // #1865 (a)/(c): web's heading and nouns. "Active Trading" asserted
             // activity the predicate never measured — it tests whether the price
             // moved — which is the claim L2-236's surviving ban exists to stop.
-            cardSection("Does a price that moves predict better?",
-                        sub: "The calibration curve split by whether the price moved after opening. The two cohorts differ in source, category and market-shape mix, so whichever side lands lower here is an observed ordering \u{2014} not evidence that trading caused it.") {
+            cardSection("Does a probability that moves predict better?",
+                        sub: "The calibration curve split by whether the probability moved after opening. The two cohorts differ in source, category and market-shape mix, so whichever side lands lower here is an observed ordering \u{2014} not evidence that trading caused it.") {
                 // #8504 (web #6176): the lines were green (moved) and red
                 // (unchanged) — the good/bad pair, on a chart whose whole subject
                 // is which cohort sits nearer the diagonal — while the cards below
