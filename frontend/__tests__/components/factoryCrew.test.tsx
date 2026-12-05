@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+import BuilderWaitLamp from "@/app/factory/BuilderWaitLamp";
 import FactoryFloor from "@/app/factory/FactoryFloor";
 import {
   beltFlowing,
@@ -188,6 +189,24 @@ it("shows two waiting lamps beside their builders even with reduced motion", asy
     expect(coordinator?.textContent).toContain("The merge window is closed.");
     await act(async () => reduce());
     expect(container.querySelectorAll("[data-waiting-on]")).toHaveLength(2);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("dates the last lamp read when it was on the previous Pacific day", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const lamp = { on: "owner" as const, at: "2026-11-18T07:55:00Z", reason: "The release needs a go-ahead." };
+  const render = (readAt: string) => act(async () =>
+    root.render(<BuilderWaitLamp builder="B" lamp={lamp} now={now} readAt={readAt} />),
+  );
+  try {
+    await render("2026-11-18T07:57:00Z");
+    expect(container.querySelector("small")?.textContent).toBe("Last read at 11:57 PM PT on Nov 17");
+
+    await render("2026-11-18T17:57:00Z");
+    expect(container.querySelector("small")?.textContent).toBe("Last read at 9:57 AM PT");
   } finally {
     await act(async () => root.unmount());
   }
