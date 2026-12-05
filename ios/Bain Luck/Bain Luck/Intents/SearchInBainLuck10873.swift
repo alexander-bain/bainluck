@@ -11,7 +11,8 @@ import Foundation
 /// `SearchInBainLuckTerm10873` keeps the routing rule pure and unit-tested:
 /// 1. Trim leading/trailing whitespace; empty terms open nothing (`nil`).
 /// 2. Whole-phrase My Stuff terms (`"my stuff"`, `"my saved games"`, `"saved"`,
-///    `"my pins"`, case-insensitive) route to `IntentLinks10873.myStuff` so Siri
+///    `"my pins"`, `"my pinned games"`, `"pinned"`, case-insensitive) route to
+///    `IntentLinks10873.myStuff` so Siri
 ///    hearing `"Open My Stuff in Bain Luck"` as a search still lands on My Stuff.
 /// 3. Everything else routes to `bainluck://search?q=<trimmed>` via
 ///    `IntentRouteHandoff10873.shared`, which closes any presented sheet or
@@ -22,6 +23,8 @@ nonisolated enum SearchInBainLuckTerm10873 {
         "my saved games",
         "saved",
         "my pins",
+        "my pinned games",
+        "pinned",
     ]
 
     static func destination(for rawTerm: String) -> URL? {

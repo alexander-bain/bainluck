@@ -358,6 +358,9 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
+                if authManager.isAuthenticated {
+                    Task { await authManager.refreshAccessLevel(trigger: .foreground) }
+                }
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
                 Task {
                     _ = await NotificationManager.shared.notificationAuthorizationStatus()
@@ -378,6 +381,9 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
+                if authManager.isAuthenticated {
+                    Task { await authManager.refreshAccessLevel(trigger: .foreground) }
+                }
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in

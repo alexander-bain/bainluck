@@ -221,7 +221,7 @@ final class SavedItemWidget10875Tests: XCTestCase {
         XCTAssertEqual(content, .otherAccount, "an A-chosen widget showed content while B is signed in")
         XCTAssertEqual(fetches, 0, "the widget fetched an item on behalf of an account that is not signed in")
         XCTAssertNil(cache.data(scope: a, subject: game(15327330)), "A's held detail outlived the switch to B")
-        XCTAssertEqual(SavedWidgetMessage10875(content).title, "Saved on another account")
+        XCTAssertEqual(SavedWidgetMessage10875(content).title, "Pinned on another account")
     }
 
     func testRemovedAndUnknownAreDecidedWithoutTheNetwork() async throws {
@@ -618,11 +618,11 @@ final class SavedItemWidget10875Tests: XCTestCase {
     func testLockScreenRemovedMessageFitsWholeWithoutEditWidgetTail13065() throws {
         let named = SavedWidgetMessage10875(.removed(title: "Buffalo Bills vs Minnesota Vikings"))
         XCTAssertEqual(named.title, "Buffalo Bills vs Minnesota Vikings")
-        XCTAssertEqual(named.lockScreenDetail, "No longer saved")
-        XCTAssertEqual(named.detail, "No longer saved. Edit the widget to choose another.")
+        XCTAssertEqual(named.lockScreenDetail, "No longer pinned")
+        XCTAssertEqual(named.detail, "No longer pinned. Edit the widget to choose another.")
 
         let unnamed = SavedWidgetMessage10875(.removed(title: nil))
-        XCTAssertEqual(unnamed.title, "No longer saved")
+        XCTAssertEqual(unnamed.title, "No longer pinned")
         XCTAssertEqual(unnamed.lockScreenDetail, "Edit to choose")
 
         // Every empty-state Lock Screen detail stays concise so accessoryRectangular never clips with "…".

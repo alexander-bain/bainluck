@@ -101,7 +101,7 @@ final class APinTapAlwaysSaysWhatHappened9495Tests: XCTestCase {
 
         // A second tap while the save is in flight is answered, not queued.
         XCTAssertNil(manager.togglePin(type: "event", id: 15319563))
-        XCTAssertEqual(manager.feedback?.message, "Still saving…")
+        XCTAssertEqual(manager.feedback?.message, "Still pinning…")
         XCTAssertTrue(manager.isPinned(type: "event", id: 15319563))
 
         while release == nil { await Task.yield() }
@@ -123,7 +123,7 @@ final class APinTapAlwaysSaysWhatHappened9495Tests: XCTestCase {
         await manager.togglePin(type: "event", id: 42)?.value
 
         XCTAssertNotEqual(manager.feedback?.message, "Pinned to My Stuff")
-        XCTAssertEqual(manager.feedback?.message, "Couldn't save pin. Try again.")
+        XCTAssertEqual(manager.feedback?.message, "Couldn't pin. Try again.")
         XCTAssertEqual(manager.feedback?.isWarning, true)
         XCTAssertFalse(manager.isPinned(type: "event", id: 42), "local state must match the account")
         XCTAssertFalse(storedEventPins().contains(42), "the undone pin must not survive a relaunch")
@@ -173,7 +173,7 @@ final class APinTapAlwaysSaysWhatHappened9495Tests: XCTestCase {
     }
 
     func testAWarningStaysUpLongerThanAConfirmationAndAPendingSaveWaitsForItsOutcome() {
-        let pending = PinActionFeedback(message: "Saving…", systemImage: "bookmark", isWarning: false, isPending: true)
+        let pending = PinActionFeedback(message: "Pinning…", systemImage: "bookmark", isWarning: false, isPending: true)
         let done = PinActionFeedback(message: "Pinned to My Stuff", systemImage: "bookmark.fill", isWarning: false)
         let warning = PinActionFeedback(message: PinManager.limitMessage(type: "event"), systemImage: "exclamationmark.triangle.fill", isWarning: true)
         XCTAssertNil(PinFeedbackToast.displaySeconds(for: pending))
