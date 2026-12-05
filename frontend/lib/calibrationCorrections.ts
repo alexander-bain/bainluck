@@ -139,7 +139,7 @@ export const CORRECTION_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   // itself. `precompute_calibration.py`'s `description` for this entry is the
   // source; none of its series tickers, issue numbers or column names travel.
   "Kalshi player-prop threshold exclusion — corrected discriminator (Queue #186)":
-    "Player-prop prices (Kalshi): corrected the test for which prices to drop",
+    "Player-prop probabilities: corrected which entries to drop",
 
   // ── #7734: the eight July titles that were engineer shorthand ──────────────
   //
@@ -152,7 +152,7 @@ export const CORRECTION_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   // "Player-threshold props stored the OVER probability against the Under/No
   // side (gotcha #17). Re-graded the Polymarket half."
   "Polymarket hockey sign-flip":
-    "Hockey player props (Polymarket): over and under prices were the wrong way round, now re-scored",
+    "Hockey player props: over and under probabilities were swapped, now re-scored",
 
   // "Symmetric exclusion of did-not-play / withdrew outcomes so the golf curve
   // isn't inflated by non-participants."
@@ -162,7 +162,7 @@ export const CORRECTION_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   // "Illiquid poly props stamped a no-signal ~0.50 midpoint … now excluded from
   // the curve by bid presence — read-side only, no regrade."
   "Polymarket no-bid placeholder exclusion":
-    "Polymarket prices with no offer behind them, parked near 50%, are no longer scored",
+    "Never-traded outcomes parked near 50% are no longer scored",
 
   // "Resolved 2-outcome mutually-exclusive markets must have exactly one winner.
   // Zero-winner (void) and two-winner (impossible) markets are data artifacts."

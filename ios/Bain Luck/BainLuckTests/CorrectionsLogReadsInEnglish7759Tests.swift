@@ -97,7 +97,7 @@ final class CorrectionsLogReadsInEnglish7759Tests: XCTestCase {
         let rendered = CalibrationCorrections.title(Self.trackerSpecimen)
 
         XCTAssertEqual(
-            rendered, "Player-prop prices (Kalshi): corrected the test for which prices to drop"
+            rendered, "Player-prop probabilities: corrected which entries to drop"
         )
         XCTAssertFalse(rendered.contains("Queue"))
         XCTAssertFalse(rendered.lowercased().contains("discriminator"))

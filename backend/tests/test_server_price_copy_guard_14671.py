@@ -7,11 +7,14 @@ import inspect
 import re
 
 from app.config.win_prob_sources import WIN_PROB_SOURCES
+from app.routes import feed as feed_route
+from app.routes.user import TeamFuturesScreenUnavailableError, TeamFuturesTimeoutError
 from app.tasks import calibration_paired_publication as cpp
 from app.tasks import precompute_calibration as pc
 from app.utils import calibration_coverage_bridge as ccb
 
 _PRICE_WORD_RE = re.compile(r"\bpric(?:e|es|ed)\b", re.IGNORECASE)
+_BID_WORD_RE = re.compile(r"\b(?:un)?bid(?:s|ding)?\b", re.IGNORECASE)
 
 # Explicit List-7 allow-list for the remaining occurrences of `price/prices/priced`
 # in calibration & source copy (zero "not in list 7" entries remain).
@@ -204,3 +207,28 @@ def test_inline_calibration_payload_and_census_rules_have_no_price_copy():
 
     for name, text in inline_strings.items():
         assert not _PRICE_WORD_RE.search(text), f"{name} kept price copy: {text!r}"
+
+
+def test_shared_teams_error_feed_edition_and_cleaned_titles_have_no_price_or_tracker_copy():
+    """Checker #14805 copy guard: shared-teams error, feed edition doc, and titles stay clean."""
+    edition_doc = inspect.signature(feed_route.get_feed).parameters["edition"].default.description
+    texts = {
+        "TeamFuturesScreenUnavailableError.detail": TeamFuturesScreenUnavailableError().detail,
+        "TeamFuturesTimeoutError.detail": TeamFuturesTimeoutError().detail,
+        "get_feed.edition.description": edition_doc,
+    }
+    for name, text in texts.items():
+        assert text
+        assert not _PRICE_WORD_RE.search(text), f"{name} kept price copy: {text!r}"
+        assert not _BID_WORD_RE.search(text), f"{name} kept bid/unbid copy: {text!r}"
+        assert not re.search(r"(?:Queue\s*#|T4-B2|#5102)", text), (
+            f"{name} leaked tracker reference: {text!r}"
+        )
+
+    for row in pc.CALIBRATION_CORRECTIONS:
+        assert not _BID_WORD_RE.search(row["title"]), (
+            f"CALIBRATION_CORRECTIONS title kept bid/unbid copy: {row['title']!r}"
+        )
+        assert not re.search(r"(?:Queue\s*#|#\d+)", row["title"]), (
+            f"CALIBRATION_CORRECTIONS title leaked tracker reference: {row['title']!r}"
+        )
