@@ -148,6 +148,28 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
         }
     }
 
+    @discardableResult
+    static func syncOnSceneActiveIfListed(
+        userId: Int?,
+        isListedLabeler: Bool,
+        remainingCount: Int,
+        reminder: LabelerDailyReminder14562 = .shared,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) async -> Bool {
+        // Unlisted / unresolved at scene activation must never cancel an existing 9:15 AM
+        // reminder before `AuthManager.refreshAccessLevel` finishes resolving access (`#14769`).
+        // Explicit reader resolution, sign-out, and opt-out cancel on their own paths.
+        guard isListedLabeler else { return false }
+        return await reminder.sync(
+            userId: userId,
+            isListedLabeler: true,
+            remainingCount: remainingCount,
+            now: now,
+            calendar: calendar
+        )
+    }
+
     func cancelAll() {
         cancelRequestsHandler([Self.notificationIdentifier])
     }

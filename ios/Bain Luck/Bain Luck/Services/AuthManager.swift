@@ -401,14 +401,17 @@ final class AuthManager: ObservableObject {
         trigger: AccessLevelRefreshTrigger = .launch,
         fetchAccess: (() async throws -> AccessLevelMeResponse14562)? = nil,
         badgeStore: DailyLabelingStore14562? = nil,
+        reminderStore: LabelerDailyReminder14562? = nil,
         defaults: UserDefaults = .standard,
         now: Date = Date()
     ) async {
         let store = badgeStore ?? DailyLabelingStore14562.shared
+        let reminder = reminderStore ?? LabelerDailyReminder14562.shared
         guard isAuthenticated, let userId = user?.id else {
             accessLevel = nil
             checkedAccessThisLaunchUserId = nil
             store.reset()
+            reminder.cancelAll()
             return
         }
 
@@ -427,10 +430,14 @@ final class AuthManager: ObservableObject {
                 accessLevel = "reader"
                 checkedAccessThisLaunchUserId = userId
                 store.reset()
+                reminder.cancelAll()
                 return
             }
             if trigger == .foreground, !isListedLabeler, checkedAccessThisLaunchUserId == userId {
                 store.reset()
+                if accessLevel != nil {
+                    reminder.cancelAll()
+                }
                 return
             }
         }
@@ -450,11 +457,19 @@ final class AuthManager: ObservableObject {
                 defaults.set(now.timeIntervalSince1970, forKey: checkedAtKey)
             }
         } catch {
-            // Preserve prior access tier across transient offline states.
+            // Preserve prior access tier (and never cancel while level stays nil/unknown).
         }
         await store.refreshIfListedLabeler(isListedLabeler)
-        if !isListedLabeler {
-            LabelerDailyReminder14562.shared.cancelAll()
+        if isListedLabeler {
+            await reminder.sync(
+                userId: userId,
+                isListedLabeler: true,
+                remainingCount: store.remainingDailyCount,
+                now: now
+            )
+        } else if accessLevel != nil {
+            // Cancel only when explicitly known to be reader/unlisted, never when level is unknown.
+            reminder.cancelAll()
         }
     }
 

@@ -364,15 +364,11 @@ struct Bain_LuckApp: App {
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
                 Task {
                     _ = await NotificationManager.shared.notificationAuthorizationStatus()
-                    if authManager.isListedLabeler {
-                        await LabelerDailyReminder14562.shared.sync(
-                            userId: authManager.user?.id,
-                            isListedLabeler: true,
-                            remainingCount: DailyLabelingStore14562.shared.remainingDailyCount
-                        )
-                    } else {
-                        LabelerDailyReminder14562.shared.cancelAll()
-                    }
+                    await LabelerDailyReminder14562.syncOnSceneActiveIfListed(
+                        userId: authManager.user?.id,
+                        isListedLabeler: authManager.isListedLabeler,
+                        remainingCount: DailyLabelingStore14562.shared.remainingDailyCount
+                    )
                     await DailyGameMorningReminder14725.shared.syncFromDeviceState()
                 }
             }
