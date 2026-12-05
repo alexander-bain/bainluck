@@ -124,6 +124,12 @@ struct DailyGameView12619: View {
         .onAppear {
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
         }
+        .onChange(of: vm.isPlayedToday) { played in
+            guard played else { return }
+            Task {
+                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: 0)
+            }
+        }
     }
 
     // MARK: - Header & Steps
@@ -1226,6 +1232,10 @@ struct DailyGameView12619: View {
             } else {
                 let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
                 accepted = GameAlertsPreference13083.isNotificationAuthorized(status)
+                if accepted {
+                    DailyGameMorningReminder14725.shared.setEnabled(true)
+                    await DailyGameMorningReminder14725.shared.sync(playedToday: vm.isPlayedToday, streak: 0)
+                }
             }
             vm.recordReminderOutcome(accepted: accepted)
             vm.advancePostResultAsk(isSignedIn: isSignedIn)

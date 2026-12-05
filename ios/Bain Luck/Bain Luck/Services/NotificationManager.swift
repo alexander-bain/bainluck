@@ -155,6 +155,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     /// able to assert, not an absence.
     nonisolated enum NotificationDestination: Equatable {
         case labeling
+        case dailyGame
         case url(URL)
         case event(id: Int)
         case market(id: Int)
@@ -197,6 +198,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         if actionIdentifier == labelingActionId {
             return .labeling
         }
+        if (userInfo["route"] as? String) == DailyGameMorningReminder14725.routeKey
+            || (userInfo["kind"] as? String) == DailyGameMorningReminder14725.kindKey {
+            return .dailyGame
+        }
         if let urlString = userInfo["url"] as? String,
            let url = URL(string: urlString) {
             return .url(url)
@@ -236,6 +241,8 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         switch destination {
         case .labeling:
             destinationType = "discover_labeling"
+        case .dailyGame:
+            destinationType = "daily_game"
         case .event:
             destinationType = "event"
         case .market:
@@ -382,6 +389,14 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         case .labeling:
             performClose {
                 navCoordinator?.navigate(to: .discoverLabeling, tab: .feed)
+            }
+        case .dailyGame:
+            performClose {
+                if let guessURL = URL(string: "https://bainluck.com/guess"),
+                   navCoordinator?.handleURL(guessURL) == true {
+                    return
+                }
+                navCoordinator?.navigate(to: .dailyChallenge, tab: .discover)
             }
         case .url(let url):
             if performHandoff(url) { return }
