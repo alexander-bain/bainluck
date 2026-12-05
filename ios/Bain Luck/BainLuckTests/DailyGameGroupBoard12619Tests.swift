@@ -70,7 +70,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
             },
             {
               "entry_id": 42,
-              "nickname": "Alex",
+              "nickname": "Quinn",
               "answers": [1, 1, 60],
               "step_times": [15, 20, 29],
               "points": 150,
@@ -101,18 +101,18 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
 
         let sam = DailyGameGroupBoardEntry12619(entryId: 1, nickname: "Sam", points: 165, totalTimeSeconds: 50)
         let mayaTie = DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Maya", points: 165, totalTimeSeconds: 50)
-        let alex = DailyGameGroupBoardEntry12619(entryId: 3, nickname: "Alex", points: 140, totalTimeSeconds: 60)
+        let quinn = DailyGameGroupBoardEntry12619(entryId: 3, nickname: "Quinn", points: 140, totalTimeSeconds: 60)
 
-        let ranked = DailyGameGroupBoardLogic12619.rankedRows(from: [alex, sam, mayaTie])
-        XCTAssertEqual(ranked.map(\.entry.nickname), ["Maya", "Sam", "Alex"])
+        let ranked = DailyGameGroupBoardLogic12619.rankedRows(from: [quinn, sam, mayaTie])
+        XCTAssertEqual(ranked.map(\.entry.nickname), ["Maya", "Sam", "Quinn"])
         XCTAssertEqual(ranked.map(\.rank), [1, 1, 3])
         XCTAssertEqual(ranked.map(\.isLeader), [true, true, false])
 
         // Solo entry does not earn a day winner crown (640: A).
         XCTAssertFalse(DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(entries: [sam], playerNickname: "Sam"))
         // 2+ players: leader wins, runner-up does not.
-        XCTAssertTrue(DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(entries: [sam, alex], playerNickname: "sam"))
-        XCTAssertFalse(DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(entries: [sam, alex], playerNickname: "Alex"))
+        XCTAssertTrue(DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(entries: [sam, quinn], playerNickname: "sam"))
+        XCTAssertFalse(DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(entries: [sam, quinn], playerNickname: "Quinn"))
     }
 
     func testViewModelHandlesLoadFailureSubmitAndDuplicateConflictHonesty() async {
@@ -133,7 +133,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
             groupCode: "crew8f2a99",
             entries: [
                 DailyGameGroupBoardEntry12619(entryId: 10, nickname: "Sam", points: 170, totalTimeSeconds: 45),
-                DailyGameGroupBoardEntry12619(entryId: 11, nickname: "Alex", points: 150, totalTimeSeconds: 60),
+                DailyGameGroupBoardEntry12619(entryId: 11, nickname: "Quinn", points: 150, totalTimeSeconds: 60),
             ]
         )
         let okVM = DailyGameGroupBoardViewModel12619(
@@ -163,7 +163,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
             groupCode: "crew8f2a99",
             entries: [
                 DailyGameGroupBoardEntry12619(entryId: 1, nickname: "Sam", points: 175, totalTimeSeconds: 45),
-                DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Alex", points: 150, totalTimeSeconds: 60),
+                DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 150, totalTimeSeconds: 60),
             ]
         )
         let vm = DailyGameGroupBoardViewModel12619(loader: { _, _ in board })
@@ -197,7 +197,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertTrue(joined.contains("Sam (You)"), "Missing leader name: \(joined)")
         XCTAssertTrue(joined.contains("175 points"), "Missing leader points: \(joined)")
         XCTAssertFalse(joined.contains("175 pts"), "Should use 'points', not 'pts': \(joined)")
-        XCTAssertTrue(joined.contains("Alex"), "Missing second player: \(joined)")
+        XCTAssertTrue(joined.contains("Quinn"), "Missing second player: \(joined)")
 
         let ax5Wrapped = card
             .frame(width: 358, alignment: .leading)
@@ -584,7 +584,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                             points: serverMirrorPoints,
                             totalTimeSeconds: submission.stepTimes.reduce(0, +)
                         ),
-                        DailyGameGroupBoardEntry12619(entryId: 11, nickname: "Alex", points: 10, totalTimeSeconds: 50),
+                        DailyGameGroupBoardEntry12619(entryId: 11, nickname: "Quinn", points: 10, totalTimeSeconds: 50),
                     ]
                 )
             }
@@ -934,7 +934,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
             groupCode: "crew8f2a99",
             entries: [
                 DailyGameGroupBoardEntry12619(entryId: 1, nickname: "River", points: 10, totalTimeSeconds: 5),
-                DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Alex", points: 5, totalTimeSeconds: 9),
+                DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
             ]
         )
         let boardVM = DailyGameGroupBoardViewModel12619(
