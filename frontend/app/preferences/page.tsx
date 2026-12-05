@@ -78,7 +78,12 @@ export default function PreferencesPage() {
 
   const { user, isAuthenticated, isLoading: authLoading, signInWithGoogle, signInWithApple, signOut } = useAuthContext();
   const router = useRouter();
-  const { interests, setInterest } = useCategoryInterests();
+  const {
+    interests,
+    setInterest,
+    loadError: interestsLoadError,
+    retryLoad: retryInterests,
+  } = useCategoryInterests();
   const [showFineTune, setShowFineTune] = useState(false);
   const [showSignInModal, setShowSignInModal] = useState(false);
 
@@ -226,50 +231,65 @@ export default function PreferencesPage() {
               How much of each you see on Discover.
             </p>
 
-            {!showFineTune && (
-              <div className="space-y-1 mb-2">
-                {ALL_CATEGORIES.some((cat) => interests[cat.key] !== undefined) ? (
-                  ALL_CATEGORIES.filter((cat) => interests[cat.key] !== undefined).map((cat) => (
-                    <InterestRow
-                      key={cat.key}
-                      category={cat.key}
-                      label={cat.label}
-                      emoji={cat.emoji}
-                      value={interests[cat.key]}
-                      onUpdate={setInterest}
-                    />
-                  ))
-                ) : (
-                  <p className="text-xs text-text-secondary py-1">
-                    Every sport is set to Normal right now.
-                  </p>
+            {interestsLoadError ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-text-muted">
+                <span>Couldn&apos;t load your saved interests.</span>
+                <button
+                  type="button"
+                  onClick={() => retryInterests?.()}
+                  className="font-medium text-accent-brand hover:underline"
+                >
+                  Try again
+                </button>
+              </div>
+            ) : (
+              <>
+                {!showFineTune && (
+                  <div className="space-y-1 mb-2">
+                    {ALL_CATEGORIES.some((cat) => interests[cat.key] !== undefined) ? (
+                      ALL_CATEGORIES.filter((cat) => interests[cat.key] !== undefined).map((cat) => (
+                        <InterestRow
+                          key={cat.key}
+                          category={cat.key}
+                          label={cat.label}
+                          emoji={cat.emoji}
+                          value={interests[cat.key]}
+                          onUpdate={setInterest}
+                        />
+                      ))
+                    ) : (
+                      <p className="text-xs text-text-secondary py-1">
+                        Every sport is set to Normal right now.
+                      </p>
+                    )}
+                  </div>
                 )}
-              </div>
-            )}
 
-            <button
-              type="button"
-              onClick={() => setShowFineTune((prev) => !prev)}
-              aria-expanded={showFineTune}
-              className="w-full flex items-center justify-between text-xs font-medium text-accent-brand hover:underline py-1.5 border-t border-surface-border/60"
-            >
-              <span>Fine-tune each sport</span>
-              <span>{showFineTune ? "Close" : `All ${ALL_CATEGORIES.length} ›`}</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFineTune((prev) => !prev)}
+                  aria-expanded={showFineTune}
+                  className="w-full flex items-center justify-between text-xs font-medium text-accent-brand hover:underline py-1.5 border-t border-surface-border/60"
+                >
+                  <span>Fine-tune each sport</span>
+                  <span>{showFineTune ? "Close" : `All ${ALL_CATEGORIES.length} ›`}</span>
+                </button>
 
-            {showFineTune && (
-              <div className="space-y-1 mt-2 pt-2 border-t border-surface-border/40">
-                {ALL_CATEGORIES.map((cat) => (
-                  <InterestRow
-                    key={cat.key}
-                    category={cat.key}
-                    label={cat.label}
-                    emoji={cat.emoji}
-                    value={interests[cat.key]}
-                    onUpdate={setInterest}
-                  />
-                ))}
-              </div>
+                {showFineTune && (
+                  <div className="space-y-1 mt-2 pt-2 border-t border-surface-border/40">
+                    {ALL_CATEGORIES.map((cat) => (
+                      <InterestRow
+                        key={cat.key}
+                        category={cat.key}
+                        label={cat.label}
+                        emoji={cat.emoji}
+                        value={interests[cat.key]}
+                        onUpdate={setInterest}
+                      />
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </>
         ) : authLoading ? (
