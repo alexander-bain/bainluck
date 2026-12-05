@@ -162,8 +162,9 @@ struct DailyGameView12619: View {
         }
         .onChange(of: vm.isPlayedToday) { played in
             guard played else { return }
+            let streak = vm.currentStreak
             Task {
-                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: 0)
+                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
             }
         }
         .sheet(
@@ -1591,7 +1592,7 @@ struct DailyGameView12619: View {
         }
         if accepted {
             morningReminder.setEnabled(true)
-            await morningReminder.sync(playedToday: playedToday, streak: 0)
+            await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
         }
         vm.recordReminderOutcome(accepted: accepted)
         vm.advancePostResultAsk(isSignedIn: isSignedIn)
