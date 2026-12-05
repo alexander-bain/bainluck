@@ -34938,9 +34938,7 @@ async def _build_related_futures(
     _total_ms = round((time.monotonic() - _t_build_start) * 1000.0, 2)
     if _total_ms >= 1000.0:
         logger.info(
-            "related-futures slow build event=%s sport=%s total_ms=%.1f stages=%s",
-            event_id,
-            event_sport_key,
+            "related-futures slow build total_ms=%.1f stages=%s",
             _total_ms,
             _stage_ms,
         )
