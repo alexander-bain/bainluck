@@ -64,7 +64,7 @@ final class EvolutionArchiveProvenance683Tests: XCTestCase {
         XCTAssertNil(mark.periodMinutes)
         XCTAssertEqual(
             P.note(marks: [mark], drawnValues: 3),
-            "Some prices here are from the market's record, not live readings.")
+            "Some probabilities here are from the market's record, not live readings.")
     }
 
     func testAnArchiveBlockThatIsNotAnObjectCostsTheChartNoLines() throws {
@@ -83,7 +83,7 @@ final class EvolutionArchiveProvenance683Tests: XCTestCase {
 
     func testTheChartSaysWhichPricesAreKalshisHourlyRecord() throws {
         XCTAssertEqual(try note(),
-                       "Some prices here are from Kalshi's hourly record of trades and quotes, not live readings.")
+                       "Some probabilities here are from Kalshi's hourly record of trades and quotes, not live readings.")
     }
 
     func testAWindowHoldingOnlyLiveCapturesSaysNothing() throws {
@@ -106,21 +106,21 @@ final class EvolutionArchiveProvenance683Tests: XCTestCase {
         let marks = [Self.mark("2026-04-01T13:00:00+00:00", P.tradedInterval),
                      Self.mark("2026-04-01T14:00:00+00:00", P.tradedInterval)]
         XCTAssertEqual(P.note(marks: marks, drawnValues: 2),
-                       "These prices are from Kalshi's hourly record of trades, not live readings.")
+                       "These probabilities are from Kalshi's hourly record of trades, not live readings.")
     }
 
     func testTheBasisAndGrainWordsAreOnlyTheOnesEveryMarkSupports() {
         let quote = Self.mark("a", P.quoteOnly)
         XCTAssertEqual(P.note(marks: [quote], drawnValues: 5),
-                       "Some prices here are from Kalshi's hourly record of quotes (no trades), not live readings.")
+                       "Some probabilities here are from Kalshi's hourly record of quotes (no trades), not live readings.")
         let minute = Self.mark("a", P.tradedInterval, period: 1)
         XCTAssertEqual(P.note(marks: [minute], drawnValues: 5),
-                       "Some prices here are from Kalshi's minute-by-minute record of trades, not live readings.")
+                       "Some probabilities here are from Kalshi's minute-by-minute record of trades, not live readings.")
         XCTAssertEqual(P.note(marks: [minute, Self.mark("a", P.tradedInterval)], drawnValues: 5),
-                       "Some prices here are from Kalshi's record of trades, not live readings.",
+                       "Some probabilities here are from Kalshi's record of trades, not live readings.",
                        "mixed grains drop the grain word")
         XCTAssertEqual(P.note(marks: [Self.mark("a", "something_new")], drawnValues: 5),
-                       "Some prices here are from Kalshi's hourly record, not live readings.",
+                       "Some probabilities here are from Kalshi's hourly record, not live readings.",
                        "an unknown basis claims neither trades nor quotes")
         XCTAssertNil(P.note(marks: [], drawnValues: 5))
     }
