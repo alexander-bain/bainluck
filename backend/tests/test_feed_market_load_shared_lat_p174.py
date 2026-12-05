@@ -82,7 +82,9 @@ async def test_a_failed_saved_trade_read_is_retried_instead_of_shared(
             "/api/feed?limit=5", headers={"X-Session-Id": principal}
         )
         assert result.status_code == 200, result.text
-        return result.json()
+        body = result.json()
+        assert not any(key.startswith("_") for key in body)
+        return body
 
     partial = await get_feed("trade-read-principal-a")
     assert partial["build_quality"] == "degraded"

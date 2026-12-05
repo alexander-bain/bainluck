@@ -8407,11 +8407,11 @@ def request_served_trade_refreshes(
     candidates: dict[int, Sequence[str | None]],
 ) -> None:
     """Ask for the usual bounded background fill for trade-backed cards."""
-    from app.tasks.generic_market_history_fill import (
+    from app.services.generic_market_history_cache import read_history_bank
+    from app.utils.generic_market_history import (
         REFRESH_AFTER_SECONDS,
-        read_cached_history,
+        payload_age_seconds,
     )
-    from app.utils.generic_market_history import payload_age_seconds
     from app.utils.request_cache import schedule_background
 
     now = datetime.now(timezone.utc)
@@ -8426,11 +8426,10 @@ def request_served_trade_refreshes(
         return
 
     def dispatch() -> None:
-        client = _request_path_redis()
         for market_id, (source, contract) in due.items():
             # The card can still be cached after a fill has just finished.
             # Consult its newest attempt, including the worker's empty receipt.
-            cached = read_cached_history(market_id, client)
+            cached = read_history_bank(market_id, _request_path_redis)
             _plan_and_dispatch_generic_history_fill(
                 SimpleNamespace(id=market_id, source=source, status="open"),
                 [SimpleNamespace(external_id=contract)],

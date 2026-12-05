@@ -155,9 +155,9 @@ async def test_dated_executions_survive_the_quote_cache_expiry(pg_session):
         pg_session, MARKET_ID, now=later, for_trade_retention=True
     ) == payload
     await pg_session.execute(text("SET LOCAL statement_timeout = '17s'"))
-    assert await _read_durable_histories(pg_session, [MARKET_ID], now=later) == {
-        MARKET_ID: payload
-    }
+    banks, unavailable = await _read_durable_histories(pg_session, [MARKET_ID], now=later)
+    assert banks == {MARKET_ID: payload}
+    assert unavailable == set()
     assert await _timeout_now(pg_session) == "17s"
 
 

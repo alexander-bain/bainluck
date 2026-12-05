@@ -67,6 +67,8 @@ SCHEMA = "generic-market-history"
 #: BUMP when the payload shape changes. A reader that cannot tell v1 from v2
 #: draws last week's shape from this week's code (the concept cache's own rule).
 CACHE_VERSION = "v1"
+# A recent attempt, including an empty one, suppresses another venue request.
+REFRESH_AFTER_SECONDS = 3 * 3600
 
 #: The one scale this cache holds: the venue's raw YES probability for the exact
 #: contract — the same quantity the venue's own `futures_odds_snapshots` rows

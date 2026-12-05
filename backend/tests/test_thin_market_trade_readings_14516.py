@@ -1,6 +1,8 @@
 """The reported December 2027 comb must keep real moves and drop midpoint swings."""
 
 import asyncio
+import json
+import threading
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -8,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from fastapi import Request, Response
 
 from app.routes import feed, futures
 from app.tasks import generic_market_history_fill
@@ -26,6 +29,7 @@ from app.utils.generic_market_history import (
     VenuePoint,
     as_snapshot_rows,
     build_payload,
+    cache_key,
     polymarket_contract,
 )
 from tests.test_futures_page_and_chart_withheld_parity_14017 import (
@@ -207,6 +211,7 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age)
 @pytest.mark.asyncio
 async def test_only_served_trade_backed_cards_request_a_due_fill(monkeypatch):
     from app.tasks import fill_generic_market_history
+    from app.tasks import redis_state
 
     monkeypatch.setattr(generic_market_history_fill, "datetime", futures.datetime)
     stamp = futures.datetime.now(timezone.utc)
@@ -218,12 +223,19 @@ async def test_only_served_trade_backed_cards_request_a_due_fill(monkeypatch):
         lambda work: tasks.append(asyncio.create_task(work)),
     )
     redis = Mock()
+    read_threads = []
+    bank = None
+
+    def read_bank(_key):
+        read_threads.append(threading.get_ident())
+        return bank
+
+    redis.get.side_effect = read_bank
     redis.set.return_value = True
-    monkeypatch.setattr(futures, "_request_path_redis", lambda: redis)
+    redis_factory = Mock(return_value=redis)
+    monkeypatch.setattr(redis_state, "get_redis_client", redis_factory)
     take_one = Mock(return_value=1)
     monkeypatch.setattr(generic_market_history_fill, "_take_one", take_one)
-    cached_bank = Mock(return_value=None)
-    monkeypatch.setattr(generic_market_history_fill, "read_cached_history", cached_bank)
     sent = Mock()
     monkeypatch.setattr(fill_generic_market_history, "apply_async", sent)
 
@@ -242,16 +254,38 @@ async def test_only_served_trade_backed_cards_request_a_due_fill(monkeypatch):
         "items": payload["items"],
     }
     await asyncio.gather(*tasks)
-    cached_bank.assert_called_once_with(101, redis)
+    redis.get.assert_called_once_with(cache_key(101))
+    assert read_threads[0] != threading.get_ident()
+    assert all(
+        call.kwargs == {"socket_timeout": 0.5, "fast_fail": True}
+        for call in redis_factory.call_args_list
+    )
     take_one.assert_called_once()
     sent.assert_called_once_with(kwargs={"market_ids": [101]}, queue="background")
 
     # This cached page can still carry the old attempt even after the fill ends.
-    cached_bank.return_value = {"attempted_at": recent}
+    bank = json.dumps({"attempted_at": recent})
     feed._finish_trade_backed_feed(payload, refresh=True)
     await asyncio.gather(*tasks)
     redis.set.assert_called_once()  # The new receipt suppresses another claim.
     sent.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_internal_prewarm_keeps_trade_refresh_candidates_for_republication():
+    page = {
+        "items": [],
+        "_trade_refresh_candidates": {"101": ["polymarket", "yes-101", None]},
+    }
+
+    @feed._public_feed_response
+    async def build(response, request):
+        return page
+
+    http = Request({"type": "http"})
+    prewarm = Request({"type": "http", feed.FEED_PREWARM_SCOPE_KEY: True})
+    assert await build(Response(), http) == {"items": []}
+    assert await build(Response(), prewarm) is page
 
 
 @pytest.mark.asyncio

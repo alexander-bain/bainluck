@@ -55,6 +55,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
+from app.services.generic_market_history_cache import read_history_bank
 from app.utils.async_binary_pair import paired_binary_leg_ids as _paired_binary_leg_ids
 from app.utils.futures_chart_series import MAX_HEARTBEAT_SECONDS
 from app.utils.futures_dated_trades import (
@@ -73,6 +74,7 @@ from app.utils.futures_dated_trades import (
 from app.utils.generic_market_history import (
     BANK_MARKER_KEY,
     CACHE_VERSION,
+    REFRESH_AFTER_SECONDS,
     TRADE_EXECUTION_TIER,
     VENUE_SOURCES,
     VenuePoint,
@@ -141,12 +143,6 @@ HOURLY_FILL_CAP = 60
 #: thing the hourly cap exists to refuse.
 COARSE_FILL_CAP = HOURLY_FILL_CAP * 2 // 3
 
-#: How old the last ATTEMPT may be before a reader asks again. Under this the
-#: captures cover the difference. Applies to an EMPTY or DEGRADED answer too —
-#: that is the negative cache that stops a venue with nothing to say being asked
-#: on every page view.
-REFRESH_AFTER_SECONDS = 3 * 3600
-
 #: #10955 — how old the last attempt must be before a STORED PRICE THAT MOVED
 #: AFTER IT may ask again inside `REFRESH_AFTER_SECONDS`
 #: (`generic_market_history.headline_moved_past_history`). The three-hour
@@ -213,18 +209,7 @@ def _client(rc: Any = None):
 def read_cached_history(market_id: int, rc: Any = None) -> dict | None:
     """The cached payload, or None. NEVER raises — a dead Redis costs the chart
     its venue history, not its existence."""
-    try:
-        raw = _client(rc).get(cache_key(market_id))
-        if not raw:
-            return None
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
-        payload = json.loads(raw)
-        return payload if isinstance(payload, dict) else None
-    except Exception as exc:  # noqa: BLE001 — a cache read never breaks a page
-        logger.warning("generic market history: cache read failed for %s: %s",
-                       market_id, str(exc)[:160])
-        return None
+    return read_history_bank(market_id, lambda: _client(rc))
 
 
 def declared_ttl_seconds(*, settled: bool) -> int:

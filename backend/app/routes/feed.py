@@ -23,7 +23,7 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
-from functools import lru_cache
+from functools import lru_cache, wraps
 from math import isfinite
 from typing import Any, Optional, Union
 
@@ -4540,7 +4540,27 @@ async def _load_live_sports_size_scores(
     return scores
 
 
+def _is_feed_prewarm(request: Request) -> bool:
+    return bool(
+        getattr(request, "scope", None) and request.scope.get(FEED_PREWARM_SCOPE_KEY)
+    )
+
+
+def _public_feed_response(handler):
+    """Finish every response at the route boundary, including cached pages."""
+
+    @wraps(handler)
+    async def wrapped(response: Response, request: Request, *args, **kwargs):
+        payload = await handler(response, request, *args, **kwargs)
+        if _is_feed_prewarm(request):
+            return payload  # The warmer republishes this as an internal cache entry.
+        return _finish_trade_backed_feed(payload, refresh=not kwargs.get("debug"))
+
+    return wrapped
+
+
 @router.get("")
+@_public_feed_response
 async def get_feed(
     response: Response,
     request: Request,
@@ -4770,9 +4790,7 @@ async def get_feed(
     # cannot force cold rebuilds (that would be a free DoS lever on the most
     # expensive endpoint we have). Only the in-process beat, which constructs its
     # own Request, can set it.
-    _prewarm_rebuild = bool(
-        getattr(request, "scope", None) and request.scope.get(FEED_PREWARM_SCOPE_KEY)
-    )
+    _prewarm_rebuild = _is_feed_prewarm(request)
 
     async def _finish_feed_payload(payload: dict) -> dict:
         if payload.get("items"):
@@ -4787,9 +4805,7 @@ async def get_feed(
                 items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
             if items is not payload["items"]:
                 payload = {**payload, "items": items}
-        if _prewarm_rebuild:
-            return payload  # The warmer republishes this as an internal cache entry.
-        return _finish_trade_backed_feed(payload, refresh=not debug)
+        return payload
 
     # --- LAT-P271 (#2143): the warm rail refreshes its inputs, it does not
     # inherit them -------------------------------------------------------------
@@ -8902,14 +8918,16 @@ async def _attach_missing_ground_truth_traces(
 
 def _finish_trade_backed_feed(payload: dict, *, refresh: bool) -> dict:
     """Consider the served page's cards, including when it came from cache."""
-    if "_trade_refresh_candidates" not in payload:
+    if not any(key.startswith("_") for key in payload):
         return payload
     from app.routes.futures import request_served_trade_refreshes
     from app.utils.feed_served_markets import market_ids_in_feed_payload
 
-    public_payload = dict(payload)
-    candidates = public_payload.pop("_trade_refresh_candidates")
-    if refresh:
+    public_payload = {
+        key: value for key, value in payload.items() if not key.startswith("_")
+    }
+    candidates = payload.get("_trade_refresh_candidates")
+    if refresh and candidates:
         served = {
             market_id: candidates[str(market_id)]
             for market_id in market_ids_in_feed_payload(public_payload)
