@@ -1311,6 +1311,7 @@ struct DailyGameTabHost12619: View {
     @StateObject private var vm = DailyGameViewModel12619()
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -1335,14 +1336,27 @@ struct DailyGameTabHost12619: View {
             #endif
         }
         .task {
-            if case .loading = vm.phase {
-                await vm.load(restoreSavedCompletion: true)
+            await reloadIfPacificDayChanged()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await reloadIfPacificDayChanged() }
             }
-            await syncBadgeState(playedToday: vm.isPlayedToday)
+        }
+        .onChange(of: navCoordinator.selectedTab) { _, tab in
+            if tab == .play {
+                Task { await reloadIfPacificDayChanged() }
+            }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
         }
+    }
+
+    @MainActor
+    private func reloadIfPacificDayChanged() async {
+        await vm.reloadIfPacificDayChanged()
+        await syncBadgeState(playedToday: vm.isPlayedToday)
     }
 
     @MainActor
