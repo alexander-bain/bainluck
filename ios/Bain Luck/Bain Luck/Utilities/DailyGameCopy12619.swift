@@ -128,6 +128,16 @@ enum DailyGameCopy12619 {
         "On to \(nextStepName)"
     }
 
+    /// Call 158 (#14803 Row 2): pairs the next round's name with its lowercase server instruction.
+    static func nextRoundInstruction(nextStepName: String, serverHow: String) -> String {
+        let trimmed = serverHow.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else {
+            return "Next round, \(nextStepName)."
+        }
+        let lowercasedStart = String(first).lowercased() + trimmed.dropFirst()
+        return "Next round, \(nextStepName): \(lowercasedStart)"
+    }
+
     // MARK: - Finished Recap
     static let finishedTitle = "Today's Result"
     static let finishedSubtitle = "All 15 cards finished"

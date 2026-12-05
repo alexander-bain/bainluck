@@ -228,45 +228,82 @@ struct DailyGameView12619: View {
     }
 
     private func stepStrip(pack: DailyGamePack12619) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(Array(pack.steps.enumerated()), id: \.offset) { idx, info in
-                let isActive = idx == vm.currentStepIndex
-                let done = vm.completedCount(inStep: idx)
-                let per = max(1, pack.perRound)
-                let isDone = done >= per
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        Text("\(idx + 1). \(info.name)")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(DS.textPrimary)
-                            .lineLimit(1)
-                        Spacer(minLength: 2)
-                        Text("\(done)/\(per)")
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(isDone ? DS.greenReadable : DS.textSecondaryReadable)
+        let steps = Array(pack.steps.enumerated())
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(steps, id: \.offset) { idx, info in
+                        stepStripTabCard(idx: idx, info: info, pack: pack)
                     }
-                    Text(DailyGameCopy12619.stepStripHint(stepIndex: idx, serverHow: info.how))
-                        .font(.caption2)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
                 }
-                .padding(9)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isActive ? DS.blueReadable.opacity(0.10) : DS.cardBg)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(
-                            isDone ? DS.greenReadable : (isActive ? DS.blueReadable : DS.border),
-                            lineWidth: isActive || isDone ? 1.5 : 1
-                        )
-                )
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(steps, id: \.offset) { idx, info in
+                        stepStripTabCard(idx: idx, info: info, pack: pack)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dailyGame12619.stepStrip")
+    }
+
+    private func stepStripTabCard(
+        idx: Int,
+        info: DailyGameStepInfo12619,
+        pack: DailyGamePack12619
+    ) -> some View {
+        let isActive = idx == vm.currentStepIndex
+        let done = vm.completedCount(inStep: idx)
+        let per = max(1, pack.perRound)
+        let isDone = done >= per
+        let countText = "\(done)/\(per)"
+
+        return VStack(alignment: .leading, spacing: 3) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Text(info.name)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 2)
+                    Text(countText)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(isDone ? DS.greenReadable : DS.textSecondaryReadable)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(info.name)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(countText)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(isDone ? DS.greenReadable : DS.textSecondaryReadable)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            Text(DailyGameCopy12619.stepStripHint(stepIndex: idx, serverHow: info.how))
+                .font(.caption2)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, maxHeight: dynamicTypeSize.isAccessibilitySize ? nil : .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isActive ? DS.blueReadable.opacity(0.10) : DS.cardBg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(
+                    isDone ? DS.greenReadable : (isActive ? DS.blueReadable : DS.border),
+                    lineWidth: isActive || isDone ? 1.5 : 1
+                )
+        )
     }
 
     // MARK: - 30s Clock (`570: A`)
@@ -780,10 +817,11 @@ struct DailyGameView12619: View {
     }
 
     private func roastLine(for card: DailyGameCard12619, guess: Int?) -> String? {
-        guard let guess, card.kind == .chance, let answer = card.answer else { return nil }
-        if guess - answer >= 20, let high = card.roastHigh, !high.isEmpty { return high }
-        if answer - guess >= 20, let low = card.roastLow, !low.isEmpty { return low }
-        return nil
+        DailyGameRoast14803.renderLine(
+            for: card,
+            guess: guess,
+            playerName: savedBoardNameState ?? groupStore.boardName ?? playerName
+        )
     }
 
     // MARK: - Step Complete
@@ -819,9 +857,10 @@ struct DailyGameView12619: View {
             }
 
             if let nextStep {
-                Text(nextStep.how)
+                Text(DailyGameCopy12619.nextRoundInstruction(nextStepName: nextStep.name, serverHow: nextStep.how))
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button {
                     vm.advanceToNextStep()
                 } label: {
