@@ -1811,6 +1811,32 @@ def _parse_iso_dt_utc(raw: Any) -> Optional[datetime]:
         return None
 
 
+_DECLARED_CALENDAR_DAY_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(?:[Tt]00:00:00(?:\.0+)?(?:[Zz]|\+00:?00))?$"
+)
+_US_DISPLAY_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def _resolved_month_year_label(raw_res_date: Any) -> Optional[str]:
+    """Resolve `(Mon YYYY)` using the cards' declared-day rule (#14353, #14700).
+
+    Declared calendar days (`YYYY-MM-DD` or exact midnight UTC) preserve their
+    UTC month/year; real closing instants (such as 11:59 PM ET / `04:59Z` next
+    day at year-end) convert to Pacific time so December-end closes read
+    `(Dec YYYY)` instead of `(Jan YYYY+1)`.
+    """
+    if raw_res_date is None:
+        return None
+    if isinstance(raw_res_date, date) and not isinstance(raw_res_date, datetime):
+        return f"{raw_res_date.strftime('%b')} {raw_res_date.year}"
+    res_dt = _parse_iso_dt_utc(raw_res_date)
+    if res_dt is None:
+        return None
+    text = raw_res_date.strip() if isinstance(raw_res_date, str) else ""
+    target_dt = res_dt if _DECLARED_CALENDAR_DAY_RE.match(text) else res_dt.astimezone(_US_DISPLAY_TZ)
+    return f"{target_dt.strftime('%b')} {target_dt.year}"
+
+
 def _finite_volume_number(raw: Any) -> Optional[float]:
     if not isinstance(raw, (int, float)) or isinstance(raw, bool):
         return None
@@ -2453,6 +2479,7 @@ def _hydrate_market_visual_item(
     now_dt: Optional[datetime] = None,
     date_ladder_pick: Optional[str] = None,
     include_all_division_teams: bool = False,
+    append_resolution_date_if_missing: bool = False,
 ) -> dict[str, Any]:
     from app.utils.outcome_display import is_placeholder_outcome_name
 
@@ -2827,6 +2854,11 @@ def _hydrate_market_visual_item(
         plain_base_title = fallback_clean_title
 
     display_title = base_title
+    if append_resolution_date_if_missing and not re.search(r"\b20\d{2}\b", display_title):
+        res_suffix = _resolved_month_year_label(market.get("resolution_date"))
+        if res_suffix is not None:
+            display_title = f"{display_title} ({res_suffix})"
+            card_copy["name"] = f"{clean_raw_name} ({res_suffix})" if not re.search(r"\b20\d{2}\b", clean_raw_name) else clean_raw_name
     is_date_timing_row = False
     # On single-number fun strips (`fun_sub_tag` + `max_outcomes == 1`), a
     # non-Yes/No ("when"/"which") market's row and headline must name its
@@ -3765,19 +3797,38 @@ async def _load_snapshot_from_db(
         paired_prefix = f"{next(iter(ceremonies))}-" if len(ceremonies) == 1 else None
         all_paired = await load_live_paired_metric_sets(db, prefix=paired_prefix)
         paired_out.update(all_paired)
-        for sec in sections_cfg:
-            if not isinstance(sec, Mapping) or not isinstance(sec.get("atom_query"), Mapping):
-                continue
-            aq = sec["atom_query"]
-            if aq.get("kind") == "paired_stage":
-                matched_ps = _match_paired_set(paired_out, aq)
-                if matched_ps is not None:
-                    for skey in ("stage_1_market", "stage_2_market"):
-                        sm = matched_ps.get(skey)
-                        if isinstance(sm, Mapping) and isinstance(sm.get("id"), int) and sm["id"] > 0:
-                            paired_stage_mids.add(int(sm["id"]))
+    token_paired_queries: list[dict[str, Any]] = []
+    for sec in sections_cfg:
+        if not isinstance(sec, Mapping) or not isinstance(sec.get("atom_query"), Mapping):
+            continue
+        aq = sec["atom_query"]
+        if aq.get("kind") == "paired_stage":
+            matched_ps = _match_paired_set(paired_out, aq)
+            if matched_ps is not None:
+                for skey in ("stage_1_market", "stage_2_market"):
+                    sm = matched_ps.get(skey)
+                    if isinstance(sm, Mapping) and isinstance(sm.get("id"), int) and sm["id"] > 0:
+                        paired_stage_mids.add(int(sm["id"]))
+            for explicit_key in ("stage_1_market_id", "stage_2_market_id"):
+                emid = aq.get(explicit_key)
+                if isinstance(emid, int) and emid > 0:
+                    paired_stage_mids.add(int(emid))
+            for tok_key, ex_key, allow_settled_s1 in (
+                ("stage_1_tokens", "stage_1_exclude_tokens", True),
+                ("stage_2_tokens", "stage_2_exclude_tokens", False),
+            ):
+                toks = aq.get(tok_key)
+                if isinstance(toks, Sequence) and not isinstance(toks, (str, bytes)) and toks:
+                    token_paired_queries.append(
+                        {
+                            "kind": "markets",
+                            "title_all_tokens": list(toks),
+                            "exclude_tokens": list(aq.get(ex_key) or ()),
+                            **({"allow_settled": True} if allow_settled_s1 else {}),
+                        }
+                    )
 
-    needs_markets = any(
+    needs_markets = bool(token_paired_queries) or any(
         isinstance(sec, Mapping)
         and isinstance(sec.get("atom_query"), Mapping)
         and sec["atom_query"].get("kind") in {"markets", "market_history"}
@@ -3797,7 +3848,7 @@ async def _load_snapshot_from_db(
             if isinstance(sec, Mapping)
             and isinstance(sec.get("atom_query"), Mapping)
             and sec["atom_query"].get("kind") in {"markets", "market_history"}
-        ]
+        ] + token_paired_queries
         # Step 1: Lightweight index-backed candidate ID discovery via
         # `ix_fm_feed_open_sports` (status='open' AND event_id IS NULL), fetching
         # ONLY (id, name, volume) and filtering section title tokens in Python.
@@ -3894,9 +3945,15 @@ async def _load_snapshot_from_db(
                         )
                     if parts:
                         pos_clauses.append(and_(*parts))
+                allow_settled_fb = any(bool(aq.get("allow_settled")) for aq in unmatched_sections)
+                allowed_statuses = (
+                    ("open", "active", "settled", "resolved", "closed")
+                    if allow_settled_fb
+                    else ("open",)
+                )
                 fb_stmt = select(
                     FuturesMarket.id, FuturesMarket.name, FuturesMarket.volume
-                ).where(FuturesMarket.event_id.is_(None), FuturesMarket.status == "open")
+                ).where(FuturesMarket.event_id.is_(None), FuturesMarket.status.in_(allowed_statuses))
                 if pos_clauses:
                     fb_stmt = fb_stmt.where(or_(*pos_clauses)).limit(80)
                 else:
@@ -3958,6 +4015,7 @@ async def _load_snapshot_from_db(
                         "probability": float(prob_val),
                         "opening_probability": float(open_prob) if open_prob is not None else None,
                         "image_url": getattr(o, "image_url", None),
+                        "is_winner": getattr(o, "is_winner", None),
                     }
                 )
             prelim_markets.append(
@@ -4049,6 +4107,7 @@ async def _load_snapshot_from_db(
                 by_fold: dict[str, tuple[float, int, int]] = {}
                 formatted_outs: list[dict[str, Any]] = []
                 img_by_oid = {o.id: getattr(o, "image_url", None) for o in (fm.outcomes or ())}
+                win_by_oid = {o.id: getattr(o, "is_winner", None) for o in (fm.outcomes or ())}
                 upd_by_oid = {o.id: getattr(o, "last_updated", None) for o in (fm.outcomes or ())}
                 newest_live_upd: Optional[datetime] = None
                 for idx, row in enumerate(d_outs):
@@ -4089,6 +4148,7 @@ async def _load_snapshot_from_db(
                             "unfloored_percent": unfloored,
                             "opening_probability": row.get("opening_probability"),
                             "image_url": img_by_oid.get(oid),
+                            "is_winner": row.get("is_winner", win_by_oid.get(oid)),
                             "last_updated": o_upd_dt.isoformat() if o_upd_dt is not None else None,
                             **(
                                 {"kalshi_no_bid": row["kalshi_no_bid"]}
@@ -4374,10 +4434,181 @@ def _match_paired_set(
     return None
 
 
+_PAIRED_STAGE_SETTLED_STATUSES = frozenset({"settled", "resolved", "closed"})
+_PAIRED_STAGE_OPEN_STATUSES = frozenset({"open", "active"})
+
+
+def _find_market_by_tokens(
+    all_markets: Sequence[Mapping[str, Any]],
+    all_tokens: Any,
+    exclude_tokens: Any = None,
+    *,
+    allow_settled: bool = False,
+) -> Optional[Mapping[str, Any]]:
+    if not isinstance(all_tokens, Sequence) or isinstance(all_tokens, (str, bytes)) or not all_tokens:
+        return None
+    req = [str(t).strip().lower() for t in all_tokens if str(t).strip()]
+    excl = [
+        str(t).strip().lower()
+        for t in (exclude_tokens or ())
+        if isinstance(exclude_tokens, Sequence) and not isinstance(exclude_tokens, (str, bytes)) and str(t).strip()
+    ]
+    candidates: list[Mapping[str, Any]] = []
+    for m in all_markets:
+        title = str(m.get("name") or "").lower()
+        if all(t in title for t in req) and not any(ex in title for ex in excl):
+            candidates.append(m)
+    open_cands = [
+        m for m in candidates
+        if str(m.get("status") or "open").strip().lower() in _PAIRED_STAGE_OPEN_STATUSES
+    ]
+    if len(open_cands) > 1:
+        # Never disambiguate multiple open matches by volume (#14353).
+        return None
+    if len(open_cands) == 1:
+        return open_cands[0]
+    if allow_settled:
+        settled_cands = [
+            m for m in candidates
+            if str(m.get("status") or "").strip().lower() in _PAIRED_STAGE_SETTLED_STATUSES
+        ]
+        if len(settled_cands) == 1:
+            return settled_cands[0]
+    return None
+
+
+def _build_cross_show_paired_set(
+    all_markets: Sequence[Mapping[str, Any]],
+    query: Mapping[str, Any],
+    *,
+    resolver: _ArtResolver,
+    sec_title: str = "",
+) -> Optional[dict[str, Any]]:
+    """Pair shared contenders side by side across two explicit markets (e.g. Critics Choice vs. Oscars)."""
+    by_id = {int(m["id"]): m for m in all_markets if isinstance(m.get("id"), int)}
+    s1_id_opt = query.get("stage_1_market_id")
+    s2_id_opt = query.get("stage_2_market_id")
+    m1 = by_id.get(s1_id_opt) if isinstance(s1_id_opt, int) else _find_market_by_tokens(
+        all_markets,
+        query.get("stage_1_tokens"),
+        query.get("stage_1_exclude_tokens"),
+        allow_settled=True,
+    )
+    m2 = by_id.get(s2_id_opt) if isinstance(s2_id_opt, int) else _find_market_by_tokens(
+        all_markets, query.get("stage_2_tokens"), query.get("stage_2_exclude_tokens")
+    )
+    if not m1 or not m2:
+        return None
+    if str(m1.get("status") or "open").strip().lower() == "withdrawn":
+        return None
+    if str(m2.get("status") or "open").strip().lower() == "withdrawn":
+        return None
+    s1_id = int(m1["id"])
+    s2_id = int(m2["id"])
+
+    s1_status = str(m1.get("status") or "open").strip().lower()
+    raw_s1_outs = m1.get("outcomes") or m1.get("top_outcomes") or ()
+    s1_has_graded_winner = any(
+        isinstance(o, Mapping) and o.get("is_winner") is True for o in raw_s1_outs
+    )
+    stage_1_settled = s1_status in _PAIRED_STAGE_SETTLED_STATUSES and s1_has_graded_winner
+
+    def _index_outcomes(
+        market: Mapping[str, Any],
+        *,
+        allow_zero_for_settled: bool = False,
+    ) -> dict[str, Mapping[str, Any]]:
+        indexed: dict[str, Mapping[str, Any]] = {}
+        raw_outs = market.get("outcomes") or market.get("top_outcomes") or ()
+        for o in raw_outs:
+            if not isinstance(o, Mapping):
+                continue
+            oname = str(o.get("name") or "").strip()
+            p_raw = o.get("current_probability", o.get("probability"))
+            if not oname:
+                continue
+            if allow_zero_for_settled and isinstance(o.get("is_winner"), bool):
+                prob = float(p_raw) if isinstance(p_raw, (int, float)) and not isinstance(p_raw, bool) and math.isfinite(float(p_raw)) else (1.0 if o["is_winner"] else 0.0)
+            else:
+                if not isinstance(p_raw, (int, float)) or isinstance(p_raw, bool):
+                    continue
+                prob = float(p_raw)
+                if not math.isfinite(prob) or (not allow_zero_for_settled and prob <= 0.0) or prob < 0.0:
+                    continue
+            nk = _norm_key(oname)
+            if nk and nk not in indexed:
+                indexed[nk] = {**dict(o), "_prob": prob, "_name": oname}
+        return indexed
+
+    s1_outs = _index_outcomes(m1, allow_zero_for_settled=stage_1_settled)
+    s2_outs = _index_outcomes(m2)
+    shared_keys = [k for k in s1_outs if k in s2_outs]
+    if not shared_keys:
+        return None
+
+    s1_label = str(query.get("stage_1_label") or "Show 1").strip()
+    s2_label = str(query.get("stage_2_label") or "Show 2").strip()
+    yes_label = str(query.get("stage_1_settled_yes_label") or "Won").strip()
+    no_label = str(query.get("stage_1_settled_no_label") or "Did not win").strip()
+    src_1 = str(m1.get("source") or "polymarket").strip().lower()
+    src_2 = str(m2.get("source") or "kalshi").strip().lower()
+
+    entries: list[dict[str, Any]] = []
+    for k in shared_keys:
+        o1 = s1_outs[k]
+        o2 = s2_outs[k]
+        subject = str(o2.get("_name") or o1.get("_name") or "").strip()
+        p1 = round(float(o1["_prob"]), 6)
+        p2 = round(float(o2["_prob"]), 6)
+        art = resolver.resolve(subject, allow_team_lookup=False)
+        entry_dict: dict[str, Any] = {
+            "subject_key": f"film:{k.replace(' ', '-')}",
+            "subject": subject,
+            "stage_1_market_id": s1_id,
+            "stage_1_outcome": str(o1["_name"]),
+            "stage_1_outcome_id": int(o1.get("id") or (s1_id * 100 + len(entries))),
+            "stage_1_probability": p1,
+            "stage_1_rendered_percent": rendered_percent(p1),
+            "stage_1_unfloored_percent": rendered_percent(p1),
+            "stage_2_market_id": s2_id,
+            "stage_2_outcome": str(o2["_name"]),
+            "stage_2_outcome_id": int(o2.get("id") or (s2_id * 100 + len(entries))),
+            "stage_2_probability": p2,
+            "stage_2_rendered_percent": rendered_percent(p2),
+            "stage_2_unfloored_percent": rendered_percent(p2),
+            "art": art,
+        }
+        if stage_1_settled:
+            entry_dict["stage_1_settled_state"] = "yes" if o1.get("is_winner") is True else "no"
+        entries.append(entry_dict)
+    entries.sort(key=lambda e: (-float(e["stage_2_probability"]), -float(e["stage_1_probability"]), str(e["subject"]).casefold()))
+
+    subtitle = (
+        str(query.get("settled_subtitle") or f"Winners from {s1_label} paired beside {s2_label} chance")
+        if stage_1_settled
+        else str(query.get("subtitle") or f"{s1_label} chance paired beside {s2_label} chance")
+    )
+    return {
+        "set_id": str(query.get("set_id") or f"paired-{s1_id}-{s2_id}"),
+        "title": sec_title or f"{s1_label} vs. {s2_label}",
+        "subtitle": subtitle,
+        "stage_1_label": s1_label,
+        "stage_2_label": s2_label,
+        "stage_1_settled": stage_1_settled,
+        "stage_1_settled_yes_label": yes_label,
+        "stage_1_settled_no_label": no_label,
+        "never_blend": True,
+        "stage_1_market": {"id": s1_id, "source": src_1, "name": str(m1.get("name") or s1_label)},
+        "stage_2_market": {"id": s2_id, "source": src_2, "name": str(m2.get("name") or s2_label)},
+        "entries": entries,
+    }
+
+
 def _twin_market_key(title: str, *, raw_title: str = "") -> str:
     """Canonicalize cross-venue twin titles (e.g. 'Fed Decision in December?' vs 'Fed decision in Dec 2026?',
     or reversed couple names on engagement markets across Kalshi and Polymarket)."""
-    low = re.sub(r"[?!.,]+$", "", title.strip().lower()).strip()
+    cleaned = re.sub(r"\s*\([a-z]{3,9}\s+\d{4}\)\s*$", "", title.strip(), flags=re.IGNORECASE)
+    low = re.sub(r"[?!.,]+$", "", cleaned.lower()).strip()
     m_fomc = re.match(r"^([a-z]+)(?:\s+\d{4})?\s+fed\s+decision$", low)
     if m_fomc:
         return f"fomc:{_expand_month_token(m_fomc.group(1)).lower()}"
@@ -4391,7 +4622,7 @@ def _twin_market_key(title: str, *, raw_title: str = "") -> str:
     if "engaged" in raw_low and "hours" not in raw_low:
         parts = [
             _ascii_fold_key(p)
-            for p in re.split(r"\s+(?:&|and)\s+", title.strip(), flags=re.IGNORECASE)
+            for p in re.split(r"\s+(?:&|and)\s+", cleaned.strip(), flags=re.IGNORECASE)
             if _ascii_fold_key(p)
         ]
         if parts:
@@ -4409,7 +4640,7 @@ def _twin_market_key(title: str, *, raw_title: str = "") -> str:
         if m_oscar_cat:
             oscar_cat = " ".join(m_oscar_cat.group(1).split())
             return f"oscars:{oscar_cat}"
-    return _norm_key(title)
+    return _norm_key(cleaned)
 
 
 def _dedupe_twin_markets(markets: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -4724,24 +4955,67 @@ def _prose_market_phrase(title: str, *, capitalize_first: bool = False) -> str:
     return out
 
 
+def _benchmark_prefix_bucket(item: Mapping[str, Any]) -> str:
+    raw = str(item.get("title") or "").strip().lower()
+    if not raw:
+        return "other"
+    if raw.startswith("grammy"):
+        return "grammy"
+    if "billboard" in raw:
+        return "billboard"
+    if "spotify" in raw:
+        return "spotify"
+    if "vinyl" in raw:
+        return "vinyl"
+    token = re.sub(r"[^a-z0-9]+", "", raw.split(" ", 1)[0])
+    return token or "other"
+
+
 def _filter_card_benchmark_items(
     items: Sequence[Mapping[str, Any]],
     rule: Optional[Mapping[str, Any]],
+    *,
+    max_rows: Optional[int] = None,
 ) -> list[Mapping[str, Any]]:
-    """Filter out markets configured as set-page-only on the Discover card."""
+    """Filter out markets configured as set-page-only on the Discover card, and optionally diversify prefixes."""
     raw_omit = rule.get("card_omit_ids") if isinstance(rule, Mapping) else None
-    if not isinstance(raw_omit, Sequence) or isinstance(raw_omit, (str, bytes)):
-        return list(items)
-    omit_ids: set[int] = set()
-    for val in raw_omit:
-        try:
-            omit_ids.add(int(val))
-        except (TypeError, ValueError):
-            continue
-    if not omit_ids:
-        return list(items)
-    filtered = [it for it in items if int(it.get("market_id") or 0) not in omit_ids]
-    return filtered if len(filtered) >= 2 else list(items)
+    result = list(items)
+    if isinstance(raw_omit, Sequence) and not isinstance(raw_omit, (str, bytes)):
+        omit_ids: set[int] = set()
+        for val in raw_omit:
+            try:
+                omit_ids.add(int(val))
+            except (TypeError, ValueError):
+                continue
+        if omit_ids:
+            filtered = [it for it in result if int(it.get("market_id") or 0) not in omit_ids]
+            if len(filtered) >= 2:
+                result = filtered
+    if isinstance(rule, Mapping) and bool(rule.get("card_diversify_prefixes")) and len(result) > 1:
+        buckets: dict[str, list[Mapping[str, Any]]] = {}
+        order: list[str] = []
+        for it in result:
+            b = _benchmark_prefix_bucket(it)
+            if b not in buckets:
+                buckets[b] = []
+                order.append(b)
+            buckets[b].append(it)
+        k = len(order)
+        if max_rows is not None and max_rows > 0:
+            limit = max_rows
+        else:
+            try:
+                limit = max(1, int(rule.get("card_rows") or len(result)))
+            except (TypeError, ValueError):
+                limit = len(result)
+        per_kind = min(max(1, limit // k), min(len(buckets[b]) for b in order))
+        diversified: list[Mapping[str, Any]] = []
+        for _ in range(per_kind):
+            for b in order:
+                if buckets[b] and len(diversified) < limit:
+                    diversified.append(buckets[b].pop(0))
+        result = diversified
+    return result
 
 
 _ABBR_MONTHS: tuple[tuple[str, str], ...] = (
@@ -5084,6 +5358,8 @@ async def produce_container_machinery(
 
             pset = _match_paired_set(paired_sets, aq)
             if pset is None:
+                pset = _build_cross_show_paired_set(all_markets, aq, resolver=resolver, sec_title=sec_title)
+            if pset is None:
                 return RoundupRefusal((("container_machinery", f"missing_paired_stage:{sec_key}"),))
             entries = [
                 dict(e)
@@ -5333,6 +5609,7 @@ async def produce_container_machinery(
             hours = int(aq.get("hours") or 168)
             fun_sub_tag_val = str(aq.get("fun_sub_tag") or "").strip() or None
             date_ladder_pick_val = str(aq.get("date_ladder_pick") or "").strip() or None
+            append_res_date = bool(rule.get("append_resolution_date_if_missing")) if isinstance(rule, Mapping) else False
             matched_h = [
                 _hydrate_market_visual_item(
                     m,
@@ -5345,6 +5622,7 @@ async def produce_container_machinery(
                     allow_team_lookup=_is_sports_context(m, definition),
                     now_dt=now_dt,
                     date_ladder_pick=date_ladder_pick_val,
+                    append_resolution_date_if_missing=append_res_date,
                 )
                 for m in all_markets
                 if (MEMBER_MARKET, int(m["id"])) not in seen_member_keys
@@ -5503,6 +5781,7 @@ async def produce_container_machinery(
         use_fun_short = bool(fun_sub_tag_val)
         date_ladder_pick_val = str(aq.get("date_ladder_pick") or "").strip() or None
         include_all_div = bool(aq.get("include_all_division_teams"))
+        append_res_date = bool(rule.get("append_resolution_date_if_missing")) if isinstance(rule, Mapping) else False
         matched = [
             _hydrate_market_visual_item(
                 m,
@@ -5516,6 +5795,7 @@ async def produce_container_machinery(
                 now_dt=now_dt,
                 date_ladder_pick=date_ladder_pick_val,
                 include_all_division_teams=include_all_div,
+                append_resolution_date_if_missing=append_res_date,
             )
             for m in all_markets
             if (MEMBER_MARKET, int(m["id"])) not in seen_member_keys
@@ -5655,8 +5935,8 @@ async def produce_container_machinery(
         and isinstance(card_sec_cfg.get("atom_query"), Mapping)
         and card_sec_cfg["atom_query"].get("include_all_division_teams")
     )
-    max_card_rows = 4 if card_include_all_div else 3
-    card_rows_limit = min(max_card_rows, max(1, int(rule.get("card_rows", 3))))
+    max_card_rows = 5
+    card_rows_limit = min(max_card_rows, max(1, int(rule.get("card_rows", 4 if card_include_all_div else 3))))
     card_allow_3way_duel = bool(card_sec_cfg.get("allow_three_way_duel"))
     vb = card_sec["visual_block"]
     vb_form = vb["form_id"]
@@ -5709,7 +5989,7 @@ async def produce_container_machinery(
             )
             card_visual_rows.append(it)
     elif vb_form == "benchmark_strip" and len(vb.get("items") or ()) >= 2:
-        card_bm_items = _filter_card_benchmark_items(vb.get("items") or (), rule)
+        card_bm_items = _filter_card_benchmark_items(vb.get("items") or (), rule, max_rows=card_rows_limit)
         for bm in card_bm_items[:card_rows_limit]:
             mid = int(bm.get("market_id") or 1)
             outs = list(bm.get("outcomes") or ())
@@ -6846,13 +7126,18 @@ def compute_visual_diversity_report(
         ),
         {},
     )
-    card_max_rows_allowed = (
+    base_card_rows = (
         4
         if isinstance(card_sec_cfg_rep, Mapping)
         and isinstance(card_sec_cfg_rep.get("atom_query"), Mapping)
         and card_sec_cfg_rep["atom_query"].get("include_all_division_teams")
         else 3
     )
+    try:
+        configured_card_rows = int(rule_cfg.get("card_rows") or base_card_rows)
+    except (TypeError, ValueError):
+        configured_card_rows = base_card_rows
+    card_max_rows_allowed = min(5, max(base_card_rows, configured_card_rows))
 
     card_kind = "games" if card_form in {"coin_flip_matchups", "matchup_slate"} else "futures"
     card_failing: list[str] = []
