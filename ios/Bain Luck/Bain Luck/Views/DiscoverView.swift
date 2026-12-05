@@ -3057,7 +3057,7 @@ struct DiscoverView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Showing recent markets")
                             .font(.caption.weight(.semibold))
-                        Text("Couldn't refresh — pull down or retry")
+                        Text("Couldn't refresh. Pull down or retry")
                             .font(.caption2)
                             .foregroundStyle(DS.textSecondaryReadable)
                     }
