@@ -165,7 +165,8 @@ async def test_worker_selects_three_same_venue_swings_in_the_last_48_hours(pg_se
             outcome_id integer,
             bookmaker text,
             probability numeric,
-            captured_at timestamptz
+            captured_at timestamptz,
+            reading_count integer NOT NULL
         ) ON COMMIT DROP
     """))
     quotes = {
@@ -180,8 +181,8 @@ async def test_worker_selects_three_same_venue_swings_in_the_last_48_hours(pg_se
         for hours, probability in readings
     ]
     await pg_session.execute(text("""
-        INSERT INTO futures_odds_snapshots (id, outcome_id, bookmaker, probability, captured_at)
-        VALUES (:id, :outcome, :book, :prob, :at)
+        INSERT INTO futures_odds_snapshots (id, outcome_id, bookmaker, probability, captured_at, reading_count)
+        VALUES (:id, :outcome, :book, :prob, :at, 1)
     """), [dict(record, id=index) for index, record in enumerate(rows, start=1)])
     market = SimpleNamespace(
         source="polymarket", status="open", market_metadata={},

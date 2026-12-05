@@ -34,7 +34,13 @@ from tests.test_futures_page_and_chart_withheld_parity_14017 import (
     _Session,
     _snap,
 )
-from tests.test_the_chart_table_reads_the_board_7284 import _at
+from tests.test_futures_verified_title_9387 import _at as freeze_time
+
+
+@pytest.fixture(autouse=True)
+def freeze_trade_reading_clock():
+    with freeze_time(datetime(2026, 12, 4, 4, 19, tzinfo=timezone.utc)):
+        yield
 
 # Public readings for market 112868 in the order posted on #14516.
 READINGS = tuple(
@@ -184,7 +190,7 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch):
     }
     assert card_market.outcomes[0].price_observed_epoch == int(executed.timestamp())
     assert market.outcomes[0].current_probability == 0.36
-    with _at(observed):
+    with freeze_time(observed):
         native_rows = await futures._verified_title_source_rows(None, market)
     native_quotes = {
         row.outcome_id: row for row in futures._title_quote_rows(market, native_rows)
@@ -451,7 +457,7 @@ async def test_quote_swings_trigger_the_bounded_fill_before_a_tape_exists(monkey
 
     monkeypatch.setattr(futures, "_plan_and_dispatch_generic_history_fill", dispatch)
     db = _Session(market, snapshots)
-    with _at(now):
+    with freeze_time(now):
         timeline = await futures.get_probability_timeline(market.id, hours=48, db=db)
         history = await futures.get_futures_history(
             market.id,
@@ -557,7 +563,7 @@ async def test_both_chart_routes_keep_real_moves_and_share_the_boards_current_pr
     ]
 
     db = _Session(market, snapshots)
-    with _at(now):
+    with freeze_time(now):
         timeline = await futures.get_probability_timeline(market.id, hours=48, db=db)
         history = await futures.get_futures_history(
             market.id,
