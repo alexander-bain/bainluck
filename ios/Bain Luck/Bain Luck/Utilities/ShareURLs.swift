@@ -20,7 +20,6 @@ nonisolated enum OutgoingShareContentType14758: String, CaseIterable, Sendable {
     case game = "game"
     case scorecard = "scorecard"
     case myOdds = "my_odds"
-    case challenge = "challenge"
 }
 
 private let outgoingShareReservedQueryKeys14758: Set<String> = [

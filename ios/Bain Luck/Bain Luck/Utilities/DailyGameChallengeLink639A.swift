@@ -55,7 +55,7 @@ nonisolated enum DailyGameChallengeLink639A {
 
     /// Builds `https://bainluck.com/guess` with optional `group`, `day`, `n`, and valid `s` query fields
     /// plus `#14758` outgoing share attribution (`utm_source=share`, `utm_medium=native`, `utm_campaign=game`,
-    /// `content_type=challenge`, `item_id=<day|group|daily>`).
+    /// `content_type=game`, `item_id=<day|daily>` — never a group code).
     static func buildURL(
         score: Int,
         maxScore: Int,
@@ -82,8 +82,6 @@ nonisolated enum DailyGameChallengeLink639A {
         let itemId: String
         if let trimmedDay, !trimmedDay.isEmpty {
             itemId = trimmedDay
-        } else if let trimmedGroup, !trimmedGroup.isEmpty {
-            itemId = trimmedGroup
         } else {
             itemId = "daily"
         }
@@ -91,7 +89,7 @@ nonisolated enum DailyGameChallengeLink639A {
         return buildOutgoingShareURL14758(
             path: "/guess",
             surface: .game,
-            contentType: .challenge,
+            contentType: .game,
             itemId: itemId,
             params: params
         )

@@ -187,7 +187,7 @@ struct DailyGameView12619: View {
             DailyGameShareSheet12619(text: item.text)
                 .onAppear {
                     AnalyticsService.trackShareOpened(
-                        contentType: OutgoingShareContentType14758.challenge.rawValue,
+                        contentType: OutgoingShareContentType14758.game.rawValue,
                         itemId: item.dayPT,
                         method: "native",
                         sourceSection: OutgoingShareSurface14758.game.rawValue

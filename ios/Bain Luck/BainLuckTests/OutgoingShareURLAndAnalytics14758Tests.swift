@@ -32,7 +32,7 @@ final class OutgoingShareURLAndAnalytics14758Tests: XCTestCase {
         let url = buildOutgoingShareURL14758(
             path: "guess?utm_source=evil&utm_medium=web&keep=1",
             surface: .game,
-            contentType: .challenge,
+            contentType: .game,
             itemId: "  2026-12-04  ",
             params: [
                 ("utm_source", "override"),
@@ -54,7 +54,7 @@ final class OutgoingShareURLAndAnalytics14758Tests: XCTestCase {
         XCTAssertEqual(items["utm_source"], "share")
         XCTAssertEqual(items["utm_medium"], "native")
         XCTAssertEqual(items["utm_campaign"], "game")
-        XCTAssertEqual(items["content_type"], "challenge")
+        XCTAssertEqual(items["content_type"], "game")
         XCTAssertEqual(items["item_id"], "2026-12-04")
     }
 
@@ -94,8 +94,23 @@ final class OutgoingShareURLAndAnalytics14758Tests: XCTestCase {
         XCTAssertEqual(dailyQuery["utm_source"], "share")
         XCTAssertEqual(dailyQuery["utm_medium"], "native")
         XCTAssertEqual(dailyQuery["utm_campaign"], "game")
-        XCTAssertEqual(dailyQuery["content_type"], "challenge")
+        XCTAssertEqual(dailyQuery["content_type"], "game")
         XCTAssertEqual(dailyQuery["item_id"], "2026-12-04")
+
+        // When day is absent, item_id is "daily" — never the private group code.
+        let noDayWithGroup = DailyGameChallengeLink639A.buildURL(
+            score: 165,
+            maxScore: 225,
+            playerName: "Sam",
+            day: nil,
+            groupCode: "crew8f2a99"
+        )
+        let noDayComponents = try XCTUnwrap(URLComponents(url: noDayWithGroup, resolvingAgainstBaseURL: false))
+        let noDayQuery = queryDict(noDayComponents)
+        XCTAssertEqual(noDayQuery["group"], "crew8f2a99")
+        XCTAssertEqual(noDayQuery["content_type"], "game")
+        XCTAssertEqual(noDayQuery["item_id"], "daily")
+        XCTAssertNotEqual(noDayQuery["item_id"], "crew8f2a99")
     }
 
     func testShareAnalyticsEventSurvivesPrivacySanitizeMatchingWebSchema() throws {
