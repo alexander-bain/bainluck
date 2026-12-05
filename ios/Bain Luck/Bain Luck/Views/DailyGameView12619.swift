@@ -12,6 +12,8 @@ struct DailyGameView12619: View {
     let groupCode: String?
     let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async -> Bool)?
+    @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
+    private let crownSwitch: DailyGameWinnerCrownSwitch640A
 
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -24,7 +26,9 @@ struct DailyGameView12619: View {
         playerName: String? = nil,
         groupCode: String? = nil,
         onRequestSignIn: (() async -> Bool)? = nil,
-        onRequestReminder: (() async -> Bool)? = nil
+        onRequestReminder: (() async -> Bool)? = nil,
+        groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
+        crownSwitch: DailyGameWinnerCrownSwitch640A = .shared
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -32,6 +36,8 @@ struct DailyGameView12619: View {
         self.groupCode = groupCode
         self.onRequestSignIn = onRequestSignIn
         self.onRequestReminder = onRequestReminder
+        self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
+        self.crownSwitch = crownSwitch
     }
 
     var body: some View {
@@ -809,6 +815,21 @@ struct DailyGameView12619: View {
 
             postResultAskCard(pack: pack)
 
+            if let activeGroupCode = activeGroupBoardCode {
+                DailyGameGroupBoardCard12619(
+                    vm: groupBoardVM,
+                    groupCode: activeGroupCode,
+                    day: vm.edition?.day,
+                    currentPlayerNickname: playerName
+                )
+                .task(id: "\(activeGroupCode)|\(vm.edition?.day ?? "")") {
+                    await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode)
+                }
+                .onChange(of: groupBoardVM.state) { _, _ in
+                    syncWinnerCrownFromLoadedBoard()
+                }
+            }
+
             VStack(alignment: .leading, spacing: 8) {
                 Text(DailyGameCopy12619.stepBreakdownHeading)
                     .font(.caption.weight(.bold))
@@ -877,6 +898,36 @@ struct DailyGameView12619: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
             }
+        }
+    }
+
+    // MARK: - Group Board & Winner Crown (`#12619` Slice 2 + `640: A`)
+
+    private var activeGroupBoardCode: String? {
+        guard let groupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
+            return nil
+        }
+        return groupCode
+    }
+
+    private func syncGroupBoardAndWinnerCrown(groupCode activeGroupCode: String) async {
+        if case .idle = groupBoardVM.state {
+            await groupBoardVM.load(groupCode: activeGroupCode, day: vm.edition?.day)
+        }
+        syncWinnerCrownFromLoadedBoard()
+    }
+
+    private func syncWinnerCrownFromLoadedBoard() {
+        guard case .loaded(let board) = groupBoardVM.state else { return }
+        let isWinner = DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
+            entries: board.entries,
+            playerNickname: playerName
+        )
+        Task {
+            _ = try? await crownSwitch.syncForGroupStanding(
+                dayPT: board.day,
+                isDayGroupWinner: isWinner
+            )
         }
     }
 

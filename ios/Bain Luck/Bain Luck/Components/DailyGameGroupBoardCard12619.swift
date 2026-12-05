@@ -83,7 +83,7 @@ struct DailyGameGroupBoardCard12619: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(rows) { row in
-                        standingRow(row)
+                        standingRow(row, showCrown: rows.count >= 2 && row.isLeader)
                     }
                 }
             }
@@ -91,13 +91,16 @@ struct DailyGameGroupBoardCard12619: View {
     }
 
     @ViewBuilder
-    private func standingRow(_ row: DailyGameGroupBoardLogic12619.RankedRow) -> some View {
+    private func standingRow(
+        _ row: DailyGameGroupBoardLogic12619.RankedRow,
+        showCrown: Bool
+    ) -> some View {
         let isSelf = currentPlayerNickname.map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 == row.entry.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         } ?? false
         let nameText = isSelf ? "\(row.entry.nickname) (You)" : row.entry.nickname
-        let pointsText = "\(row.entry.points) pts"
+        let pointsText = "\(row.entry.points) points"
 
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 4) {
@@ -105,7 +108,7 @@ struct DailyGameGroupBoardCard12619: View {
                     Text("\(row.rank).")
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
-                    if row.isLeader {
+                    if showCrown {
                         Image(systemName: "crown.fill")
                             .font(.subheadline)
                             .foregroundStyle(DS.amber)
@@ -125,7 +128,7 @@ struct DailyGameGroupBoardCard12619: View {
                 Text("\(row.rank).")
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(DS.textSecondaryReadable)
-                if row.isLeader {
+                if showCrown {
                     Image(systemName: "crown.fill")
                         .font(.caption)
                         .foregroundStyle(DS.amber)

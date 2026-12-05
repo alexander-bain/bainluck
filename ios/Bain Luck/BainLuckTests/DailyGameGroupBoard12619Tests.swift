@@ -151,7 +151,8 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let joined = lines.joined(separator: " | ")
         XCTAssertTrue(joined.contains("Group standings"), "Missing heading: \(joined)")
         XCTAssertTrue(joined.contains("Sam (You)"), "Missing leader name: \(joined)")
-        XCTAssertTrue(joined.contains("175 pts"), "Missing leader points: \(joined)")
+        XCTAssertTrue(joined.contains("175 points"), "Missing leader points: \(joined)")
+        XCTAssertFalse(joined.contains("175 pts"), "Should use 'points', not 'pts': \(joined)")
         XCTAssertTrue(joined.contains("Alex"), "Missing second player: \(joined)")
 
         let ax5Wrapped = card
@@ -163,5 +164,118 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         ax5Renderer.scale = 2
         let ax5Img = try XCTUnwrap(ax5Renderer.uiImage)
         XCTAssertGreaterThan(ax5Img.size.width, 0)
+    }
+
+    func testSoloBoardHidesCrownAndDailyGameViewMountsGroupBoardOnFinish() async throws {
+        let soloBoard = DailyGameGroupBoardResponse12619(
+            day: "2026-12-04",
+            editionCode: "4M",
+            groupCode: "crew8f2a99",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 1, nickname: "Sam", points: 175, totalTimeSeconds: 45),
+            ]
+        )
+        let soloVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in soloBoard })
+        await soloVM.load(groupCode: "crew8f2a99")
+        let soloCard = DailyGameGroupBoardCard12619(
+            vm: soloVM,
+            groupCode: "crew8f2a99",
+            day: "2026-12-04",
+            currentPlayerNickname: "Sam"
+        )
+        let soloSource = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Bain Luck/Components/DailyGameGroupBoardCard12619.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(soloSource.contains("rows.count >= 2 && row.isLeader"))
+        XCTAssertFalse(soloSource.contains("pts"))
+
+        let soloWrapped = soloCard
+            .frame(width: 358, alignment: .leading)
+            .padding(16)
+            .background(Color.white)
+            .environment(\.colorScheme, .light)
+        let soloRenderer = rendererForMeasurement(soloWrapped, at: .large)
+        soloRenderer.scale = 2
+        let soloImg = try XCTUnwrap(soloRenderer.uiImage)
+        XCTAssertGreaterThan(soloImg.size.width, 0)
+
+        let editionJSON = """
+        {
+          "day": "2026-12-04",
+          "today_day": "2026-12-04",
+          "is_today": true,
+          "edition_code": "4M",
+          "frozen_at": "2026-12-04T08:00:00Z",
+          "pack": {
+            "id": "2026-12-04",
+            "code": "4M",
+            "asOf": "4:00 PM PT",
+            "perRound": 1,
+            "steps": [{"name": "Easy", "how": "Pick"}],
+            "coinTaps": [0],
+            "topics": ["Sports"],
+            "cards": [
+              {"id":"e1","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🏀","prompt":"Celtics win 55+","short":"Celtics 55+","context":"82 games","answer":64}
+            ]
+          }
+        }
+        """
+        let edition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(editionJSON.utf8))
+        let tracker = DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "MountTest.\(UUID().uuidString)")!)
+        let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+        await gameVM.load(restoreSavedCompletion: false)
+        gameVM.selectTapOption(0)
+        gameVM.lockInCurrentAnswer()
+        gameVM.advanceAfterReveal()
+        XCTAssertEqual(gameVM.phase, .finished)
+
+        let finishedView = NavigationStack {
+            DailyGameView12619(
+                vm: gameVM,
+                playerName: "Sam",
+                groupCode: "crew8f2a99",
+                groupBoardVM: soloVM
+            )
+        }
+        .environment(\.colorScheme, .light)
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.dynamicTypeSize, .large)
+
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 1150)
+        let host = UIHostingController(rootView: finishedView.frame(width: 390, height: 1150))
+        host.safeAreaRegions = []
+        host.overrideUserInterfaceStyle = .light
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        host.view.frame = bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let mountImg = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+            host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+        }
+        window.isHidden = true
+        window.rootViewController = nil
+
+        let mountCG = try XCTUnwrap(mountImg.cgImage)
+        var mountLines: [String] = []
+        let req = VNRecognizeTextRequest { r, _ in
+            let obs = (r.results as? [VNRecognizedTextObservation]) ?? []
+            mountLines = obs.compactMap { $0.topCandidates(1).first?.string }
+        }
+        req.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: mountCG, options: [:]).perform([req])
+        let mountJoined = mountLines.joined(separator: " | ")
+        XCTAssertTrue(mountJoined.contains("Group standings"), "DailyGameView finished state should mount group board: \(mountJoined)")
+        XCTAssertTrue(mountJoined.contains("175 points"), "Mounted group board should show player points: \(mountJoined)")
     }
 }
