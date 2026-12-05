@@ -10,10 +10,7 @@ import XCTest
 ///     labeler review prompts, and machine wire/debug strings).
 final class NoRuledWordsAndVoiceOverParity14701Tests: XCTestCase {
     private static var iosSourceRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // BainLuckTests
-            .deletingLastPathComponent() // Bain Luck
-            .appendingPathComponent("Bain Luck")
+        ProjectTree.root().appendingPathComponent("Bain Luck")
     }
 
     // MARK: - List 50: VoiceOver parity
@@ -83,12 +80,6 @@ final class NoRuledWordsAndVoiceOverParity14701Tests: XCTestCase {
     // MARK: - List 34: Ruled vocabulary guard
 
     func testReaderFacingSwiftLiteralsAvoidCuratedAndProbabilityPriceWord() throws {
-        let fm = FileManager.default
-        let root = Self.iosSourceRoot
-        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey]) else {
-            return XCTFail("Could not enumerate \(root.path)")
-        }
-
         // Narrow exemptions documented on #14701:
         // - CalibrationCorrections.swift: web-pinned CORRECTION_TITLE_OVERRIDES
         //   (correctionsLogCopyParity7759 requires byte parity until web changes).
@@ -107,11 +98,9 @@ final class NoRuledWordsAndVoiceOverParity14701Tests: XCTestCase {
         let keyShapedRegex = try NSRegularExpression(pattern: "^[a-z0-9_.:/+-]*$")
 
         var offenders: [String] = []
-        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
-            let relPath = fileURL.path.replacingOccurrences(of: root.path + "/", with: "")
+        for (relPath, raw) in try ProjectTree.swiftSources(under: Self.iosSourceRoot, minimumFiles: 100) {
             if exemptFiles.contains(relPath) { continue }
 
-            let raw = try String(contentsOf: fileURL, encoding: .utf8)
             for literal in Self.extractSwiftStringLiterals(from: raw) {
                 let fullRange = NSRange(location: 0, length: literal.utf16.count)
                 if keyShapedRegex.firstMatch(in: literal, range: fullRange) != nil { continue }

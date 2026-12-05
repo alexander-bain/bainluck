@@ -47,7 +47,13 @@ final class MacNotificationDelivery10878 {
         case .labeling:
             navigation.navigate(to: .discoverLabeling, tab: .feed)
         case .dailyGame:
-            navigation.navigate(to: .dailyChallenge, tab: .discover)
+            if navigation.dailyGameEnabledForTabRouting {
+                navigation.selectedTab = .play
+                navigation.pendingRoute = nil
+            } else {
+                navigation.selectedTab = .discover
+                navigation.pendingRoute = nil
+            }
         case .url(let url):
             _ = navigation.handleURL(url)
         case .event(let id):

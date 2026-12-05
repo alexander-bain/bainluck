@@ -19,8 +19,8 @@
         {
           "id": 114137,
           "short_label": "Major VEI 4+ volcano eruptions in 2026",
-          "headline_phrase": "{answer} major volcanic eruption in 2026",
-          "headline_with_phrase": "{answer} major volcanic eruption"
+          "headline_phrase": "{answer} major volcanic eruption{s} in 2026",
+          "headline_with_phrase": "{answer} major volcanic eruption{s}"
         },
         {
           "id": 58435808,
@@ -223,10 +223,10 @@
       "entries": [
         {
           "id": 60607593,
-          "short_label": "{answer} more AI Millennium Prize solutions in 2026",
+          "short_label": "{answer} more AI Millennium Prize solution{s} in 2026",
           "plain_short_label": "AI Millennium Prize solutions in 2026",
-          "headline_phrase": "AI solving {answer} more Millennium Prize problem in 2026",
-          "headline_with_phrase": "{answer} more AI Millennium solution this year"
+          "headline_phrase": "AI solving {answer} more Millennium Prize problem{s} in 2026",
+          "headline_with_phrase": "{answer} more AI Millennium solution{s} this year"
         },
         {
           "id": 60626097,

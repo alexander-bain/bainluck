@@ -127,7 +127,7 @@ const READER_READY_TITLES: ReadonlyArray<readonly [string, string]> = [
     "Written for a reader when the rule shipped (#1010); names the sports and the lines in words.",
   ],
   [
-    "Soccer prices since September 16 are scored as home, draw or away",
+    "Soccer probabilities since September 16 are scored as home, draw or away",
     "Written for a reader when the rule shipped (#1011); a date a reader can place and the three answers, in words.",
   ],
 ];

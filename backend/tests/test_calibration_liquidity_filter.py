@@ -14,6 +14,7 @@ from app.tasks import precompute_calibration
 from app.tasks.precompute_calibration import (
     KALSHI_LIQUIDITY_EXISTS,
     KALSHI_LIQUIDITY_RULE_TEXT,
+    SOURCE_LIQUIDITY_EXCLUSIONS,
     outcome_is_calibration_liquid,
 )
 
@@ -53,7 +54,35 @@ class TestLiquiditySQL:
     def test_rule_text_describes_the_filter(self):
         assert "bid" in KALSHI_LIQUIDITY_RULE_TEXT.lower()
         assert "trade" in KALSHI_LIQUIDITY_RULE_TEXT.lower()
-        assert "never mutates" in KALSHI_LIQUIDITY_RULE_TEXT.lower()
+        assert "kalshi" in SOURCE_LIQUIDITY_EXCLUSIONS
+        assert SOURCE_LIQUIDITY_EXCLUSIONS["kalshi"]["rule"] == KALSHI_LIQUIDITY_RULE_TEXT
+
+        import ast
+        import inspect
+
+        tree = ast.parse(inspect.getsource(precompute_calibration.compute_calibration_payload))
+        liquidity_block = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                pairs = {
+                    k.value: v
+                    for k, v in zip(node.keys, node.values)
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                }
+                if "liquidity_filter" in pairs and isinstance(pairs["liquidity_filter"], ast.Dict):
+                    liquidity_block = {
+                        k.value: v
+                        for k, v in zip(
+                            pairs["liquidity_filter"].keys, pairs["liquidity_filter"].values
+                        )
+                        if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                    }
+                    break
+        assert liquidity_block is not None
+        assert isinstance(liquidity_block.get("applies_to"), ast.Constant)
+        assert liquidity_block["applies_to"].value == "kalshi"
+        assert isinstance(liquidity_block.get("rule"), ast.Name)
+        assert liquidity_block["rule"].id == "KALSHI_LIQUIDITY_RULE_TEXT"
 
     def test_main_precompute_query_embeds_filter_and_counts(self):
         import inspect

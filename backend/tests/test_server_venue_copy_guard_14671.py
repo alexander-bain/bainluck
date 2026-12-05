@@ -1,41 +1,87 @@
-"""Guard #14671 Group 9/9: keep exchange venue names out of server prose."""
+"""Guard #14671 Group 9/9: scan server copy surfaces for exchange venue names with allow-lists."""
 
+from __future__ import annotations
+
+import ast
+import inspect
 import re
 
 from app.config.win_prob_sources import WIN_PROB_SOURCES
-from app.tasks.precompute_calibration import (
-    CALIBRATION_CORRECTIONS,
-    GOLF_ROUND_TIMING_RULE_TEXT,
-    KALSHI_LIQUIDITY_RULE_TEXT,
-    KALSHI_WRITER_BAR_RULE_TEXT,
-    NONEXCLUSIVE_BUNDLE_FILTER_RULE_TEXT,
-    POLY_PLACEHOLDER_RULE_TEXT,
-)
+from app.tasks import precompute_calibration as pc
 from app.utils.calibration_source_labels import CALIBRATION_SOURCE_LABELS
-from app.utils.registered_futures_pairs import PRESIDENTIAL_RACE_2028
+from app.utils.registered_futures_pairs import REGISTERED_FUTURES_PAIRS
 
 _VENUE_RE = re.compile(r"\b(?:kalshi|polymarket)\b", re.IGNORECASE)
 
 # Titles preserved as lookup keys for the website's title override map.
-_ALLOWED_TITLE_KEYS = {
-    "Polymarket hockey sign-flip",
-    "Polymarket no-bid placeholder exclusion",
-    "Kalshi player-prop threshold exclusion \u2014 corrected discriminator (Queue #186)",
+_ALLOWED_TITLE_KEYS: dict[str, tuple[int, str]] = {
+    "Polymarket hockey sign-flip": (1, "title key used by website title override map"),
+    "Polymarket no-bid placeholder exclusion": (
+        1,
+        "title key used by website title override map",
+    ),
+    "Kalshi player-prop threshold exclusion \u2014 corrected discriminator (Queue #186)": (
+        1,
+        "title key used by website title override map",
+    ),
 }
+
+# Untouched module-level *_RULE_TEXT constants not in List 7.
+_RULE_TEXT_ALLOWLIST: dict[str, tuple[int, str]] = {
+    "DRAW_AUTHORITY_RULE_TEXT": (2, "not in list 7"),
+    "ESPORTS_MULTI_BUNDLE_RULE_TEXT": (1, "not in list 7"),
+    "KALSHI_PROP_THRESHOLD_RULE_TEXT": (1, "not in list 7"),
+    "PLAYER_PROPS_PLACEHOLDER_RULE_TEXT": (1, "not in list 7"),
+    "WEATHER_WIDE_SPREAD_RULE_TEXT": (1, "not in list 7"),
+}
+
+# Comparative asymmetry disclosures that explicitly contrast both named sources.
+_LIQUIDITY_EXCLUSIONS_ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
+    ("polymarket", "asymmetry_note"): (
+        2,
+        "compares two named sources side by side, so each must be named",
+    ),
+}
+_EXCLUSION_SYMMETRY_NOTE_EXPECTED: tuple[int, str] = (
+    2,
+    "compares two named sources side by side, so each must be named",
+)
+
+
+def _extract_payload_subdict_str(func, outer_key: str, inner_key: str) -> str:
+    tree = ast.parse(inspect.getsource(func))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            outer_pairs = {
+                k.value: v
+                for k, v in zip(node.keys, node.values)
+                if isinstance(k, ast.Constant) and isinstance(k.value, str)
+            }
+            sub = outer_pairs.get(outer_key)
+            if isinstance(sub, ast.Dict):
+                sub_pairs = {
+                    k.value: v
+                    for k, v in zip(sub.keys, sub.values)
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                }
+                val = sub_pairs.get(inner_key)
+                if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                    return val.value
+    raise AssertionError(f"Could not extract {outer_key}.{inner_key} string literal")
 
 
 def test_win_prob_sources_prose_has_no_venue_names():
-    """Prose descriptions and methodologies stay venue-neutral; labels stay source credits."""
+    """All WIN_PROB_SOURCES prose descriptions and methodologies stay venue-neutral; credits stay."""
     assert WIN_PROB_SOURCES["kalshi"]["display_name"] == "Kalshi"
     assert WIN_PROB_SOURCES["kalshi"]["attribution_name"] == "Kalshi"
     assert WIN_PROB_SOURCES["polymarket"]["display_name"] == "Polymarket"
     assert WIN_PROB_SOURCES["polymarket"]["attribution_name"] == "Polymarket"
 
-    for key in ("kalshi", "polymarket", "bainluck_aggregate"):
-        entry = WIN_PROB_SOURCES[key]
+    for key, entry in WIN_PROB_SOURCES.items():
         for field in ("description", "methodology"):
-            text = entry[field]
-            assert not _VENUE_RE.search(text), f"{key}.{field} kept venue copy: {text!r}"
+            text = entry.get(field)
+            if isinstance(text, str):
+                assert not _VENUE_RE.search(text), f"{key}.{field} kept venue copy: {text!r}"
 
 
 def test_calibration_source_labels_keep_allowed_credits():
@@ -44,32 +90,87 @@ def test_calibration_source_labels_keep_allowed_credits():
     assert CALIBRATION_SOURCE_LABELS["polymarket"] == "Polymarket"
 
 
-def test_registered_futures_settlement_note_has_no_venue_names():
-    """PRESIDENTIAL_RACE_2028 settlement copy stays venue-neutral."""
-    note = PRESIDENTIAL_RACE_2028.settlement_note
-    assert not _VENUE_RE.search(note), f"settlement_note kept venue copy: {note!r}"
+def test_registered_futures_settlement_notes_have_no_venue_names():
+    """Every RegisteredFuturesPair.settlement_note stays venue-neutral."""
+    assert REGISTERED_FUTURES_PAIRS
+    for pair in REGISTERED_FUTURES_PAIRS:
+        assert not _VENUE_RE.search(pair.settlement_note), (
+            f"{pair.title!r} settlement_note kept venue copy: {pair.settlement_note!r}"
+        )
 
 
-def test_calibration_corrections_descriptions_have_no_venue_names():
-    """All calibration correction descriptions omit venue names."""
-    titles = {row["title"] for row in CALIBRATION_CORRECTIONS}
-    assert _ALLOWED_TITLE_KEYS.issubset(titles)
-
-    for row in CALIBRATION_CORRECTIONS:
+def test_calibration_corrections_venue_guard_with_title_allowlist():
+    """All calibration correction descriptions omit venue names; title overrides match allow-list."""
+    seen_titles: dict[str, int] = {}
+    for row in pc.CALIBRATION_CORRECTIONS:
         desc = row["description"]
         assert not _VENUE_RE.search(desc), (
             f"CALIBRATION_CORRECTIONS[{row['title']!r}].description kept venue copy: {desc!r}"
         )
+        title_hits = _VENUE_RE.findall(row["title"])
+        if title_hits:
+            seen_titles[row["title"]] = len(title_hits)
+
+    assert set(seen_titles) == set(_ALLOWED_TITLE_KEYS), (
+        f"title mismatch: extra={set(seen_titles) - set(_ALLOWED_TITLE_KEYS)}, "
+        f"missing={set(_ALLOWED_TITLE_KEYS) - set(seen_titles)}"
+    )
+    for title, count in seen_titles.items():
+        expected, reason = _ALLOWED_TITLE_KEYS[title]
+        assert reason
+        assert count == expected, f"{title!r}: count {count} != {expected}"
 
 
-def test_calibration_rule_texts_have_no_venue_names():
-    """All calibration filter rule disclosures omit venue names."""
-    rules = {
-        "KALSHI_WRITER_BAR_RULE_TEXT": KALSHI_WRITER_BAR_RULE_TEXT,
-        "KALSHI_LIQUIDITY_RULE_TEXT": KALSHI_LIQUIDITY_RULE_TEXT,
-        "GOLF_ROUND_TIMING_RULE_TEXT": GOLF_ROUND_TIMING_RULE_TEXT,
-        "POLY_PLACEHOLDER_RULE_TEXT": POLY_PLACEHOLDER_RULE_TEXT,
-        "NONEXCLUSIVE_BUNDLE_FILTER_RULE_TEXT": NONEXCLUSIVE_BUNDLE_FILTER_RULE_TEXT,
-    }
-    for name, text in rules.items():
-        assert not _VENUE_RE.search(text), f"{name} kept venue copy: {text!r}"
+def test_all_calibration_rule_texts_venue_guard_with_allowlist():
+    """Every module-level *_RULE_TEXT in precompute_calibration respects the venue allow-list."""
+    seen_rules: dict[str, int] = {}
+    rule_names = [
+        name
+        for name in sorted(dir(pc))
+        if name.endswith("_RULE_TEXT") and isinstance(getattr(pc, name), str)
+    ]
+    assert rule_names, "expected *_RULE_TEXT constants in precompute_calibration"
+    for name in rule_names:
+        hits = _VENUE_RE.findall(getattr(pc, name))
+        if hits:
+            seen_rules[name] = len(hits)
+
+    assert set(seen_rules) == set(_RULE_TEXT_ALLOWLIST), (
+        f"*_RULE_TEXT mismatch: extra={set(seen_rules) - set(_RULE_TEXT_ALLOWLIST)}, "
+        f"missing={set(_RULE_TEXT_ALLOWLIST) - set(seen_rules)}"
+    )
+    for name, count in seen_rules.items():
+        expected, reason = _RULE_TEXT_ALLOWLIST[name]
+        assert reason
+        assert count == expected, f"{name}: count {count} != {expected}"
+
+
+def test_comparative_asymmetry_notes_venue_allowlist():
+    """Only explicit side-by-side comparison notes in exclusion metadata name both sources."""
+    seen_exclusions: dict[tuple[str, str], int] = {}
+    for source_key, meta in pc.SOURCE_LIQUIDITY_EXCLUSIONS.items():
+        for field, val in meta.items():
+            if isinstance(val, str):
+                hits = _VENUE_RE.findall(val)
+                if hits:
+                    seen_exclusions[(source_key, field)] = len(hits)
+
+    assert set(seen_exclusions) == set(_LIQUIDITY_EXCLUSIONS_ALLOWLIST), (
+        f"SOURCE_LIQUIDITY_EXCLUSIONS mismatch: "
+        f"extra={set(seen_exclusions) - set(_LIQUIDITY_EXCLUSIONS_ALLOWLIST)}, "
+        f"missing={set(_LIQUIDITY_EXCLUSIONS_ALLOWLIST) - set(seen_exclusions)}"
+    )
+    for key, count in seen_exclusions.items():
+        expected, reason = _LIQUIDITY_EXCLUSIONS_ALLOWLIST[key]
+        assert reason
+        assert count == expected, f"{key}: count {count} != {expected}"
+
+    symmetry_note = _extract_payload_subdict_str(
+        pc.compute_calibration_payload,
+        "exclusion_symmetry",
+        "note",
+    )
+    expected_sym, reason_sym = _EXCLUSION_SYMMETRY_NOTE_EXPECTED
+    assert reason_sym
+    sym_hits = _VENUE_RE.findall(symmetry_note)
+    assert len(sym_hits) == expected_sym, f"exclusion_symmetry.note hits={len(sym_hits)}"
