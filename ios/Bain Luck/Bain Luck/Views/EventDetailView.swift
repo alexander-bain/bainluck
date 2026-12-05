@@ -136,7 +136,10 @@ struct EventDetailView: View {
     init(eventId: Int, viewModel: EventDetailViewModel? = nil, displayAsOf: Date? = nil) {
         self.eventId = eventId
         self.displayAsOf = displayAsOf
-        _ownedVM = StateObject(wrappedValue: viewModel ?? EventDetailViewModel(eventId: eventId))
+        if let viewModel, let displayAsOf {
+            viewModel.displayAsOf = displayAsOf
+        }
+        _ownedVM = StateObject(wrappedValue: viewModel ?? EventDetailViewModel(eventId: eventId, displayAsOf: displayAsOf))
     }
 
     /// The instant the page's freshness readers compare against: the injected
