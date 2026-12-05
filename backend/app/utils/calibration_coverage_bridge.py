@@ -100,8 +100,8 @@ BRIDGE_RUNGS: tuple[tuple[str, str], ...] = (
     (
         "truth_ineligible_source",
         "The outcome's winner was established by a source that is not "
-        "independent of the market's own price (price-derived or guess-family), "
-        "so it cannot grade its own forecast.",
+        "independent of the market's own probability (probability-derived or "
+        "guess-family), so it cannot grade its own forecast.",
     ),
     (
         "identity_disputed",
@@ -124,34 +124,34 @@ BRIDGE_RUNGS: tuple[tuple[str, str], ...] = (
     ),
     (
         "phantom_liquidity",
-        "The price is a phantom, not a forecast: a Kalshi outcome that was "
+        "The probability is a phantom, not a forecast: a Kalshi outcome that was "
         "never bid and never traded, or a Polymarket no-bid placeholder sitting "
         "in the near-0.50 band.",
     ),
     (
         "opening_below_writer_bar",
-        "The opening price is one our own Kalshi writer would have refused to "
+        "The opening probability is one our own writer would have refused to "
         "record: no snapshot of this outcome ever showed a real bid with a "
-        "bid-ask spread under 0.50, so the price was never discovered.",
+        "bid-ask spread under 0.50, so the quote was never discovered.",
     ),
     (
         "datagolf_opening_after_start",
-        "A DataGolf model price whose scored value is its opening, with no "
+        "A DataGolf model probability whose scored value is its opening, with no "
         "DataGolf reading of that value captured before the tournament's start "
         "date: first read while the tournament was being played, or read at a "
         "time that cannot be placed before it. It is not a forecast.",
     ),
     (
         "golf_round_price_unanchored",
-        "A Kalshi golf round market (round leader or round top-N). Kalshi gives "
-        "these markets only the round's close as a start time, so no stored "
-        "time places the price before the round began; it can be a quote taken "
+        "An exchange golf round market (round leader or round top-N). The source "
+        "gives these markets only the round's close as a start time, so no stored "
+        "time places the probability before the round began; it can be a quote taken "
         "during or after the round. It is not a forecast.",
     ),
     (
         "structural_artifact",
-        "A measured pricing artifact rather than a genuine probability: esports "
-        "match bundles, golf one-sided-ask placeholders, Kalshi player-prop "
+        "A measured quote artifact rather than a genuine probability: esports "
+        "match bundles, golf one-sided-ask placeholders, player-prop "
         "threshold captures in the settlement-collapse band, and wide-spread "
         "weather midpoints.",
     ),
@@ -163,9 +163,9 @@ BRIDGE_RUNGS: tuple[tuple[str, str], ...] = (
     ),
     (
         "representative_not_selected",
-        "The question is published, but this outcome is not the row that "
+        "The market is published, but this outcome is not the row that "
         "represents it: a non-representative binary side, a placeholder modal "
-        "price, or an extreme tail in a non-partition multi pool.",
+        "probability, or an extreme tail in a non-partition multi pool.",
     ),
 )
 
@@ -210,26 +210,26 @@ PRICED_TIER = "priced_in_coverage"
 REACHABILITY_TIERS: tuple[tuple[str, str], ...] = (
     (
         PRICED_TIER,
-        "Carries a usable calibration price, so it enters the coverage bridge "
+        "Carries a usable calibration probability, so it enters the coverage bridge "
         "and is accounted for there. This tier is the hinge between the two "
         "reconciliations, not a second headline.",
     ),
     (
         "unpriced_provably_purged",
-        "No usable price, and the market settled longer ago than the MEASURED "
-        "Kalshi retention horizon — every probe at this age returned 404, so no "
-        "upstream API still holds the price. This is permanently unrecoverable "
+        "No usable probability, and the market settled longer ago than the MEASURED "
+        "exchange retention horizon — every probe at this age returned 404, so no "
+        "upstream API still holds the quote. This is permanently unrecoverable "
         "and must never be counted as work outstanding.",
     ),
     (
         "unpriced_recoverable",
-        "No usable price, but the market settled recently enough that the price "
+        "No usable probability, but the market settled recently enough that the quote "
         "is still expected to be retrievable, or the source is not subject to "
         "the retention horizon at all. This IS work outstanding.",
     ),
     (
         "unpriced_unknown_age",
-        "No usable price and no settlement date, so reachability cannot be "
+        "No usable probability and no settlement date, so reachability cannot be "
         "established either way. Deliberately its own tier: folding it into "
         "either neighbour would invent a fact, which is the exact failure this "
         "census exists to prevent.",
@@ -246,9 +246,9 @@ REACHABILITY_TIER_KEYS: tuple[str, ...] = tuple(key for key, _rule in REACHABILI
 _REACHABILITY_RULES: dict[str, str] = dict(REACHABILITY_TIERS)
 
 RESOLVED_UNIT_RULE = (
-    "One resolved futures outcome, priced or not. This is the widest honest "
+    "One resolved futures outcome, with or without a usable probability. This is the widest honest "
     "denominator: everything calibration could in principle have graded. It is "
-    "strictly larger than the coverage population, which requires a price."
+    "strictly larger than the coverage population, which requires a usable probability."
 )
 
 RUNG_KEYS: tuple[str, ...] = tuple(key for key, _rule in BRIDGE_RUNGS)
@@ -256,8 +256,8 @@ RUNG_KEYS: tuple[str, ...] = tuple(key for key, _rule in BRIDGE_RUNGS)
 _RUNG_RULES: dict[str, str] = dict(BRIDGE_RUNGS)
 
 COVERAGE_UNIT_RULE = (
-    "One resolved futures outcome carrying a usable calibration price "
-    "(opening probability strictly between 0 and 1, terminal calibration price "
+    "One resolved futures outcome carrying a usable calibration probability "
+    "(opening probability strictly between 0 and 1, terminal calibration probability "
     "preferred). This is the population calibration COVERS; it is not the "
     "population the curve PLOTS."
 )
