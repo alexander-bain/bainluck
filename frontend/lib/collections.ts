@@ -13,6 +13,7 @@ export interface CollectionMember {
   eventId: number | null;
   linkPresentation?: "game" | "inline" | "secondary";
   relatedMarketCount?: number;
+  shortLabel?: string;
 }
 export interface MachinerySubjectArt {
   url: string | null;
@@ -96,6 +97,7 @@ export interface CollectionHub {
   revision: number | null;
   state: CollectionState;
   title: string | null;
+  shortName?: string | null;
   edition: string | null;
   sections: CollectionSection[];
   children: { key: string; name: string; href: string }[];
@@ -164,12 +166,18 @@ function member(value: unknown, quiet = false): CollectionMember | null {
   const data = type === "event" ? shown as unknown as FeedEventData : shown as unknown as FeedFuturesData;
   const item: FeedItem = { type: type === "event" ? "event" : "futures", score: 0, reason: "", headline: null, data };
   const linkPresentation = card.collection_link_presentation;
+  const shortLabel = text(row.short_label)
+    ? row.short_label.trim()
+    : text(card.short_label)
+      ? card.short_label.trim()
+      : null;
   return { key: `${type}:${row.id}`, id: row.id, type, href, item,
     questionIds: Array.isArray(row.question_ids) ? row.question_ids.filter(positive) : [],
     eventId: positive(row.event_id) ? row.event_id : null,
     relatedMarketCount: type === "event" && count(row.related_count) ? row.related_count : undefined,
     linkPresentation: linkPresentation === "game" || linkPresentation === "inline" || linkPresentation === "secondary"
-      ? linkPresentation : undefined };
+      ? linkPresentation : undefined,
+    ...(shortLabel ? { shortLabel } : {}) };
 }
 
 const sectionTitles: Record<string, string> = {
@@ -242,7 +250,8 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
   const header = object(row.container);
   const isRoundup = header?.kind === "roundup";
   const title = (state === "published" || state === "empty") && header?.slug === slug && text(header.name) ? header.name : null;
-  const base: CollectionHub = { slug, revision: positive(row.revision) ? row.revision : null, state, title,
+  const shortName = (state === "published" || state === "empty") && header?.slug === slug && text(header.short_name) ? header.short_name.trim() : null;
+  const base: CollectionHub = { slug, revision: positive(row.revision) ? row.revision : null, state, title, shortName,
     edition: editionLabel(row.edition, slug), sections: [], children: [], members: [], related: {}, note: null, theme: null,
     dek: null, family: null };
   if (state !== "published") {

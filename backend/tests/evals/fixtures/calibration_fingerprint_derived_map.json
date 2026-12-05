@@ -20,7 +20,7 @@
     "_main_futures_sql": "b78428c8e9ce8d3b",
     "_roster_pushdown_predicates": "9b4afb101a88cb8a",
     "_virtual_market_ctes": "d03415be9c36d5cb",
-    "compute_calibration_payload": "62d5b4cbe93b5abf",
+    "compute_calibration_payload": "fb5150c4d77ae46d",
     "identity_quarantine_ctes": "178dd31b64f3e836"
   },
   "hashed_roots": [
@@ -1002,7 +1002,7 @@
     },
     {
       "covered_by_value": false,
-      "definition_sha16": "51ee7d57d2c87cfe",
+      "definition_sha16": "47d9bc059c321ff3",
       "impact": "sql_shaping",
       "name": "_COVERAGE_RUNG_KEYS",
       "origin": "app.utils.calibration_coverage_bridge:RUNG_KEYS",
@@ -1039,7 +1039,7 @@
     },
     {
       "covered_by_value": false,
-      "definition_sha16": "5a47493a5f96c296",
+      "definition_sha16": "9b660f8563e6362f",
       "impact": "behavior_or_evidence",
       "name": "_build_coverage_census",
       "origin": "app.utils.calibration_coverage_bridge:build_coverage_census",
@@ -1086,7 +1086,7 @@
   ],
   "schema": "calibration-fingerprint-derived/v1",
   "source": "backend/app/tasks/precompute_calibration.py",
-  "source_sha256": "3f9db2d4743aaf104d0d1e4a285a95c2ead86fed4b43d89b21a7b76ef1141f07",
+  "source_sha256": "1ae883713f15b9eb42e44f4ab0a588466bbff6aae6ca66fee98eae1f3d894e31",
   "uncovered_behavior_or_evidence": 51,
   "uncovered_count": 78,
   "uncovered_sql_shaping": 27

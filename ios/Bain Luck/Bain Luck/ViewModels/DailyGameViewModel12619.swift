@@ -1,6 +1,26 @@
 import Combine
 import Foundation
 
+/// Testable wrapper over `AnonymousFunnelCounts608A` so Slice 1 unit tests can assert exact
+/// funnel emission counts without relying on global `UserDefaults` deduplication.
+nonisolated struct DailyGameFunnelRecorder12619: Sendable {
+    let recordFirstCardAnswered: @Sendable () -> Void
+    let recordEasyFinished: @Sendable () -> Void
+    let recordAllFifteenFinished: @Sendable () -> Void
+    let recordInviteSent: @Sendable () -> Void
+    let recordReminderChoice: @Sendable (Bool) -> Void
+    let recordAccountChoice: @Sendable (Bool) -> Void
+
+    static let live = DailyGameFunnelRecorder12619(
+        recordFirstCardAnswered: { AnonymousFunnelCounts608A.shared.recordFirstCardAnswered() },
+        recordEasyFinished: { AnonymousFunnelCounts608A.shared.recordEasyFinished() },
+        recordAllFifteenFinished: { AnonymousFunnelCounts608A.shared.recordAllFifteenFinished() },
+        recordInviteSent: { AnonymousFunnelCounts608A.shared.recordInviteSent() },
+        recordReminderChoice: { AnonymousFunnelCounts608A.shared.recordReminderChoice(accepted: $0) },
+        recordAccountChoice: { AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: $0) }
+    )
+}
+
 /// Playable state machine for the iPhone daily game (`#12619` PR 1).
 ///
 /// Drives:
@@ -13,6 +33,7 @@ final class DailyGameViewModel12619: ObservableObject {
     enum Phase: Equatable {
         case loading
         case failed(String)
+        case betCheckGate
         case playingCard
         case revealedCard(CardReveal)
         case stepComplete(Int)
@@ -38,24 +59,39 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var edition: DailyGameEdition12619?
     @Published private(set) var currentIndex: Int = 0
     @Published private(set) var answers: [Int?] = []
+    @Published private(set) var stepTimes: [Int] = []
     @Published private(set) var timedOutIndices: Set<Int> = []
     @Published private(set) var secondsRemaining: Int = DailyGameScoring12619.cardTimeLimitSeconds
-    @Published private(set) var isPlayedToday: Bool = false
+    @Published private(set) var isPlayedToday: Bool
     @Published var draftGuess: Int?
+    @Published private(set) var betCheckChoice: DailyGameBetCheckChoice12619?
+    @Published private(set) var betCheckCompletedOnDevice: Bool
+    @Published private(set) var backTomorrowChoice: DailyGameBackTomorrowChoice12619?
+    @Published private(set) var postResultAsk: DailyGamePostResultAsk12619 = .challenge
+    @Published private(set) var isPracticeReplay: Bool = false
 
     private let loader: @Sendable () async throws -> DailyGameEdition12619
     private let tracker: DailyGameReturnPing12619
+    private let funnel: DailyGameFunnelRecorder12619
     private let runClockLoop: Bool
     private var clockTask: Task<Void, Never>?
+    private var isLoadingInFlight: Bool = false
+    private var lastAttemptedDayPT: String?
 
     init(
         loader: (@Sendable () async throws -> DailyGameEdition12619)? = nil,
         tracker: DailyGameReturnPing12619 = .shared,
-        runClockLoop: Bool = true
+        funnel: DailyGameFunnelRecorder12619 = .live,
+        runClockLoop: Bool = true,
+        todayDayPT: String = DailyGameBadge625A.pacificDayString()
     ) {
         self.loader = loader ?? { try await APIClient.shared.fetchDailyGameToday12619() }
         self.tracker = tracker
+        self.funnel = funnel
         self.runClockLoop = runClockLoop
+        self.betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
+        let hasLocalCompletion = tracker.loadLocalCompletion(for: todayDayPT) != nil
+        self.isPlayedToday = tracker.isPlayedToday(dayPT: todayDayPT) || hasLocalCompletion
     }
 
     deinit {
@@ -95,6 +131,56 @@ final class DailyGameViewModel12619: ObservableObject {
         return pack.cards.reduce(0) { $0 + DailyGameScoring12619.fullPoints($1) }
     }
 
+    /// Validated per-step elapsed seconds (`1...3` entries) ready for `POST /api/guess/groups/{code}/entries`.
+    var submissionStepTimes: [Int] {
+        let stepCount = min(3, max(1, pack?.steps.count ?? 3))
+        let maxPerStep = perStepCount * DailyGameScoring12619.cardTimeLimitSeconds
+        return Self.normalizedStepTimes(stepTimes, stepCount: stepCount, maxPerStep: maxPerStep)
+    }
+
+    private static func normalizedStepTimes(_ raw: [Int]?, stepCount: Int, maxPerStep: Int) -> [Int] {
+        (0..<stepCount).map { idx in
+            guard let raw, idx < raw.count else { return 0 }
+            return min(maxPerStep, max(0, raw[idx]))
+        }
+    }
+
+    /// Server-only return forecast percentage (`633`). Remains `nil` (slot hidden) until
+    /// `GET /api/guess/today` supplies a valid `0...100` integer; never computed or defaulted on-device.
+    var returnForecastPercent: Int? {
+        guard let pct = edition?.returnForecastPercent, (0...100).contains(pct) else {
+            return nil
+        }
+        return pct
+    }
+
+    /// Consecutive Pacific-day streak reported by the device tracker for reminders.
+    var currentStreak: Int {
+        let dayPT = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? DailyGameBadge625A.pacificDayString()
+        return tracker.currentStreak(on: dayPT)
+    }
+
+    /// Up to three distinct followable subjects drawn from the pack's `follow_targets`.
+    var followBridgeTargets: [DailyGameFollowTarget12619] {
+        guard let pack else { return [] }
+        var seenMarketIds = Set<Int>()
+        var collected: [DailyGameFollowTarget12619] = []
+        for card in pack.cards {
+            for target in card.followTargets {
+                guard target.marketId > 0,
+                      !target.short.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      seenMarketIds.insert(target.marketId).inserted else {
+                    continue
+                }
+                collected.append(target)
+                if collected.count == 3 {
+                    return collected
+                }
+            }
+        }
+        return collected
+    }
+
     var topicSummaries: [TopicSummary] {
         guard let pack else { return [] }
         let orderedTopics = pack.topics.isEmpty
@@ -125,7 +211,8 @@ final class DailyGameViewModel12619: ObservableObject {
             if DailyGameScoring12619.pointsFor(card, guess: guess) == full {
                 playerHits += 1
             }
-            if DailyGameScoring12619.pointsFor(card, guess: coinTaps[idx]) == full {
+            if let coinTap = coinTaps[idx],
+               DailyGameScoring12619.pointsFor(card, guess: coinTap) == full {
                 coinHits += 1
             }
         }
@@ -147,28 +234,69 @@ final class DailyGameViewModel12619: ObservableObject {
         return (start..<end).filter { $0 < answers.count }.count
     }
 
-    func load(restoreSavedCompletion: Bool = true) async {
+    /// Reloads today's edition when nothing has loaded yet or when the Pacific
+    /// calendar day has rolled over since the loaded edition (`#12619` Piece 1b).
+    func reloadIfPacificDayChanged(date: Date = Date()) async {
+        guard !isLoadingInFlight else { return }
+        let currentDay = DailyGameBadge625A.pacificDayString(for: date)
+        if case .loading = phase {
+            await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
+            return
+        }
+        let loadedDay = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT
+        if loadedDay != currentDay {
+            await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
+        }
+    }
+
+    func load(restoreSavedCompletion: Bool = true, expectedDayPT: String? = nil) async {
+        guard !isLoadingInFlight else { return }
+        isLoadingInFlight = true
+        defer { isLoadingInFlight = false }
+        let targetDayPT = expectedDayPT ?? DailyGameBadge625A.pacificDayString()
+        lastAttemptedDayPT = targetDayPT
+        isPlayedToday = tracker.isPlayedToday(dayPT: targetDayPT)
+            || tracker.loadLocalCompletion(for: targetDayPT) != nil
         stopClock()
         phase = .loading
+        isPracticeReplay = false
         do {
             let loaded = try await loader()
             edition = loaded
             let dayPT = loaded.pack.id
+            lastAttemptedDayPT = loaded.day ?? dayPT
             if restoreSavedCompletion,
                let saved = tracker.loadLocalCompletion(for: dayPT),
                saved.answers.count == loaded.pack.cards.count {
                 answers = saved.answers
+                let count = max(1, loaded.pack.steps.count)
+                stepTimes = Self.normalizedStepTimes(
+                    saved.stepTimes,
+                    stepCount: count,
+                    maxPerStep: max(1, loaded.pack.perRound) * DailyGameScoring12619.cardTimeLimitSeconds
+                )
                 timedOutIndices = Set(saved.timedOutIndices)
                 currentIndex = max(0, loaded.pack.cards.count - 1)
                 isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
+                backTomorrowChoice = nil
+                postResultAsk = .challenge
                 phase = .finished
                 return
             }
             isPlayedToday = tracker.isPlayedToday(dayPT: dayPT)
+            betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
+            betCheckChoice = nil
+            backTomorrowChoice = nil
+            postResultAsk = .challenge
             answers = []
+            stepTimes = Array(repeating: 0, count: max(1, loaded.pack.steps.count))
             timedOutIndices = []
             currentIndex = 0
-            prepareCurrentCard()
+            if !betCheckCompletedOnDevice {
+                phase = .betCheckGate
+            } else {
+                prepareCurrentCard()
+            }
         } catch let error as APIError {
             if case .httpError(let code, _) = error, code == 503 {
                 phase = .failed(DailyGameCopy12619.unscheduledDetailFallback)
@@ -186,13 +314,24 @@ final class DailyGameViewModel12619: ObservableObject {
         startAtIndex: Int = 0,
         answers prefilled: [Int?] = [],
         phase overridePhase: Phase? = nil,
-        secondsRemaining overrideSeconds: Int? = nil
+        secondsRemaining overrideSeconds: Int? = nil,
+        betCheckChoice overrideBetCheckChoice: DailyGameBetCheckChoice12619? = nil,
+        betCheckCompletedOnDevice overrideBetCheckCompleted: Bool? = nil,
+        backTomorrowChoice overrideBackTomorrowChoice: DailyGameBackTomorrowChoice12619? = nil,
+        postResultAsk overridePostResultAsk: DailyGamePostResultAsk12619 = .challenge,
+        isPracticeReplay overrideIsPracticeReplay: Bool = false
     ) {
         stopClock()
         edition = loaded
         answers = prefilled
+        stepTimes = Array(repeating: 0, count: max(1, loaded.pack.steps.count))
         currentIndex = min(max(0, startAtIndex), max(0, loaded.pack.cards.count - 1))
         isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
+        betCheckChoice = overrideBetCheckChoice
+        betCheckCompletedOnDevice = overrideBetCheckCompleted ?? tracker.hasAnsweredBetCheck
+        backTomorrowChoice = overrideBackTomorrowChoice
+        postResultAsk = overridePostResultAsk
+        isPracticeReplay = overrideIsPracticeReplay
         if let overridePhase {
             phase = overridePhase
             secondsRemaining = overrideSeconds ?? DailyGameScoring12619.cardTimeLimitSeconds
@@ -237,16 +376,22 @@ final class DailyGameViewModel12619: ObservableObject {
 
     func advanceAfterReveal() {
         guard case .revealedCard = phase, let pack else { return }
+        betCheckChoice = nil
+        betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
         let justFinishedIndex = currentIndex
         let isLastCardOverall = justFinishedIndex + 1 >= pack.cards.count
         if isLastCardOverall {
+            let finalStepTimes = submissionStepTimes
             tracker.saveLocalCompletion(
                 DailyGameReturnPing12619.CompletionSnapshot(
                     dayPT: pack.id,
                     answers: answers,
-                    timedOutIndices: Array(timedOutIndices).sorted()
+                    timedOutIndices: Array(timedOutIndices).sorted(),
+                    stepTimes: finalStepTimes
                 )
             )
+            backTomorrowChoice = nil
+            postResultAsk = .challenge
             phase = .finished
             return
         }
@@ -263,6 +408,8 @@ final class DailyGameViewModel12619: ObservableObject {
         guard case .stepComplete(let completedStep) = phase, let pack else { return }
         let nextIndex = (completedStep + 1) * perStepCount
         if nextIndex >= pack.cards.count {
+            backTomorrowChoice = nil
+            postResultAsk = .challenge
             phase = .finished
         } else {
             currentIndex = nextIndex
@@ -270,11 +417,79 @@ final class DailyGameViewModel12619: ObservableObject {
         }
     }
 
+    /// `653: C` (replacing reveal-time `632`): show the bet-check gate once per device
+    /// before Card 1 on non-replay runs.
+    var showsBetCheckBeforeCard1: Bool {
+        phase == .betCheckGate
+    }
+
+    /// Bet check moved before Card 1 (`653: C`); reveal cards advance directly.
+    var showsBetCheckOnCurrentReveal: Bool {
+        false
+    }
+
+    var canAdvanceCurrentReveal: Bool {
+        guard case .revealedCard = phase else { return false }
+        return true
+    }
+
+    func selectBetCheck(_ choice: DailyGameBetCheckChoice12619) {
+        guard phase == .betCheckGate, betCheckChoice == nil else { return }
+        betCheckChoice = choice
+        betCheckCompletedOnDevice = true
+        tracker.recordBetCheckAnswered()
+    }
+
+    func beginCard1AfterBetCheck() {
+        guard phase == .betCheckGate, betCheckChoice != nil else { return }
+        betCheckChoice = nil
+        prepareCurrentCard()
+    }
+
+    func selectBackTomorrow(_ choice: DailyGameBackTomorrowChoice12619) {
+        guard phase == .finished else { return }
+        backTomorrowChoice = choice
+    }
+
+    /// `633` post-result single-ask progression:
+    /// Challenge -> Follow bridge (when targets exist) -> Tomorrow reminder -> Account (when signed out) -> Done.
+    func advancePostResultAsk(isSignedIn: Bool) {
+        guard phase == .finished else { return }
+        switch postResultAsk {
+        case .challenge:
+            postResultAsk = followBridgeTargets.isEmpty ? .reminder : .follows
+        case .follows:
+            postResultAsk = .reminder
+        case .reminder:
+            postResultAsk = isSignedIn ? .done : .account
+        case .account, .done:
+            postResultAsk = .done
+        }
+    }
+
+    func recordChallengeInviteSent() {
+        funnel.recordInviteSent()
+    }
+
+    func recordReminderOutcome(accepted: Bool) {
+        funnel.recordReminderChoice(accepted)
+    }
+
+    func recordAccountOutcome(accepted: Bool) {
+        funnel.recordAccountChoice(accepted)
+    }
+
     func restartLocallyForPractice() {
         guard let pack else { return }
         stopClock()
+        isPracticeReplay = true
         isPlayedToday = tracker.isPlayedToday(dayPT: pack.id)
+        betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
+        betCheckChoice = nil
+        backTomorrowChoice = nil
+        postResultAsk = .challenge
         answers = []
+        stepTimes = Array(repeating: 0, count: max(1, pack.steps.count))
         timedOutIndices = []
         currentIndex = 0
         prepareCurrentCard()
@@ -302,11 +517,31 @@ final class DailyGameViewModel12619: ObservableObject {
         if timedOut {
             timedOutIndices.insert(currentIndex)
         }
+        let stepCount = max(1, pack.steps.count)
+        if stepTimes.count != stepCount {
+            stepTimes = Array(repeating: 0, count: stepCount)
+        }
+        let stepIdx = min(stepCount - 1, currentIndex / perStepCount)
+        let elapsed = max(0, DailyGameScoring12619.cardTimeLimitSeconds - secondsRemaining)
+        let stepCap = perStepCount * DailyGameScoring12619.cardTimeLimitSeconds
+        stepTimes[stepIdx] = min(stepCap, stepTimes[stepIdx] + elapsed)
 
         let completedCount = answers.count
+        let wasPlayedTodayBeforeCommit = isPlayedToday
+        let isFirstDayPlaythrough = !isPracticeReplay && tracker.loadLocalCompletion(for: pack.id) == nil
+
+        if completedCount == 1 && isFirstDayPlaythrough {
+            funnel.recordFirstCardAnswered()
+        }
         if DailyGameScoring12619.hasPlayedToday(completedCardCount: completedCount) {
             isPlayedToday = true
             _ = tracker.recordPlayedToday(dayPT: pack.id)
+            if isFirstDayPlaythrough && !wasPlayedTodayBeforeCommit {
+                funnel.recordEasyFinished()
+            }
+        }
+        if completedCount == pack.cards.count && isFirstDayPlaythrough {
+            funnel.recordAllFifteenFinished()
         }
 
         let pts = DailyGameScoring12619.pointsFor(card, guess: guess)

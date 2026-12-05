@@ -116,7 +116,10 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
       "utf-8",
     );
     expect(privacy.replace(/\s+/g, " ")).toContain(
-      "When you play a Bain Luck game, we save your guesses, accuracy, streaks, and ratings.",
+      "When you rate a card, a total goes up by one. The rating is not stored as yours.",
+    );
+    expect(privacy.replace(/\s+/g, " ")).toContain(
+      "The ratings you give cards, the predictions you make on Discover, and your plays and streaks.",
     );
   });
 });

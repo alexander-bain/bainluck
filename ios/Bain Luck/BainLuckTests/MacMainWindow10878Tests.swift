@@ -90,7 +90,7 @@ final class MacMainWindow10878Tests: XCTestCase {
     /// decides where the Mac shows it.
     func testEveryTabIsPlacedOrDeclaredDetailOnly() {
         let all = Set((0..<64).compactMap(AppTab.init(rawValue:)))
-        XCTAssertEqual(all.count, 12, "AppTab gained or lost a case; place it in the Mac sidebar or detailOnlyTabs")
+        XCTAssertEqual(all.count, 13, "AppTab gained or lost a case; place it in the Mac sidebar or detailOnlyTabs")
 
         let sidebar = (MacMainWindow10878.destinations + MacMainWindow10878.quickLinks).map(\.tab)
         XCTAssertEqual(Set(sidebar).count, sidebar.count, "a tab appears twice in the sidebar")

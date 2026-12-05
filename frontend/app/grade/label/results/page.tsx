@@ -13,49 +13,13 @@ import {
   type OwnerLabelCardRow,
   type OwnerLabelHelperSetRow,
   type OwnerLabelResultsResponse,
+  answerBadgeClass,
+  formatAnswerLabel,
   formatLabelResultTimestampPT,
+  formatOwnerMatchSummary,
   ownerLabelResultsPath,
 } from "@/lib/ranking/unifiedLabelSession";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
-
-function formatAnswerLabel(raw: string): string {
-  switch (raw.toLowerCase()) {
-    case "keep":
-      return "Keep";
-    case "fix":
-      return "Fix";
-    case "drop":
-      return "Drop";
-    case "true":
-      return "True";
-    case "false":
-      return "False";
-    case "cant_tell":
-      return "Can't tell";
-    case "a":
-      return "Card A";
-    case "tie":
-      return "Tie";
-    case "b":
-      return "Card B";
-    default:
-      return raw;
-  }
-}
-
-function answerBadgeClass(raw: string): string {
-  const norm = raw.toLowerCase();
-  if (norm === "drop" || norm === "false") {
-    return "border-accent-danger/40 bg-accent-danger/10 text-accent-danger";
-  }
-  if (norm === "fix" || norm === "cant_tell") {
-    return "border-accent-warning/40 bg-accent-warning/10 text-accent-warning";
-  }
-  if (norm === "keep" || norm === "true") {
-    return "border-accent-success/40 bg-accent-success/10 text-accent-success";
-  }
-  return "border-surface-border bg-surface-elevated text-text-primary";
-}
 
 function cardHeadline(row: OwnerLabelCardRow): string {
   if (row.kind === "claim_truth") {
@@ -102,6 +66,7 @@ function SetMetricCells({ setRow }: { setRow: OwnerLabelHelperSetRow | undefined
         <td className="px-3 py-2 text-text-muted">—</td>
         <td className="px-3 py-2 text-text-muted">—</td>
         <td className="px-3 py-2 text-text-muted">—</td>
+        <td className="px-3 py-2 text-text-muted">—</td>
       </>
     );
   }
@@ -109,6 +74,11 @@ function SetMetricCells({ setRow }: { setRow: OwnerLabelHelperSetRow | undefined
     setRow.peer_agreement_rate == null
       ? "—"
       : `${Math.round(setRow.peer_agreement_rate * 100)}%`;
+  const ownerMatch = formatOwnerMatchSummary(setRow);
+  const ownerTitle =
+    setRow.owner_overlap_items && setRow.owner_binary_agreement_rate != null
+      ? `Pos/Neg match: ${Math.round(setRow.owner_binary_agreement_rate * 100)}% (${setRow.owner_binary_matched_items ?? 0}/${setRow.owner_overlap_items})`
+      : undefined;
   const lastAnswer = formatLabelResultTimestampPT(setRow.last_answered_at);
   return (
     <>
@@ -127,6 +97,14 @@ function SetMetricCells({ setRow }: { setRow: OwnerLabelHelperSetRow | undefined
         }`}
       >
         {pct}
+      </td>
+      <td
+        title={ownerTitle}
+        className={`px-3 py-2 ${
+          ownerMatch === "—" ? "text-text-muted" : "text-text-primary"
+        }`}
+      >
+        {ownerMatch}
       </td>
       <td
         className={`px-3 py-2 ${
@@ -268,12 +246,17 @@ function OwnerLabelResultsView() {
       )}
 
       <section aria-labelledby="helper-summary-heading" className="space-y-3">
-        <h2
-          id="helper-summary-heading"
-          className="text-sm font-semibold text-text-primary"
-        >
-          Helpers by set
-        </h2>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2
+            id="helper-summary-heading"
+            className="text-sm font-semibold text-text-primary"
+          >
+            Helpers by set
+          </h2>
+          <p className="text-xs text-text-secondary-strong">
+            Owner match compares against the owner&apos;s /grade answers on the full Discover card; helpers saw the compact card snapshot.
+          </p>
+        </div>
         <div className="overflow-x-auto rounded-xl border border-surface-border bg-surface-card">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-surface-border bg-surface-elevated text-text-secondary-strong">
@@ -284,19 +267,20 @@ function OwnerLabelResultsView() {
                 <th className="px-3 py-2 font-semibold">Mistakes caught</th>
                 <th className="px-3 py-2 font-semibold">Known-good flagged</th>
                 <th className="px-3 py-2 font-semibold">Agreement</th>
+                <th className="px-3 py-2 font-semibold">Owner match</th>
                 <th className="px-3 py-2 font-semibold">Last answer</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-surface-border">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-4 text-text-secondary-strong">
+                  <td colSpan={8} className="px-3 py-4 text-text-secondary-strong">
                     Loading helper results...
                   </td>
                 </tr>
               ) : !data || data.helpers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-4 text-text-secondary-strong">
+                  <td colSpan={8} className="px-3 py-4 text-text-secondary-strong">
                     No saved answers from helpers yet.
                   </td>
                 </tr>
@@ -474,6 +458,13 @@ function OwnerLabelResultsView() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary-strong">
                         <span>Card #{cardRow.position}</span>
+                        {cardRow.owner_answer && (
+                          <span
+                            className={`rounded border px-2 py-0.5 font-medium ${answerBadgeClass(cardRow.owner_answer)}`}
+                          >
+                            Owner: {formatAnswerLabel(cardRow.owner_answer)}
+                          </span>
+                        )}
                         {cardRow.is_check && (
                           <span className="rounded border border-surface-border bg-surface-elevated px-2 py-0.5 font-medium text-text-secondary-strong">
                             {cardRow.check_kind === "planted"

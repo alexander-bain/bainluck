@@ -68,12 +68,19 @@ final class DailyGame12619Tests: XCTestCase {
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
     }
 
-    // MARK: - Condition 1 & 4: Default-OFF switch, unreachable from 1.0.8, old quiz preserved
+    // MARK: - Condition 1 & 4: Feature-flag parsing, view isolation, old quiz preserved
 
-    func testDailyGameSwitchIsOffByDefaultAndNothingUnlocksItInAppViews() throws {
-        XCTAssertFalse(
+    func testDailyGameSwitchFollowsBuildSettingAndIsolatesLegacyQuizViews() throws {
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
+        XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "YES"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "NO"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "$(BL_DAILY_GAME_ENABLED)"]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: [:]))
+        XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: nil))
+        XCTAssertTrue(
             ReleaseSurfaces.dailyGameEnabled,
-            "ReleaseSurfaces.dailyGameEnabled must ship OFF in 1.0.8 builds (#12619 PR 1 condition 1)"
+            "Active build setting BL_DAILY_GAME_ENABLED = YES enables the game in tonight's builds"
         )
 
         let root = repoRoot()
@@ -151,6 +158,7 @@ final class DailyGame12619Tests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        tracker.recordBetCheckAnswered()
         let vm = DailyGameViewModel12619(
             loader: { edition },
             tracker: tracker,
@@ -423,4 +431,256 @@ final class DailyGame12619Tests: XCTestCase {
         }
     }
     #endif
+
+    func testPureLuckNamingReplacesTheCoin647C() throws {
+        XCTAssertEqual(DailyGameCopy12619.coinCompareTitle, "Pure Luck picked")
+        XCTAssertEqual(DailyGameCopy12619.coinSamePick, "Pure Luck picked the same")
+        XCTAssertEqual(DailyGameCopy12619.coinComparisonHeading, "You vs Pure Luck (taps)")
+        XCTAssertEqual(
+            DailyGameCopy12619.coinComparisonValue(playerTapsCorrect: 7, coinTapsCorrect: 5, tapCardCount: 10),
+            "You 7/10 · Pure Luck 5/10"
+        )
+
+        let appRoot = repoRoot().appendingPathComponent("ios/Bain Luck/Bain Luck")
+        let fm = FileManager.default
+        let enumerator = fm.enumerator(at: appRoot, includingPropertiesForKeys: nil)
+        var oldNameHits: [String] = []
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift" else { continue }
+            let raw = try String(contentsOf: url, encoding: .utf8)
+            let stripped = raw
+                .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"(?m)//.*$"#, with: "", options: .regularExpression)
+            if stripped.contains("The Coin") {
+                oldNameHits.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(oldNameHits.isEmpty, "Decision 647: C forbids 'The Coin' in app code: \(oldNameHits)")
+    }
+
+    func testIsPlayedTodayInitializedFromLocalCompletionBeforeNetworkCall() {
+        let suiteName = "DailyGame12619Tests.Item18.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        let todayPT = "2026-12-04"
+
+        let unplayedVM = DailyGameViewModel12619(
+            tracker: tracker,
+            runClockLoop: false,
+            todayDayPT: todayPT
+        )
+        XCTAssertFalse(unplayedVM.isPlayedToday)
+
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: todayPT,
+                answers: Array(repeating: 0, count: 15),
+                timedOutIndices: []
+            )
+        )
+        let playedVM = DailyGameViewModel12619(
+            tracker: tracker,
+            runClockLoop: false,
+            todayDayPT: todayPT
+        )
+        XCTAssertTrue(
+            playedVM.isPlayedToday,
+            "isPlayedToday must reflect today's saved completion immediately before load() hits the network"
+        )
+    }
+
+    func testReloadIfPacificDayChangedRefreshesFinishedYesterdayEdition() async throws {
+        let suiteName = "DailyGame12619Tests.Piece1b.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        tracker.recordBetCheckAnswered()
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-03",
+                answers: Array(repeating: 0, count: 15),
+                timedOutIndices: []
+            )
+        )
+
+        let day1Edition = try JSONDecoder().decode(
+            DailyGameEdition12619.self,
+            from: Data(makeSampleEditionJSON(day: "2026-12-03").utf8)
+        )
+        let day2Edition = try JSONDecoder().decode(
+            DailyGameEdition12619.self,
+            from: Data(makeSampleEditionJSON(day: "2026-12-04").utf8)
+        )
+
+        var currentServedDay = "2026-12-03"
+        var loadCount = 0
+        let vm = DailyGameViewModel12619(
+            loader: {
+                loadCount += 1
+                return currentServedDay == "2026-12-03" ? day1Edition : day2Edition
+            },
+            tracker: tracker,
+            runClockLoop: false
+        )
+
+        var ptCalendar = Calendar(identifier: .gregorian)
+        ptCalendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let dec3Morning = try XCTUnwrap(ptCalendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 9, minute: 0)))
+        let dec3Late = try XCTUnwrap(ptCalendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 23, minute: 55)))
+        let dec4AfterMidnight = try XCTUnwrap(ptCalendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 0, minute: 1)))
+
+        // Initial load on Dec 3 restores yesterday's finished game.
+        await vm.reloadIfPacificDayChanged(date: dec3Morning)
+        XCTAssertEqual(loadCount, 1)
+        if case .finished = vm.phase {} else {
+            XCTFail("Expected finished phase on Dec 3 load, got \(vm.phase)")
+        }
+        XCTAssertEqual(vm.edition?.pack.id, "2026-12-03")
+
+        // Returning later the same Pacific day does not re-fetch.
+        await vm.reloadIfPacificDayChanged(date: dec3Late)
+        XCTAssertEqual(loadCount, 1)
+        if case .finished = vm.phase {} else {
+            XCTFail("Expected finished phase on same-day reload check, got \(vm.phase)")
+        }
+
+        // Crossing into the next Pacific day reloads today's new game.
+        currentServedDay = "2026-12-04"
+        await vm.reloadIfPacificDayChanged(date: dec4AfterMidnight)
+        XCTAssertEqual(loadCount, 2)
+        XCTAssertEqual(vm.edition?.pack.id, "2026-12-04")
+        if case .playingCard = vm.phase {} else {
+            XCTFail("Expected playingCard phase after midnight rollover, got \(vm.phase)")
+        }
+        XCTAssertFalse(vm.isPlayedToday)
+
+        // Guard against stripping the host's day-change wiring.
+        let hostSource = try String(
+            contentsOf: repoRoot().appendingPathComponent("ios/Bain Luck/Bain Luck/Views/DailyGameView12619.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(hostSource.contains("vm.reloadIfPacificDayChanged()"))
+    }
+
+    func testDecodesRealFifteenCardServerSetWithNullSliderCoinTapsAndComputesPureLuckCount() async throws {
+        // Matches `GET /api/guess/today` output from `guess_daily.py`:
+        // 15 cards (`side: 3, versus: 2, four: 4, leader: 1, chance: 5`) and 15 `coinTaps`
+        // where the 5 Hard slider cards carry JSON `null`.
+        let serverShapeJSON = """
+        {
+          "day": "2026-12-04",
+          "today_day": "2026-12-04",
+          "is_today": true,
+          "edition_code": "7Q",
+          "frozen_at": "2026-12-04T14:00:00Z",
+          "return_forecast_percent": 68,
+          "pack": {
+            "id": "2026-12-04",
+            "code": "7Q",
+            "asOf": "Fri Dec 4, 6:00 AM PT",
+            "perRound": 5,
+            "steps": [
+              {"name": "Easy", "how": "Above or below 50%? Which is more likely? One tap each."},
+              {"name": "Medium", "how": "Pick one of four."},
+              {"name": "Hard", "how": "Slide to the number. Closest wins."}
+            ],
+            "coinTaps": [0, 0, 0, 0, 1, 1, 0, 2, 2, 3, null, null, null, null, null],
+            "topics": ["Odd stuff", "Sports", "Stars"],
+            "cards": [
+              {"id":"r1","kind":"side","flavor":"side","ours":false,"topic":"Odd stuff","emoji":"🌌","extras":["❄️","🧭"],"prompt":"Green aurora visible from downtown Portland tonight","short":"Portland aurora","context":"Solar kp forecast is modest.","answer":18,"follow_targets":[{"market_id":91001,"short":"Portland aurora","topic":"Odd stuff"}]},
+              {"id":"r2","kind":"versus","flavor":"versus","ours":true,"topic":"Odd stuff","emoji":"☄️","prompt":"Which is more likely?","short":"Comet vs trench dive","context":"Viewing window vs vessel schedule.","options":[{"label":"Comet seen without binoculars","short":"Comet","emoji":"🔭","percent":66},{"label":"Research sub reaches 10km","short":"Sub dive","emoji":"🌊","percent":29}],"follow_targets":[{"market_id":91002,"short":"Comet","topic":"Odd stuff"},{"market_id":91003,"short":"Sub dive","topic":"Odd stuff"}]},
+              {"id":"r3","kind":"side","flavor":"side","ours":false,"topic":"Stars","emoji":"🏛️","extras":["🖼️","🎟️"],"prompt":"Civic art wing opens on schedule in October","short":"Art wing opens","context":"Structural inspection completed.","answer":72,"follow_targets":[{"market_id":91004,"short":"Art wing","topic":"Stars"}]},
+              {"id":"r4","kind":"versus","flavor":"versus","ours":true,"topic":"Sports","emoji":"⛴️","prompt":"Which happens sooner?","short":"Ferry vs rail line","context":"Municipal transit milestones.","options":[{"label":"Electric harbor ferry launches","short":"Ferry","emoji":"⚡","percent":34},{"label":"Mountain tunnel rail opens","short":"Rail line","emoji":"🚆","percent":61}],"follow_targets":[{"market_id":91005,"short":"Ferry","topic":"Sports"},{"market_id":91006,"short":"Rail line","topic":"Sports"}]},
+              {"id":"r5","kind":"side","flavor":"side","ours":false,"topic":"Odd stuff","emoji":"🌉","extras":["🎨","🌤️"],"prompt":"North span repaint finishes ahead of winter","short":"Bridge repaint","context":"Crew progress is halfway.","answer":41,"follow_targets":[{"market_id":91007,"short":"Bridge repaint","topic":"Odd stuff"}]},
+
+              {"id":"r6","kind":"four","flavor":"four","ours":false,"topic":"Sports","emoji":"⛵","extras":["💨","🏁"],"prompt":"Chance coastal regatta finishes under four hours","short":"Regatta speed","context":"Trade winds steady at 14 knots.","answer":27,"options":[12,27,45,68],"follow_targets":[{"market_id":91008,"short":"Regatta speed","topic":"Sports"}]},
+              {"id":"r7","kind":"four","flavor":"four","ours":false,"topic":"Odd stuff","emoji":"🌋","extras":["🛰️","🪨"],"prompt":"Seismic swarm stays below magnitude four","short":"Calm week","context":"Historical vent monitoring.","answer":54,"options":[8,19,39,54],"follow_targets":[{"market_id":91009,"short":"Calm week","topic":"Odd stuff"}]},
+              {"id":"r8","kind":"leader","flavor":"leader","ours":false,"topic":"Stars","emoji":"📚","prompt":"Pick the bestselling fiction imprint","short":"Book imprint","context":"Holiday pre-orders.","independent":false,"options":[{"label":"Oak Press","short":"Oak","emoji":"🌳","percent":44},{"label":"Pine House","short":"Pine","emoji":"🌲","percent":28},{"label":"Birch Books","short":"Birch","emoji":"🍃","percent":17},{"label":"Cedar Editions","short":"Cedar","emoji":"🪵","percent":11}],"follow_targets":[{"market_id":91010,"short":"Book imprint","topic":"Stars"}]},
+              {"id":"r9","kind":"four","flavor":"four","ours":false,"topic":"Odd stuff","emoji":"🧪","extras":["🔬","⚗️"],"prompt":"Battery pilot passes thousand-cycle target","short":"Cell test","context":"Bench trials mid-run.","answer":14,"options":[14,33,52,76],"follow_targets":[{"market_id":91011,"short":"Cell test","topic":"Odd stuff"}]},
+              {"id":"r10","kind":"four","flavor":"four","ours":false,"topic":"Sports","emoji":"⛷️","extras":["🏔️","🌨️"],"prompt":"Summit bowl opens by next weekend","short":"Bowl open","context":"Snowmaking overnight.","answer":48,"options":[16,29,48,63],"follow_targets":[{"market_id":91012,"short":"Bowl open","topic":"Sports"}]},
+
+              {"id":"r11","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"🏹","extras":["🎯","🥇"],"prompt":"Top seed holds overall cup lead","short":"Seed holds lead","context":"Two stages remaining.","answer":58,"roastHigh":"Way overconfident on the leader.","roastLow":"Underrating a clean lead.","follow_targets":[{"market_id":91013,"short":"Seed lead","topic":"Sports"}]},
+              {"id":"r12","kind":"chance","flavor":"straight","ours":false,"topic":"Odd stuff","emoji":"🚲","extras":["🛣️","🌱"],"prompt":"Bike-share trips top 500k next month","short":"Bike-share goal","context":"Mild autumn weather.","answer":44,"roastHigh":"Hard to hit in rainy weeks.","roastLow":"Ridership already beats last year.","follow_targets":[{"market_id":91014,"short":"Bike-share","topic":"Odd stuff"}]},
+              {"id":"r13","kind":"chance","flavor":"straight","ours":false,"topic":"Stars","emoji":"🎻","extras":["🎼","🏛️"],"prompt":"Symphony hall sells out opening night","short":"Opening night","context":"Single-ticket sales start Monday.","answer":67,"roastHigh":"Nearly full before doors open.","roastLow":"Suburban subscriptions lag a bit.","follow_targets":[{"market_id":91015,"short":"Opening night","topic":"Stars"}]},
+              {"id":"r14","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"🏄","extras":["🌊","☀️"],"prompt":"Break reaches 20 feet during swell alert","short":"Big swell","context":"Buoy readings climbing.","answer":73,"roastHigh":"Expecting a record wall of water.","roastLow":"Far calmer than the forecast.","follow_targets":[{"market_id":91016,"short":"Big swell","topic":"Sports"}]},
+              {"id":"r15","kind":"chance","flavor":"straight","ours":false,"topic":"Odd stuff","emoji":"🪁","extras":["🌬️","🏖️"],"prompt":"Steady 18-knot breeze on festival Saturday","short":"Festival breeze","context":"Marine layer clearing at noon.","answer":49,"roastHigh":"Stronger winds than most years.","roastLow":"Calmer afternoon expected.","follow_targets":[{"market_id":91017,"short":"Festival breeze","topic":"Odd stuff"}]}
+            ]
+          }
+        }
+        """
+
+        let data = Data(serverShapeJSON.utf8)
+        let edition = try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
+        XCTAssertEqual(edition.pack.cards.count, 15)
+        XCTAssertEqual(edition.pack.coinTaps?.count, 15)
+        let coinTaps = try XCTUnwrap(edition.pack.coinTaps)
+        XCTAssertTrue(coinTaps.prefix(10).allSatisfy { $0 != nil })
+        XCTAssertTrue(coinTaps.suffix(5).allSatisfy { $0 == nil })
+
+        let counts = Dictionary(grouping: edition.pack.cards, by: \.kind).mapValues(\.count)
+        XCTAssertEqual(counts[.chance], 5)
+        XCTAssertEqual(counts[.four], 4)
+        XCTAssertEqual(counts[.side], 3)
+        XCTAssertEqual(counts[.versus], 2)
+        XCTAssertEqual(counts[.leader], 1)
+
+        let suiteName = "DailyGame12619Tests.NullableCoinTaps.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        tracker.recordBetCheckAnswered()
+        let vm = DailyGameViewModel12619(
+            loader: { edition },
+            tracker: tracker,
+            runClockLoop: false
+        )
+        await vm.load(restoreSavedCompletion: false)
+
+        // Tap 10 tap cards (player hits 4: indices 0, 1, 2, 5; misses 3, 4, 6, 7, 8, 9)
+        // and lock in 5 slider cards (indices 10..14).
+        let playerGuesses = [0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 55, 42, 63, 70, 48]
+        for (idx, guess) in playerGuesses.enumerated() {
+            if DailyGameScoring12619.isTap(edition.pack.cards[idx]) {
+                vm.selectTapOption(guess)
+                vm.lockInCurrentAnswer()
+                if case let .revealedCard(reveal) = vm.phase {
+                    XCTAssertEqual(reveal.coinTapIndex, coinTaps[idx])
+                } else {
+                    XCTFail("Expected revealedCard for tap card \(idx)")
+                }
+            } else {
+                vm.updateSliderGuess(guess)
+                vm.lockInCurrentAnswer()
+                if case let .revealedCard(reveal) = vm.phase {
+                    XCTAssertNil(reveal.coinTapIndex, "Slider card \(idx) must reveal nil coinTapIndex")
+                } else {
+                    XCTFail("Expected revealedCard for slider card \(idx)")
+                }
+            }
+            vm.advanceAfterReveal()
+            if case .stepComplete = vm.phase {
+                vm.advanceToNextStep()
+            }
+        }
+
+        let coin = try XCTUnwrap(vm.coinComparison)
+        XCTAssertEqual(coin.totalTaps, 10)
+        XCTAssertEqual(coin.playerCorrect, 4)
+        XCTAssertEqual(coin.coinCorrect, 3)
+        XCTAssertEqual(
+            DailyGameCopy12619.coinComparisonValue(
+                playerTapsCorrect: coin.playerCorrect,
+                coinTapsCorrect: coin.coinCorrect,
+                tapCardCount: coin.totalTaps
+            ),
+            "You 4/10 · Pure Luck 3/10"
+        )
+    }
 }

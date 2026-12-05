@@ -933,6 +933,9 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.guess_daily_maintenance",
     # #14482 / 574: A: nightly /guess card writing pass under hard token/USD cap.
     "app.tasks.write_guess_daily_cards",
+    # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
+    "app.tasks.compute_guess_return_forecast",
+    "app.tasks.grade_guess_return_forecast",
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
@@ -7657,6 +7660,45 @@ def _prewarm_calibration_examples_best_effort() -> dict | None:
         return None
 
 
+@celery_app.task(bind=True, soft_time_limit=150, time_limit=180, name="app.tasks.prewarm_calibration_examples")
+def prewarm_calibration_examples_task(self):
+    """Standalone warmer for `/api/calibration/examples` buckets in Redis (#11527).
+
+    Decoupled from `precompute_calibration_main` so curve-point examples stay
+    warm even when the heavy main recompute is killed or rescheduled.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.routes.calibration import prewarm_calibration_examples
+    from app.tasks.base import _get_task_engine
+    from app.utils.single_flight import single_flight
+
+    async def _run():
+        engine = _get_task_engine()
+        session_maker = async_sessionmaker(
+            engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+        try:
+            summary = await prewarm_calibration_examples(
+                db_factory=session_maker,
+                skip_warm=True,
+                budget_seconds=120.0,
+            )
+            return {
+                "terminal": "partial" if summary.get("budget_exhausted") else "complete",
+                **summary,
+            }
+        finally:
+            await engine.dispose()
+
+    with single_flight("app.tasks.prewarm_calibration_examples", ttl_seconds=180) as lease:
+        if not lease.acquired:
+            return lease.skipped_result()
+        return _tracked_run("prewarm_calibration_examples", _run())
+
+
 # Queue 272 (#1459): the canonical compute is a single frozen-semantics CTE whose
 # wall time on the production population VARIES widely with concurrent DB load —
 # measured 605.8s at a quiet moment (18:24 UTC) but 910s under a 399-deep
@@ -8548,6 +8590,20 @@ def write_guess_daily_cards(self):
     """Write and stage tomorrow's PT /guess daily card draft (#14482, 574: A)."""
     from app.tasks.guess_daily import run_write_guess_daily_cards
     return _tracked_run("write_guess_daily_cards", run_write_guess_daily_cards())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.compute_guess_return_forecast")
+def compute_guess_return_forecast(self):
+    """Compute tomorrow's /guess return forecast rules + signed-in user scores (#14564)."""
+    from app.tasks.guess_daily import run_compute_guess_return_forecast
+    return _tracked_run("compute_guess_return_forecast", run_compute_guess_return_forecast())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.grade_guess_return_forecast")
+def grade_guess_return_forecast(self):
+    """Morning grade of /guess return forecast vs plain return rate (#14564)."""
+    from app.tasks.guess_daily import run_grade_guess_return_forecast
+    return _tracked_run("grade_guess_return_forecast", run_grade_guess_return_forecast())
 
 
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precompute_admin_matured_linkage")
@@ -11265,6 +11321,13 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(minute=15, hour=10),
         "options": {"queue": "heavy"},
     },
+    "prewarm-calibration-examples": {
+        # #11527: keep /api/calibration/examples buckets warm in 50h Redis on
+        # `background` independently of `precompute_calibration_main` on heavy.
+        "task": "app.tasks.prewarm_calibration_examples",
+        "schedule": crontab(minute=42),
+        "options": {"queue": "background", "expires": 1800},
+    },
     "calibration-beat-gauge-sampler": {
         # CAL-P084 (#2007): capture each beat's fixed gauge set before the
         # single-row phase ledger is overwritten by the next one.
@@ -11374,6 +11437,17 @@ celery_app.conf.beat_schedule = {
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
         "schedule": crontab(minute=0, hour=3),
+        "options": {"queue": "background"},
+    },
+    # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
+    "compute-guess-return-forecast": {
+        "task": "app.tasks.compute_guess_return_forecast",
+        "schedule": crontab(minute=15, hour=3),
+        "options": {"queue": "background"},
+    },
+    "grade-guess-return-forecast": {
+        "task": "app.tasks.grade_guess_return_forecast",
+        "schedule": crontab(minute=15, hour=15),
         "options": {"queue": "background"},
     },
 }

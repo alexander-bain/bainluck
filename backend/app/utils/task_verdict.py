@@ -733,6 +733,9 @@ ENFORCED_TASKS = frozenset({
     # #14515: Discover candidate base + Sports-day upcoming prewarm; a pass where
     # every Sports-day target failed and 0 keys filled must fail loudly, not read GREEN.
     "precompute_discover_candidate_base",
+    # #14564 / 606: A, 609: A: return forecast + morning grading.
+    "compute_guess_return_forecast",   # terminal + status + estimated_cost_usd
+    "grade_guess_return_forecast",     # terminal + n_graded + model_beats_plain
 })
 
 
@@ -847,6 +850,14 @@ def _classify(result: Any) -> TaskVerdict:
         return TaskVerdict(
             PARTIAL, f"complete_but_stopped_at:{result['stopped_at']}", authoritative=True
         )
+    if result.get("preview_authority_stopped") is True:
+        halt_reason = _as_str(result.get("preview_authority_halt_reason"))
+        reason = (
+            f"preview_authority_stopped:{halt_reason}"
+            if halt_reason
+            else "preview_authority_stopped"
+        )
+        return TaskVerdict(PARTIAL, reason, authoritative=True)
     # ``published`` is only consulted when the task reports it. A task that
     # publishes an artifact and says it did not is not complete, whatever its
     # terminal says.

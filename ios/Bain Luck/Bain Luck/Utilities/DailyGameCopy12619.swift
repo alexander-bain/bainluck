@@ -16,9 +16,8 @@ enum DailyGameCopy12619 {
     static let playedTodayBadge = "Played today"
     static let keptOnPhoneNote = "Kept on this phone for now"
 
-    static func editionSubtitle(asOf: String, code: String) -> String {
-        if asOf.isEmpty { return "Set \(code)" }
-        return "\(asOf) · Set \(code)"
+    static func editionSubtitle(asOf: String) -> String {
+        asOf.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func stepProgressLabel(stepIndex: Int, totalSteps: Int) -> String {
@@ -71,10 +70,32 @@ enum DailyGameCopy12619 {
     // MARK: - Card Reveal
     static let correctHeading = "Right on"
     static let lockedHeading = "The world says"
-    static let coinCompareTitle = "The Coin picked"
-    static let coinSamePick = "The Coin picked the same"
+    static let coinCompareTitle = "Pure Luck picked"
+    static let coinSamePick = "Pure Luck picked the same"
     static let timedOutNoSelectionLabel = "No pick locked in before 0:00"
     static let nextCardButton = "Next card"
+
+    // MARK: - Decision 632 / 653: C (Pre-Card-1 Bet Check)
+    static let betCheckPrompt = "Quick one before you start: can you bet on anything here?"
+    static let betCheckBeginButton = "Start card 1"
+
+    static func betCheckOptionLabel(_ choice: DailyGameBetCheckChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Yes"
+        case .no:
+            return "No"
+        }
+    }
+
+    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Nope. Nothing to bet, nothing to buy."
+        case .no:
+            return "Right. Nothing to bet, nothing to buy."
+        }
+    }
 
     static func seeStepSummaryButton(stepName: String) -> String {
         "See \(stepName) summary"
@@ -108,16 +129,26 @@ enum DailyGameCopy12619 {
         "On to \(nextStepName)"
     }
 
+    /// Call 158 (#14803 Row 2): pairs the next round's name with its lowercase server instruction.
+    static func nextRoundInstruction(nextStepName: String, serverHow: String) -> String {
+        let trimmed = serverHow.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else {
+            return "Next round, \(nextStepName)."
+        }
+        let lowercasedStart = String(first).lowercased() + trimmed.dropFirst()
+        return "Next round, \(nextStepName): \(lowercasedStart)"
+    }
+
     // MARK: - Finished Recap
     static let finishedTitle = "Today's Result"
     static let finishedSubtitle = "All 15 cards finished"
     static let pointsSuffix = "pts"
     static let stepBreakdownHeading = "Step by step"
     static let topicBreakdownHeading = "Your numbers by topic"
-    static let coinComparisonHeading = "You vs The Coin (taps)"
+    static let coinComparisonHeading = "You vs Pure Luck (taps)"
 
     static func coinComparisonValue(playerTapsCorrect: Int, coinTapsCorrect: Int, tapCardCount: Int) -> String {
-        "You \(playerTapsCorrect)/\(tapCardCount) · Coin \(coinTapsCorrect)/\(tapCardCount)"
+        "You \(playerTapsCorrect)/\(tapCardCount) · Pure Luck \(coinTapsCorrect)/\(tapCardCount)"
     }
 
     static func scoreRatioLabel(points: Int, maxPoints: Int) -> String {
@@ -136,5 +167,73 @@ enum DailyGameCopy12619 {
 
     static func stepScorePoints(_ points: Int) -> String {
         "\(points) pts"
+    }
+
+    // MARK: - Post-Result (`627: A` & `633`)
+    static let backTomorrowPrompt = "Back tomorrow?"
+
+    static func backTomorrowChoiceLabel(_ choice: DailyGameBackTomorrowChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Yes"
+        case .maybe:
+            return "Maybe"
+        case .no:
+            return "No"
+        }
+    }
+
+    static func returnForecastText(percent: Int) -> String {
+        "Chance you're back tomorrow: \(percent)%"
+    }
+
+    static func challengeHeading(score: Int) -> String {
+        "Which friend could beat \(score)? 🤔"
+    }
+
+    static let challengeBody = "Send today's 15-card run to a friend and see how their picks compare."
+    static let challengeShareCTA = "Send challenge"
+
+    static func challengeShareText(
+        score: Int,
+        maxScore: Int,
+        playerName: String? = nil,
+        day: String? = nil,
+        groupCode: String? = nil
+    ) -> String {
+        let url = DailyGameChallengeLink639A.buildURL(
+            score: score,
+            maxScore: maxScore,
+            playerName: playerName,
+            day: day,
+            groupCode: groupCode
+        )
+        return "I scored \(score) / \(maxScore) on today's Bain Luck. Think you can beat it?\n\(url.absoluteString)"
+    }
+
+    static let followBridgeHeading = "Follow what you picked"
+    static let followBridgeBody = "Keep up to three topics from today's run on My Stuff as their odds move."
+    static let followActionLabel = "Follow"
+    static let followingActionLabel = "Following"
+    static let reminderHeading = "Play again tomorrow"
+    static let reminderBody = "One reminder at 9:00 AM on days you have not played."
+    static let reminderAcceptCTA = "Remind me tomorrow"
+    static let accountHeading = "Save your score"
+    static let accountBody = "Sign in to keep today's plays and follows synced across devices."
+    static let accountSignInCTA = "Sign in"
+    static let continueCTA = "Continue"
+    static let notNowCTA = "Not now"
+    static let postResultDoneNote = "You're all set for today."
+
+    // MARK: - Group Board Name Prompt & Actions (`654: B`)
+    static let boardNameSheetTitle = "Choose your board name"
+    static let boardNameSheetBody = "Shown on your group's standings. Up to 12 characters."
+    static let boardNameFieldPlaceholder = "Your name"
+    static let boardNameCancelCTA = "Cancel"
+    static let boardAddMyScoreCTA = "Add my score"
+    static let boardTryAgainCTA = "Try again"
+
+    static func boardNameConfirmCTA(forChallenge: Bool) -> String {
+        forChallenge ? challengeShareCTA : boardAddMyScoreCTA
     }
 }

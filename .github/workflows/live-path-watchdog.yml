@@ -1692,10 +1692,7 @@ jobs:
     - id: db_199_10661_a_held_kalshi_game_no_longer_holds
       name: '#10661 a held Kalshi game no longer holds the games after it (real Postgres)'
       if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
-      run: "set -o pipefail\npython -m pytest tests/integration/test_kalshi_price_lock_budget_pg_10661.py \\\n  tests/integration/test_kalshi_skip_locked_row_10090_pg.py\
-        \ \\\n  -v -rs 2>&1 | tee /tmp/pricelock10661.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/pricelock10661.txt; then\n  echo \"::error::#10661\
-        \ price lock budget gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]13 passed[,[:space:]]\" /tmp/pricelock10661.txt\
-        \ || {\n  echo \"::error::#10661 price lock budget gate did not run all thirteen cases\"\n  exit 1\n}\n"
+      run: "set -o pipefail\npython -m pytest tests/integration/test_kalshi_price_lock_budget_pg_10661.py \\\n  tests/integration/test_kalshi_skip_locked_row_10090_pg.py \\\n  tests/integration/test_kalshi_ask_ceiling_lock_timeout_pg_14651.py \\\n  tests/integration/test_ws_rerank_and_pm_price_skip_locked_pg_14775.py \\\n  -v -rs 2>&1 | tee /tmp/pricelock10661.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/pricelock10661.txt; then\n  echo \"::error::#10661 price lock budget gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]17 passed[,[:space:]]\" /tmp/pricelock10661.txt || {\n  echo \"::error::#10661 price lock budget gate did not run all seventeen cases\"\n  exit 1\n}\n"
     - id: db_200_10090_a_live_quote_is_written_beside_a_s
       name: '#10090 a live quote is written beside a slow non-live transaction (real Postgres)'
       if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
@@ -2526,6 +2523,20 @@ jobs:
         fi
         grep -qE "[^0-9]2 passed([,[:space:]]|$)" /tmp/trending14324.txt || {
           echo "::error::#14324 search trending entities gate did not execute both cases"
+          exit 1
+        }
+    - name: "#14564 nightly return forecast and morning grade survive missing optional tables (real Postgres)"
+      id: db_14564_guess_return_forecast_pg
+      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      run: |
+        set -o pipefail
+        python -m pytest tests/integration/test_guess_return_forecast_14564_pg.py -v -rs 2>&1 | tee /tmp/forecast14564.txt
+        if grep -qiE "[0-9]+ skipped" /tmp/forecast14564.txt; then
+          echo "::error::#14564 return forecast savepoint gate SKIPPED — the gate did not run"
+          exit 1
+        fi
+        grep -qE "[^0-9]1 passed([,[:space:]]|$)" /tmp/forecast14564.txt || {
+          echo "::error::#14564 return forecast savepoint gate did not pass"
           exit 1
         }
 

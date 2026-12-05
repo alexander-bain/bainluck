@@ -362,6 +362,19 @@ RECEIPT_GRAPH_MAX_AGE_S = 300.0
 RECEIPT_GRAPH_MAX_AGE_ENV = "PREVIEW_AT_RECEIPT_GRAPH_MAX_AGE_S"
 #: The receipt worker logs its cumulative `receipt_preview_stats` at most this often.
 RECEIPT_STATS_LOG_INTERVAL_S = 60.0
+#: #14652: summarize stopped preview authority at most once per minute per venue.
+PREVIEW_AUTHORITY_STOPPED_LOG_INTERVAL_S = 60.0
+#: #14652: bound fire-and-forget /api/health marker writes so slow Redis never stalls the loop.
+PREVIEW_AUTHORITY_MARKER_TIMEOUT_S = 0.5
+
+
+def _is_preview_authority_stopped(preview, exc: Optional[BaseException] = None) -> bool:
+    """True when DNPL preview authority has halted for this worker process."""
+    if getattr(preview, "is_halted", False) or getattr(preview, "_halted", False):
+        return True
+    if exc is not None and isinstance(exc, RuntimeError):
+        return "authority_stopped" in str(exc)
+    return False
 #: #10090: a headline input the receipt path cannot preview (any headline-clock
 #: fallback) makes its event's next stamp URGENT: it skips the blend floor (a
 #: 5 s CPU throttle on Polymarket) down to this minimum since the last stamp,
@@ -3933,7 +3946,12 @@ class LiveBlendRefresher:
         self._preview_maintenance_closed = False
         self.preview_stats: dict[str, int] = {
             "published": 0, "revoked": 0, "fenced": 0, "publish_errors": 0,
+            "authority_stopped": 0, "authority_marker_errors": 0,
         }
+        self.preview_authority_stopped: bool = False
+        self._authority_stopped_logged_at: Optional[float] = None
+        self._authority_stopped_suppressed: dict[str, int] = {}
+        self._authority_marker_task: Optional[asyncio.Task] = None
         #: #10090 preview receipt — capacity passes by `end`, and the
         #: per-minute line itself (`app.utils.preview_receipt`). Log only.
         self._capacity_ends: dict[str, int] = {}
@@ -10389,6 +10407,71 @@ class LiveBlendRefresher:
             return await send(*args)
         return call
 
+    async def _write_preview_authority_marker(self, reason: str) -> None:
+        from app.utils.dnpl_authority_registry import build_preview_authority_stopped_marker
+
+        built = build_preview_authority_stopped_marker(self.source, reason)
+        if built is None:
+            return
+        key, payload_json, ttl_s = built
+        try:
+            await asyncio.wait_for(
+                self._client().set(key, payload_json, ex=ttl_s),
+                timeout=PREVIEW_AUTHORITY_MARKER_TIMEOUT_S,
+            )
+        except Exception:
+            self.preview_stats["authority_marker_errors"] = (
+                self.preview_stats.get("authority_marker_errors", 0) + 1
+            )
+
+    def _schedule_preview_authority_marker(self, reason: str) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._authority_marker_task is not None and not self._authority_marker_task.done():
+            return
+        self._authority_marker_task = loop.create_task(
+            self._write_preview_authority_marker(reason),
+            name=f"preview-authority-marker-{self.source}",
+        )
+
+    def _note_preview_authority_stopped(self, phase: str, preview) -> None:
+        """Record stopped preview authority cleanly: loud once, then once per minute without traceback."""
+        self.preview_stats["authority_stopped"] = self.preview_stats.get("authority_stopped", 0) + 1
+        self.preview_authority_stopped = True
+        reason = getattr(preview, "halt_reason", None) or "authority_stopped"
+        self.stats["preview_authority_stopped"] = True
+        self.stats["preview_authority_halt_reason"] = reason
+        now = _mono()
+        if self._authority_stopped_logged_at is None:
+            logger.warning(
+                "live_blend_refresh[%s]: preview authority stopped "
+                "(reason=%s, phase=%s); backing off previews and summarizing once per minute",
+                self.source, reason, phase,
+            )
+            self._schedule_preview_authority_marker(reason)
+            self._authority_stopped_logged_at = now
+            self._authority_stopped_suppressed.clear()
+            return
+        self._authority_stopped_suppressed[phase] = (
+            self._authority_stopped_suppressed.get(phase, 0) + 1
+        )
+        elapsed_s = now - self._authority_stopped_logged_at
+        if elapsed_s >= PREVIEW_AUTHORITY_STOPPED_LOG_INTERVAL_S:
+            total = sum(self._authority_stopped_suppressed.values())
+            breakdown = ", ".join(
+                f"{k}={v}" for k, v in sorted(self._authority_stopped_suppressed.items())
+            )
+            logger.warning(
+                "live_blend_refresh[%s]: preview authority still stopped "
+                "(reason=%s, suppressed=%d in %.0fs: %s)",
+                self.source, reason, total, elapsed_s, breakdown,
+            )
+            self._schedule_preview_authority_marker(reason)
+            self._authority_stopped_suppressed.clear()
+            self._authority_stopped_logged_at = now
+
     async def claim_preview_display(self) -> Optional[int]:
         """Claim this process's display epoch at startup, before any frame.
 
@@ -10401,15 +10484,21 @@ class LiveBlendRefresher:
         """
         if not self.preview:
             return None
-        try:
-            from app.utils.blend_preview import registry
-            from app.utils.market_quote_push import _checkout
+        from app.utils.blend_preview import registry
+        from app.utils.market_quote_push import _checkout
 
-            preview = registry()
+        preview = registry()
+        if _is_preview_authority_stopped(preview):
+            self._note_preview_authority_stopped("claim", preview)
+            return None
+        try:
             async with asyncio.timeout(1):
                 if preview.claim_lock is None:
                     preview.claim_lock = _new_claim_lock()
                 async with preview.claim_lock:
+                    if _is_preview_authority_stopped(preview):
+                        self._note_preview_authority_stopped("claim", preview)
+                        return None
                     if preview.unclaimed(self.source):
                         pool = self._client().connection_pool
                         connection = await _checkout(pool)
@@ -10422,7 +10511,10 @@ class LiveBlendRefresher:
                         finally:
                             await pool.release(connection)
             return preview.claim_of(self.source)
-        except Exception:
+        except Exception as exc:
+            if _is_preview_authority_stopped(preview, exc):
+                self._note_preview_authority_stopped("claim", preview)
+                return None
             self.preview_stats["publish_errors"] += 1
             logger.warning(
                 "live_blend_refresh[%s]: preview display claim failed at startup",
@@ -10435,6 +10527,8 @@ class LiveBlendRefresher:
         from app.utils.market_quote_push import _checkout
 
         preview = registry()
+        if _is_preview_authority_stopped(preview):
+            return (None, [], set(), None) if include_candidates else (None, [])
         if preview.claim_lock is None:
             preview.claim_lock = _new_claim_lock()
         pool = self._client().connection_pool
@@ -10446,6 +10540,8 @@ class LiveBlendRefresher:
         lock = (preview.claim_lock if include_candidates or preview.unclaimed(self.source)
                 else contextlib.nullcontext())
         async with lock:
+            if _is_preview_authority_stopped(preview):
+                return (None, [], set(), None) if include_candidates else (None, [])
             connection = await _checkout(pool)
             try:
                 if preview.unclaimed(self.source):
@@ -10464,6 +10560,10 @@ class LiveBlendRefresher:
     def _start_preview_maintenance(self):
         # One bounded pass per source per 30 seconds, independent of flush
         # cadence. No DB candidate scan or HKEYS on the admission path.
+        from app.utils.blend_preview import registry
+
+        if _is_preview_authority_stopped(registry()):
+            return
         if (not self._owns_preview_maintenance or self._preview_maintenance_closed or
                 time.monotonic() < self._preview_maintenance_after or
                 (self._preview_maintenance_task is not None and
@@ -10520,9 +10620,12 @@ class LiveBlendRefresher:
         end, attempted, idle_attempted, policy_attempted = None, 0, 0, 0
         reclaimed_before = self.preview_stats.get("capacity_reclaimed", 0)
         counts = self._preview_capacity_counts((), (), None)
+        preview = registry()
+        if _is_preview_authority_stopped(preview):
+            self._note_preview_authority_stopped("capacity", preview)
+            return
         try:
             async with asyncio.timeout(1) as budget:
-                preview = registry()
                 if preview.ledger:
                     # Local-only clean residue is absent from Redis's hints.
                     # Reconcile it before the receipt, even if no shared
@@ -10660,11 +10763,15 @@ class LiveBlendRefresher:
                     idle_attempted = len(idle_targets)
                     await self._retire_idle_preview_events(idle_targets, ticket, deadline_ms, when)
                 end = "done"
-        except Exception:
-            end = "error"
-            self.preview_stats["publish_errors"] += 1
-            logger.warning("live_blend_refresh[%s]: preview capacity maintenance incomplete",
-                           self.source, exc_info=True)
+        except Exception as exc:
+            if _is_preview_authority_stopped(preview, exc):
+                end = "authority_stopped"
+                self._note_preview_authority_stopped("capacity", preview)
+            else:
+                end = "error"
+                self.preview_stats["publish_errors"] += 1
+                logger.warning("live_blend_refresh[%s]: preview capacity maintenance incomplete",
+                               self.source, exc_info=True)
         finally:
             # A cancelled pass (shutdown) leaves end unset and logs nothing.
             if end is not None:
@@ -10883,14 +10990,22 @@ class LiveBlendRefresher:
     async def _preview_admission_read(self) -> Optional[int]:
         """Read-before-admit ticket, without capacity scans on the flush path."""
         from app.utils.blend_preview import registry
-        if not registry().ledger:
+
+        preview = registry()
+        if not preview.ledger:
+            return None
+        if _is_preview_authority_stopped(preview):
+            self._note_preview_authority_stopped("admission", preview)
             return None
         self._start_preview_maintenance()
         try:
             async with asyncio.timeout(PREVIEW_ADMISSION_READ_BUDGET_S):
                 before, _ = await self._preview_ticket()
                 return before
-        except Exception:
+        except Exception as exc:
+            if _is_preview_authority_stopped(preview, exc):
+                self._note_preview_authority_stopped("admission", preview)
+                return None
             self.preview_stats["publish_errors"] += 1
             logger.warning("live_blend_refresh[%s]: preview admission read unavailable", self.source,
                            exc_info=True)
@@ -10900,6 +11015,9 @@ class LiveBlendRefresher:
         from app.utils.blend_preview import PREVIEW_STATUSES, registry
 
         preview = registry()
+        if _is_preview_authority_stopped(preview):
+            self._note_preview_authority_stopped("retirement", preview)
+            return
         for event_id, (event, _group) in grouped.items():
             if event_id not in self.preview_events:
                 continue
@@ -10936,6 +11054,9 @@ class LiveBlendRefresher:
         from app.utils.blend_preview import registry
 
         preview = registry()
+        if _is_preview_authority_stopped(preview):
+            self._note_preview_authority_stopped("retirement", preview)
+            return
         try:
             async with asyncio.timeout(.25):
                 # Close the preview first, including if the durable advance
@@ -10962,7 +11083,10 @@ class LiveBlendRefresher:
                     preview.retire_read(event_id, self.source, durable - 1, ticket,
                                         committed_rev=durable),
                 ])
-        except Exception:
+        except Exception as exc:
+            if _is_preview_authority_stopped(preview, exc):
+                self._note_preview_authority_stopped("retirement", preview)
+                return
             self.preview_stats["publish_errors"] += 1
             logger.warning("live_blend_refresh[%s]: preview retirement incomplete", self.source,
                            exc_info=True)
@@ -10995,16 +11119,26 @@ class LiveBlendRefresher:
                 prepared.extend(await self._prepare_ledger_previews(chunk))
             return prepared
         send_before = min((item["send_before"] for item in idle), default=None)
-        try:
-            from app.utils.blend_preview import registry
-            from app.utils.market_quote_push import _checkout
+        from app.utils.blend_preview import registry
+        from app.utils.market_quote_push import _checkout
 
-            preview = registry()
+        preview = registry()
+        if _is_preview_authority_stopped(preview):
+            self._note_preview_authority_stopped("settlement", preview)
+            if idle:
+                raise PreviewSettlementUncertain("authority stopped")
+            return []
+        try:
             async with asyncio.timeout(1):
                 if preview.claim_lock is None:
                     preview.claim_lock = _new_claim_lock()
                 pool = self._client().connection_pool
                 async with preview.claim_lock:
+                    if _is_preview_authority_stopped(preview):
+                        self._note_preview_authority_stopped("settlement", preview)
+                        if idle:
+                            raise PreviewSettlementUncertain("authority stopped")
+                        return []
                     held_from = _mono()
                     connection = await _checkout(pool)
                     first_error = None
@@ -11050,6 +11184,11 @@ class LiveBlendRefresher:
                                 raise first_error
                             raise
         except Exception as exc:
+            if _is_preview_authority_stopped(preview, exc):
+                self._note_preview_authority_stopped("settlement", preview)
+                if idle:
+                    raise PreviewSettlementUncertain("authority stopped") from exc
+                return []
             self.preview_stats["publish_errors"] += 1
             logger.warning(
                 "live_blend_refresh[%s]: ledger preview settlement incomplete (%s operations)",
@@ -11093,16 +11232,19 @@ class LiveBlendRefresher:
             if chunk:
                 await self._publish_previews(chunk)
             return
+        import json
+
+        from app.utils.blend_preview import (
+            FENCE_PUBLISH_SCRIPT, fence_owner_key, registry,
+        )
+        from app.utils.live_push import event_channel
+        from app.utils.market_quote_push import _checkout
+
+        preview = registry()
+        if _is_preview_authority_stopped(preview):
+            self._note_preview_authority_stopped("publication", preview)
+            return
         try:
-            import json
-
-            from app.utils.blend_preview import (
-                FENCE_PUBLISH_SCRIPT, fence_owner_key, registry,
-            )
-            from app.utils.live_push import event_channel
-            from app.utils.market_quote_push import _checkout
-
-            preview = registry()
             owner_key = fence_owner_key(self.source)
             async with asyncio.timeout(1):
                 if preview.claim_lock is None:
@@ -11114,6 +11256,9 @@ class LiveBlendRefresher:
                 urgent = getattr(preview.claim_lock, "urgent", None)
                 async with (urgent() if refused is not None and urgent is not None
                             else preview.claim_lock):
+                    if _is_preview_authority_stopped(preview):
+                        self._note_preview_authority_stopped("publication", preview)
+                        return
                     if prepare_frames is not None:
                         waited = _mono() - lock_asked
                         lw = self._receipt_lock_wait
@@ -11187,6 +11332,9 @@ class LiveBlendRefresher:
                     self.source, fenced, preview.epoch, owner or "missing",
                 )
         except Exception as exc:
+            if _is_preview_authority_stopped(preview, exc):
+                self._note_preview_authority_stopped("publication", preview)
+                return
             self.preview_stats["publish_errors"] += 1
             if prepare_frames is not None and isinstance(exc, TimeoutError):
                 self._receipt_lock_wait[3] += 1

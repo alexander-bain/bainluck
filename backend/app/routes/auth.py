@@ -7,6 +7,7 @@ and profile management.
 
 import logging
 import os
+import secrets
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
@@ -23,8 +24,10 @@ from app.models.models import (
     DeviceToken,
     DiscoverInteraction,
     GuessCardUserRating,
+    GuessReturnUserForecast,
     OscarsPoolMember,
     PredictionChallenge,
+    RankingGrade,
     SearchQueryLog,
     User,
     UserFavorite,
@@ -69,6 +72,8 @@ _ACCOUNT_OWNED_ROWS = [
     (DiscoverInteraction, DiscoverInteraction.user_id),
     # 581: C / 588: A — signed-in per-card/roast rating rows; aggregate totals remain in guess_card_ratings.
     (GuessCardUserRating, GuessCardUserRating.user_id),
+    # 609: A (#14564) — signed-in daily return forecasts and settlement rows.
+    (GuessReturnUserForecast, GuessReturnUserForecast.user_id),
 ]
 
 #: Rows that belong to something other than the account and would damage
@@ -856,6 +861,16 @@ async def delete_account(
         await db.execute(
             sa_update(model).where(column == user_id).values(**blanked)
         )
+    # #14679 follow-up: helper ranking grades store `"user:<uid>"` as a plain string
+    # grader identifier (no FK to users.id). Replace with a fresh random per-deletion
+    # name so each deleted helper's answers stay distinct and countable with zero link
+    # back to the account or user_id.
+    anon_grader = f"deleted:{secrets.token_hex(6)}"
+    await db.execute(
+        sa_update(RankingGrade)
+        .where(RankingGrade.grader == f"user:{user_id}")
+        .values(grader=anon_grader)
+    )
 
     # The ORM object is now stale. `expunge` RAISES on an instance that is not
     # in this session, and whether it is depends on FastAPI handing

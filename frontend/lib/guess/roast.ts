@@ -50,7 +50,7 @@ const EXACT_LINES = [
 const HOT_LINE = "{n} {has} been the closest three cards running. Somebody check {n}’s phone.";
 const ALL_HIGH_LINE = "Every one of you guessed too high. In this room, everything happens.";
 const ALL_LOW_LINE = "Every one of you guessed too low. According to this room, nothing ever happens.";
-const COIN_LINE = "The Coin beat {n} on that one. It was not even listening.";
+const COIN_LINE = "Pure Luck beat {n} on that one. It was not even listening.";
 
 interface Slot {
   /** The player's whole name, as the game keeps it. */
@@ -82,8 +82,9 @@ export function fillLine(
   values: Record<string, string | number> = {},
   everyone: boolean = false,
 ): string {
-  const many = names.length > 1;
   const said = sayNames(names, everyone);
+  const isYou = names.length === 1 && said.trim().toLowerCase() === "you";
+  const many = names.length > 1 || isYou;
   const map: Record<string, string> = {
     s: many ? "" : "s",
     has: many ? "have" : "has",
@@ -97,6 +98,9 @@ export function fillLine(
     if (key === "n") {
       const before = template.slice(0, at).trimEnd();
       const opensSentence = before === "" || /[.!?]$/.test(before);
+      if (isYou) {
+        return opensSentence ? "You" : "you";
+      }
       return opensSentence ? said.charAt(0).toUpperCase() + said.slice(1) : said;
     }
     return key in map ? map[key] : whole;

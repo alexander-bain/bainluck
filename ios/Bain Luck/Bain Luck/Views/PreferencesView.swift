@@ -87,6 +87,7 @@ enum PreferencesOnboardingDestination14217: String, Identifiable {
 struct PreferencesView: View {
     @EnvironmentObject private var authManager: AuthManager
     @StateObject private var viewModel: PreferencesViewModel
+    @ObservedObject private var dailyLabelingStore14562 = DailyLabelingStore14562.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.followManager295A) private var followManager
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -152,6 +153,7 @@ struct PreferencesView: View {
     @State private var telemetryPersistence = TelemetryConsent.shared.persistence
     @State private var groupingMachineryEnabled = false
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
+    @State private var labelerReminderEnabled = false
     @State private var notificationAuthStatus: UNAuthorizationStatus = NotificationManager.shared.cachedAuthorizationStatus
     @State private var wasBackgroundedForNotificationRefresh = false
     #if DEBUG
@@ -200,6 +202,7 @@ struct PreferencesView: View {
                 }
             }
             AnalyticsService.trackScreen(name: "preferences", type: "preferences")
+            labelerReminderEnabled = LabelerDailyReminder14562.shared.isEnabled(for: authManager.user?.id)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -927,6 +930,55 @@ struct PreferencesView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("preferences-about-row")
 
+            if authManager.isListedLabeler {
+                NavigationLink {
+                    DailyLabelingView14562()
+                } label: {
+                    TodayLabelingRow14562(
+                        remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                        dailyStreak: dailyLabelingStore14562.dailyStreak,
+                        surfaceStyle: .card
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Toggle(isOn: Binding(
+                    get: { labelerReminderEnabled },
+                    set: { desired in
+                        guard let userId = authManager.user?.id else { return }
+                        Task {
+                            if desired {
+                                let status = await NotificationManager.shared.requestStandardPermissionForGameAlerts()
+                                let granted = GameAlertsPreference13083.isNotificationAuthorized(status)
+                                LabelerDailyReminder14562.shared.setEnabled(granted, for: userId)
+                                labelerReminderEnabled = granted
+                            } else {
+                                LabelerDailyReminder14562.shared.setEnabled(false, for: userId)
+                                labelerReminderEnabled = false
+                            }
+                            await LabelerDailyReminder14562.shared.sync(
+                                userId: userId,
+                                isListedLabeler: true,
+                                remainingCount: dailyLabelingStore14562.remainingDailyCount
+                            )
+                        }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Daily labeling reminder")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Text("On-device alert at 9:15 AM that opens Today's Labeling")
+                            .font(.caption2)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                }
+                .padding(14)
+                .background(Color.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+            }
+
             if authManager.isAdmin {
                 NavigationLink {
                     DiscoverLabelingView()
@@ -1550,13 +1602,12 @@ struct PreferencesView: View {
     // MARK: - Shared Components
 
     private func sectionHeader(emoji: String, title: String, count: Int?) -> some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(emoji) \(title)")
                 .font(.title3).fontWeight(.bold)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 1 : nil)
-                .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.68 : 1.0)
-                .allowsTightening(true)
-            Spacer()
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
             if let count, count > 0 {
                 HStack(spacing: 2) {
                     Text("\(count)")
@@ -1567,7 +1618,19 @@ struct PreferencesView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.tertiary)
                 }
+                .fixedSize()
             }
+        }
+        .padding(.horizontal)
+    }
+
+    static func signedOutInterestsHeaderForTesting() -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("✨ Your Interests")
+                .font(.title3).fontWeight(.bold)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
         }
         .padding(.horizontal)
     }

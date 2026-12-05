@@ -447,6 +447,14 @@ final class FollowManager295A: ObservableObject {
             save()
             userActionRevision &+= 1
             AnonymousFunnelCounts608A.shared.recordFirstFollow()
+            let isFirstRunSetPlaceholder = added.kind == .subject
+                && added.slug.hasPrefix(Self.firstRunSetSlugPrefix14488)
+            if defaults === UserDefaults.standard && !isFirstRunSetPlaceholder {
+                AccountPitchMomentController14536.shared.recordFirstFollow(
+                    subjectName: added.name,
+                    isAuthenticated: isAuthenticated
+                )
+            }
             notifyFollowAction(didAddFollow: true)
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()

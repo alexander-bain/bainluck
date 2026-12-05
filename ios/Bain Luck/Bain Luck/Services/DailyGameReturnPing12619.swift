@@ -22,6 +22,8 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         static let lastPingSentDayPT = "bl_12619_last_ping_sent_day_pt"
         static let localAnswersDayPT = "bl_12619_local_answers_day_pt"
         static let localAnswersData = "bl_12619_local_answers_json"
+        static let betCheckAnswered = "bl_12619_bet_check_answered"
+        static let playedDaysHistoryPT = "bl_12619_played_days_pt"
     }
 
     typealias PayloadSender = @Sendable (
@@ -34,6 +36,19 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         let dayPT: String
         let answers: [Int?]
         let timedOutIndices: [Int]
+        let stepTimes: [Int]?
+
+        init(
+            dayPT: String,
+            answers: [Int?],
+            timedOutIndices: [Int],
+            stepTimes: [Int]? = nil
+        ) {
+            self.dayPT = dayPT
+            self.answers = answers
+            self.timedOutIndices = timedOutIndices
+            self.stepTimes = stepTimes
+        }
     }
 
     private let defaults: UserDefaults
@@ -81,11 +96,16 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         }
     }
 
-    /// True if this phone already reached the 5-card Easy milestone on `dayPT`.
+    /// True if this phone already reached the 5-card Easy milestone on `dayPT`,
+    /// or has a local completion saved for `dayPT` without network.
     func isPlayedToday(dayPT: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return defaults.string(forKey: StorageKey.playedTodayDayPT) == dayPT
+        if defaults.string(forKey: StorageKey.playedTodayDayPT) == dayPT {
+            return true
+        }
+        return defaults.string(forKey: StorageKey.localAnswersDayPT) == dayPT
+            && defaults.data(forKey: StorageKey.localAnswersData) != nil
     }
 
     /// Stored first-played Pacific calendar day (`YYYY-MM-DD`), if any.
@@ -118,6 +138,7 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
     func recordPlayedToday(dayPT: String) -> [String: Any]? {
         lock.lock()
         defaults.set(dayPT, forKey: StorageKey.playedTodayDayPT)
+        recordPlayedDayHistoryLocked(dayPT)
 
         let firstDay: String
         if let stored = defaults.string(forKey: StorageKey.firstPlayedDayPT), !stored.isEmpty, stored <= dayPT {
@@ -157,6 +178,7 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         lock.lock()
         defaults.set(snapshot.dayPT, forKey: StorageKey.localAnswersDayPT)
         defaults.set(data, forKey: StorageKey.localAnswersData)
+        recordPlayedDayHistoryLocked(snapshot.dayPT)
         lock.unlock()
     }
 
@@ -169,6 +191,75 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         return try? JSONDecoder().decode(CompletionSnapshot.self, from: data)
     }
 
+    var hasAnsweredBetCheck: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults.bool(forKey: StorageKey.betCheckAnswered)
+    }
+
+    func recordBetCheckAnswered() {
+        lock.lock()
+        defaults.set(true, forKey: StorageKey.betCheckAnswered)
+        lock.unlock()
+    }
+
+    /// Current consecutive Pacific-day streak ending today (`referenceDayPT`) or still active from yesterday.
+    func currentStreak(on referenceDayPT: String = DailyGameBadge625A.pacificDayString()) -> Int {
+        lock.lock()
+        var playedDays = Set(defaults.stringArray(forKey: StorageKey.playedDaysHistoryPT) ?? [])
+        if let today = defaults.string(forKey: StorageKey.playedTodayDayPT), !today.isEmpty {
+            playedDays.insert(today)
+        }
+        if let local = defaults.string(forKey: StorageKey.localAnswersDayPT),
+           !local.isEmpty,
+           defaults.data(forKey: StorageKey.localAnswersData) != nil {
+            playedDays.insert(local)
+        }
+        lock.unlock()
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = Self.pacificTimeZone
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = Self.pacificTimeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+
+        guard let refDate = formatter.date(from: referenceDayPT) else { return 0 }
+        let startAnchor: Date
+        if playedDays.contains(referenceDayPT) {
+            startAnchor = refDate
+        } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: refDate),
+                  playedDays.contains(formatter.string(from: yesterday)) {
+            startAnchor = yesterday
+        } else {
+            return 0
+        }
+
+        var streak = 0
+        var cursor = startAnchor
+        while playedDays.contains(formatter.string(from: cursor)) {
+            streak += 1
+            guard let prev = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
+            cursor = prev
+        }
+        return streak
+    }
+
+    private func recordPlayedDayHistoryLocked(_ dayPT: String) {
+        let trimmed = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var history = defaults.stringArray(forKey: StorageKey.playedDaysHistoryPT) ?? []
+        if !history.contains(trimmed) {
+            history.append(trimmed)
+            history.sort()
+            if history.count > 400 {
+                history.removeFirst(history.count - 400)
+            }
+            defaults.set(history, forKey: StorageKey.playedDaysHistoryPT)
+        }
+    }
+
     func resetForTests() {
         lock.lock()
         defaults.removeObject(forKey: StorageKey.firstPlayedDayPT)
@@ -176,6 +267,8 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         defaults.removeObject(forKey: StorageKey.lastPingSentDayPT)
         defaults.removeObject(forKey: StorageKey.localAnswersDayPT)
         defaults.removeObject(forKey: StorageKey.localAnswersData)
+        defaults.removeObject(forKey: StorageKey.betCheckAnswered)
+        defaults.removeObject(forKey: StorageKey.playedDaysHistoryPT)
         lock.unlock()
     }
 }

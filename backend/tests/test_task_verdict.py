@@ -605,6 +605,9 @@ class TestEnforcementScope:
             "write_guess_daily_cards",
             "guess_daily_maintenance",
             "precompute_discover_candidate_base",
+            # #14564 / 606: A: nightly /guess return forecast and morning grade.
+            "compute_guess_return_forecast",
+            "grade_guess_return_forecast",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

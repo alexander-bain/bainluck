@@ -26,6 +26,12 @@ export const metadata: Metadata = {
     url: EVALS_PATH,
     images: defaultShareCard(),
   },
+  twitter: {
+    card: "summary_large_image",
+    title: EVALS_SHARE_TITLE,
+    description: EVALS_DESCRIPTION,
+    images: defaultShareCard().map((c) => c.url),
+  },
 };
 
 export default function EvalsLayout({ children }: { children: React.ReactNode }) {

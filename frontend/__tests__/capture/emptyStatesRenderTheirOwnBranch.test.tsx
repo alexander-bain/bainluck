@@ -202,8 +202,8 @@ function registerMyStuffMocks(opts: { authenticated: boolean; teamCount?: number
   jest.doMock("@/lib/api", () => ({
     fetchFeed: () => {},
     fetchMyTeamFutures: () => {},
-    fetchEventsByIds: () => {},
-    fetchFuturesByIds: () => {},
+    fetchEventsByIdsSettled: () => {},
+    fetchFuturesByIdsSettled: () => {},
   }));
   jest.doMock("@/lib/myStuffTelemetry", () => ({
     classifyMyStuffOutcome: () => (opts.authenticated ? "empty" : "signed-out"),
@@ -317,7 +317,7 @@ const CASES: PageCase[] = [
   {
     site: "app/my-stuff · nothing on for your teams",
     emptyState: "my-stuff-no-teams",
-    states: "This page follows the teams you have saved.",
+    states: "This page shows the teams you follow.",
     retired: "Check back when your teams are playing",
     render: () =>
       renderInIsolation(

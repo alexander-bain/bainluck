@@ -25,7 +25,53 @@ export interface SavedGame {
 const SLOT = "bainluck_guess_v1";
 const SLOT_PREFIX = `${SLOT}:`;
 const PLAYER_NAME_SLOT = "bainluck_guess_player_name_v1";
+const BET_CHECK_SLOT = "bainluck_guess_bet_check_v1";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
+
+export const GUESS_STORAGE_CHANGED_EVENT = "bainluck:guess:storage-changed";
+
+export function pacificTodayPackId(now: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Los_Angeles",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(now);
+    const y = parts.find((p) => p.type === "year")?.value ?? "";
+    const m = parts.find((p) => p.type === "month")?.value ?? "";
+    const d = parts.find((p) => p.type === "day")?.value ?? "";
+    if (/^\d{4}$/.test(y) && /^\d{2}$/.test(m) && /^\d{2}$/.test(d)) {
+      return `${y}-${m}-${d}`;
+    }
+  } catch {
+    // Fallback to UTC ISO day in stripped environments.
+  }
+  return now.toISOString().slice(0, 10);
+}
+
+export function hasPlayedTodayGame(now: Date = new Date()): boolean {
+  if (typeof window === "undefined" || !window.localStorage) return false;
+  try {
+    const todayPackId = pacificTodayPackId(now);
+    const perSetText = window.localStorage.getItem(slotFor(todayPackId));
+    const raw = perSetText
+      ? (JSON.parse(perSetText) as Record<string, unknown>)
+      : readLegacyRaw(todayPackId);
+    return Boolean(raw && raw.packId === todayPackId && raw.phase === "results");
+  } catch {
+    return false;
+  }
+}
+
+function notifyGuessStorageChanged(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new CustomEvent(GUESS_STORAGE_CHANGED_EVENT));
+  } catch {
+    // Ignore event dispatch failures in restricted environments.
+  }
+}
 
 export function loadLastPlayerName(): string {
   try {
@@ -35,6 +81,23 @@ export function loadLastPlayerName(): string {
     return trimmed && trimmed.toLowerCase() !== "you" ? trimmed : "";
   } catch {
     return "";
+  }
+}
+
+export function hasAnsweredBetCheck(): boolean {
+  try {
+    const raw = window.localStorage.getItem(BET_CHECK_SLOT);
+    return raw === "yes" || raw === "no";
+  } catch {
+    return false;
+  }
+}
+
+export function saveBetCheckAnswer(answer: "yes" | "no"): void {
+  try {
+    window.localStorage.setItem(BET_CHECK_SLOT, answer);
+  } catch {
+    // Storage is a convenience. A phone that refuses it still plays.
   }
 }
 
@@ -128,6 +191,7 @@ export function saveGame(game: SavedGame): void {
   try {
     pruneExpiredSavedGames();
     window.localStorage.setItem(slotFor(game.packId), JSON.stringify(game));
+    notifyGuessStorageChanged();
   } catch {
     // Storage is a convenience. A phone that refuses it still plays.
   }
@@ -137,11 +201,15 @@ export function clearGame(packId?: string): void {
   try {
     if (!packId) {
       window.localStorage.removeItem(SLOT);
+      notifyGuessStorageChanged();
       return;
     }
     window.localStorage.removeItem(slotFor(packId));
     const legacyText = window.localStorage.getItem(SLOT);
-    if (!legacyText) return;
+    if (!legacyText) {
+      notifyGuessStorageChanged();
+      return;
+    }
     const parsed = JSON.parse(legacyText) as Record<string, unknown>;
     if (parsed && typeof parsed.byPack === "object" && parsed.byPack !== null && !Array.isArray(parsed.byPack)) {
       const map = { ...(parsed.byPack as Record<string, unknown>) };
@@ -152,11 +220,13 @@ export function clearGame(packId?: string): void {
       } else {
         window.localStorage.setItem(SLOT, JSON.stringify({ byPack: map }));
       }
+      notifyGuessStorageChanged();
       return;
     }
     if (parsed && parsed.packId === packId) {
       window.localStorage.removeItem(SLOT);
     }
+    notifyGuessStorageChanged();
   } catch {
     // Storage is blocked or the old slot is unreadable. Nothing to clear.
   }

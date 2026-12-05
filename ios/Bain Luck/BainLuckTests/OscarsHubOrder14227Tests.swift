@@ -274,19 +274,23 @@ final class OscarsHubOrder14227Tests: XCTestCase {
             let tallHeading = try requireObs(tallObs, contains: "Nominated & Wins by Category", context: "tall-\(schemeName)", allText: tallText)
             let tallLead = try requireObs(tallObs, contains: "The Odyssey leads Best Picture", context: "tall-\(schemeName)", allText: tallText)
             let lastContender = try requireObs(tallObs, contains: "Wild Horse Nine", context: "tall-\(schemeName)", allText: tallText)
-            let child1 = try requireObs(tallObs, contains: "383 markets", context: "tall-\(schemeName)", allText: tallText)
-            let child2 = try requireObs(tallObs, contains: "32 markets", context: "tall-\(schemeName)", allText: tallText)
-            let child3 = try requireObs(tallObs, contains: "26 markets", context: "tall-\(schemeName)", allText: tallText)
-            let child4 = try requireObs(tallObs, contains: "19 markets", context: "tall-\(schemeName)", allText: tallText)
+            let children = try [383, 32, 26, 19].map { count in
+                // Vision can return "32markets" for the complete rendered label.
+                let pattern = "\\b\(count)\\s*markets\\b"
+                return try XCTUnwrap(tallObs.first {
+                    $0.text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+                }, "[tall-\(schemeName)] Missing '\(count) markets' in OCR:\n\(tallText)")
+            }
 
             XCTAssertLessThan(tallTitle.midY, tallReason.midY)
             XCTAssertLessThan(tallReason.midY, tallHeading.midY)
             XCTAssertLessThan(tallHeading.midY, tallLead.midY)
             XCTAssertLessThan(tallLead.midY, lastContender.midY)
-            XCTAssertLessThan(lastContender.midY, child1.midY, "Child collection rows must follow the Best Picture card")
-            XCTAssertLessThan(child1.midY, child2.midY)
-            XCTAssertLessThan(child2.midY, child3.midY)
-            XCTAssertLessThan(child3.midY, child4.midY)
+            let childYs = children.map(\.midY)
+            XCTAssertGreaterThan(childYs[0], lastContender.midY, "Child collection rows must follow the Best Picture card")
+            for (earlier, later) in zip(childYs, childYs.dropFirst()) {
+                XCTAssertLessThan(earlier, later)
+            }
             XCTAssertFalse(tallText.contains("…"), "Found ellipsis in tall-\(schemeName):\n\(tallText)")
 
             if let dir = ProcessInfo.processInfo.environment["BAINLUCK_14227_RENDER_DIR"], !dir.isEmpty {

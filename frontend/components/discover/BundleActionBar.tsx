@@ -4,11 +4,14 @@ import { useState } from "react";
 import { trackEvent } from "@/lib/analytics";
 import { getDiscoverItemAnalytics, recordDiscoverInteraction, sendDiscoverInteraction, type DiscoverItemAnalytics } from "@/lib/discoverInteractions";
 import { useDiscoverFeedbackAttempt } from "@/lib/discoverFeedbackGate";
-import { heroOutcome } from "@/lib/discover/heroOutcome";
 import { SHAPE_UNSHAPED } from "@/lib/marketShape";
-import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
-import { renderedLeaderPercent } from "@/lib/renderedPercent";
-import { buildBundleShareText, buildDiscoverShareUrl, type BundleShareMember } from "@/lib/share";
+import {
+  buildBundleShareText,
+  buildOutgoingShareUrl,
+  toBundleShareMemberFromFutures,
+  type BundleShareMember,
+  type ShareContentType,
+} from "@/lib/share";
 import type { FeedItem, FeedFuturesData } from "@/lib/types";
 import { ActionBar } from "./shared";
 
@@ -26,6 +29,14 @@ interface BundleActionBarProps {
   /** B7: Representative observation timestamp for stale price-age disclosure (`PriceAgeMark`). */
   priceObservedAt?: string | null;
   priceStatus?: string;
+  /** Optional canonical set path (e.g. `/collections/<slug>`) so shared set cards open the set page directly (#14758). */
+  sharePath?: string | null;
+  /** Outgoing share content_type for the action bar; defaults to `"collection"` when `sharePath` is provided. */
+  shareContentType?: ShareContentType;
+  /** Canonical item_id matching `sharePath` when `sharePath` is provided. */
+  shareItemId?: string | null;
+  /** True only when sharing a single comparison set with a server-supplied short name (`Decision 656: A`). */
+  isSingleComparison?: boolean;
   /** Called after the #9643 feedback gate permits dismissing this grouped card (#13644). */
   onDismiss?: () => void;
 }
@@ -59,7 +70,7 @@ interface BundleActionBarProps {
  * quote a number the reader is unable to find on the row above it, and an
  * inverted binary is not shared as its No side (UX-P238).
  */
-export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId, positionIndex, priceObservedAt, priceStatus, onDismiss }: BundleActionBarProps) {
+export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId, positionIndex, priceObservedAt, priceStatus, sharePath, shareContentType, shareItemId, isSingleComparison, onDismiss }: BundleActionBarProps) {
   const [liked, setLiked] = useState(false);
   // #9643 — a bundle like or dismiss is preference feedback, same as a card's: a refused
   // attempt leaves the button unliked and the page opens the sign-in invitation.
@@ -78,8 +89,22 @@ export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId,
     (typeof setId === "string" && setId.trim()) ||
     (typeof storyKey === "string" && storyKey.trim()) ||
     `bundle:${String(analytics.item_id)}`;
-  const shareUrl = buildDiscoverShareUrl("/discover", "futures", shareId);
-  const shareText = buildBundleShareText(question, items.map(bundleShareMember), items.length);
+  const resolvedSharePath = sharePath?.trim() || "/discover";
+  const resolvedShareContentType: ShareContentType = sharePath?.trim()
+    ? (shareContentType ?? "collection")
+    : "futures";
+  const resolvedShareItemId = sharePath?.trim()
+    ? (shareItemId?.trim() || shareId)
+    : shareId;
+  const shareUrl = buildOutgoingShareUrl({
+    path: resolvedSharePath,
+    surface: "card",
+    contentType: resolvedShareContentType,
+    itemId: resolvedShareItemId,
+  });
+  const shareText = buildBundleShareText(question, items.map(bundleShareMember), items.length, undefined, {
+    isSingleComparison,
+  });
 
   // `story_key` + `member_count` are what separate a BUNDLE's own like/share
   // from a member's: `FuturesCard` logs the same event name and never sends
@@ -140,8 +165,8 @@ export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId,
         shareUrl={shareUrl}
         shareTitle={question}
         shareText={shareText}
-        contentType="futures"
-        itemId={shareId}
+        contentType={resolvedShareContentType}
+        itemId={resolvedShareItemId}
         onShare={() => track("share")}
         priceObservedAt={priceObservedAt}
         priceStatus={priceStatus}
@@ -155,17 +180,10 @@ function bundleShareMember(member: FeedItem): BundleShareMember {
   if (member.type !== "futures") {
     return { name: member.headline || "Market", leaderLabel: null, percent: null };
   }
-  const data = member.data as FeedFuturesData;
-  const leader = heroOutcome(data.top_outcomes, data.name);
-  const prob = leader?.probability;
-  // `> 0` and not just non-null: the row itself renders an em dash for a zero
-  // (FuturesCard.tsx, `FuturesCompactRow`), and an em dash is not a share sentence.
-  if (!leader || prob == null || !(prob > 0)) {
-    return { name: data.name, leaderLabel: null, percent: null };
-  }
-  return {
-    name: data.name,
-    leaderLabel: leader.name,
-    percent: formatProbabilityPercent(prob, { rendered: renderedLeaderPercent(data.top_outcomes, leader) }),
+  const data = member.data as FeedFuturesData & {
+    settled_winner?: string | null;
+    winning_outcome?: string | null;
+    is_settled?: boolean;
   };
+  return toBundleShareMemberFromFutures(data);
 }

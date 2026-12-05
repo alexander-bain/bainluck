@@ -317,7 +317,7 @@ struct FuturesDetailView: View {
             ToolbarItem(placement: .confirmationAction) {
                 HStack(spacing: 4) {
                     ShareLink(
-                        item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                        item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                         subject: Text(viewModel.market?.name ?? "Bain Luck"),
                         message: Text(shareMessage)
                     ) {
@@ -492,7 +492,7 @@ struct FuturesDetailView: View {
 
             // Share button
             ShareLink(
-                item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                 subject: Text(market.name),
                 message: Text(shareMessage)
             ) {
@@ -788,6 +788,7 @@ struct FuturesDetailView: View {
                 outcome, marketStatus: market.status, marketSource: market.source
             )
             return outcome.isOut != true && value == .none
+                && outcome.openProbabilityBound(marketStatus: market.status) == nil
         }
         let foldedIds = Set(folded.map(\.id))
         let listed = sorted.filter { !foldedIds.contains($0.id) }
@@ -1104,6 +1105,11 @@ struct FuturesDetailView: View {
                         Text("Out")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(DS.textSecondary)
+                    } else if let bound = outcome.openProbabilityBound(marketStatus: marketStatus) {
+                        Text(bound)
+                            .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(DS.textPrimary)
+                            .accessibilityLabel(spokenProbabilityText(bound))
                     }
                 }
             }

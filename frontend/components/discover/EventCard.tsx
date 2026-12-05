@@ -4,7 +4,7 @@ import { discoverCrestBadge, isCollegeSport, teamShortNames } from "@/lib/teamSh
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { fetchEventHistory, formatProbability } from "@/lib/api";
-import { buildDiscoverShareUrl } from "@/lib/share";
+import { buildGameShareSentence, buildOutgoingShareUrl } from "@/lib/share";
 import type { FeedItem, FeedEventData } from "@/lib/types";
 import { CATEGORY_GRADIENTS, chipCategory, getCat, HERO_CHIP_ON_DARK } from "./constants";
 import { feedContextSnippet, feedExpandedContext, pregameSlotLabel } from "./utils";
@@ -320,7 +320,7 @@ export function EventCard({ item, data, liked, setLiked, onDismiss, trending, on
     if (tags.some(t => t.includes("upset"))) contextLines.push("Upset alert — underdog has a real chance");
     if (tags.some(t => t.includes("playoff"))) contextLines.push("Playoff implications on the line");
   }
-  const shareUrl = buildDiscoverShareUrl(`/events/${data.id}`, "event", data.id);
+  const shareUrl = buildOutgoingShareUrl({ path: `/events/${data.id}`, surface: "card", contentType: "event", itemId: data.id });
   // #4963 — THE SHARE SENTENCE QUOTES THE CARD, IT DOES NOT RE-DERIVE IT. This
   // line used to call `formatShareProbability` on the raw probabilities, which
   // is a SECOND, independent rounding of the pair `awayPct`/`homePct` above had
@@ -328,9 +328,12 @@ export function EventCard({ item, data, liked, setLiked, onDismiss, trending, on
   // sheet a stranger received said `53%, 48%` — the same 101 UX-P114 closed for
   // the strip, still open in the text beside it, and a number the reader cannot
   // find on the card it came from (the rule `buildBundleShareText` states).
-  const shareText = homePct != null && awayPct != null
-    ? `${homeLabel} ${homePct}%, ${awayLabel} ${awayPct}% on Bain Luck.`
-    : `Track ${awayLabel} vs ${homeLabel} on Bain Luck.`;
+  const shareText = buildGameShareSentence({
+    awayLabel,
+    homeLabel,
+    awayPct,
+    homePct,
+  });
 
   return (
     <article className="relative rounded-[10px] overflow-hidden border border-surface-border bg-surface-card shadow-md hover:shadow-lg transition-shadow" aria-label={`${awayLabel} vs ${homeLabel}${isLive ? " - Live" : isDone ? " - Final" : isSuspended ? ` - ${stoppageLabel ?? SUSPENDED_LABEL}` : ""}`} data-card-format="event">

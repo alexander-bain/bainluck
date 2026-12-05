@@ -345,7 +345,7 @@ struct EventDetailView: View {
     #endif
 
     private var shareURL: URL {
-        URL(string: eventShareURL(eventId)) ?? bainLuckFallbackURL
+        URL(string: eventShareURL(eventId, surface: .page)) ?? bainLuckFallbackURL
     }
 
     /// #4974 — every page load the reader starts: appearance, pull to refresh

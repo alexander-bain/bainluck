@@ -56,8 +56,8 @@ PRESIDENTIAL_RACE_2028 = RegisteredFuturesPair(
     competition="U.S. presidential election",
     edition="2028",
     settlement_note=(
-        "Who takes office decides for Kalshi. For Polymarket, the call by AP, Fox News and "
-        "NBC decides if they agree by January 20, 2029. Otherwise, who takes office decides."
+        "One exchange settles on who takes office. Another settles on the AP, Fox News, and "
+        "NBC call if they agree by January 20, 2029, and otherwise on who takes office."
     ),
     outcomes=(
         (69758376, 277887180),  # Abdul El-Sayed

@@ -142,10 +142,12 @@ async def api_health_check():
     # open endpoint on the one code path nobody reads until it fires. The class
     # name plus the elapsed time is the whole diagnostic and carries no secret.
     redis_error = None
+    _redis_client = None
     _redis_t0 = time.monotonic()
     try:
         from app.tasks.redis_state import get_redis_client
-        get_redis_client().ping()
+        _redis_client = get_redis_client()
+        _redis_client.ping()
     except Exception as exc:
         redis_ok = False
         redis_error = type(exc).__name__
@@ -190,6 +192,15 @@ async def api_health_check():
         )
         discover_publication_reads = None
 
+    preview_authority = None
+    if redis_ok and _redis_client is not None:
+        try:
+            from app.utils.dnpl_authority_registry import read_preview_authority_health
+
+            preview_authority = read_preview_authority_health(_redis_client)
+        except Exception:
+            preview_authority = None
+
     from fastapi.responses import JSONResponse
     return JSONResponse(
         status_code=code,
@@ -205,6 +216,7 @@ async def api_health_check():
                 "error": redis_error,
                 "elapsed_ms": redis_elapsed_ms,
             },
+            "preview_authority": preview_authority,
             # #13146 / #13718: rolling 10-minute counts of failed Discover
             # round-up reads on this web process (pure in-memory, 0 I/O).
             "roundup_reads_10m": roundup_reads_10m,

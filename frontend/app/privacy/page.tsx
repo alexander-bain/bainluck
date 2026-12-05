@@ -3,465 +3,505 @@
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 
 export default function PrivacyPage() {
-  usePageTracking({ pageType: "privacy", pageTitle: "Privacy Policy" });
+  usePageTracking({ pageType: "privacy", pageTitle: "Privacy" });
   useScrollDepth({ pageType: "privacy" });
   useEngagementTime({ pageType: "privacy" });
 
   return (
     <div className="max-w-3xl mx-auto space-y-8 px-4 py-6">
-      {/* Header */}
-      <div className="space-y-3 pb-6 border-b border-surface-border">
-        <h1 className="text-title-1 text-text-primary">Privacy Policy</h1>
-        <p className="text-text-secondary">
-          Last updated: May 17, 2026
+      <header className="space-y-2 pb-6 border-b border-surface-border">
+        <h1 className="text-title-1 text-text-primary">Privacy</h1>
+        <p className="text-base text-text-primary">
+          Last updated: December 4, 2026
         </p>
-      </div>
+      </header>
 
-      {/* What Bain Luck Does */}
       <section className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">
-          What Bain Luck Does
+        <h2 className="text-lg font-semibold text-text-primary">
+          The short version
         </h2>
-        <p className="text-text-secondary leading-relaxed">
-          Bain Luck is a prediction market discovery platform that translates
-          betting odds and prediction markets into simple probabilities. We
-          aggregate publicly available data from multiple sources so you can see
-          what the world thinks will happen — across sports, politics, economics,
-          entertainment, weather, and more.
+        <ul className="space-y-2 text-base text-text-primary leading-relaxed list-disc pl-5">
+          <li>You can use Bain Luck without an account.</li>
+          <li>
+            Sign in and what you follow and your game history go with you from
+            phone to laptop. You sign in with Google or Apple, so there is no
+            password to make.
+          </li>
+          <li>
+            We count how Bain Luck is used so we can make it better. The
+            detailed kind of measuring is on only if you say yes, and you can
+            switch it off.
+          </li>
+          <li>Delete your account whenever you like.</li>
+          <li>We never sell information about you.</li>
+        </ul>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold text-text-primary">
+          What Bain Luck is
+        </h2>
+        <p className="text-base text-text-primary leading-relaxed">
+          Bain Luck shows what the world thinks will happen as one percentage
+          you can read at a glance: sports, politics, the economy,
+          entertainment, weather and more.
         </p>
         <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-          <p className="text-sm text-text-primary leading-relaxed font-medium">
-            Bain Luck displays prediction market probabilities for informational
-            purposes only. It does not facilitate, encourage, or enable betting,
-            wagering, or gambling of any kind. No real money is exchanged through
-            the app. Users do not place bets, purchase contracts, or risk funds
-            in any way.
+          <p className="text-base text-text-primary leading-relaxed">
+            This is NOT a gambling product. We show you one clean number,
+            thoughtfully blended from algorithms, prediction markets, and
+            sportsbooks. Nothing to bet, nothing to buy.
           </p>
         </div>
       </section>
 
-      {/* Information We Collect */}
-      <section className="space-y-3">
+      <section className="space-y-4">
         <h2 className="text-xl font-bold text-text-primary">
-          Information We Collect
+          If you never sign in
         </h2>
-        <p className="text-text-secondary leading-relaxed">
-          We collect only the information necessary to provide and improve the
-          Bain Luck experience. Here is exactly what we collect and why.
+        <p className="text-base text-text-primary leading-relaxed">
+          Here is what is kept when you use Bain Luck without an account.
         </p>
-        <div className="space-y-4">
-          {/* Account Data */}
-          <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-            <h3 className="font-semibold text-text-primary mb-2">
-              Account Information
-            </h3>
-            <p className="text-sm text-text-secondary leading-relaxed">
-              If you sign in with Google or Apple, we receive your email address,
-              display name, and profile photo URL from your identity provider. We
-              store this information in our database to create and identify your
-              account, sync your predictions across devices, and optionally
-              notify you about bug reports you submit. We do not access your
-              contacts, calendar, files, or any other data from your Google or
-              Apple account.
-            </p>
-          </div>
-
-          {/* Prediction Activity */}
-          <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-            <h3 className="font-semibold text-text-primary mb-2">
-              Prediction Activity
-            </h3>
-            <p className="text-sm text-text-secondary leading-relaxed">
-              When you play a Bain Luck game, we save your guesses, accuracy,
-              streaks, and ratings. This data is linked to your account if you
-              are signed in, or to an anonymous session identifier if you are
-              not. We use this data to display your personal stats, leaderboard
-              position, and prediction history.
-            </p>
-          </div>
-
-          {/* Analytics */}
-          <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-            <h3 className="font-semibold text-text-primary mb-2">
-              Analytics
-            </h3>
-            <p className="text-sm text-text-secondary leading-relaxed">
-              We use Google Analytics 4 (via Firebase) to understand how people
-              use Bain Luck and to improve the product. This includes page views,
-              scroll depth, engagement time, screen tracking, and prediction
-              submission events. All analytics data is anonymous by default. We
-              do not send any personally identifiable information (PII) to
-              Google. Analytics data is used in aggregate to guide product
-              decisions, not to build individual user profiles.
-            </p>
-            <p className="mt-2 text-sm text-text-secondary leading-relaxed">
-              Everything described in this section is covered by your analytics
-              choice — decline it and none of it loads. Two measurements are the
-              exception, because they identify nobody: page-speed timings and an
-              anonymous count of visits. See Vercel Speed Insights and Vercel Web
-              Analytics in the third-party list below.
-            </p>
-          </div>
-
-          {/* Device Info */}
-          <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-            <h3 className="font-semibold text-text-primary mb-2">
-              Device Information (Bug Reports Only)
-            </h3>
-            <p className="text-sm text-text-secondary leading-relaxed">
-              When you initiate a bug report by shaking your device or using the
-              keyboard shortcut, we collect your device model, operating system
-              version, app version, network connection type, and the page you
-              were viewing. A screenshot is also captured. This information is
-              sent only when you explicitly trigger a bug report and is used
-              solely to diagnose and fix issues. It is never collected in the
-              background.
-            </p>
-          </div>
-
-          {/* Push Notifications */}
-          <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-            <h3 className="font-semibold text-text-primary mb-2">
-              Push Notification Tokens
-            </h3>
-            <p className="text-sm text-text-secondary leading-relaxed">
-              If you enable push notifications on iOS or macOS, we store your
-              Apple Push Notification service (APNS) device token to send you
-              notifications. You can disable push notifications at any time in
-              your device Settings, which will stop all notifications from Bain
-              Luck.
-            </p>
-          </div>
-
-          {/* Category Preferences */}
-          <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-            <h3 className="font-semibold text-text-primary mb-2">
-              Category Preferences
-            </h3>
-            <p className="text-sm text-text-secondary leading-relaxed">
-              You can select sport and topic interests to personalize your
-              Discover feed. For signed-in users, these preferences are stored on
-              our servers so they sync across devices. For anonymous users,
-              preferences are stored locally in your browser (localStorage) and
-              are not transmitted to our servers.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* What We Do NOT Collect */}
-      <section className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">
-          Information We Do Not Collect
-        </h2>
-        <ul className="space-y-2 text-text-secondary">
-          <li className="flex items-start gap-2">
-            <span className="text-accent-live mt-0.5 flex-shrink-0">
-              &#10003;
-            </span>
-            <span>
-              <strong>No location data</strong> — we do not request or access
-              your GPS, Wi-Fi, or IP-based location
-            </span>
-          </li>
-          <li className="flex items-start gap-2">
-            <span className="text-accent-live mt-0.5 flex-shrink-0">
-              &#10003;
-            </span>
-            <span>
-              <strong>No contacts</strong> — we never access your address book
-              or contact list
-            </span>
-          </li>
-          <li className="flex items-start gap-2">
-            <span className="text-accent-live mt-0.5 flex-shrink-0">
-              &#10003;
-            </span>
-            <span>
-              <strong>No health or fitness data</strong> — we do not access
-              HealthKit or any health-related information
-            </span>
-          </li>
-          <li className="flex items-start gap-2">
-            <span className="text-accent-live mt-0.5 flex-shrink-0">
-              &#10003;
-            </span>
-            <span>
-              <strong>No financial data</strong> — we do not collect payment
-              information, bank accounts, or financial records
-            </span>
-          </li>
-          <li className="flex items-start gap-2">
-            <span className="text-accent-live mt-0.5 flex-shrink-0">
-              &#10003;
-            </span>
-            <span>
-              <strong>No cross-app tracking</strong> — we do not use the App
-              Tracking Transparency (ATT) framework or advertising identifiers
-              (IDFA)
-            </span>
-          </li>
-          <li className="flex items-start gap-2">
-            <span className="text-accent-live mt-0.5 flex-shrink-0">
-              &#10003;
-            </span>
-            <span>
-              <strong>No data sold to third parties</strong> — we will never sell,
-              rent, or trade your personal information to any third party
-            </span>
-          </li>
-        </ul>
-      </section>
-
-      {/* How We Use Your Information */}
-      <section className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">
-          How We Use Your Information
-        </h2>
-        <ul className="space-y-2 text-sm text-text-secondary list-disc pl-5">
-          <li>
-            <strong>Provide the service:</strong> display probabilities, track
-            your predictions, sync data across your devices, and personalize your
-            feed
-          </li>
-          <li>
-            <strong>Improve the product:</strong> understand which features are
-            used, identify performance issues, and prioritize development
-          </li>
-          <li>
-            <strong>Fix bugs:</strong> diagnose issues reported through the
-            in-app bug reporting feature
-          </li>
-          <li>
-            <strong>Communicate:</strong> send push notifications (if enabled)
-            and respond to bug reports or support requests
-          </li>
-        </ul>
-      </section>
-
-      {/* Third-Party Services */}
-      <section className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">
-          Third-Party Services
-        </h2>
-        <p className="text-text-secondary leading-relaxed">
-          We use the following third-party services. Each operates under its own
-          privacy policy. We only share the minimum data necessary for each
-          service to function.
+        <p className="text-base text-text-primary leading-relaxed">
+          <strong className="font-semibold text-text-primary">
+            Kept on your own device.
+          </strong>{" "}
+          The daily game keeps your place, your guesses, your ratings and any
+          name you typed for a board in your browser&apos;s storage, or in the
+          app&apos;s storage on an iPhone. The topics you picked for Discover
+          are kept there too. So is the first-day guess about whether you will
+          be back tomorrow. So are a few small notes that stop us counting you
+          twice: the first day you opened Bain Luck, and which steps you have
+          already been counted for. These notes stay on your device and are
+          never sent to us. Clearing the site&apos;s data, or deleting the app,
+          removes them.
         </p>
-        <div className="space-y-4">
-          <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-            <h3 className="font-semibold text-text-primary mb-2 text-sm">
-              Services That Receive User Data
-            </h3>
-            <ul className="space-y-2 text-sm text-text-secondary">
-              <li>
-                <strong>Firebase Authentication</strong> (Google) — handles
-                Google and Apple Sign-In. Receives authentication credentials
-                during sign-in only.
-              </li>
-              <li>
-                <strong>Google Analytics 4 / Firebase Analytics</strong>{" "}
-                (Google) — receives anonymous usage events (page views,
-                engagement time, interaction events). No PII is transmitted.
-              </li>
-              <li>
-                <strong>Firebase Crashlytics</strong> (Google) — collects
-                crash reports and diagnostics data from the iOS app to help
-                us identify and fix stability issues. May include device
-                model, OS version, and crash stack traces. User ID is
-                attached only when signed in, to help diagnose
-                account-specific issues.
-              </li>
-              <li>
-                <strong>Sentry</strong> — collects error reports and
-                performance data from the web application and API. Includes
-                request metadata (URL, status code, timing) but no PII.
-              </li>
-              <li>
-                <strong>Vercel</strong> — hosts the web application. Processes
-                standard HTTP requests.
-              </li>
-              <li>
-                <strong>Vercel Speed Insights</strong> — receives how fast each
-                page rendered (load and responsiveness timings, page path,
-                device type). It sets no cookie, reads nothing from your
-                browser and carries no identifier, so it is not tied to you or
-                to a session. Because it identifies nobody, it runs on every
-                visit and is <em>not</em> covered by the analytics choice — a
-                declined visit still sends these timings. Without that, we
-                would only know how fast the site is for people who opted in.
-              </li>
-              <li>
-                <strong>Vercel Web Analytics</strong> — receives anonymous page
-                and visitor counts (page path, referrer, country, device type).
-                It sets no cookie, reads nothing from your browser and carries
-                no cross-site identifier, so it cannot follow you here from
-                anywhere else or recognise you on your next visit. Because it
-                identifies nobody, it runs on every visit and is <em>not</em>{" "}
-                covered by the analytics choice — a declined visit is still
-                counted. Without that, the only visitors we could count would
-                be the ones who had already said yes to a banner, which is not
-                a measure of how many people found the site.
-              </li>
-              <li>
-                <strong>Heroku</strong> (Salesforce) — hosts the API server and
-                database.
-              </li>
-            </ul>
-          </div>
-          <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-            <h3 className="font-semibold text-text-primary mb-2 text-sm">
-              Services We Read From (No User Data Sent)
-            </h3>
-            <ul className="space-y-2 text-sm text-text-secondary">
-              <li>
-                <strong>Kalshi</strong> — prediction market data. We read
-                publicly available market prices. No user data is sent to Kalshi.
-              </li>
-              <li>
-                <strong>Polymarket</strong> — prediction market data. We read
-                publicly available market prices. No user data is sent to
-                Polymarket.
-              </li>
-              <li>
-                <strong>Pexels</strong> — stock photography for feed cards. No
-                user data is sent to Pexels.
-              </li>
-              <li>
-                <strong>OpenAI</strong> — generates market description text. No
-                user data, personal information, or prediction activity is sent
-                to OpenAI. Only market metadata (event names, odds) is processed.
-              </li>
-              <li>
-                <strong>TMDB</strong> — movie and TV metadata. No user data is
-                sent to TMDB.
-              </li>
-            </ul>
-          </div>
-        </div>
-      </section>
-
-      {/* Data Storage & Security */}
-      <section className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">
-          Data Storage and Security
-        </h2>
-        <p className="text-text-secondary leading-relaxed">
-          Your data is stored on secure servers hosted by Heroku (Salesforce).
-          All data is transmitted over HTTPS/TLS encryption. Authentication
-          tokens are stored securely in the iOS Keychain on Apple devices and in
-          browser session storage on the web. We follow industry-standard
-          practices to protect your information, but no method of electronic
-          storage is 100% secure.
-        </p>
-      </section>
-
-      {/* Data Retention & Deletion */}
-      <section className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">
-          Data Retention and Deletion
-        </h2>
-        <p className="text-text-secondary leading-relaxed">
-          Your prediction history, account information, and preferences are
-          retained for as long as your account is active. Anonymized analytics
-          data is retained in aggregate by Google Analytics per their standard
-          retention policies.
-        </p>
-        <div className="bg-surface-card border border-surface-border rounded-xl p-4">
-          <h3 className="font-semibold text-text-primary mb-2 text-sm">
-            Deleting Your Data
+        <div className="space-y-3">
+          <h3 className="text-base font-semibold text-text-primary">
+            Kept on our servers.
           </h3>
-          <p className="text-sm text-text-secondary leading-relaxed">
-            You can delete your account and all associated data at any time from
-            the My Stuff tab in the app. You may also request deletion by
-            emailing{" "}
+          <ul className="space-y-3 text-base text-text-primary leading-relaxed list-disc pl-5">
+            <li>
+              <strong className="font-semibold text-text-primary">
+                A board entry, only if you save one.
+              </strong>{" "}
+              When you finish a game and add it to a group board, we keep the
+              name you typed, your answers and your times. Anyone with that
+              board&apos;s link can see the name and the score. Nothing about
+              your phone or network address is kept with it. If you are signed
+              in, the entry is linked to the play saved on your account; for a
+              guest it is linked to nothing.
+            </li>
+            <li>
+              <strong className="font-semibold text-text-primary">
+                Totals for ratings.
+              </strong>{" "}
+              When you rate a card, a total goes up by one. The rating is not
+              stored as yours.
+            </li>
+            <li>
+              <strong className="font-semibold text-text-primary">
+                A short-lived marker against repeat ratings.
+              </strong>{" "}
+              To stop one person rating a card a hundred times, we keep a
+              scrambled marker made from your network address and a secret that
+              changes every day. It is gone within 26 hours.
+            </li>
+            <li>
+              <strong className="font-semibold text-text-primary">
+                Anonymous counts.
+              </strong>{" "}
+              When you reach certain steps, such as arriving, answering a first
+              card, finishing the game, following something or coming back the
+              next day, a counter for that day goes up by one. The message that
+              does this says which step, which day, which of three ways you came
+              in, a campaign name if the link you followed carried one, and which
+              version of the app. It carries no cookie, no account and nothing
+              that identifies your phone. For the daily game we also count plays
+              by the first day played and the number of days since. Because
+              nothing in these counts points to a person, they run for everyone,
+              whether or not you accepted analytics.
+            </li>
+            <li>
+              <strong className="font-semibold text-text-primary">
+                Request logs.
+              </strong>{" "}
+              Like any website, our servers record the network address a request
+              came from and what was asked for. We keep these logs for 90 days
+              to keep the service running and to stop abuse.
+            </li>
+            <li>
+              <strong className="font-semibold text-text-primary">
+                A random session code.
+              </strong>{" "}
+              The first time you use Discover, your browser or the app makes up
+              a random code and sends it with Discover and search requests, so
+              we can count what gets seen without knowing who saw it. It is not
+              your name or your email. With that code we keep what you do on
+              Discover: which cards you were shown, opened or shared, any
+              prediction you make on a card, and a challenge you send or accept.
+              Likes and dismissals are not kept with it: liking a card asks you
+              to sign in, and a card you dismiss is hidden on your device for
+              that visit. If you send a bug report, or turn notifications on
+              without an account, the report or your phone&apos;s notification
+              address is kept with the code too.
+            </li>
+            <li>
+              <strong className="font-semibold text-text-primary">
+                What you type in search.
+              </strong>{" "}
+              We keep each search with that session code, or with your account
+              if you are signed in: the words, how many results came back and
+              which came first. We use it to make search better.
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-xl font-bold text-text-primary">If you sign in</h2>
+        <p className="text-base text-text-primary leading-relaxed">
+          Signing in is optional. It lets what you follow and what you play move
+          with you between devices. Here is everything we keep with an account.
+        </p>
+        <ul className="space-y-3 text-base text-text-primary leading-relaxed list-disc pl-5">
+          <li>
+            <strong className="font-semibold text-text-primary">
+              Who you are.
+            </strong>{" "}
+            Your email address, your name and the address of your profile
+            picture, as Google or Apple give them to us when you sign in. We
+            never see your password, contacts, calendar or files.
+          </li>
+          <li>
+            <strong className="font-semibold text-text-primary">
+              What you follow.
+            </strong>{" "}
+            The teams, leagues and markets you follow or pin, and the topics you
+            picked for Discover.
+          </li>
+          <li>
+            <strong className="font-semibold text-text-primary">
+              What you do in the game.
+            </strong>{" "}
+            The ratings you give cards, the predictions you make on Discover,
+            and your plays and streaks.
+          </li>
+          <li>
+            <strong className="font-semibold text-text-primary">
+              A guess about tomorrow, on your first day.
+            </strong>{" "}
+            When you finish your first game we show a playful chance that you
+            will be back tomorrow, and the next day we tell you whether we were
+            right. It comes from how often first-day players have come back
+            before and how far you got in today&apos;s game. Until then the
+            number is kept on your device. If you are signed in we also keep it
+            with your account, so we can check how good our guesses are.
+          </li>
+          <li>
+            <strong className="font-semibold text-text-primary">
+              A notification address for your phone.
+            </strong>{" "}
+            Only if you turn notifications on. Turning them off in Settings
+            stops them.
+          </li>
+          <li>
+            <strong className="font-semibold text-text-primary">
+              Answers you give as an invited helper.
+            </strong>{" "}
+            If we invite you to help us judge cards and you accept, the answers
+            you give are kept with your account. Only the owner of Bain Luck
+            sees them by person.
+          </li>
+        </ul>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-xl font-bold text-text-primary">
+          Analytics, reports and models
+        </h2>
+
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold text-text-primary">
+            Analytics you choose
+          </h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            If you say yes at the banner, Google Analytics records how the site
+            and the app are used: pages opened, how far you scroll, how long
+            you stay and what you tap. No name or email is sent with it. If you
+            say no, none of it loads. You can change your answer at any time
+            from &quot;Privacy choices&quot; at the foot of any page, or in
+            Preferences.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold text-text-primary">
+            Two measurements that run for everyone
+          </h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            Our web host measures how fast each page loaded and counts visits by
+            page, country and kind of device. Neither sets a cookie, reads
+            anything from your browser or can recognize you on your next visit.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold text-text-primary">
+            Bug reports
+          </h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            When you send a bug report, and only then, it includes your device
+            model, system version, app version, kind of connection, the page you
+            were on and a screenshot. We use it to fix the problem.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold text-text-primary">
+            Crash and error reports
+          </h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            If the iPhone app crashes, a crash report is sent to our
+            crash-report service with the device model, the system version and
+            what the app was doing. If you are signed in, your account&apos;s
+            number is attached so we can find the fault. Errors on the website
+            and our servers go to our error-report service with the page
+            address, the error and timings.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold text-text-primary">
+            Where a model writes or reads
+          </h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            Some words in Bain Luck are written by an AI model, such as the daily
+            game&apos;s cards and short descriptions of markets. Those models
+            are sent a market&apos;s public details and nothing about you. Each
+            night a model also reads totals, such as how many people played and
+            how many came back, to tune the guess about tomorrow. It never
+            reads any one person&apos;s record.
+          </p>
+        </div>
+      </section>
+
+      <section className="space-y-6">
+        <h2 className="text-xl font-bold text-text-primary">The rest</h2>
+
+        <div className="space-y-3">
+          <h3 className="text-base font-semibold text-text-primary">
+            What we never collect
+          </h3>
+          <ul className="space-y-2 text-base text-text-primary leading-relaxed list-disc pl-5">
+            <li>
+              Your precise location. We never ask for it. Our web host works
+              out a country from your network address for its visit count, and
+              nothing finer is kept.
+            </li>
+            <li>Your contacts, photos, calendar or health data.</li>
+            <li>Payment details. There is nothing to buy.</li>
+            <li>
+              Advertising identifiers. We do not follow you into other apps or
+              sites.
+            </li>
+          </ul>
+          <p className="text-base text-text-primary leading-relaxed">
+            We never sell or rent information about you.
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          <h3 className="text-base font-semibold text-text-primary">
+            Who else handles data for us
+          </h3>
+          <div className="overflow-x-auto bg-surface-card border border-surface-border rounded-xl">
+            <table className="w-full text-left border-collapse text-sm text-text-primary">
+              <thead>
+                <tr className="border-b border-surface-border bg-surface-elevated">
+                  <th className="py-3 px-4 font-semibold">Service</th>
+                  <th className="py-3 px-4 font-semibold">What it does for us</th>
+                  <th className="py-3 px-4 font-semibold">What it receives</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-surface-border">
+                <tr>
+                  <td className="py-3 px-4 font-medium">
+                    Google (Firebase sign-in)
+                  </td>
+                  <td className="py-3 px-4">
+                    Signs you in with Google or Apple
+                  </td>
+                  <td className="py-3 px-4">Your sign-in, when you sign in</td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-4 font-medium">Google Analytics</td>
+                  <td className="py-3 px-4">
+                    Usage measurement, only with your yes
+                  </td>
+                  <td className="py-3 px-4">
+                    Usage events, no name or email
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-4 font-medium">
+                    A crash-report service
+                  </td>
+                  <td className="py-3 px-4">
+                    Crash reports from the iPhone app
+                  </td>
+                  <td className="py-3 px-4">
+                    Device model, system version, the crash
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-4 font-medium">
+                    An error-report service
+                  </td>
+                  <td className="py-3 px-4">
+                    Error reports from the website and servers
+                  </td>
+                  <td className="py-3 px-4">Page address, error, timings</td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-4 font-medium">Our web host</td>
+                  <td className="py-3 px-4">
+                    Hosts the website; page speed and visit counts
+                  </td>
+                  <td className="py-3 px-4">Ordinary web requests</td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-4 font-medium">Our server host</td>
+                  <td className="py-3 px-4">Hosts our servers and database</td>
+                  <td className="py-3 px-4">
+                    Everything described on this page
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-4 font-medium">Our log store</td>
+                  <td className="py-3 px-4">
+                    Holds our servers&apos; request logs
+                  </td>
+                  <td className="py-3 px-4">
+                    Network address and what was asked for
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-4 font-medium">Apple</td>
+                  <td className="py-3 px-4">Delivers notifications</td>
+                  <td className="py-3 px-4">
+                    Your phone&apos;s notification address
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-4 font-medium">AI model providers</td>
+                  <td className="py-3 px-4">
+                    Write some of the words you read
+                  </td>
+                  <td className="py-3 px-4">
+                    A market&apos;s public details, nothing about you
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="text-base text-text-primary leading-relaxed">
+            The numbers themselves come from public sources we read: prediction
+            markets and sportsbooks. Pictures and film details come from Pexels
+            and TMDB. We send none of them anything about you. Your browser loads
+            some pictures straight from Pexels and TMDB, as it would on any
+            website.
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          <h3 className="text-base font-semibold text-text-primary">
+            How long we keep things
+          </h3>
+          <ul className="space-y-2 text-base text-text-primary leading-relaxed list-disc pl-5">
+            <li>Your account and what goes with it: until you delete it.</li>
+            <li>A board entry you saved: for as long as its board exists.</li>
+            <li>Request logs: 90 days.</li>
+            <li>The marker against repeat ratings: 26 hours.</li>
+            <li>Analytics you agreed to: as set in Google Analytics.</li>
+          </ul>
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold text-text-primary">
+            Deleting your data
+          </h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            You can delete your account from My Stuff in the app, or by writing
+            to{" "}
             <a
               href="mailto:privacy@bainluck.com"
               className="text-accent-brand underline hover:no-underline"
             >
               privacy@bainluck.com
             </a>
-            . Upon deletion, we remove your account information, prediction
-            history, preferences, and any stored push notification tokens. This
-            action is permanent and cannot be undone.
+            . That removes your account, what you follow, your ratings and
+            predictions, your first-day guess and your phone&apos;s notification
+            address. It cannot be undone. A board entry saved under a name you
+            typed is not tied to your account.
           </p>
         </div>
-      </section>
 
-      {/* Children */}
-      <section className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">
-          Children&apos;s Privacy
-        </h2>
-        <p className="text-text-secondary leading-relaxed">
-          Bain Luck is not directed at children under 13 (or under 16 in the
-          European Economic Area). We do not knowingly collect personal
-          information from children. If you believe a child has provided us with
-          personal information, please contact us at{" "}
-          <a
-            href="mailto:privacy@bainluck.com"
-            className="text-accent-brand underline hover:no-underline"
-          >
-            privacy@bainluck.com
-          </a>{" "}
-          and we will promptly delete that information.
-        </p>
-      </section>
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold text-text-primary">Children</h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            Bain Luck is not directed at children under 13, or under 16 in the
+            European Economic Area. We do not knowingly collect personal
+            information from children. If you believe a child has given us
+            personal information, write to{" "}
+            <a
+              href="mailto:privacy@bainluck.com"
+              className="text-accent-brand underline hover:no-underline"
+            >
+              privacy@bainluck.com
+            </a>{" "}
+            and we will delete it.
+          </p>
+        </div>
 
-      {/* Your Rights */}
-      <section className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">Your Rights</h2>
-        <p className="text-text-secondary leading-relaxed">
-          Depending on your jurisdiction, you may have the right to:
-        </p>
-        <ul className="space-y-2 text-sm text-text-secondary list-disc pl-5">
-          <li>Access the personal data we hold about you</li>
-          <li>Request correction of inaccurate data</li>
-          <li>Request deletion of your data</li>
-          <li>Object to or restrict processing of your data</li>
-          <li>Request a portable copy of your data</li>
-        </ul>
-        <p className="text-text-secondary leading-relaxed">
-          To exercise any of these rights, contact us at{" "}
-          <a
-            href="mailto:privacy@bainluck.com"
-            className="text-accent-brand underline hover:no-underline"
-          >
-            privacy@bainluck.com
-          </a>
-          . We will respond within 30 days.
-        </p>
-      </section>
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold text-text-primary">
+            Your rights
+          </h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            Depending on where you live, you may have the right to see what we
+            hold about you, to correct it, to delete it, to object to how we use
+            it, or to take a copy with you. Write to{" "}
+            <a
+              href="mailto:privacy@bainluck.com"
+              className="text-accent-brand underline hover:no-underline"
+            >
+              privacy@bainluck.com
+            </a>{" "}
+            and we will answer within 30 days.
+          </p>
+        </div>
 
-      {/* Changes to This Policy */}
-      <section className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">
-          Changes to This Policy
-        </h2>
-        <p className="text-text-secondary leading-relaxed">
-          We may update this privacy policy from time to time. When we do, we
-          will revise the &quot;Last updated&quot; date at the top of this page.
-          We encourage you to review this page periodically for any changes.
-          Continued use of Bain Luck after changes are posted constitutes
-          acceptance of the updated policy.
-        </p>
-      </section>
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold text-text-primary">
+            Changes to this page
+          </h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            When we change this page we change the date at the top.
+          </p>
+        </div>
 
-      {/* Contact */}
-      <section className="space-y-3 pb-8">
-        <h2 className="text-xl font-bold text-text-primary">Contact Us</h2>
-        <p className="text-text-secondary leading-relaxed">
-          If you have questions, concerns, or requests regarding this privacy
-          policy or our data practices, please contact us at{" "}
-          <a
-            href="mailto:privacy@bainluck.com"
-            className="text-accent-brand underline hover:no-underline"
-          >
-            privacy@bainluck.com
-          </a>
-          .
-        </p>
+        <div className="space-y-2 pb-8">
+          <h3 className="text-base font-semibold text-text-primary">Contact</h3>
+          <p className="text-base text-text-primary leading-relaxed">
+            <a
+              href="mailto:privacy@bainluck.com"
+              className="text-accent-brand underline hover:no-underline"
+            >
+              privacy@bainluck.com
+            </a>
+          </p>
+        </div>
       </section>
     </div>
   );

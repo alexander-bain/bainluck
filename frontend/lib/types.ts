@@ -955,6 +955,8 @@ export interface SettlementDisplay {
 
 export interface FuturesOutcome {
   rendered_percent?: number | null;
+  /** A display-only bound, without a current probability. */
+  probability_bound?: string;
   /** Venue-graded elimination on an otherwise open field. */
   is_out?: boolean;
   id: number;
@@ -1941,6 +1943,7 @@ export interface FeedFuturesOutcome {
 export interface FeedFuturesData {
   id: number;
   name: string;
+  short_label?: string | null;
   /** #13390 / #13393: single-row bundle title already names the resolved template answer. */
   title_states_single_answer?: boolean;
   sport: string | null;
@@ -2375,6 +2378,7 @@ export interface FeedThemeCollectionRef {
   slug: string;
   href?: string;
   name: string;
+  short_name?: string | null;
   revision: number;
   collection_count: number;
 }
@@ -2491,6 +2495,9 @@ export interface FeedResponse {
   my_teams_only?: boolean;
   requires_auth?: boolean;
   matched_teams?: string[];
+  // Present when Discover filtered out cards from sports marked Hide (#14346)
+  hidden_sports_filtered_count?: number;
+  hidden_sports_notice?: string;
   // Present when user is authenticated
   personalized?: boolean;
   personalization?: {
@@ -3727,4 +3734,34 @@ export interface SourceMark {
   }[];
   settled?: { source: string | null; result: string; at: string | null };
   reason?: string;
+}
+
+/**
+ * Batch result for multi-ID lookups that distinguishes healthy items from
+ * individual failures so a caller never drops failed items silently (#14655).
+ */
+export interface SettledBatchResult<T> {
+  items: T[];
+  failedIds: number[];
+}
+
+export type OutgoingShareSurface = "card" | "page" | "game" | "my_stuff" | "menu";
+
+export type OutgoingShareContentType =
+  | "event"
+  | "futures"
+  | "grid"
+  | "collection"
+  | "game"
+  | "scorecard"
+  | "my_odds"
+  | "challenge";
+
+export interface OutgoingShareLinkInput {
+  path: string;
+  surface: OutgoingShareSurface;
+  contentType: OutgoingShareContentType;
+  itemId: string | number;
+  params?: Record<string, string | number | null | undefined>;
+  hash?: string | null;
 }

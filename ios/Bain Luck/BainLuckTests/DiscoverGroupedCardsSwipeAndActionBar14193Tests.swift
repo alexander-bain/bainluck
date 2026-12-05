@@ -216,7 +216,7 @@ final class DiscoverGroupedCardsSwipeAndActionBar14193Tests: XCTestCase {
         let publishedCard = try XCTUnwrap(publishedEntry.machineryCard)
         XCTAssertEqual(
             DiscoverView.machineryPreviewShareURL(entry: publishedEntry, card: publishedCard)?.absoluteString,
-            "https://bainluck.com/collections/\(slug)"
+            "https://bainluck.com/collections/\(slug)?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=\(slug)"
         )
 
         let unpublishedEntry = try decodeEntry(politicsRaceJSON(slug: "machinery-draft", state: "unpublished"))

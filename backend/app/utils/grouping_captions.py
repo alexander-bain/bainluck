@@ -28,6 +28,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
+from zoneinfo import ZoneInfo
+
+_PT_TZ = ZoneInfo("America/Los_Angeles")
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from app.services.llm_models import LEGACY_MODEL
@@ -186,8 +189,8 @@ def format_observed_at_label(observed_at: Any) -> str:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
-        parsed_utc = parsed.astimezone(timezone.utc)
-        return f"as of {parsed_utc.strftime('%b %d, %H:%M UTC')}"
+        parsed_pt = parsed.astimezone(_PT_TZ)
+        return f"as of {parsed_pt.strftime('%b')} {parsed_pt.day}, {parsed_pt.strftime('%I:%M %p').lstrip('0')} PT"
     except ValueError:
         return f"as of {raw}"
 

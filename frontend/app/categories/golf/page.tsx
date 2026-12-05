@@ -40,6 +40,7 @@ import CurrentEventBanner from "@/components/golf/CurrentEventBanner";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import LoadingState from "@/components/LoadingState";
 import ErrorState from "@/components/ErrorState";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 
 // Tour display order for per-tour sections
 const TOUR_ORDER = ["major", "pga", "dp_world", "lpga", "liv", "korn_ferry", "sunshine", "asian", "tgl"];
@@ -66,10 +67,16 @@ export default function GolfPage() {
   const [historyByTournament, setHistoryByTournament] = useState<
     Record<string, FuturesOutcomeHistory[]>
   >({});
+  const [modalHistoryErrorKey, setModalHistoryErrorKey] = useState<string | null>(null);
+  const [modalHistoryRetryKey, setModalHistoryRetryKey] = useState(0);
   const [currentEventHistory, setCurrentEventHistory] = useState<
     FuturesOutcomeHistory[] | null
   >(null);
+  const [currentEventHistoryError, setCurrentEventHistoryError] = useState(false);
+  const [currentEventHistoryRetryKey, setCurrentEventHistoryRetryKey] = useState(0);
   const [progressionData, setProgressionData] = useState<ProgressionResponse | null>(null);
+  const [progressionError, setProgressionError] = useState(false);
+  const [progressionRetryKey, setProgressionRetryKey] = useState(0);
 
   // Phase 1: Fetch golf data
   useEffect(() => {
@@ -106,14 +113,23 @@ export default function GolfPage() {
 
   // Phase 2: Lazy-load chart history when modal opens
   useEffect(() => {
-    if (!modalTournament) return;
+    if (!modalTournament) {
+      setModalHistoryErrorKey(null);
+      return;
+    }
     const key = modalTournament.key;
-    if (historyByTournament[key]) return;
+    if (historyByTournament[key]) {
+      setModalHistoryErrorKey(null);
+      return;
+    }
     const marketId = modalTournament.market_ids[0];
     if (!marketId) return;
 
+    let cancelled = false;
+    setModalHistoryErrorKey(null);
     fetchFuturesHistory(marketId, 168)
       .then((h) => {
+        if (cancelled) return;
         if (h?.outcomes) {
           setHistoryByTournament((prev) => ({
             ...prev,
@@ -121,20 +137,36 @@ export default function GolfPage() {
           }));
         }
       })
-      .catch(() => {});
-  }, [modalTournament, historyByTournament]);
+      .catch(() => {
+        if (!cancelled) setModalHistoryErrorKey(key);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [modalTournament, historyByTournament, modalHistoryRetryKey]);
 
   // Phase 2b: Lazy-load history for current event sparkline
   useEffect(() => {
     if (!data?.current_event?.market_ids?.length) return;
-    if (currentEventHistory) return;
+    if (currentEventHistory) {
+      setCurrentEventHistoryError(false);
+      return;
+    }
     const marketId = data.current_event.market_ids[0];
+    let cancelled = false;
+    setCurrentEventHistoryError(false);
     fetchFuturesHistory(marketId, 168)
       .then((h) => {
+        if (cancelled) return;
         if (h?.outcomes) setCurrentEventHistory(h.outcomes);
       })
-      .catch(() => {});
-  }, [data?.current_event, currentEventHistory]);
+      .catch(() => {
+        if (!cancelled) setCurrentEventHistoryError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [data?.current_event, currentEventHistory, currentEventHistoryRetryKey]);
 
   // The win numbers the CARD is currently publishing for the current tournament.
   //
@@ -180,10 +212,12 @@ export default function GolfPage() {
   useEffect(() => {
     if (!currentMarketId) return;
     let cancelled = false;
+    setProgressionError(false);
     fetchProgression(currentMarketId, 40, cardWinReceipt)
       .then((p) => {
         if (cancelled || !(p?.stages?.length >= 2)) return;
         setProgressionData(p);
+        setProgressionError(false);
 
         // The table bound to a different card than the one on screen — the
         // snapshot was evicted from Redis (a shared LRU), or this card predates
@@ -205,11 +239,13 @@ export default function GolfPage() {
           .then((fresh) => { if (!cancelled) setData(fresh); })
           .catch(() => {});
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setProgressionError(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, [currentMarketId, cardWinReceipt, cardWinFingerprint]);
+  }, [currentMarketId, cardWinFingerprint, cardWinReceipt, progressionRetryKey]);
 
   // Group tournaments by tour for per-tour sections
   const tourSections = useMemo(() => {
@@ -256,24 +292,6 @@ export default function GolfPage() {
   const nextMajorTeeOff = nextMajor
     ? nextMajor.start_date || nextMajor.commence_time
     : null;
-
-  // Per-tour follow state (localStorage)
-  const [followedTours, setFollowedTours] = useState<Set<string>>(new Set(["pga"]));
-  useEffect(() => {
-    try {
-      const stored = localStorage.getItem("bainluck_golf_followed_tours");
-      if (stored) setFollowedTours(new Set(JSON.parse(stored)));
-    } catch {}
-  }, []);
-  const toggleFollow = (tour: string) => {
-    setFollowedTours((prev) => {
-      const next = new Set(prev);
-      if (next.has(tour)) next.delete(tour);
-      else next.add(tour);
-      try { localStorage.setItem("bainluck_golf_followed_tours", JSON.stringify([...next])); } catch {}
-      return next;
-    });
-  };
 
   return (
     <div className="min-h-screen">
@@ -351,10 +369,20 @@ export default function GolfPage() {
           <>
             {/* Current Event Banner */}
             {data.current_event && (
-              <CurrentEventBanner
-                event={data.current_event}
-                historyData={currentEventHistory}
-              />
+              <div className="space-y-3">
+                <CurrentEventBanner
+                  event={data.current_event}
+                  historyData={currentEventHistory}
+                />
+                {currentEventHistoryError && !currentEventHistory && (
+                  <FailedReadNotice
+                    compact
+                    heading="Odds trend"
+                    message="Couldn't load."
+                    onRetry={() => setCurrentEventHistoryRetryKey((n) => n + 1)}
+                  />
+                )}
+              </div>
             )}
 
             {/* Evolution Chart for current tournament */}
@@ -371,7 +399,7 @@ export default function GolfPage() {
             )}
 
             {/* Progression Table for current tournament */}
-            {progressionData && progressionData.stages.length >= 2 && (
+            {progressionData && progressionData.stages.length >= 2 ? (
               <section className="bg-surface-card rounded-card shadow-card p-6">
                 <h2 className="text-title-3 font-semibold text-text-primary mb-4 flex items-center gap-2">
                   <span>📊</span>
@@ -379,6 +407,20 @@ export default function GolfPage() {
                 </h2>
                 <TournamentProgressionTable data={progressionData} pageType="golf" />
               </section>
+            ) : (
+              progressionError && (
+                <section className="bg-surface-card rounded-card shadow-card p-6">
+                  <h2 className="text-title-3 font-semibold text-text-primary mb-4 flex items-center gap-2">
+                    <span>📊</span>
+                    Tournament Progression
+                  </h2>
+                  <FailedReadNotice
+                    compact
+                    message="Couldn't load."
+                    onRetry={() => setProgressionRetryKey((n) => n + 1)}
+                  />
+                </section>
+              )
             )}
 
             {/* Biggest Movers Strip */}
@@ -396,8 +438,6 @@ export default function GolfPage() {
                 tour={section.tour}
                 label={section.label}
                 tournaments={section.tournaments}
-                isFollowing={followedTours.has(section.tour)}
-                onToggleFollow={() => toggleFollow(section.tour)}
               />
             ))}
 
@@ -412,6 +452,8 @@ export default function GolfPage() {
         <TournamentModal
           tournament={modalTournament}
           historyData={historyByTournament[modalTournament.key]}
+          historyError={modalHistoryErrorKey === modalTournament.key}
+          onRetryHistory={() => setModalHistoryRetryKey((n) => n + 1)}
           onClose={() => setModalTournament(null)}
         />
       )}
@@ -653,38 +695,21 @@ function TourSection({
   tour,
   label,
   tournaments,
-  isFollowing,
-  onToggleFollow,
 }: {
   tour: string;
   label: string;
   tournaments: GolfTournament[];
-  isFollowing: boolean;
-  onToggleFollow: () => void;
 }) {
   const emoji = TOUR_EMOJI[tour] || "\u26F3";
   const isMajors = tour === "major";
 
   return (
     <section>
-      {/* Tour header with follow button */}
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-xl font-bold text-text-primary flex items-center gap-2">
           <span className="text-[#006747]">{emoji}</span>
           {isMajors ? "The Majors" : label}
         </h2>
-        {!isMajors && (
-          <button
-            onClick={onToggleFollow}
-            className={`text-xs font-medium px-3 py-1.5 rounded-full border transition-all ${
-              isFollowing
-                ? "text-[#006747] bg-[#006747]/10 border-[#006747]/30"
-                : "text-text-muted bg-surface-card border-surface-border hover:border-[#006747]/30 hover:text-[#006747]"
-            }`}
-          >
-            {isFollowing ? "\u2713 Following" : "+ Follow"}
-          </button>
-        )}
       </div>
 
       {/* Tournament cards — same Variant 3 card used in feed */}
@@ -711,10 +736,14 @@ function TourSection({
 function TournamentModal({
   tournament,
   historyData,
+  historyError = false,
+  onRetryHistory,
   onClose,
 }: {
   tournament: GolfTournament;
   historyData?: FuturesOutcomeHistory[];
+  historyError?: boolean;
+  onRetryHistory?: () => void;
   onClose: () => void;
 }) {
   const emoji = TOURNAMENT_EMOJI[tournament.key] || "\u26F3";
@@ -772,7 +801,17 @@ function TournamentModal({
             />
           </div>
         )}
-        {!historyData && (
+        {!historyData && historyError && (
+          <div className="px-5 py-4 border-b border-surface-border">
+            <FailedReadNotice
+              compact
+              heading="Win Probability"
+              message="Couldn't load."
+              onRetry={onRetryHistory}
+            />
+          </div>
+        )}
+        {!historyData && !historyError && (
           <div className="px-5 py-6 text-center text-sm text-text-muted border-b border-surface-border">
             Loading chart data...
           </div>

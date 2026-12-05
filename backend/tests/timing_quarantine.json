@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "nodeid": "tests/integration/test_live_normal_publication_recovery_10090_pg.py::test_busy_timed_pm_flushes_recover_a_quiet_failed_game[True]",
+    "issue": 14720,
+    "added": "2026-12-04",
+    "expires": "2026-12-11",
+    "reason": "Failed on master run 47428390819 attempt 1 (0457be3fd1, #14688 website-only nav) and passed on automatic re-run attempt 2; untouched by batch (Ruling 241: A)"
+  }
+]

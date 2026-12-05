@@ -43,6 +43,7 @@ from sqlalchemy import (
     values,
     String,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, defer, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -295,6 +296,7 @@ from app.utils.feed_cache import (
     feed_response_cache_key,
     feed_response_cache_ttl,
     feed_response_cache_ttls,
+    get_user_feed_prefs_revision,
     strip_live_and_started_items_for_last_good,
     inert_principal_share_enabled,
     live_stale_ceiling_seconds,
@@ -395,6 +397,7 @@ from app.utils.personalization import (
     compute_event_multiplier,
     compute_futures_multiplier,
     compute_sport_affinity_multiplier,
+    filter_hidden_sport_items,
     followed_sport_categories,
     followed_team_ids_from_ctx,
     is_new_discover_reader,
@@ -2619,6 +2622,17 @@ def apply_discover_display_chain(
     # a tournament card in this pool already blends is the same question twice.
     items = _drop_futures_blended_into_tournaments(items)
 
+    # #14346 (Decision 548: A): Hide removes hidden sports from Discover BEFORE
+    # ranking, while followed/local/alma-mater teams and pinned cards remain
+    # visible. Legacy "Nah" (0.0) stays rank-only (#1927).
+    hidden_sport_filtered_count = 0
+    if surface_profile.surface == "discover" and ctx is not None:
+        items, hidden_sport_filtered_count = filter_hidden_sport_items(
+            items,
+            ctx=ctx,
+            sport_identity_fn=_keyed_item_sport_identity,
+        )
+
     # === RANK ===
     # Sort by surface-shared score descending, then by recency as tiebreaker.
     # Discover uses `_rank_key` unmodified so Stage 1 frozen weights cannot drift.
@@ -3232,6 +3246,7 @@ def apply_discover_display_chain(
 
     return items, {
         "surface": surface_profile.surface,
+        "hidden_sport_filtered_count": hidden_sport_filtered_count,
         "reviewed_filtered_count": reviewed_filtered_count,
         "ladder_refused": ladder_refused_count,
         # None = the pass never ran (a non-Discover surface); a zero `seated`
@@ -4517,6 +4532,18 @@ async def _load_live_sports_size_scores(
             elapsed_ms,
             str(exc)[:200],
         )
+        nested_rolled_back = False
+        if nested is not None:
+            try:
+                await nested.rollback()
+                nested_rolled_back = True
+            except Exception:  # noqa: BLE001 — unwind savepoint GUC + clean any aborted state
+                pass
+            nested = None
+        if not nested_rolled_back or getattr(db, "is_active", True) is False:
+            await _rollback_feed_session_after_stage_error(
+                db, stage="sports_live_size_lookup", exc=exc
+            )
         return {}
     finally:
         if nested is not None:
@@ -5414,11 +5441,22 @@ async def get_feed(
             machinery=_machinery_cache_mode,
             fun_admission=_fun_admission_enabled,
         )
+        _shared_redis = None
+        try:
+            _shared_redis = await _rc.get_shared_async_redis()
+        except Exception:
+            _shared_redis = None
+        _user_prefs_rev = (
+            await get_user_feed_prefs_revision(feed_user.id, redis=_shared_redis)
+            if feed_user is not None and _shared_redis is not None
+            else None
+        )
         # LAT-P001: shared key builder — the pre-warm beat writes through the
         # SAME function, so a warmed key can never drift from the read key.
         _cache_key = feed_response_cache_key(
             user_id=feed_user.id if feed_user else None,
             session_id=feed_session_id,
+            prefs_rev=_user_prefs_rev,
             **_cache_shape,
         )
         if _prewarm_rebuild:
@@ -5429,7 +5467,8 @@ async def get_feed(
             # if that defaulting changes later.
             request.scope[FEED_PREWARM_KEY_SCOPE_KEY] = _cache_key
         try:
-            _shared_redis = await _rc.get_shared_async_redis()
+            if _shared_redis is None:
+                _shared_redis = await _rc.get_shared_async_redis()
             # LAT-P001: the pre-warm beat must actually BUILD. Going through the
             # normal read would short-circuit on the 300s :stale mirror and return
             # without rebuilding — the warmer would re-publish the same ageing
@@ -5809,8 +5848,11 @@ async def get_feed(
                 session_id=feed_session_id,
                 config=discover_config,
             )
-        except Exception:
+        except Exception as e:
             logger.exception("Personalization context failed — falling back to anonymous")
+            await _rollback_feed_session_after_stage_error(
+                db, stage="personalization", exc=e
+            )
             ctx = PersonalizationContext()
         _previous_at = _record_feed_timing(
             _timings, _started_at, _previous_at, "personalization"
@@ -6714,6 +6756,9 @@ async def get_feed(
                         logger.error(
                             "Feed: event scoring failed, returning partial feed: %s", e
                         )
+                        await _rollback_feed_session_after_stage_error(
+                            db, stage="events", exc=e
+                        )
                 # Read off the deadline, not the exception: this also catches a
                 # cancellation something inside swallowed — the stage returned,
                 # but it did not finish inside the budget.
@@ -6873,6 +6918,9 @@ async def get_feed(
                     if not _golf_deadline.expired():
                         logger.error(
                             "Feed: golf scoring failed, returning partial feed: %s", e
+                        )
+                        await _rollback_feed_session_after_stage_error(
+                            db, stage="golf", exc=e
                         )
                 # Read off the deadline, not the exception (see #10534 above).
                 if _golf_deadline.expired():
@@ -7073,6 +7121,9 @@ async def get_feed(
                 if not _concepts_deadline.expired():
                     logger.error(
                         "Feed: event-concept scoring failed, partial feed: %s", e
+                    )
+                    await _rollback_feed_session_after_stage_error(
+                        db, stage="concepts", exc=e
                     )
             if _concepts_deadline.expired():
                 _concept_stage_incomplete = "concepts_timeout"
@@ -7276,6 +7327,9 @@ async def get_feed(
                     e,
                     exc_info=True,
                 )
+                await _rollback_feed_session_after_stage_error(
+                    db, stage="futures", exc=e
+                )
                 _build_quality = "degraded"
                 _degraded_reason = "futures_error"
                 import sentry_sdk
@@ -7400,8 +7454,11 @@ async def get_feed(
         ):
             try:
                 await annotate_game_signals(db, feed_items, now)
-            except Exception:  # noqa: BLE001 — a failed read keeps the pregame/upset reasons (gotcha #42)
+            except Exception as e:  # noqa: BLE001 — a failed read keeps the pregame/upset reasons (gotcha #42)
                 logger.warning("Discover game-reason signals failed; using card values only", exc_info=True)
+                await _rollback_feed_session_after_stage_error(
+                    db, stage="game_signals", exc=e
+                )
             _previous_at = _record_feed_timing(
                 _timings, _started_at, _previous_at, "game_signals"
             )
@@ -7924,6 +7981,23 @@ async def get_feed(
             payload["my_teams_only"] = True
             if my_team_names:
                 payload["matched_teams"] = my_team_names
+
+        _hidden_sports_filtered_count = int(
+            _chain_meta.get("hidden_sport_filtered_count") or 0
+        )
+        if (
+            _hidden_sports_filtered_count > 0
+            and not my_teams_only
+            and not sport
+            and not category
+            and not tags
+        ):
+            payload["hidden_sports_filtered_count"] = _hidden_sports_filtered_count
+            if total < limit:
+                payload["hidden_sports_notice"] = (
+                    "Some sports are hidden on Discover. Unhide any sport in "
+                    "Preferences \u2192 Your Interests to see more here."
+                )
 
         # Include personalization metadata if authenticated
         if ctx.is_authenticated:
@@ -8752,6 +8826,70 @@ async def _release_cancelled_review_session(
             stage,
         )
         return "abandoned"
+
+
+def _is_db_session_error(exc: BaseException | None) -> bool:
+    """True when `exc` (or its cause/context chain) is a DB/transport error (#14819)."""
+    from app.utils.db_cancellation import is_query_canceled
+
+    seen: set[int] = set()
+    stack: list[BaseException | None] = [exc]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, SQLAlchemyError) or (
+            isinstance(cur, OSError) and not isinstance(cur, TimeoutError)
+        ):
+            return True
+        mod = getattr(type(cur), "__module__", "") or ""
+        if mod.startswith(("asyncpg", "psycopg", "sqlalchemy")):
+            return True
+        if is_query_canceled(cur):
+            return True
+        stack.append(getattr(cur, "__cause__", None))
+        stack.append(getattr(cur, "__context__", None))
+    return False
+
+
+async def _rollback_feed_session_after_stage_error(
+    db: Any, *, stage: str, exc: BaseException | None = None
+) -> None:
+    """Clear an aborted transaction after a non-fatal feed stage fails (#14819).
+
+    Optional/partial feed stages catch SQL and connection errors so the rest of
+    the page can still build, but a failed SQL statement leaves an asyncpg/SA
+    transaction invalidated (`Can't reconnect until invalid transaction is
+    rolled back`) for every subsequent stage on the same session. Skip rollback
+    only when an ordinary non-DB Python/provider exception left the session
+    healthy (`db.is_active` not False and `exc` not a DB/transport error,
+    preserving #10534/#10574). Bound the rollback so cleanup cannot stall the
+    request budget, and keep MagicMock test doubles safe by only awaiting
+    awaitable return values.
+    """
+    if (
+        exc is not None
+        and getattr(db, "is_active", True) is not False
+        and not _is_db_session_error(exc)
+    ):
+        return
+    rollback = getattr(db, "rollback", None)
+    if not callable(rollback):
+        return
+    try:
+        async with asyncio.timeout(_REVIEW_SQL_CLEANUP_BUDGET_S):
+            res = rollback()
+            if inspect.isawaitable(res):
+                await res
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — cleanup must never mask the stage fallback
+        logger.warning(
+            "Feed: rollback after failed %s stage did not complete (#14819)",
+            stage,
+            exc_info=True,
+        )
 
 
 async def _apply_manual_review_decisions(
@@ -15076,6 +15214,10 @@ async def _score_events(
                 ]
                 for eid, read in _unified_feed.by_id.items()
             }
+        # #14819: expunge ORM Event rows before projected-pair/pregame reads so an
+        # outer rollback in `_attach_card_projected_pairs` never expires `events`
+        # prior to `_attach_pregame_projections` (both read already-loaded fields only).
+        _expunge_feed_orm_rows(db, events)
         await _attach_card_projected_pairs(
             db,
             scored_items,
@@ -15092,7 +15234,6 @@ async def _score_events(
             events,
             remaining_s=projection_budget_s() if projection_budget_s else None,
         )
-        _expunge_feed_orm_rows(db, events)
         _mark_event_stage("projections")
 
     if _defer_pers:
@@ -15276,8 +15417,11 @@ async def _attach_card_projected_pairs(
             pairs = await read_card_projected_pairs_bounded(
                 db, cards, timeout_ms=timeout_ms
             )
-    except Exception:  # noqa: BLE001 — see the docstring
+    except Exception as e:  # noqa: BLE001 — see the docstring
         logger.exception("Feed: projected-pair read failed; cards keep no pair")
+        await _rollback_feed_session_after_stage_error(
+            db, stage="projected_pairs", exc=e
+        )
         return
     for item in items:
         data = item.get("data") if item.get("type") == "event" else None
@@ -19610,6 +19754,9 @@ async def _score_golf_tournaments(
         raise
     except Exception as e:
         logger.warning("Feed: failed to load golf base: %s", e)
+        await _rollback_feed_session_after_stage_error(
+            db, stage="golf_base", exc=e
+        )
         # The base could not be consulted at all — a truthful, allowlisted signal.
         if provenance_sink is not None:
             provenance_sink["golf"] = "unavailable"
@@ -20352,6 +20499,9 @@ async def _resolve_concept_champion(db: AsyncSession, key: str) -> Optional[dict
         return {"winner": name, "result_summary": None}
     except Exception as e:  # never break the feed for a recap flourish
         logger.warning("Feed: failed to resolve concept champion for %s: %s", key, e)
+        await _rollback_feed_session_after_stage_error(
+            db, stage="concept_champion", exc=e
+        )
         return None
 
 

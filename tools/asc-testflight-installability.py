@@ -43,6 +43,7 @@ USAGE
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -74,6 +75,59 @@ die = _asc.die
 # Every other value is Apple still holding it, and the reason differs by value,
 # so we print whatever we got rather than mapping it to a boolean.
 INSTALLABLE_STATES = {"READY_FOR_BETA_TESTING", "IN_BETA_TESTING"}
+
+
+def default_call148_record_path() -> str:
+    return os.environ.get("NATIVE_CALL148_RECORD_PATH") or os.path.expanduser(
+        "~/.bainluck/call148-build-record.json"
+    )
+
+
+def call148_external_group_gap(
+    build_version: str | None,
+    external_groups_holding: list[str],
+    record_path: str | None = None,
+) -> str | None:
+    """Call 148 fail-closed TestFlight guard: internal-only builds never require
+    external clearance, while any build held by an external beta group / public link
+    MUST be recorded with daily_game_enabled=False and internal_only=False."""
+    if not external_groups_holding:
+        return None
+    names = ", ".join(external_groups_holding)
+    if not build_version:
+        return f"Call 148 BLOCKED: external group(s) ({names}) hold an unidentified build"
+    path = record_path or default_call148_record_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except OSError:
+        return (
+            f"Call 148 BLOCKED: external group(s) ({names}) hold build {build_version}, "
+            f"and Call 148 record at {path} is missing or unreadable (failing closed)."
+        )
+    except json.JSONDecodeError as json_err:
+        return (
+            f"Call 148 BLOCKED: external group(s) ({names}) hold build {build_version}, "
+            f"and Call 148 record at {path} is corrupt ({json_err}) (failing closed)."
+        )
+    builds = data.get("builds") if isinstance(data, dict) else None
+    entry = builds.get(str(build_version)) if isinstance(builds, dict) else None
+    if not isinstance(entry, dict):
+        return (
+            f"Call 148 BLOCKED: external group(s) ({names}) hold build {build_version}, "
+            "which has no entry in the Call 148 record (failing closed)."
+        )
+    if entry.get("daily_game_enabled") is not False:
+        return (
+            f"Call 148 BLOCKED: external group(s) ({names}) hold build {build_version}, "
+            f"whose daily_game_enabled={entry.get('daily_game_enabled')!r} (must be False)."
+        )
+    if entry.get("internal_only") is not False:
+        return (
+            f"Call 148 BLOCKED: external group(s) ({names}) hold build {build_version}, "
+            "which was uploaded --internal-only."
+        )
+    return None
 
 
 def main() -> None:
@@ -158,6 +212,7 @@ def main() -> None:
     # A group with zero members is assignment on paper only, so count the people,
     # and only count groups that actually hold THIS build.
     reachable = len(testers)
+    external_holding = []
     for g in groups:
         ga = g["attributes"]
         holds = any(
@@ -170,6 +225,14 @@ def main() -> None:
               f"holds this build: {'YES' if holds else 'no'}")
         if holds:
             reachable += n
+            if kind == "external":
+                external_holding.append(ga.get("name") or g["id"])
+    c148_gap = call148_external_group_gap(
+        str(version) if version is not None else None,
+        external_holding,
+    )
+    if c148_gap:
+        gaps.append(c148_gap)
     if reachable == 0:
         gaps.append(
             "NO TESTER can reach this build — no group holding it has members "
@@ -193,7 +256,29 @@ def self_check() -> None:
     # must not be read as a gap.
     assert "IN_BETA_TESTING" in INSTALLABLE_STATES
     assert callable(get) and callable(token)
-    print("self-check: OK (helpers resolved from asc-builds.py, installable-state set correct)")
+
+    import tempfile
+
+    assert call148_external_group_gap("5999", [], "/no/such/record.json") is None
+    with tempfile.TemporaryDirectory() as td:
+        rec = os.path.join(td, "call148.json")
+        assert call148_external_group_gap("5999", ["Public"], rec) is not None
+        with open(rec, "w", encoding="utf-8") as fh:
+            fh.write("{corrupt")
+        assert call148_external_group_gap("5999", ["Public"], rec) is not None
+        with open(rec, "w", encoding="utf-8") as fh:
+            json.dump({"builds": {"5998": {"daily_game_enabled": True, "internal_only": True}}}, fh)
+        assert call148_external_group_gap("5999", ["Public"], rec) is not None
+        assert call148_external_group_gap("5998", ["Public"], rec) is not None
+        with open(rec, "w", encoding="utf-8") as fh:
+            json.dump({"builds": {
+                "6000": {"daily_game_enabled": False, "internal_only": True},
+                "6001": {"daily_game_enabled": False, "internal_only": False},
+            }}, fh)
+        assert call148_external_group_gap("6000", ["Public"], rec) is not None
+        assert call148_external_group_gap("6001", ["Public"], rec) is None
+
+    print("self-check: OK (helpers resolved from asc-builds.py, installable-state + Call 148 guard correct)")
 
 
 if __name__ == "__main__":

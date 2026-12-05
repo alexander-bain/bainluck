@@ -89,6 +89,10 @@ FINAL_FLUSH_ATTEMPTS = int(os.getenv("WS_FINAL_FLUSH_ATTEMPTS", "3"))
 #: lock that a newer stored row made ambiguous rendered in 2044 ms against 44 ms.
 PRICE_PHASE_LOCK_TIMEOUT_MS = 50
 
+#: #14651 — ask-ceiling writes yield quickly so they never stall or lock out the
+#: stream's primary price writes (`PRICE_PHASE_LOCK_TIMEOUT_MS`).
+ASK_CEILING_LOCK_TIMEOUT_MS = 10
+
 #: #10090 — the first lock attempt of a live phase in a periodic flush that
 #: has the held overlay. A refusal costs no 50 ms wait for the phases after
 #: it; the same phase then gets its ordinary `PRICE_PHASE_LOCK_TIMEOUT_MS`
@@ -627,39 +631,74 @@ class _KalshiPriceOwner:
         if not pending:
             return
         self.flush_work += 1
-        by_market: dict[int, dict[str, float]] = {}
-        for market_id, ticker, ask in pending.values():
-            if market_id not in self.settled_market_ids:
-                by_market.setdefault(market_id, {})[ticker] = ask
-        withdrawn: list[int] = []
-        try:
-            async with get_task_session() as session:
-                if not final_drain:
-                    await session.execute(SET_LOCK_TIMEOUT_SQL)
-                for market_id, offers in sorted(by_market.items()):
+        by_market_items: dict[int, list[tuple[int, tuple[int, str, float]]]] = {}
+        settled_items: list[tuple[int, tuple[int, str, float]]] = []
+        for outcome_id, book in pending.items():
+            market_id = book[0]
+            if market_id in self.settled_market_ids:
+                settled_items.append((outcome_id, book))
+            else:
+                by_market_items.setdefault(market_id, []).append((outcome_id, book))
+        if settled_items:
+            async with buffer_lock:
+                for outcome_id, book in settled_items:
+                    if self.ask_ceilings.get(outcome_id) is book:
+                        del self.ask_ceilings[outcome_id]
+        # #14651: commit one market per short transaction with SKIP LOCKED and a
+        # tight lock timeout so ask-ceiling writes always yield and never hold
+        # locks across multiple markets against the stream's main write.
+        for market_id, market_items in sorted(by_market_items.items()):
+            offers = {ticker: ask for _oid, (_mid, ticker, ask) in market_items}
+            market_withdrawn: list[int] = []
+            locked_ids: set[int] = set()
+            committed_session = None
+            try:
+                async with get_task_session() as session:
+                    if not final_drain:
+                        await session.execute(
+                            SET_LOCK_TIMEOUT_SQL,
+                            {"ms": lock_timeout_value(ASK_CEILING_LOCK_TIMEOUT_MS)},
+                        )
                     observations = await record_kalshi_ask_ceilings(
-                        session, market_id, offers, observed_at=datetime.now(timezone.utc),
+                        session,
+                        market_id,
+                        offers,
+                        observed_at=datetime.now(timezone.utc),
                         changed_only=True,
+                        skip_locked=not final_drain,
+                        locked_outcome_ids=locked_ids if not final_drain else None,
                     )
-                    if not observations:
-                        continue
-                    withdrawn.extend(observations)
-                    await session.execute(rerank_market_field_skip_locked_stmt(market_id))
-                    queue_market_change(
-                        session, market_id=market_id, source="kalshi",
-                        outcome_observed_at=observations,
+                    if observations:
+                        market_withdrawn.extend(observations)
+                        await session.execute(rerank_market_field_skip_locked_stmt(market_id))
+                        queue_market_change(
+                            session,
+                            market_id=market_id,
+                            source="kalshi",
+                            outcome_observed_at=observations,
+                        )
+                        committed_session = session
+            except Exception as exc:
+                if not final_drain and is_lock_timeout(exc):
+                    logger.info(
+                        "Kalshi WS: ask ceiling write yielded on lock timeout (market_id=%s)",
+                        market_id,
                     )
-        except Exception:
-            stats["errors"] += 1
-            logger.exception("Kalshi WS: ask ceiling write deferred")
-            return
-        finally:
-            forget_preview_outcomes(blend_refresher, withdrawn)
-        async with buffer_lock:
-            for outcome_id, book in pending.items():
-                if self.ask_ceilings.get(outcome_id) is book:
-                    del self.ask_ceilings[outcome_id]
-        await blend_refresher.publish_market_changes(session)
+                    continue
+                stats["errors"] += 1
+                logger.exception("Kalshi WS: ask ceiling write deferred")
+                continue
+            if market_withdrawn:
+                forget_preview_outcomes(blend_refresher, market_withdrawn)
+            async with buffer_lock:
+                for outcome_id, book in market_items:
+                    if (
+                        (final_drain or outcome_id in locked_ids)
+                        and self.ask_ceilings.get(outcome_id) is book
+                    ):
+                        del self.ask_ceilings[outcome_id]
+            if committed_session is not None:
+                await blend_refresher.publish_market_changes(committed_session)
 
     def held_events(self, refresher):
         """#10090 — the events the run's refresh is still stamping.
@@ -2711,9 +2750,18 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
                         }
                         if reranked_markets:
                             async with prices.waited("rerank"):
+                                rerank_kwargs = (
+                                    {"skip_locked": True}
+                                    if (
+                                        not final_drain
+                                        and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+                                        and getattr(rerank_market_fields_stmt, "_supports_skip_locked", False)
+                                    )
+                                    else {}
+                                )
                                 stats["ranks_rederived"] += (
                                     await session.execute(
-                                        rerank_market_fields_stmt(sorted(reranked_markets))
+                                        rerank_market_fields_stmt(sorted(reranked_markets), **rerank_kwargs)
                                     )
                                 ).rowcount
                         # #11929 — bounded chart history from the committed

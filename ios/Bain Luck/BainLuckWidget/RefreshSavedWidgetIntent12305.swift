@@ -9,7 +9,7 @@ import WidgetKit
 /// the widget for a new timeline after an intent from one of its buttons
 /// finishes, so the reading is fetched again without opening the app.
 struct RefreshSavedWidgetIntent12305: AppIntent {
-    static var title: LocalizedStringResource = "Refresh saved widget"
+    static var title: LocalizedStringResource = "Refresh pinned widget"
     static var isDiscoverable = false
 
     init() {}

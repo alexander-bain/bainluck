@@ -56,9 +56,9 @@ nonisolated struct CalendarEntryDraft10880: Sendable, Equatable {
     var end: Date { start.addingTimeInterval(planningDuration) }
 }
 
-/// Main-actor isolated (the target default) because it builds the link with
-/// `eventShareURL`, the function Share and Copy Link use, so the three cannot
-/// drift apart. Every caller is a view.
+/// Main-actor isolated (the target default) because it links directly to the
+/// canonical event page (`GameContinuation.url`, with no share campaign query
+/// parameters — "a calendar entry is not a share campaign", #10880).
 enum CalendarEntry10880 {
 
     nonisolated enum Decision: Sendable, Equatable {
@@ -88,7 +88,7 @@ enum CalendarEntry10880 {
         guard !subject.startIsTbd else { return .hide(.startIsTBA) }
         guard let start = subject.start else { return .hide(.noStart) }
         guard start > now else { return .hide(.alreadyStarted) }
-        guard let url = URL(string: eventShareURL(subject.eventID)) else { return .hide(.noStart) }
+        guard let url = GameContinuation.url(eventID: subject.eventID) else { return .hide(.noStart) }
 
         let duration = planningDuration(sportKey: subject.sportKey)
         return .offer(CalendarEntryDraft10880(

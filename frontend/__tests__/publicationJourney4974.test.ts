@@ -180,38 +180,38 @@ describe("(iii) a snapped readout carries the checkpoint's own x, value and cloc
     { rev: 2, t: iso(10 * MIN), p: 0.6349 },
   ]);
 
-  it("snaps the cursor to x = 60 and labels 4:10 PM (Pacific) with the vertex value", () => {
+  it("snaps the cursor to x = 60 and labels 4:10 PM PT (Pacific) with the vertex value", () => {
     const readout = publicationReadout(vertices, 67, xOf);
     expect(readout).not.toBeNull();
     expect(readout!.vertex).toBe(vertices[1]);
     expect(readout!.x).toBe(60);
-    expect(readout!.clock).toBe("4:10 PM");
+    expect(readout!.clock).toBe("4:10 PM PT");
     expect(readout!.vertex.p).toBe(0.6349);
     expect(readout!.vertex.t).toBe(iso(10 * MIN));
   });
 
   it("the cursor's own minute would label differently — the specimen discriminates", () => {
     const cursorMs = ANCHOR + 67 * 10_000;
-    expect(checkpointClockLabel({ tMs: cursorMs })).toBe("4:11 PM");
+    expect(checkpointClockLabel({ tMs: cursorMs })).toBe("4:11 PM PT");
   });
 
-  it("the clock is minutes only, no verb", () => {
-    expect(checkpointClockLabel(vertices[1])).toMatch(/^\d{1,2}:\d{2} (AM|PM)$/);
+  it("the clock is minutes only with PT suffix, no verb", () => {
+    expect(checkpointClockLabel(vertices[1])).toMatch(/^\d{1,2}:\d{2} (AM|PM) PT$/);
   });
 });
 
 describe("the checkpoint clock is Pacific, whatever the reader's zone (accepted boundary B; root 0043Z)", () => {
   it("the process zone is UTC, so a reader-local label would differ — the arm discriminates", () => {
     expect(format(new Date(ANCHOR + 10 * MIN), "h:mm a")).toBe("11:10 PM");
-    expect(checkpointClockLabel({ tMs: ANCHOR + 10 * MIN })).toBe("4:10 PM");
+    expect(checkpointClockLabel({ tMs: ANCHOR + 10 * MIN })).toBe("4:10 PM PT");
   });
 
   it("follows Pacific daylight saving: PST in winter", () => {
-    expect(checkpointClockLabel({ tMs: Date.UTC(2026, 11, 1, 23, 10) })).toBe("3:10 PM");
+    expect(checkpointClockLabel({ tMs: Date.UTC(2026, 11, 1, 23, 10) })).toBe("3:10 PM PT");
   });
 
   it("no leading zero on the hour", () => {
-    expect(checkpointClockLabel({ tMs: Date.UTC(2026, 9, 5, 16, 5) })).toBe("9:05 AM");
+    expect(checkpointClockLabel({ tMs: Date.UTC(2026, 9, 5, 16, 5) })).toBe("9:05 AM PT");
   });
 });
 

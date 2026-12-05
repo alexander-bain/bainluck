@@ -221,7 +221,8 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
         guard let cg = image.cgImage else { return [] }
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
+        req.recognitionLanguages = ["en-US"]
+        req.usesLanguageCorrection = true
         try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
         return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }

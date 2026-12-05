@@ -308,16 +308,35 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         let minYPoints: CGFloat
     }
 
-    private func ocrBoxes(_ image: UIImage, canvasHeight: CGFloat) throws -> [OCRBox14338] {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
+    private func ocrBoxes(
+        _ image: UIImage, canvasHeight: CGFloat, bandCount: Int = 1
+    ) throws -> [OCRBox14338] {
         let cg = try XCTUnwrap(image.cgImage)
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { obs in
-            guard let text = obs.topCandidates(1).first?.string else { return nil }
-            let top = (1.0 - obs.boundingBox.maxY) * canvasHeight
-            return OCRBox14338(text: text, minYPoints: top)
+        let scale = CGFloat(cg.height) / canvasHeight
+        let overlap = Int(40 * scale)
+        return try (0..<bandCount).flatMap { band -> [OCRBox14338] in
+            let start = cg.height * band / bandCount
+            let end = cg.height * (band + 1) / bandCount
+            let cropStart = max(0, start - overlap)
+            let cropEnd = min(cg.height, end + overlap)
+            let crop = try XCTUnwrap(cg.cropping(to: CGRect(
+                x: 0, y: cropStart, width: cg.width, height: cropEnd - cropStart
+            )))
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = bandCount > 1
+            if bandCount > 1 {
+                req.recognitionLanguages = ["en-US"]
+                req.customWords = ["Red Sox", "Premiership"]
+            }
+            try VNImageRequestHandler(cgImage: crop, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { obs in
+                let midY = CGFloat(cropStart) + (1 - obs.boundingBox.midY) * CGFloat(crop.height)
+                guard (CGFloat(start)..<CGFloat(end)).contains(midY),
+                      let text = obs.topCandidates(1).first?.string else { return nil }
+                let top = CGFloat(cropStart) + (1 - obs.boundingBox.maxY) * CGFloat(crop.height)
+                return OCRBox14338(text: text, minYPoints: top / scale)
+            }
         }
     }
 
@@ -891,7 +910,9 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
             let img = harness.pumpAndSnapshot(loops: 10)
             harness.tearDown()
 
-            let boxes = try ocrBoxes(img, canvasHeight: cfg.height)
+            // A tall render makes the full-screen OCR lose smaller row labels.
+            let bands = cfg.typeSize == .xxxLarge ? 3 : 1
+            let boxes = try ocrBoxes(img, canvasHeight: cfg.height, bandCount: bands)
             let text = boxes.map(\.text).joined(separator: "\n")
             XCTAssertFalse(text.contains("…"), "Unexpected ellipsis in \(cfg.label): \(text)")
 

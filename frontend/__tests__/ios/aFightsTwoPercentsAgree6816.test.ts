@@ -55,7 +55,7 @@ describe("#6816 — the fight-card row prints the served pair", () => {
   it("the formatter it calls still takes a served integer, and still guards the boundaries first", () => {
     const body = swiftFunctionBody(code(FORMATTING), "func formatProbability(_ value: Double") ?? "";
     expect(body).not.toBe("");
-    const below = body.indexOf('"<1%"');
+    const below = body.indexOf("return belowOnePercent");
     const above = body.indexOf('">99%"');
     const served = body.indexOf("if let renderedPercent");
     expect(below).toBeGreaterThan(-1);

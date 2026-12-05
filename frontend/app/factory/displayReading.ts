@@ -3,6 +3,7 @@ import { unstable_cache } from "next/cache";
 import { frontendCommitSha } from "@/lib/buildInfo";
 import { createFactoryReader, type FactoryRead } from "./data";
 import { readGitHubActivity, type GitHubActivity } from "./githubActivity";
+import type { WaitLampReading } from "./waitLamps";
 
 const readFactory = createFactoryReader(undefined, load =>
   unstable_cache(load, ["factory-live-v4"], { revalidate: 60 }),
@@ -12,6 +13,7 @@ const readActivity = unstable_cache(() => readGitHubActivity(), ["factory-github
 
 export type FactoryDisplayReading = FactoryRead & {
   activity?: GitHubActivity;
+  waitReading?: WaitLampReading;
   snapshotDigest: string | null;
   renderedAt: string;
   buildCommit: string | null;

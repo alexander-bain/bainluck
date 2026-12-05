@@ -222,7 +222,7 @@ struct FreshnessRevealView: View {
                 // "Oct 10, 2026 at 3:36:56 PM" under "17 seconds ago"); VoiceOver
                 // still reads the full date.
                 Text("Received on this device at \(Self.receiptClock(lastReceivedAt)).")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .accessibilityLabel("Received on this device at \(lastReceivedAt.formatted(date: .abbreviated, time: .standard)).")
             } else {
                 Text("No newer probability update received since opening this page.")
@@ -242,7 +242,7 @@ struct FreshnessRevealView: View {
                 Divider()
                 Text(tier.label)
                 Text(Confidence.heroBasis)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
             }
             if let forecast {
                 Divider()

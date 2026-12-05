@@ -309,18 +309,19 @@ function UnifiedLabelSession() {
 
   useEffect(() => {
     if (stage !== "batch" || !batchDetail) return;
+    const activeChoices = batchDetail.items[itemIdx]?.choices ?? batchDetail.choices;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       const idx = CHOICE_KEY_HINTS.indexOf(e.key);
-      if (idx >= 0 && idx < batchDetail.choices.length) {
+      if (idx >= 0 && idx < activeChoices.length) {
         e.preventDefault();
-        void submitAnswer(batchDetail.choices[idx].value);
+        void submitAnswer(activeChoices[idx].value);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [stage, batchDetail, submitAnswer]);
+  }, [stage, batchDetail, itemIdx, submitAnswer]);
 
   const cleanName = isAccountLabeler
     ? accountDisplayName
@@ -518,7 +519,8 @@ function UnifiedLabelSession() {
     const answered = examplePick !== null;
     const isRight = examplePick === ex.correct_answer;
     const isLastExample = exampleIdx + 1 >= batchDetail.examples.length;
-    const correctChoice = batchDetail.choices.find((c) => c.value === ex.correct_answer);
+    const exChoices = ex.choices ?? batchDetail.choices;
+    const correctChoice = exChoices.find((c) => c.value === ex.correct_answer);
 
     return (
       <Shell showAdminFooterLinks={showAdminFooterLinks}>
@@ -544,7 +546,7 @@ function UnifiedLabelSession() {
 
         {!answered ? (
           <div className="mt-4 space-y-2.5">
-            {batchDetail.choices.map((c) => (
+            {exChoices.map((c) => (
               <ChoiceButton
                 key={c.value}
                 choice={c}
@@ -664,8 +666,8 @@ function UnifiedLabelSession() {
           onChange={(e) => setNote(e.target.value)}
         />
 
-        <div className="mt-3 space-y-2.5">
-          {batchDetail.choices.map((c, idx) => (
+        <div className="sticky bottom-0 z-10 mt-4 -mx-1 space-y-2.5 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2">
+          {(item.choices ?? batchDetail.choices).map((c, idx) => (
             <ChoiceButton
               key={c.value}
               choice={c}

@@ -94,6 +94,10 @@ export interface PageViewParams {
   referrer?: string;
   /** Internal navigation source */
   navigation_source?: 'direct' | 'internal' | 'external';
+  /** Sanitized landing UTM tags attached to first page_view after grant (#14566) */
+  campaign_source?: string;
+  campaign_medium?: string;
+  campaign_name?: string;
 }
 
 export interface NavigationClickParams {
@@ -600,7 +604,7 @@ export interface MarketMapInteractParams {
 }
 
 export interface ShareParams {
-  content_type: 'event' | 'futures' | 'grid';
+  content_type: 'event' | 'futures' | 'grid' | 'collection';
   item_id: number | string;
   method: string;
   item_name?: string;
@@ -1153,7 +1157,7 @@ export interface GuessBoardOpenParams {
 export interface GuessLinkShareParams {
   guess_day: string;
   share_method: 'native_share' | 'copy';
-  share_surface: 'step_end' | 'results';
+  share_surface: 'step_end' | 'results' | 'home' | 'card_reveal';
   has_group: boolean;
   is_legacy_pack: boolean;
 }

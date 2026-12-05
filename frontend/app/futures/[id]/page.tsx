@@ -58,6 +58,7 @@ import {
   ATLAS_STATE_COPY,
   formatAtlasAttribution,
   formatAtlasMarketHeading,
+  formatAtlasScheduledResolutionPT,
   formatAtlasTimestampPT,
   resolveAtlasOptIn,
 } from "@/components/atlas/atlasStateCopy";
@@ -82,6 +83,7 @@ import GamesThisWeek from "@/components/futures/GamesThisWeek";
 import { toTitleCaseAcronymSafe } from "@/lib/titleCase";
 import { categoryKeyLabel } from "@/lib/sportCategories";
 import { renderedPricesAsOf } from "@/lib/futuresCardPriceAge";
+import { openFieldLegIsOut } from "@/lib/openFieldLegOut";
 import {
   asOfLabel,
   gradedWinner,
@@ -91,6 +93,7 @@ import {
   chartHistoryForSelection,
   chartSeedsWithLead,
   currentUnavailableNote,
+  currentOutcomeBound,
   hasCurrentPrice,
   CHECK_AN_OUTCOME_CHART_NOTE,
   NO_CURRENT_PRICES_CHART_NOTE,
@@ -110,6 +113,12 @@ import type { FuturesSortField, FuturesSortDirection } from "@/lib/futuresDetail
 import { historyFillPending } from "@/lib/futuresHistoryFill";
 import { useFuturesHistoryFillRetry } from "@/hooks/useFuturesHistoryFillRetry";
 import { PinButton } from "@/components/PinButton";
+import PageShareControl from "@/components/PageShareControl";
+import {
+  buildMarketShareSentence,
+  pickMarketShareOutcome,
+  resolveOpenMarketSharePercent,
+} from "@/lib/share";
 import { resolveShape, SHAPE_DUEL, SHAPE_QUANTITY } from "@/lib/marketShape";
 import { numericalScaleOrderIndices, orderByNumericalScale } from "@/lib/numericalScaleOrder";
 import {
@@ -565,23 +574,37 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   const sortedOutcomes = useMemo(() => {
     if (!market?.outcomes) return [];
     const resolved = market.status === "resolved";
+    const tableOutcomes = market.status === "open" && market.mutually_exclusive === true
+      ? market.outcomes.map((outcome) => {
+        if (!openFieldLegIsOut({ status: market.status, market_type: market.market_type }, outcome)) {
+          return outcome;
+        }
+        return {
+          ...outcome,
+          is_out: true,
+          probability: null,
+          opening_probability: null,
+          probability_change_24h: null,
+        };
+      })
+      : market.outcomes;
     if (
       !userChoseSort &&
       !resolved &&
       sortField === "probability" &&
       sortDirection === "desc" &&
-      numericalScaleOrderIndices(market.outcomes, { marketType: market.market_type }) !== null
+      numericalScaleOrderIndices(tableOutcomes, { marketType: market.market_type }) !== null
     ) {
-      return orderByNumericalScale(market.outcomes, { marketType: market.market_type });
+      return orderByNumericalScale(tableOutcomes, { marketType: market.market_type });
     }
     return sortFuturesOutcomes(
-      market.outcomes,
+      tableOutcomes,
       sortField,
       sortDirection,
       resolved,
       tieRanks,
     );
-  }, [market?.outcomes, market?.status, market?.market_type, tieRanks, sortField, sortDirection, userChoseSort]);
+  }, [market?.outcomes, market?.status, market?.market_type, market?.mutually_exclusive, tieRanks, sortField, sortDirection, userChoseSort]);
 
   // #2831: a two-outcome market prints both sides of one question, so the pair is
   // decided ONCE — here, over `market.outcomes` — and looked up per row by id.
@@ -704,6 +727,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         // its name and "Result unknown" in the table, never a closed fold.
         (outcome) =>
           outcome.is_out === true ||
+          currentOutcomeBound(outcome, market?.status === "resolved") !== null ||
           outcomeRowVerdict(outcome, market?.status === "resolved") !== null ||
           isResultUnknown(outcome, market?.status === "resolved"),
       ),
@@ -769,8 +793,11 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     if (!atlasEnabled || (atlasBodyKind !== "field" && atlasBodyKind !== "qualifier")) {
       return [];
     }
-    return buildAtlasFieldCohort(pricedOutcomes, atlasSelectedOutcomeId, 3);
-  }, [atlasEnabled, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId]);
+    const chartOutcomes = pricedOutcomes.filter(
+      (outcome) => currentOutcomeBound(outcome, market?.status === "resolved") === null,
+    );
+    return buildAtlasFieldCohort(chartOutcomes, atlasSelectedOutcomeId, 3);
+  }, [atlasEnabled, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId, market?.status]);
 
   const atlasColorSlotsRef = useRef<Record<string, number>>({});
   const atlasOutcomeColors = useMemo(() => {
@@ -1092,9 +1119,13 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   //
   // `renderedPricesAsOf` (not a second opinion written here) also carries #6803:
   // a rung showing no number has no age this sentence is about, and 0 IS a price
-  // and keeps its vote. `pricedOutcomes`/`displayedOutcomes` are already that
-  // partition, so the helper's guard is a belt over a brace, not the only one.
-  const asOfRows = hasOwnLadder ? pricedOutcomes : displayedOutcomes;
+  // and keeps its vote. Open fields can also list settled rows. Their verdicts
+  // do not date the live prices in that table (#14730).
+  const asOfRows = hasOwnLadder
+    ? pricedOutcomes
+    : displayedOutcomes.filter((outcome) =>
+      outcome.is_out !== true && outcomeRowVerdict(outcome, isResolved) === null,
+    );
   const marketAsOf = asOfLabel(renderedPricesAsOf({ outcomes: asOfRows }));
   // #883 L2-49: on a resolved market the hero features the actual WINNER (which
   // may differ from the highest-probability outcome), labeled as final — not a
@@ -1189,11 +1220,15 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   const atlasRenderedOpening = atlasSubjectOutcome
     ? renderedById.get(atlasSubjectOutcome.id)?.opening ?? null
     : null;
+  const atlasScheduledResolutionLabel = formatAtlasScheduledResolutionPT(
+    market.resolution_date,
+  );
   const atlasScheduledResolution =
-    !isResolved && !isWithdrawn && formatResolvesLabel(market.resolution_date)
-      ? formatAtlasTimestampPT(market.resolution_date)
-        ? `Scheduled resolution ${formatAtlasTimestampPT(market.resolution_date)}`
-        : undefined
+    !isResolved &&
+    !isWithdrawn &&
+    formatResolvesLabel(market.resolution_date) &&
+    atlasScheduledResolutionLabel
+      ? `Scheduled resolution ${atlasScheduledResolutionLabel}`
       : undefined;
   const atlasLastObservedAt =
     atlasSubjectOutcome?.observed_at || market.prices_updated_at || null;
@@ -1516,7 +1551,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           feed and the card surfaces use (`components/PinButton`), so a pin looks
           like a pin wherever a reader meets one. That comment is retired with the
           thing it described; there is no legacy hero here, only the pin. */}
-      <div className="flex items-center gap-3 mb-4">
+      <div className="flex flex-wrap items-start gap-3 mb-4">
         <PinButton
           pinned={marketIsPinned}
           onToggle={() => togglePin(marketId)}
@@ -1524,6 +1559,31 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           noun="market"
           variant="labelled"
         />
+        {(() => {
+          const marketTitle = editionTitle(market.name, market.edition_year);
+          const sharePick = pickMarketShareOutcome(market.outcomes, heroOutcome);
+          const shareOutcome = sharePick.outcome;
+          const shareRenderedPct = shareOutcome ? renderedById.get(shareOutcome.id)?.current ?? null : null;
+          return (
+            <PageShareControl
+              path={`/futures/${market.id}`}
+              contentType="futures"
+              itemId={market.id}
+              title={marketTitle}
+              shareSentence={buildMarketShareSentence({
+                name: marketTitle,
+                leaderName: shareOutcome ? boardOutcomeLabel(shareOutcome.name, market.name) : null,
+                percent: !isResolved && shareOutcome
+                  ? resolveOpenMarketSharePercent(shareOutcome.probability, shareRenderedPct)
+                  : null,
+                resolved: isResolved,
+                winner: gradedChampion ? boardOutcomeLabel(gradedChampion.name, market.name) : null,
+                isBinaryYesNo: sharePick.isBinaryYesNo,
+              })}
+              sourceSection="futures_page"
+            />
+          );
+        })()}
       </div>
 
       {/* #883 blend-only: cross-source CombinedMarketCard removed — one blended

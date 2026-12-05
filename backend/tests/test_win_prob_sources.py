@@ -109,7 +109,7 @@ class TestHelperFunctions:
     def test_get_source_meta_known(self):
         meta = get_source_meta("betting")
         assert meta is not None
-        assert meta["display_name"] == "Betting Odds"
+        assert meta["display_name"] == "Sportsbooks"
 
     def test_get_source_meta_unknown(self):
         assert get_source_meta("nonexistent_source") is None

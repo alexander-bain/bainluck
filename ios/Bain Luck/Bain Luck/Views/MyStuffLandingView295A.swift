@@ -53,6 +53,9 @@ struct MyStuffLandingView295A: View {
     var onRetryTeamFutures: (() async -> Void)? = nil
     var showsEarnedSignIn212A: Bool = false
     var isWaitingForSessionOrFeed14107: Bool = false
+    var isSigningIn212A: Bool = false
+    var signInErrorMessage212A: String? = nil
+    var onClearSignInError212A: (() -> Void)? = nil
     var onAppleSignIn212A: () -> Void = {}
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
@@ -61,6 +64,9 @@ struct MyStuffLandingView295A: View {
     var signedInItemsForPins14337: [FeedItem] = []
     var onRetryPins14337: (() async -> Void)? = nil
     var onRemovePin14337: ((SavedPin) -> Void)? = nil
+    var showsDailyLabeling14562: Bool = false
+    var dailyLabelingRemainingCount14562: Int = 0
+    var dailyLabelingStreak14562: Int = 0
 
     @Environment(\.followManager295A) private var followManager
     @EnvironmentObject private var pinManager: PinManager
@@ -126,6 +132,9 @@ struct MyStuffLandingView295A: View {
             onRetryTeamFutures: onRetryTeamFutures,
             showsEarnedSignIn212A: showsEarnedSignIn212A,
             isWaitingForSessionOrFeed14107: isWaitingForSessionOrFeed14107,
+            isSigningIn212A: isSigningIn212A,
+            signInErrorMessage212A: signInErrorMessage212A,
+            onClearSignInError212A: onClearSignInError212A,
             onAppleSignIn212A: onAppleSignIn212A,
             onGoogleSignIn212A: onGoogleSignIn212A,
             showsChecklistBanner364A: showsChecklistBanner364A,
@@ -149,6 +158,9 @@ private struct MyStuffLandingBody295A: View {
     let onRetryTeamFutures: (() async -> Void)?
     var showsEarnedSignIn212A: Bool = false
     var isWaitingForSessionOrFeed14107: Bool = false
+    var isSigningIn212A: Bool = false
+    var signInErrorMessage212A: String? = nil
+    var onClearSignInError212A: (() -> Void)? = nil
     var onAppleSignIn212A: () -> Void = {}
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
@@ -157,6 +169,9 @@ private struct MyStuffLandingBody295A: View {
     var signedInItemsForPins14337: [FeedItem] = []
     var onRetryPins14337: (() async -> Void)? = nil
     var onRemovePin14337: ((SavedPin) -> Void)? = nil
+    var showsDailyLabeling14562: Bool = false
+    var dailyLabelingRemainingCount14562: Int = 0
+    var dailyLabelingStreak14562: Int = 0
 
     @AppStorage(FirstRunStorageKeys212A.earnedSignInDismissedKey) private var earnedSignInDismissed = false
     @State private var measuredWidth: CGFloat = 0
@@ -438,7 +453,11 @@ private struct MyStuffLandingBody295A: View {
                     && !isWaitingForSessionOrFeed14107
                     && !landingVM.loading
                     && (!displayedFollowedSubjects.isEmpty || stripPinnedCount > 0) {
-                    EarnedSignInCard212A(
+                    MakeBainLuckYoursCard14536(
+                        leadWithTeamsAndMarkets: false,
+                        isSigningIn: isSigningIn212A,
+                        errorMessage: signInErrorMessage212A,
+                        onClearError: onClearSignInError212A,
                         onAppleSignIn: onAppleSignIn212A,
                         onGoogleSignIn: onGoogleSignIn212A,
                         onDismissLocalOnly: {
@@ -447,6 +466,18 @@ private struct MyStuffLandingBody295A: View {
                         }
                     )
                     .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
+                }
+
+                if showsDailyLabeling14562 {
+                    NavigationLink(value: Route.dailyLabeling14562()) {
+                        TodayLabelingRow14562(
+                            remainingCount: dailyLabelingRemainingCount14562,
+                            dailyStreak: dailyLabelingStreak14562,
+                            surfaceStyle: .card
+                        )
+                    }
+                    .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
+                    .buttonStyle(.plain)
                 }
 
                 NavigationLink(value: Route.about) {

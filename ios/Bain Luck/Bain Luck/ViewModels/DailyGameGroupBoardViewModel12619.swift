@@ -1,0 +1,188 @@
+import Combine
+import Foundation
+
+/// Manages loading and submitting entries for one `#12619` daily game group board.
+@MainActor
+final class DailyGameGroupBoardViewModel12619: ObservableObject {
+    enum LoadState: Equatable {
+        case idle
+        case loading
+        case loaded(DailyGameGroupBoardResponse12619)
+        case failed(String)
+    }
+
+    @Published private(set) var state: LoadState = .idle
+    @Published private(set) var isSubmitting: Bool = false
+    @Published private(set) var submissionError: String?
+    @Published private(set) var lastSubmitWasNameRefusal: Bool = false
+
+    private let loader: @Sendable (String, String?) async throws -> DailyGameGroupBoardResponse12619
+    private let submitter: @Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619
+
+    init(
+        loader: (@Sendable (String, String?) async throws -> DailyGameGroupBoardResponse12619)? = nil,
+        submitter: (@Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619)? = nil
+    ) {
+        self.loader = loader ?? { groupCode, day in
+            try await APIClient.shared.fetchDailyGameGroupBoard12619(groupCode: groupCode, day: day)
+        }
+        self.submitter = submitter ?? { groupCode, submission in
+            try await APIClient.shared.submitDailyGameGroupEntry12619(groupCode: groupCode, submission: submission)
+        }
+    }
+
+    var rankedRows: [DailyGameGroupBoardLogic12619.RankedRow] {
+        guard case .loaded(let response) = state else { return [] }
+        return DailyGameGroupBoardLogic12619.rankedRows(from: response.entries)
+    }
+
+    /// Loads group standings while keeping an already-loaded board on screen during
+    /// reloads and when a background reload fails (`#14763` / Piece 6b).
+    func load(groupCode: String, day: String? = nil) async {
+        guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
+            state = .failed("That group link looks invalid.")
+            return
+        }
+        let hasExistingBoardForGroup: Bool = {
+            if case .loaded(let existing) = state, existing.groupCode == groupCode {
+                return true
+            }
+            return false
+        }()
+        if !hasExistingBoardForGroup {
+            state = .loading
+        }
+        do {
+            let board = try await loader(groupCode, day)
+            state = .loaded(board)
+        } catch {
+            if !hasExistingBoardForGroup {
+                state = .failed("Could not load this group's board right now.")
+            }
+        }
+    }
+
+    @discardableResult
+    func submit(groupCode: String, submission: DailyGameGroupEntrySubmission12619) async -> Bool {
+        lastSubmitWasNameRefusal = false
+        guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
+            submissionError = "That group link looks invalid."
+            return false
+        }
+        isSubmitting = true
+        submissionError = nil
+        defer { isSubmitting = false }
+        do {
+            let board = try await submitter(groupCode, submission)
+            state = .loaded(board)
+            return true
+        } catch let APIError.httpError(code, body) {
+            lastSubmitWasNameRefusal = Self.isNicknameRefusalResponse(statusCode: code, body: body)
+            submissionError = Self.readerSafeSubmitError(statusCode: code, body: body)
+            return false
+        } catch {
+            submissionError = "Could not add your score right now."
+            return false
+        }
+    }
+
+    /// Ensures the player has a kept group code (`443: A`) and posts today's score once before
+    /// opening the share sheet (`654: B`). Refused names surface `blockedByNameError = true`;
+    /// other post failures keep `groupCode` valid so sharing can still proceed and "Try again" retries.
+    func prepareChallengeSend(
+        dayPT: String,
+        answers: [Int],
+        stepTimes: [Int],
+        incomingGroupCode: String?,
+        boardName: String,
+        store: DailyGameGroupStore12619,
+        generator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode
+    ) async -> (groupCode: String, posted: Bool, blockedByNameError: Bool) {
+        if let incomingGroupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(incomingGroupCode) {
+            store.saveKeptGroupCode(incomingGroupCode)
+        }
+        let code = (incomingGroupCode.flatMap { DailyGameGroupBoardLogic12619.isValidGroupCode($0) ? $0 : nil })
+            ?? store.ensureKeptGroupCode(generator: generator)
+        let result = await addScoreToBoard(
+            dayPT: dayPT,
+            answers: answers,
+            stepTimes: stepTimes,
+            groupCode: code,
+            boardName: boardName,
+            store: store
+        )
+        return (code, result.posted, result.blockedByNameError)
+    }
+
+    /// Posts today's finished run to a group board once per `(dayPT, groupCode)` and saves `boardName`.
+    func addScoreToBoard(
+        dayPT: String,
+        answers: [Int],
+        stepTimes: [Int],
+        groupCode: String,
+        boardName: String,
+        store: DailyGameGroupStore12619
+    ) async -> (posted: Bool, blockedByNameError: Bool) {
+        guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
+            submissionError = "That group link looks invalid."
+            return (false, false)
+        }
+        guard let cleanedName = DailyGameChallengeLink639A.cleanNickname(boardName) else {
+            lastSubmitWasNameRefusal = true
+            submissionError = "Please enter a name for the board."
+            return (false, true)
+        }
+        store.saveKeptGroupCode(groupCode)
+        if store.hasSubmitted(groupCode: groupCode, dayPT: dayPT) {
+            store.saveBoardName(cleanedName)
+            submissionError = nil
+            return (true, false)
+        }
+        let ok = await submit(
+            groupCode: groupCode,
+            submission: DailyGameGroupEntrySubmission12619(
+                day: dayPT,
+                nickname: cleanedName,
+                answers: answers,
+                stepTimes: stepTimes
+            )
+        )
+        if ok {
+            store.saveBoardName(cleanedName)
+            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT)
+            return (true, false)
+        }
+        if !lastSubmitWasNameRefusal {
+            store.saveBoardName(cleanedName)
+        }
+        return (false, lastSubmitWasNameRefusal)
+    }
+
+    func clearSubmissionError() {
+        submissionError = nil
+        lastSubmitWasNameRefusal = false
+    }
+
+    private static func isNicknameRefusalResponse(statusCode: Int, body: String?) -> Bool {
+        guard statusCode == 409 || statusCode == 422,
+              let data = body?.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        let reason = json["reason"] as? String
+        return statusCode == 409 || reason == "nickname_refused"
+    }
+
+    /// Preserves only clean server validation messages (`409` duplicate name / `422` nickname refusal);
+    /// all other server/network failures fall back to a plain reader-safe line.
+    static func readerSafeSubmitError(statusCode: Int, body: String?) -> String {
+        guard isNicknameRefusalResponse(statusCode: statusCode, body: body),
+              let data = body?.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let detail = json["detail"] as? String,
+              !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "Could not add your score right now."
+        }
+        return detail
+    }
+}

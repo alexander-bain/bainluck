@@ -7,7 +7,7 @@ struct CardContextMenuPin {
 
 struct CardContextMenu: View {
     let item: FeedItem
-    var shareURLStyle: BainLuckShareURLStyle = .plain
+    var shareSurface: OutgoingShareSurface14758 = .menu
     var pin: CardContextMenuPin?
     var showsShareSectionDivider = true
     var onCopyLink: ((FeedItem) -> Void)?
@@ -33,6 +33,7 @@ struct CardContextMenu: View {
         } else if let setSlug = Self.collectionSlug(for: item) {
             CollectionContextMenuItems(
                 slug: setSlug,
+                surface: shareSurface,
                 showsDividerBeforeShareSection: showsShareSectionDivider,
                 onCopyLink: { onCopyLink?(item) },
                 onShare: { onShare?(item) }
@@ -78,7 +79,7 @@ struct CardContextMenu: View {
 
     @ViewBuilder
     private func eventMenu(_ event: FeedEventData) -> some View {
-        let url = eventShareURL(event.id, style: shareURLStyle)
+        let url = eventShareURL(event.id, surface: shareSurface)
 
         if let prob = Self.copyableHomeProbability(for: event) {
             Button {
@@ -95,6 +96,15 @@ struct CardContextMenu: View {
 
         Button {
             onCopyLink?(item)
+            if onCopyLink == nil {
+                AnalyticsService.trackShareOpened(
+                    contentType: OutgoingShareContentType14758.event.rawValue,
+                    itemId: String(event.id),
+                    method: "clipboard",
+                    itemName: "\(event.awayTeam) vs \(event.homeTeam)",
+                    sourceSection: shareSurface.rawValue
+                )
+            }
             copyToClipboard(url)
         } label: {
             Label("Copy Link", systemImage: "link")
@@ -135,7 +145,7 @@ struct CardContextMenu: View {
 
     @ViewBuilder
     private func futuresMenu(_ futures: FeedFuturesData) -> some View {
-        let url = futuresShareURL(futures.id, style: shareURLStyle)
+        let url = futuresShareURL(futures.id, surface: shareSurface)
 
         if let leader = futures.topOutcomes?.first, let prob = leader.probability {
             Button {
@@ -152,6 +162,15 @@ struct CardContextMenu: View {
 
         Button {
             onCopyLink?(item)
+            if onCopyLink == nil {
+                AnalyticsService.trackShareOpened(
+                    contentType: OutgoingShareContentType14758.futures.rawValue,
+                    itemId: String(futures.id),
+                    method: "clipboard",
+                    itemName: futures.name,
+                    sourceSection: shareSurface.rawValue
+                )
+            }
             copyToClipboard(url)
         } label: {
             Label("Copy Link", systemImage: "link")
@@ -169,13 +188,14 @@ struct CardContextMenu: View {
 /// callback and `MENU_SITES` (#5525) stays unchanged.
 struct CollectionContextMenuItems: View {
     let slug: String
+    var surface: OutgoingShareSurface14758 = .menu
     var showsDividerBeforeShareSection = false
     var onCopyLink: (() -> Void)?
     var onShare: (() -> Void)?
     var onLessLikeThis: (() -> Void)?
 
     var body: some View {
-        let url = collectionShareURL(slug)
+        let url = collectionShareURL(slug, surface: surface)
 
         if showsDividerBeforeShareSection {
             Divider()
@@ -183,6 +203,14 @@ struct CollectionContextMenuItems: View {
 
         Button {
             onCopyLink?()
+            if onCopyLink == nil {
+                AnalyticsService.trackShareOpened(
+                    contentType: OutgoingShareContentType14758.collection.rawValue,
+                    itemId: slug,
+                    method: "clipboard",
+                    sourceSection: surface.rawValue
+                )
+            }
             copyToClipboard(url)
         } label: {
             Label("Copy Link", systemImage: "link")

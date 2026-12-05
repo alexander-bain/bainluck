@@ -1788,6 +1788,56 @@ actor APIClient {
         )
     }
 
+    // MARK: - Listed Labeler Access & Daily Labeling (#14562)
+
+    /// Resolves whether the signed-in account is listed as `labeler`, `admin`, or `owner`.
+    /// Unlisted reader accounts receive HTTP 403 from the server.
+    func fetchMyAccessLevel14562() async throws -> AccessLevelMeResponse14562 {
+        return try await fetch(
+            "/api/admin/access-levels/me",
+            cacheTTL: nil
+        )
+    }
+
+    /// Lists today's daily Discover labeling batch and allowed 506: A batches (#14562).
+    func fetchUnifiedLabelBatches14562(grader: String? = nil) async throws -> UnifiedBatchListResponse14562 {
+        var query: [String: String] = [:]
+        if let grader, !grader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            query["grader"] = grader
+        }
+        return try await fetch(
+            "/api/admin/ranking/label/batches",
+            query: query,
+            cacheTTL: nil
+        )
+    }
+
+    /// Fetches instructions, worked examples, and unanswered cards for one #14562 / 506: A batch.
+    func fetchUnifiedLabelBatch14562(
+        batchId: String,
+        grader: String? = nil,
+        includeCompleted: Bool = false
+    ) async throws -> UnifiedBatchDetailResponse14562 {
+        let escaped = batchId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? batchId
+        var query: [String: String] = [:]
+        if let grader, !grader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            query["grader"] = grader
+        }
+        if includeCompleted {
+            query["include_completed"] = "true"
+        }
+        return try await fetch(
+            "/api/admin/ranking/label/batch/\(escaped)",
+            query: query,
+            cacheTTL: nil
+        )
+    }
+
+    /// Saves one Keep / Fix / Drop (or comparison / claim check) answer to `/api/admin/ranking/label/answers`.
+    func submitUnifiedLabelAnswer14562(_ body: UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562 {
+        return try await postEncodable("/api/admin/ranking/label/answers", body: body)
+    }
+
     // MARK: - Bug Reports
 
     /// Uploads a rage-shake bug report with screenshot and app state.
@@ -1888,6 +1938,69 @@ actor APIClient {
         }
         do {
             return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
+
+    /// Fetches stored finished entries for a daily game group board (`GET /api/guess/groups/{group_code}`).
+    func fetchDailyGameGroupBoard12619(
+        groupCode: String,
+        day: String? = nil
+    ) async throws -> DailyGameGroupBoardResponse12619 {
+        let encodedCode = groupCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupCode
+        var components = URLComponents(string: baseURL + "/api/guess/groups/\(encodedCode)")
+        if let day, !day.isEmpty {
+            components?.queryItems = [URLQueryItem(name: "day", value: day)]
+        }
+        guard let url = components?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(DailyGameGroupBoardResponse12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
+
+    /// Submits a finished daily game entry to a group board (`POST /api/guess/groups/{group_code}/entries`).
+    func submitDailyGameGroupEntry12619(
+        groupCode: String,
+        submission: DailyGameGroupEntrySubmission12619
+    ) async throws -> DailyGameGroupBoardResponse12619 {
+        let encodedCode = groupCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupCode
+        guard let url = URL(string: baseURL + "/api/guess/groups/\(encodedCode)/entries") else {
+            throw APIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(submission)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(DailyGameGroupBoardResponse12619.self, from: data)
         } catch {
             throw APIError.decodingError(underlying: error)
         }

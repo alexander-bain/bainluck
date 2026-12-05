@@ -17,9 +17,9 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import ChanceGame from "@/app/guess/ChanceGame";
+import { alt as guessShareAlt } from "@/app/guess/opengraph-image";
 import { ALL_COPY_BANS, findBannedCopy, visibleTextFromHtml } from "@/lib/copyBans";
 import { GUESS_PACK } from "@/lib/guess/pack";
-import { defaultShareCard } from "@/lib/shareCard";
 
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -52,12 +52,20 @@ describe("/guess — the page", () => {
     expect(metadata.robots).toEqual({ index: false, follow: false });
     expect(metadata.alternates).toEqual({ canonical: "/guess" });
     expect(metadata.openGraph?.url).toBe("/guess");
-    expect(metadata.openGraph?.images).toEqual(defaultShareCard());
+    expect(metadata.openGraph?.images).toEqual([
+      {
+        url: "/guess/opengraph-image",
+        width: 1200,
+        height: 630,
+        alt: guessShareAlt,
+      },
+    ]);
+    expect(metadata.twitter?.images).toEqual(["/guess/opengraph-image"]);
     expect(metadata.title).toBe("Guess the Chance");
   });
 
   it("calls the three GA4 hooks above its first return", () => {
-    const code = stripComments(read("app/guess/page.tsx"));
+    const code = stripComments(read("app/guess/GuessPageClient.tsx"));
     const firstReturn = code.indexOf("return");
     for (const hook of ["usePageTracking(", "useScrollDepth(", "useEngagementTime("]) {
       const at = code.indexOf(hook);
@@ -102,12 +110,22 @@ describe("/guess — the page", () => {
   });
 
   it("follows the design system: light only, no hex colours, no inline colour", () => {
+    // Satori OG share pictures render outside the DOM/CSS custom-property tree
+    // and cannot read `var(--...)` tokens (matching app/opengraph-image.tsx and
+    // app/futures/[id]/opengraph-image.tsx). Only that file is exempt by name.
+    const OG_IMAGE_FILE = "app/guess/opengraph-image.tsx";
+    const hasDisallowedHex = (file: string, code: string) =>
+      file !== OG_IMAGE_FILE && /#[0-9a-fA-F]{3,8}\b/.test(code);
+
     for (const file of PAGE_FILES) {
       const code = stripComments(read(file));
       expect({ file, dark: /\bdark:/.test(code) }).toEqual({ file, dark: false });
-      expect({ file, hex: /#[0-9a-fA-F]{3,8}\b/.test(code) }).toEqual({ file, hex: false });
+      expect({ file, hex: hasDisallowedHex(file, code) }).toEqual({ file, hex: false });
       expect({ file, rgb: /\brgba?\(|\bhsla?\(/.test(code) }).toEqual({ file, rgb: false });
     }
+    // Negative control: the hex exemption belongs strictly to opengraph-image.tsx by name.
+    expect(hasDisallowedHex("app/guess/page.tsx", 'const c = "#111827";')).toBe(true);
+    expect(hasDisallowedHex(OG_IMAGE_FILE, 'const c = "#111827";')).toBe(false);
   });
 
   it("opens on a screen that asks for a name, says when the numbers were read, and passes the copy bans", async () => {

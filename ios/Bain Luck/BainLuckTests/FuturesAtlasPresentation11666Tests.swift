@@ -129,6 +129,28 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
         )
     }
 
+    func testIndependentOneCentBoundListsTheRowWithoutAChartProbability() throws {
+        var dallas = makeOutcomeDict(id: 2, name: "Dallas", probability: nil)
+        dallas["probability_bound"] = "<1%"
+        let market = makeMarket(
+            id: 73978873,
+            name: "Where will it rain on Dec 4, 2026?",
+            status: "open",
+            mutuallyExclusive: false,
+            outcomes: [
+                makeOutcomeDict(id: 1, name: "Atlanta", probability: 0.015),
+                dallas,
+                makeOutcomeDict(id: 3, name: "Tampa", probability: nil),
+            ]
+        )
+        let page = FuturesAtlasPresentation11666.build(market: market, now: referenceNow)
+        let row = try XCTUnwrap(page.body.listedRows.first { $0.name == "Dallas" })
+        XCTAssertEqual(row.displayValue.primaryLabel, "<1%")
+        XCTAssertNil(row.displayValue.rawProbabilityValue)
+        XCTAssertEqual(FuturesAtlasPresentation11666.withheldCurrentOutcomeIds(presentation: page), Set([2, 3]))
+        XCTAssertEqual(page.body.foldedNames, ["Tampa"])
+    }
+
     // MARK: - 1. Multi-Outcome Mutually-Exclusive Field (108629 — Closest Governor Race)
 
     func testMutuallyExclusiveFieldBuildsTopThreeLeadersAndFullFieldSheet() {
@@ -815,5 +837,25 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
         try XCTUnwrap(a11yImage.pngData()).write(
             to: outDir.appendingPathComponent("futures-atlas-a11y-390px.png")
         )
+    }
+
+    func testBuildWithRepeatedOutcomeIdInLockedOrderKeepsFirstPositionWithoutTrapping() {
+        let market = makeMarket(
+            id: 65521799,
+            name: "Duplicate ID Field",
+            outcomes: [
+                makeOutcomeDict(id: 1, name: "Candidate A", probability: 0.70),
+                makeOutcomeDict(id: 2, name: "Candidate B", probability: 0.30),
+            ]
+        )
+
+        // Repeated id 2 at index 2 must keep its first position (index 0, ahead of id 1).
+        let presentation = FuturesAtlasPresentation11666.build(
+            market: market,
+            now: referenceNow,
+            lockedOutcomeOrder: [2, 1, 2]
+        )
+
+        XCTAssertEqual(presentation.body.listedRows.map(\.id), [2, 1])
     }
 }

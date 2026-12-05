@@ -9,6 +9,14 @@ struct MainTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
     @State private var didApplyLaunchLanding295A = false
+    @ObservedObject private var dailyLabelingStore14562 = DailyLabelingStore14562.shared
+
+    private var listedLabelerBadgeText14562: String? {
+        guard authManager.isListedLabeler, dailyLabelingStore14562.remainingDailyCount > 0 else {
+            return nil
+        }
+        return "\(dailyLabelingStore14562.remainingDailyCount)"
+    }
 
     var body: some View {
         // #10878: the Mac gets its own window; iPhone and iPad keep the
@@ -52,12 +60,26 @@ struct MainTabView: View {
                     Label("My Stuff", systemImage: "person.fill")
                 }
                 .tag(AppTab.myStuff)
+                .badge(listedLabelerBadgeText14562)
 
             DiscoverView()
                 .tabItem {
                     Label("Discover", systemImage: "safari")
                 }
                 .tag(AppTab.discover)
+
+            if ReleaseSurfaces.dailyGameEnabled {
+                DailyGameTabHost12619()
+                    .tabItem {
+                        Label("Play", systemImage: "percent")
+                    }
+                    .tag(AppTab.play)
+                    .badge(
+                        DailyGameBadge625A.playTabBadgeText(
+                            isPlayedToday: navCoordinator.isDailyGamePlayedToday625A
+                        )
+                    )
+            }
 
             FeedView()
                 .tabItem {
@@ -66,11 +88,13 @@ struct MainTabView: View {
                 .tag(AppTab.feed)
                 .badge(navCoordinator.liveGameCount > 0 ? "\(navCoordinator.liveGameCount) live" : nil)
 
-            LeaguesView()
-                .tabItem {
-                    Label("Browse", systemImage: "square.grid.2x2")
-                }
-                .tag(AppTab.leagues)
+            if !ReleaseSurfaces.dailyGameEnabled {
+                LeaguesView()
+                    .tabItem {
+                        Label("Browse", systemImage: "square.grid.2x2")
+                    }
+                    .tag(AppTab.leagues)
+            }
 
             SearchView()
                 .tabItem {
@@ -100,8 +124,21 @@ struct MainTabView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: tabSelection) {
                 Section {
-                    Label("My Stuff", systemImage: "person.fill")
-                        .tag(AppTab.myStuff)
+                    HStack {
+                        Label("My Stuff", systemImage: "person.fill")
+                        Spacer()
+                        if let badge = listedLabelerBadgeText14562 {
+                            Text(badge)
+                                .font(.caption2)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.red)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .tag(AppTab.myStuff)
 
                     Label("Discover", systemImage: "safari")
                         .tag(AppTab.discover)
@@ -156,6 +193,12 @@ struct MainTabView: View {
                 FeedView()
             case .discover:
                 DiscoverView()
+            case .play:
+                if ReleaseSurfaces.dailyGameEnabled {
+                    DailyGameTabHost12619()
+                } else {
+                    DiscoverView()
+                }
             case .leagues:
                 LeaguesView()
             case .search:
@@ -198,6 +241,7 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
     @ObservedObject var followManager: FollowManager295A
     @ObservedObject var alertsPrompt: GameAlertsPromptController295A
     @Binding var didApplyLaunchLanding295A: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
         content
@@ -205,6 +249,7 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                 followManager.setAuthenticated(authManager.isAuthenticated)
                 Task {
                     await followManager.backfillMissingTeamSportKeys14514()
+                    await navCoordinator.refreshDailyGamePlayedToday625A()
                 }
                 guard !didApplyLaunchLanding295A else { return }
                 didApplyLaunchLanding295A = true
@@ -213,6 +258,13 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                     pinnedCount: pinManager.savedPins.count,
                     hasPersistedServerFollows: followManager.hasPersistedServerFollows
                 )
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    Task {
+                        await navCoordinator.refreshDailyGamePlayedToday625A()
+                    }
+                }
             }
             .onChange(of: authManager.isAuthenticated) { _, authed in
                 followManager.setAuthenticated(authed)
@@ -226,6 +278,70 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                 }
             }
             .modifier(GameAlertsRootSheetModifier295A(controller: alertsPrompt))
+            .modifier(
+                AccountPitchMomentRootModifier14536(
+                    controller: AccountPitchMomentController14536.shared,
+                    authManager: authManager,
+                    alertsPrompt: alertsPrompt
+                )
+            )
+    }
+}
+
+private struct AccountPitchMomentRootModifier14536: ViewModifier {
+    @ObservedObject var controller: AccountPitchMomentController14536
+    @ObservedObject var authManager: AuthManager
+    @ObservedObject var alertsPrompt: GameAlertsPromptController295A
+
+    private var presentedMomentBinding: Binding<AccountPitchMoment14536?> {
+        Binding(
+            get: { authManager.isAuthenticated ? nil : controller.activeMoment },
+            set: { next in
+                if next == nil {
+                    controller.dismissActiveMoment(recordDecline: true)
+                }
+            }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                controller.setOtherSheetPresented(alertsPrompt.isSheetPresented)
+                if authManager.isAuthenticated {
+                    controller.handleSignInSuccess()
+                }
+            }
+            .onChange(of: alertsPrompt.isSheetPresented) { _, presented in
+                controller.setOtherSheetPresented(presented)
+            }
+            .onChange(of: authManager.isAuthenticated) { _, authed in
+                if authed {
+                    controller.handleSignInSuccess()
+                }
+            }
+            .sheet(item: presentedMomentBinding) { moment in
+                ScrollView {
+                    MakeBainLuckYoursCard14536(
+                        leadWithTeamsAndMarkets: moment.leadWithTeamsAndMarkets,
+                        confirmationBanner: moment.confirmationBannerText,
+                        isSigningIn: authManager.isSigningIn,
+                        errorMessage: authManager.error,
+                        onClearError: { authManager.error = nil },
+                        onAppleSignIn: { authManager.signInWithApple() },
+                        onGoogleSignIn: { authManager.signInWithGoogle() },
+                        onDismissLocalOnly: { controller.dismissActiveMoment(recordDecline: true) }
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 20)
+                    .padding(.bottom, 24)
+                }
+                .background(DS.surface.ignoresSafeArea())
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                #endif
+            }
     }
 }
 

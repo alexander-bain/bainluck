@@ -39,7 +39,7 @@ final class FinalGameWinnerQuoteCompactContext9484Tests: XCTestCase {
                 XCTAssertFalse(text.lowercased().contains(claim), "\(text) claims \(claim)")
             }
         }
-        XCTAssertEqual(FinalGameWinnerQuoteView.caption, "Last market price. The result is the score above.")
+        XCTAssertEqual(FinalGameWinnerQuoteView.caption, "Last market probability. The result is the score above.")
     }
 
     func testBareMatchupNameIsOmittedBecauseItRepeatsThePageTitle() {

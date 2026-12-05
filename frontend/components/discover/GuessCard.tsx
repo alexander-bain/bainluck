@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { trackEvent } from "@/lib/analytics";
-import { buildDiscoverShareUrl } from "@/lib/share";
+import { buildOutgoingShareUrl } from "@/lib/share";
 import type { FeedItem, FeedEventData, FeedFuturesData } from "@/lib/types";
 import { CATEGORY_GRADIENTS, getCat } from "./constants";
 import { getSessionId, generateThreshold } from "./utils";
@@ -104,7 +104,12 @@ export function GuessCard({
 
   const handleShare = async () => {
     const text = `${correct ? "I got it right!" : "So close!"} ${cardTitle} — actual odds: ${actualPct}%. Can you beat me?`;
-    const shareUrl = buildDiscoverShareUrl("/discover", isEvent ? "event" : "futures", itemId);
+    const shareUrl = buildOutgoingShareUrl({
+      path: "/discover",
+      surface: "card",
+      contentType: isEvent ? "event" : "futures",
+      itemId,
+    });
     const trackGuessShare = (method: string) => {
       trackEvent("share", {
         content_type: isEvent ? "event" : "futures",

@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 /// #12619 PR 1 — Playable iPhone 15-card daily game (`GET /api/guess/today`).
 ///
@@ -6,9 +7,64 @@ import SwiftUI
 /// and `DS` light/dark tokens. Every reader-facing string comes from `DailyGameCopy12619`.
 struct DailyGameView12619: View {
     @ObservedObject var vm: DailyGameViewModel12619
+    let isSignedIn: Bool
+    let playerName: String?
+    let groupCode: String?
+    let onRequestSignIn: (() async -> Bool)?
+    let onRequestReminder: (() async -> Bool)?
+    @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
+    private let groupStore: DailyGameGroupStore12619
+    private let crownSwitch: DailyGameWinnerCrownSwitch640A
 
-    init(vm: DailyGameViewModel12619) {
+    @Environment(\.followManager295A) private var followManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isReminderBusy = false
+    @State private var isSignInBusy = false
+    @State private var lastLoadedBoardKey: String?
+    @State private var canReloadExistingBoard = false
+    @State private var keptGroupCodeState: String?
+    @State private var savedBoardNameState: String?
+    @State private var draftBoardName: String = ""
+    @State private var boardNamePromptPurpose: BoardNamePromptPurpose?
+    @State private var pendingShareItem: DailyGameShareItem12619?
+    @State private var queuedShareItemAfterNameSheet: DailyGameShareItem12619?
+    @State private var isPreparingChallenge = false
+
+    private enum BoardNamePromptPurpose: String, Identifiable {
+        case challenge
+        case joinBoard
+        var id: String { rawValue }
+    }
+
+    private struct DailyGameShareItem12619: Identifiable {
+        let id = UUID()
+        let text: String
+        let dayPT: String
+    }
+
+    init(
+        vm: DailyGameViewModel12619,
+        isSignedIn: Bool = false,
+        playerName: String? = nil,
+        groupCode: String? = nil,
+        onRequestSignIn: (() async -> Bool)? = nil,
+        onRequestReminder: (() async -> Bool)? = nil,
+        groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
+        groupStore: DailyGameGroupStore12619 = .shared,
+        crownSwitch: DailyGameWinnerCrownSwitch640A = .shared
+    ) {
         self.vm = vm
+        self.isSignedIn = isSignedIn
+        self.playerName = playerName
+        self.groupCode = groupCode
+        self.onRequestSignIn = onRequestSignIn
+        self.onRequestReminder = onRequestReminder
+        self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
+        self.groupStore = groupStore
+        self.crownSwitch = crownSwitch
+        self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
+        self._savedBoardNameState = State(initialValue: groupStore.boardName)
     }
 
     var body: some View {
@@ -43,55 +99,58 @@ struct DailyGameView12619: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DS.surface)
 
+            case .betCheckGate:
+                if let pack = vm.pack {
+                    dailyGameScrollPage {
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerSection(pack: pack)
+                            stepStrip(pack: pack)
+                            betCheckCard(choice: vm.betCheckChoice)
+                        }
+                    }
+                }
+
             case .playingCard:
                 if let pack = vm.pack, let card = vm.currentCard {
-                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                    dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             stepStrip(pack: pack)
                             clockBanner
                             cardPlaySection(card: card, pack: pack)
                         }
-                        .padding(DailyChallengeLayout.pagePadding)
                     }
-                    .background(DS.surface)
                 }
 
             case .revealedCard(let reveal):
                 if let pack = vm.pack, let card = vm.currentCard {
-                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                    dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             stepStrip(pack: pack)
                             cardRevealSection(card: card, pack: pack, reveal: reveal)
                         }
-                        .padding(DailyChallengeLayout.pagePadding)
                     }
-                    .background(DS.surface)
                 }
 
             case .stepComplete(let stepIndex):
                 if let pack = vm.pack {
-                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                    dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             stepCompleteSection(pack: pack, stepIndex: stepIndex)
                         }
-                        .padding(DailyChallengeLayout.pagePadding)
                     }
-                    .background(DS.surface)
                 }
 
             case .finished:
                 if let pack = vm.pack {
-                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                    dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             finishedSection(pack: pack)
                         }
-                        .padding(DailyChallengeLayout.pagePadding)
                     }
-                    .background(DS.surface)
                 }
             }
         }
@@ -101,7 +160,64 @@ struct DailyGameView12619: View {
         #endif
         .onAppear {
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
+            if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : nil {
+                groupStore.saveKeptGroupCode(incoming)
+                keptGroupCodeState = incoming
+            }
         }
+        .onChange(of: groupCode) { _, newCode in
+            if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(newCode) ? newCode : nil {
+                groupStore.saveKeptGroupCode(incoming)
+                keptGroupCodeState = incoming
+            }
+        }
+        .onChange(of: vm.isPlayedToday) { played in
+            guard played else { return }
+            let streak = vm.currentStreak
+            Task {
+                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
+            }
+        }
+        .sheet(
+            item: $boardNamePromptPurpose,
+            onDismiss: {
+                if let queued = queuedShareItemAfterNameSheet {
+                    queuedShareItemAfterNameSheet = nil
+                    pendingShareItem = queued
+                }
+            }
+        ) { purpose in
+            boardNameSheet(purpose: purpose)
+                .presentationDetents([.medium])
+        }
+        .sheet(
+            item: $pendingShareItem,
+            onDismiss: {
+                vm.advancePostResultAsk(isSignedIn: isSignedIn)
+            }
+        ) { item in
+            DailyGameShareSheet12619(text: item.text)
+                .onAppear {
+                    AnalyticsService.trackShareOpened(
+                        contentType: OutgoingShareContentType14758.game.rawValue,
+                        itemId: item.dayPT,
+                        method: "native",
+                        sourceSection: OutgoingShareSurface14758.game.rawValue
+                    )
+                }
+        }
+    }
+
+    /// Top-aligned scrolling page wrapper so shorter reveal/summary phases stay directly
+    /// under the navigation title instead of floating mid-screen (`#14709`).
+    private func dailyGameScrollPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .padding(DailyChallengeLayout.pagePadding)
+                .frame(maxWidth: DailyChallengeLayout.maxContentWidth, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .background(DS.surface)
     }
 
     // MARK: - Header & Steps
@@ -112,9 +228,12 @@ struct DailyGameView12619: View {
                 Text(DailyGameCopy12619.inlineHeaderTitle)
                     .font(.title3.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
-                Text(DailyGameCopy12619.editionSubtitle(asOf: pack.asOf, code: pack.code))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DS.textSecondaryReadable)
+                let subtitle = DailyGameCopy12619.editionSubtitle(asOf: pack.asOf)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
             }
             Spacer()
             if vm.isPlayedToday {
@@ -130,45 +249,82 @@ struct DailyGameView12619: View {
     }
 
     private func stepStrip(pack: DailyGamePack12619) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(Array(pack.steps.enumerated()), id: \.offset) { idx, info in
-                let isActive = idx == vm.currentStepIndex
-                let done = vm.completedCount(inStep: idx)
-                let per = max(1, pack.perRound)
-                let isDone = done >= per
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        Text("\(idx + 1). \(info.name)")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(DS.textPrimary)
-                            .lineLimit(1)
-                        Spacer(minLength: 2)
-                        Text("\(done)/\(per)")
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(isDone ? DS.greenReadable : DS.textSecondaryReadable)
+        let steps = Array(pack.steps.enumerated())
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(steps, id: \.offset) { idx, info in
+                        stepStripTabCard(idx: idx, info: info, pack: pack)
                     }
-                    Text(DailyGameCopy12619.stepStripHint(stepIndex: idx, serverHow: info.how))
-                        .font(.caption2)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
                 }
-                .padding(9)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isActive ? DS.blueReadable.opacity(0.10) : DS.cardBg)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(
-                            isDone ? DS.greenReadable : (isActive ? DS.blueReadable : DS.border),
-                            lineWidth: isActive || isDone ? 1.5 : 1
-                        )
-                )
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(steps, id: \.offset) { idx, info in
+                        stepStripTabCard(idx: idx, info: info, pack: pack)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dailyGame12619.stepStrip")
+    }
+
+    private func stepStripTabCard(
+        idx: Int,
+        info: DailyGameStepInfo12619,
+        pack: DailyGamePack12619
+    ) -> some View {
+        let isActive = idx == vm.currentStepIndex
+        let done = vm.completedCount(inStep: idx)
+        let per = max(1, pack.perRound)
+        let isDone = done >= per
+        let countText = "\(done)/\(per)"
+
+        return VStack(alignment: .leading, spacing: 3) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Text(info.name)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 2)
+                    Text(countText)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(isDone ? DS.greenReadable : DS.textSecondaryReadable)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(info.name)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(countText)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(isDone ? DS.greenReadable : DS.textSecondaryReadable)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            Text(DailyGameCopy12619.stepStripHint(stepIndex: idx, serverHow: info.how))
+                .font(.caption2)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, maxHeight: dynamicTypeSize.isAccessibilitySize ? nil : .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isActive ? DS.blueReadable.opacity(0.10) : DS.cardBg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(
+                    isDone ? DS.greenReadable : (isActive ? DS.blueReadable : DS.border),
+                    lineWidth: isActive || isDone ? 1.5 : 1
+                )
+        )
     }
 
     // MARK: - 30s Clock (`570: A`)
@@ -584,19 +740,21 @@ struct DailyGameView12619: View {
                     .foregroundStyle(DS.textSecondaryReadable)
             }
 
-            Button {
-                vm.advanceAfterReveal()
-            } label: {
-                Text(buttonTitle)
-                    .font(.headline)
-                    .foregroundStyle(DS.textOnAccent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .background(DS.blueReadable)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if vm.canAdvanceCurrentReveal {
+                Button {
+                    vm.advanceAfterReveal()
+                } label: {
+                    Text(buttonTitle)
+                        .font(.headline)
+                        .foregroundStyle(DS.textOnAccent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(DS.blueReadable)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dailyGame.nextAfterReveal")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("dailyGame.nextAfterReveal")
         }
         .padding(14)
         .background(DS.cardBg)
@@ -607,11 +765,93 @@ struct DailyGameView12619: View {
         )
     }
 
+    @ViewBuilder
+    private func betCheckCard(choice: DailyGameBetCheckChoice12619?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(DailyGameCopy12619.betCheckPrompt)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let choice {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(DailyGameCopy12619.betCheckReply(choice))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.greenReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
+
+                    Button {
+                        vm.beginCard1AfterBetCheck()
+                    } label: {
+                        Text(DailyGameCopy12619.betCheckBeginButton)
+                            .font(.headline)
+                            .foregroundStyle(DS.textOnAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(DS.blueReadable)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dailyGame12619.betCheck.begin")
+                }
+            } else {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(spacing: 8) {
+                            betCheckButtons
+                        }
+                    } else {
+                        HStack(spacing: 10) {
+                            betCheckButtons
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityIdentifier("dailyGame12619.betCheckCard")
+    }
+
+    @ViewBuilder
+    private var betCheckButtons: some View {
+        ForEach(DailyGameBetCheckChoice12619.allCases) { option in
+            Button {
+                vm.selectBetCheck(option)
+            } label: {
+                Text(DailyGameCopy12619.betCheckOptionLabel(option))
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 12)
+                    .foregroundStyle(DS.textPrimary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(DS.cardBg)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(DS.border, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dailyGame12619.betCheck.\(option.rawValue)")
+        }
+    }
+
     private func roastLine(for card: DailyGameCard12619, guess: Int?) -> String? {
-        guard let guess, card.kind == .chance, let answer = card.answer else { return nil }
-        if guess - answer >= 20, let high = card.roastHigh, !high.isEmpty { return high }
-        if answer - guess >= 20, let low = card.roastLow, !low.isEmpty { return low }
-        return nil
+        DailyGameRoast14803.renderLine(
+            for: card,
+            guess: guess,
+            playerName: savedBoardNameState ?? groupStore.boardName ?? playerName
+        )
     }
 
     // MARK: - Step Complete
@@ -647,9 +887,10 @@ struct DailyGameView12619: View {
             }
 
             if let nextStep {
-                Text(nextStep.how)
+                Text(DailyGameCopy12619.nextRoundInstruction(nextStepName: nextStep.name, serverHow: nextStep.how))
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button {
                     vm.advanceToNextStep()
                 } label: {
@@ -700,6 +941,38 @@ struct DailyGameView12619: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .stroke(DS.border, lineWidth: 1.5)
             )
+
+            backTomorrowCard
+
+            if let forecastPercent = vm.returnForecastPercent {
+                returnForecastBanner(percent: forecastPercent)
+            }
+
+            postResultAskCard(pack: pack)
+
+            if let activeGroupCode = activeGroupBoardCode {
+                DailyGameGroupBoardCard12619(
+                    vm: groupBoardVM,
+                    groupCode: activeGroupCode,
+                    day: effectiveGroupDay,
+                    currentPlayerNickname: savedBoardNameState ?? groupStore.boardName,
+                    addScoreTitle: boardAddScoreTitle(for: activeGroupCode),
+                    onAddScore: boardAddScoreAction(for: activeGroupCode)
+                )
+                .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
+                    await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        Task {
+                            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+                        }
+                    }
+                }
+                .onChange(of: groupBoardVM.state) { _, _ in
+                    syncWinnerCrownFromLoadedBoard()
+                }
+            }
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(DailyGameCopy12619.stepBreakdownHeading)
@@ -771,4 +1044,754 @@ struct DailyGameView12619: View {
             }
         }
     }
+
+    // MARK: - Group Board & Winner Crown (`#12619` Slice 2 + `640: A`)
+
+    private var activeGroupBoardCode: String? {
+        if let groupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
+            return groupCode
+        }
+        return keptGroupCodeState ?? groupStore.keptGroupCode
+    }
+
+    private var effectiveGroupDay: String? {
+        vm.edition?.day
+    }
+
+    private var currentBoardDayPT: String? {
+        vm.edition?.day ?? vm.pack?.id
+    }
+
+    private func boardAddScoreTitle(for groupCode: String) -> String? {
+        guard let dayPT = currentBoardDayPT,
+              !groupStore.hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
+            return nil
+        }
+        return groupBoardVM.submissionError != nil
+            ? DailyGameCopy12619.boardTryAgainCTA
+            : DailyGameCopy12619.boardAddMyScoreCTA
+    }
+
+    private func boardAddScoreAction(for groupCode: String) -> (() -> Void)? {
+        guard boardAddScoreTitle(for: groupCode) != nil else { return nil }
+        return {
+            if let existingName = savedBoardNameState ?? groupStore.boardName {
+                Task { await runAddScore(usingName: existingName, groupCode: groupCode) }
+            } else {
+                groupBoardVM.clearSubmissionError()
+                draftBoardName = playerName ?? ""
+                boardNamePromptPurpose = .joinBoard
+            }
+        }
+    }
+    private func syncGroupBoardAndWinnerCrown(groupCode activeGroupCode: String, day: String?) async {
+        let boardKey = "\(activeGroupCode)|\(day ?? "")"
+        let needsLoad: Bool = {
+            if case .idle = groupBoardVM.state { return true }
+            if canReloadExistingBoard { return true }
+            return lastLoadedBoardKey != nil && lastLoadedBoardKey != boardKey
+        }()
+        if needsLoad {
+            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: day)
+        } else {
+            syncWinnerCrownFromLoadedBoard()
+        }
+    }
+
+    private func reloadGroupBoardAndCrown(groupCode activeGroupCode: String, day: String?) async {
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(activeGroupCode)|\(day ?? "")"
+        await groupBoardVM.load(groupCode: activeGroupCode, day: day)
+        syncWinnerCrownFromLoadedBoard()
+    }
+
+    private func syncWinnerCrownFromLoadedBoard() {
+        guard case .loaded(let board) = groupBoardVM.state else { return }
+        let boardNickname = savedBoardNameState ?? groupStore.boardName
+        let isWinner = DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
+            entries: board.entries,
+            playerNickname: boardNickname
+        )
+        Task {
+            _ = try? await crownSwitch.syncForGroupStanding(
+                dayPT: board.day,
+                isDayGroupWinner: isWinner
+            )
+        }
+    }
+
+    // MARK: - Post-Result Cards (`627: A` & `633`)
+
+    private var backTomorrowCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(DailyGameCopy12619.backTomorrowPrompt)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 8) {
+                        backTomorrowOptionButtons
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        backTomorrowOptionButtons
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityIdentifier("dailyGame12619.backTomorrowCard")
+    }
+
+    @ViewBuilder
+    private var backTomorrowOptionButtons: some View {
+        ForEach(DailyGameBackTomorrowChoice12619.allCases) { choice in
+            let isSelected = vm.backTomorrowChoice == choice
+            Button {
+                vm.selectBackTomorrow(choice)
+            } label: {
+                Text(DailyGameCopy12619.backTomorrowChoiceLabel(choice))
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 12)
+                    .foregroundStyle(isSelected ? Color.white : DS.textPrimary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(isSelected ? DS.blueReadable : DS.surface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(isSelected ? DS.blueReadable : DS.border, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.\(choice.rawValue)")
+        }
+    }
+
+    private func returnForecastBanner(percent: Int) -> some View {
+        Text(DailyGameCopy12619.returnForecastText(percent: percent))
+            .font(.footnote.weight(.semibold).monospacedDigit())
+            .foregroundStyle(DS.textPrimary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DS.cardBg)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(DS.border, lineWidth: 1)
+            )
+            .accessibilityIdentifier("dailyGame12619.returnForecast")
+    }
+
+    @ViewBuilder
+    private func postResultAskCard(pack: DailyGamePack12619) -> some View {
+        switch vm.postResultAsk {
+        case .challenge:
+            challengeAskCard
+        case .follows:
+            followBridgeAskCard
+        case .reminder:
+            reminderAskCard
+        case .account:
+            if !isSignedIn {
+                accountAskCard
+            } else {
+                doneAskBanner
+            }
+        case .done:
+            doneAskBanner
+        }
+    }
+
+    private var challengeAskCard: some View {
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(DailyGameCopy12619.challengeHeading(score: vm.totalPoints))
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(DailyGameCopy12619.challengeBody)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        challengeShareControl(fillWidth: true)
+
+                        Button(DailyGameCopy12619.notNowCTA) {
+                            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        challengeShareControl(fillWidth: false)
+
+                        Button(DailyGameCopy12619.notNowCTA) {
+                            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .buttonStyle(.plain)
+
+                        Spacer()
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityIdentifier("dailyGame12619.ask.challenge")
+    }
+
+    private func challengeShareControl(fillWidth: Bool) -> some View {
+        Button {
+            if let existingName = savedBoardNameState ?? groupStore.boardName {
+                Task { await runChallengeSend(usingName: existingName) }
+            } else {
+                groupBoardVM.clearSubmissionError()
+                draftBoardName = playerName ?? ""
+                boardNamePromptPurpose = .challenge
+            }
+        } label: {
+            Text(DailyGameCopy12619.challengeShareCTA)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(DS.blueReadable)
+        .disabled(isPreparingChallenge || groupBoardVM.isSubmitting)
+        .accessibilityIdentifier("dailyGame12619.challenge.send")
+    }
+
+    private func boardNameSheet(purpose: BoardNamePromptPurpose) -> some View {
+        let isChallenge = purpose == .challenge
+        return NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(DailyGameCopy12619.boardNameSheetBody)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                TextField(DailyGameCopy12619.boardNameFieldPlaceholder, text: $draftBoardName)
+                    .textFieldStyle(.roundedBorder)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.words)
+                    #endif
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("dailyGame12619.boardName.field")
+
+                if let submissionError = groupBoardVM.submissionError {
+                    Text(submissionError)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button {
+                    Task {
+                        switch purpose {
+                        case .challenge:
+                            await runChallengeSend(usingName: draftBoardName)
+                        case .joinBoard:
+                            if let code = activeGroupBoardCode {
+                                await runAddScore(usingName: draftBoardName, groupCode: code)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(DailyGameCopy12619.boardNameConfirmCTA(forChallenge: isChallenge))
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DS.blueReadable)
+                .disabled(isPreparingChallenge || groupBoardVM.isSubmitting)
+                .accessibilityIdentifier("dailyGame12619.boardName.confirm")
+
+                Spacer(minLength: 0)
+            }
+            .padding(DailyChallengeLayout.pagePadding)
+            .background(DS.surface)
+            .navigationTitle(DailyGameCopy12619.boardNameSheetTitle)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(DailyGameCopy12619.boardNameCancelCTA) {
+                        boardNamePromptPurpose = nil
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func runChallengeSend(usingName rawName: String) async {
+        guard !vm.isPracticeReplay else { return }
+        guard !isPreparingChallenge else { return }
+        guard let pack = vm.pack else { return }
+        isPreparingChallenge = true
+        defer { isPreparingChallenge = false }
+
+        let dayPT = vm.edition?.day ?? pack.id
+        let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
+        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
+        let result = await groupBoardVM.prepareChallengeSend(
+            dayPT: dayPT,
+            answers: cleanAnswers,
+            stepTimes: vm.submissionStepTimes,
+            incomingGroupCode: incoming,
+            boardName: rawName,
+            store: groupStore
+        )
+        keptGroupCodeState = result.groupCode
+        if result.blockedByNameError {
+            boardNamePromptPurpose = .challenge
+            return
+        }
+        savedBoardNameState = groupStore.boardName
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
+        syncWinnerCrownFromLoadedBoard()
+
+        let shareText = DailyGameCopy12619.challengeShareText(
+            score: vm.totalPoints,
+            maxScore: vm.maxPossiblePoints,
+            playerName: groupStore.boardName,
+            day: dayPT,
+            groupCode: result.groupCode
+        )
+        vm.recordChallengeInviteSent()
+        let shareItem = DailyGameShareItem12619(text: shareText, dayPT: dayPT)
+        if boardNamePromptPurpose != nil {
+            queuedShareItemAfterNameSheet = shareItem
+            boardNamePromptPurpose = nil
+        } else {
+            pendingShareItem = shareItem
+        }
+    }
+
+    @MainActor
+    private func runAddScore(usingName rawName: String, groupCode targetGroupCode: String) async {
+        guard !vm.isPracticeReplay else { return }
+        guard let pack = vm.pack else { return }
+        let dayPT = vm.edition?.day ?? pack.id
+        let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
+        let result = await groupBoardVM.addScoreToBoard(
+            dayPT: dayPT,
+            answers: cleanAnswers,
+            stepTimes: vm.submissionStepTimes,
+            groupCode: targetGroupCode,
+            boardName: rawName,
+            store: groupStore
+        )
+        keptGroupCodeState = targetGroupCode
+        if result.blockedByNameError {
+            boardNamePromptPurpose = .joinBoard
+            return
+        }
+        savedBoardNameState = groupStore.boardName
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(targetGroupCode)|\(dayPT)"
+        syncWinnerCrownFromLoadedBoard()
+        boardNamePromptPurpose = nil
+    }
+
+    private var followBridgeAskCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(DailyGameCopy12619.followBridgeHeading)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(DailyGameCopy12619.followBridgeBody)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 8) {
+                ForEach(vm.followBridgeTargets) { target in
+                    if let subject = target.toFollowedSubject() {
+                        let isFollowing = followManager.isFollowing(subject)
+                        followBridgeRow(target: target, subject: subject, isFollowing: isFollowing)
+                    }
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button(DailyGameCopy12619.continueCTA) {
+                    vm.advancePostResultAsk(isSignedIn: isSignedIn)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DS.blueReadable)
+
+                Button(DailyGameCopy12619.notNowCTA) {
+                    vm.advancePostResultAsk(isSignedIn: isSignedIn)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .buttonStyle(.plain)
+                Spacer()
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityIdentifier("dailyGame12619.ask.follows")
+    }
+
+    @ViewBuilder
+    private func followBridgeRow(
+        target: DailyGameFollowTarget12619,
+        subject: FollowedSubject295A,
+        isFollowing: Bool
+    ) -> some View {
+        let buttonLabel = isFollowing
+            ? DailyGameCopy12619.followingActionLabel
+            : DailyGameCopy12619.followActionLabel
+        let toggleAction = {
+            _ = followManager.toggle(subject)
+        }
+
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(target.short)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(target.topic)
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Button(buttonLabel, action: toggleAction)
+                        .buttonStyle(.bordered)
+                        .tint(isFollowing ? DS.greenReadable : DS.blueReadable)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(target.short)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DS.textPrimary)
+                            .lineLimit(1)
+                        Text(target.topic)
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Button(buttonLabel, action: toggleAction)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(isFollowing ? Color.white : DS.blueReadable)
+                        .background(
+                            Capsule()
+                                .fill(isFollowing ? DS.greenReadable : DS.surface)
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(isFollowing ? DS.greenReadable : DS.blueReadable, lineWidth: 1)
+                        )
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityIdentifier("dailyGame12619.followTarget.\(target.marketId)")
+    }
+
+    private var reminderAskCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(DailyGameCopy12619.reminderHeading)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(DailyGameCopy12619.reminderBody)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button(DailyGameCopy12619.reminderAcceptCTA) {
+                            triggerReminderOptIn()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(DS.blueReadable)
+                        .disabled(isReminderBusy)
+
+                        Button(DailyGameCopy12619.notNowCTA) {
+                            vm.recordReminderOutcome(accepted: false)
+                            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        Button(DailyGameCopy12619.reminderAcceptCTA) {
+                            triggerReminderOptIn()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(DS.blueReadable)
+                        .disabled(isReminderBusy)
+
+                        Button(DailyGameCopy12619.notNowCTA) {
+                            vm.recordReminderOutcome(accepted: false)
+                            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .buttonStyle(.plain)
+
+                        Spacer()
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityIdentifier("dailyGame12619.ask.reminder")
+    }
+
+    @MainActor
+    @discardableResult
+    static func performReminderOptIn14725(
+        vm: DailyGameViewModel12619,
+        isSignedIn: Bool,
+        playedToday: Bool,
+        onRequestReminder: (() async -> Bool)?,
+        morningReminder: DailyGameMorningReminder14725 = .shared,
+        fallbackPermissionRequester: () async -> Bool = {
+            let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+            return GameAlertsPreference13083.isNotificationAuthorized(status)
+        }
+    ) async -> Bool {
+        let accepted: Bool
+        if let onRequestReminder {
+            accepted = await onRequestReminder()
+        } else {
+            accepted = await fallbackPermissionRequester()
+        }
+        if accepted {
+            morningReminder.setEnabled(true)
+            await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
+        }
+        vm.recordReminderOutcome(accepted: accepted)
+        vm.advancePostResultAsk(isSignedIn: isSignedIn)
+        return accepted
+    }
+
+    private func triggerReminderOptIn() {
+        guard !isReminderBusy else { return }
+        isReminderBusy = true
+        Task {
+            defer { isReminderBusy = false }
+            await Self.performReminderOptIn14725(
+                vm: vm,
+                isSignedIn: isSignedIn,
+                playedToday: vm.isPlayedToday,
+                onRequestReminder: onRequestReminder
+            )
+        }
+    }
+
+    private var accountAskCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(DailyGameCopy12619.accountHeading)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(DailyGameCopy12619.accountBody)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 12) {
+                Button(DailyGameCopy12619.accountSignInCTA) {
+                    triggerAccountSignIn()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DS.blueReadable)
+                .disabled(isSignInBusy)
+
+                Button(DailyGameCopy12619.notNowCTA) {
+                    vm.recordAccountOutcome(accepted: false)
+                    vm.advancePostResultAsk(isSignedIn: isSignedIn)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityIdentifier("dailyGame12619.ask.account")
+    }
+
+    private func triggerAccountSignIn() {
+        guard !isSignInBusy, let onRequestSignIn else { return }
+        isSignInBusy = true
+        Task {
+            defer { isSignInBusy = false }
+            let signedIn = await onRequestSignIn()
+            if signedIn {
+                vm.recordAccountOutcome(accepted: true)
+                vm.advancePostResultAsk(isSignedIn: true)
+            }
+        }
+    }
+
+    private var doneAskBanner: some View {
+        Text(DailyGameCopy12619.postResultDoneNote)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(DS.textSecondaryReadable)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DS.cardBg)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(DS.border, lineWidth: 1)
+            )
+            .accessibilityIdentifier("dailyGame12619.ask.done")
+    }
 }
+
+/// Host view for the `#12619` Play tab (`624: A` & `625: A`).
+/// Kept inside `DailyGameView12619.swift` (which emits `daily_game` screen tracking)
+/// and mounted only when `ReleaseSurfaces.dailyGameEnabled` is true.
+struct DailyGameTabHost12619: View {
+    @StateObject private var vm = DailyGameViewModel12619()
+    @EnvironmentObject private var authManager: AuthManager
+    @EnvironmentObject private var navCoordinator: NavigationCoordinator
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        NavigationStack {
+            DailyGameView12619(
+                vm: vm,
+                isSignedIn: authManager.isAuthenticated,
+                playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
+                groupCode: navCoordinator.activeDailyGameGroupCode,
+                onRequestReminder: {
+                    let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
+                        options: [.alert, .sound, .badge]
+                    )) ?? false
+                    DailyGameBadge625A.setDailyReminderEnabled(granted)
+                    await DailyGameBadge625A.syncAppIconBadge(
+                        isPlayedToday: vm.isPlayedToday,
+                        dailyReminderEnabled: granted
+                    )
+                    return granted
+                }
+            )
+            .navigationTitle("Play")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+        }
+        .task {
+            await reloadIfPacificDayChanged()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await reloadIfPacificDayChanged() }
+            }
+        }
+        .onChange(of: navCoordinator.selectedTab) { _, tab in
+            if tab == .play {
+                Task { await reloadIfPacificDayChanged() }
+            }
+        }
+        .onChange(of: vm.isPlayedToday) { _, played in
+            Task { await syncBadgeState(playedToday: played) }
+        }
+    }
+
+    @MainActor
+    private func reloadIfPacificDayChanged() async {
+        await vm.reloadIfPacificDayChanged()
+        await syncBadgeState(playedToday: vm.isPlayedToday)
+    }
+
+    @MainActor
+    private func syncBadgeState(playedToday: Bool) async {
+        navCoordinator.isDailyGamePlayedToday625A = playedToday
+        await DailyGameBadge625A.syncAppIconBadge(
+            isPlayedToday: playedToday,
+            dailyReminderEnabled: DailyGameBadge625A.isDailyReminderEnabled()
+        )
+    }
+}
+
+#if os(iOS)
+private struct DailyGameShareSheet12619: UIViewControllerRepresentable {
+    let text: String
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+#else
+private struct DailyGameShareSheet12619: View {
+    let text: String
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(DailyGameCopy12619.challengeShareCTA)
+                .font(.headline)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .textSelection(.enabled)
+        }
+        .padding()
+    }
+}
+#endif
