@@ -7,11 +7,12 @@ import useSWR from "swr";
 import { useAuthContext } from "@/components/AuthProvider";
 import { useRouter } from "next/navigation";
 import {
+  fetchEventsByIdsSettled,
+  fetchFuturesByIdsSettled,
   fetchUserPreferences,
   removeFavorite,
-  fetchEventsByIds,
-  fetchFuturesByIds,
 } from "@/lib/api";
+import { PinnedReadFailureNotice } from "@/components/FailedReadNotice";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { trackFollowTeam } from "@/lib/analytics/followPin";
 import { useCategoryInterests, getInterestLabel, isChosenLevel } from "@/hooks/useCategoryInterests";
@@ -121,19 +122,33 @@ export default function PreferencesPage() {
   const pinOwner = scopeOwner(
     resolveScope({ isLoading: authLoading, isAuthenticated, uid: user?.uid }),
   );
-  const { data: pinnedEventsRecord } = useSWR(
+  const {
+    data: pinnedEventsRecord,
+    error: pinnedEventsError,
+    mutate: mutatePinnedEvents,
+  } = useSWR(
     pinnedIds.length > 0 ? principalKey("prefs", pinOwner, "pinned-events", pinnedIds) : null,
-    async () => bindToPrincipal(pinOwner!, await fetchEventsByIds(pinnedIds)),
+    async () => bindToPrincipal(pinOwner!, await fetchEventsByIdsSettled(pinnedIds)),
   );
-  const pinnedEvents = dataForPrincipal(pinnedEventsRecord, pinOwner);
+  const pinnedEventsBatch = dataForPrincipal(pinnedEventsRecord, pinOwner);
+  const pinnedEvents = pinnedEventsBatch?.items;
+  const failedPinnedEventIds =
+    pinnedEventsBatch?.failedIds ?? (pinnedEventsError ? pinnedIds : []);
 
-  const { data: pinnedFuturesRecord } = useSWR(
+  const {
+    data: pinnedFuturesRecord,
+    error: pinnedFuturesError,
+    mutate: mutatePinnedFutures,
+  } = useSWR(
     pinnedFuturesIds.length > 0
       ? principalKey("prefs", pinOwner, "pinned-futures", pinnedFuturesIds)
       : null,
-    async () => bindToPrincipal(pinOwner!, await fetchFuturesByIds(pinnedFuturesIds)),
+    async () => bindToPrincipal(pinOwner!, await fetchFuturesByIdsSettled(pinnedFuturesIds)),
   );
-  const pinnedFutures = dataForPrincipal(pinnedFuturesRecord, pinOwner);
+  const pinnedFuturesBatch = dataForPrincipal(pinnedFuturesRecord, pinOwner);
+  const pinnedFutures = pinnedFuturesBatch?.items;
+  const failedPinnedFuturesIds =
+    pinnedFuturesBatch?.failedIds ?? (pinnedFuturesError ? pinnedFuturesIds : []);
 
   // #7529 — two cards of one fixture pair at one minute (a split-squad
   // home-and-home) are told apart by who is hosting. Empty map otherwise.
@@ -348,6 +363,13 @@ export default function PreferencesPage() {
                 pinDisabled={isFuturesMaxReached}
               />
             ))}
+            <PinnedReadFailureNotice
+              failedCount={failedPinnedEventIds.length + failedPinnedFuturesIds.length}
+              onRetry={() => {
+                if (failedPinnedEventIds.length > 0) void mutatePinnedEvents();
+                if (failedPinnedFuturesIds.length > 0) void mutatePinnedFutures();
+              }}
+            />
           </div>
         </section>
       )}

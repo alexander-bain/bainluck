@@ -851,9 +851,9 @@ final class IPadAndMacPassSat7Tests: XCTestCase {
         XCTAssertEqual(MyStuffView.signInMaxWidth, 560)
         XCTAssertEqual(MyStuffView.signedInManagePinsMaxWidth, 800)
 
-        // Rendered pixel-width proof at iPad 834×1194: without MyStuffView.signInMaxWidth,
-        // the black "Sign in with Apple" button stretched 834 - 80 = 754 pt wide; with
-        // signInMaxWidth = 560, it renders at 560 - 80 = 480 pt centered.
+        // #14693 replaced the old sign-in button with the account card's ink-colored
+        // "Continue with Apple" button. The 560 pt column minus the 16 and 18 pt
+        // horizontal insets on both sides leaves a 492 pt button at iPad 834×1194.
         let window: UIWindow = {
             if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
                 return UIWindow(windowScene: scene)
@@ -885,28 +885,49 @@ final class IPadAndMacPassSat7Tests: XCTestCase {
         .environment(\.followManager295A, emptyProofFollows)
         let img = captureViewport(myStuffIPad, size: CGSize(width: 834, height: 1194), scale: 1.0, window: window)
         let cg = try XCTUnwrap(img.cgImage)
-        let data = try XCTUnwrap(cg.dataProvider?.data) as Data
-        let bpr = cg.bytesPerRow
-        var widestBlackRun = 0
-        // Scan rows y = 500..cg.height for the widest contiguous near-black run (the 50 pt tall Apple sign-in button)
-        for y in 500..<cg.height {
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let bitmap = try XCTUnwrap(CGContext(
+            data: nil,
+            width: cg.width,
+            height: cg.height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        bitmap.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        let bytesPerRow = bitmap.bytesPerRow
+        let pixels = Data(bytes: try XCTUnwrap(bitmap.data), count: bytesPerRow * cg.height)
+
+        let traits = UITraitCollection(userInterfaceStyle: .light)
+        let fill = UIColor(DS.textPrimary).resolvedColor(with: traits).cgColor
+        let fillComponents = try XCTUnwrap(
+            fill.converted(to: colorSpace, intent: .defaultIntent, options: nil)?.components
+        )
+        let fillRed = Int((fillComponents[0] * 255).rounded())
+        let fillGreen = Int((fillComponents[1] * 255).rounded())
+        let fillBlue = Int((fillComponents[2] * 255).rounded())
+        let channelTolerance = 4
+        var widestFillRun = 0
+        for y in 0..<cg.height {
             var run = 0
             for x in 0..<cg.width {
-                let off = y * bpr + x * 4
-                let r = data[off], g = data[off + 1], b = data[off + 2]
-                if r < 20 && g < 20 && b < 20 {
+                let offset = y * bytesPerRow + x * 4
+                if abs(Int(pixels[offset]) - fillRed) <= channelTolerance,
+                   abs(Int(pixels[offset + 1]) - fillGreen) <= channelTolerance,
+                   abs(Int(pixels[offset + 2]) - fillBlue) <= channelTolerance {
                     run += 1
-                    widestBlackRun = max(widestBlackRun, run)
+                    widestFillRun = max(widestFillRun, run)
                 } else {
                     run = 0
                 }
             }
         }
-        XCTAssertGreaterThanOrEqual(widestBlackRun, 440, "Sign in with Apple button must render at ~480 pt width")
+        XCTAssertGreaterThanOrEqual(widestFillRun, 440, "Continue with Apple must render at about 492 pt wide")
         XCTAssertLessThanOrEqual(
-            widestBlackRun,
+            widestFillRun,
             510,
-            "Sign in with Apple button must stay bounded to ~480 pt (not 754 pt unguarded), got \(widestBlackRun) pt"
+            "Continue with Apple must fit inside the centered column, got \(widestFillRun) pt"
         )
 
         // Also export a 390×844 compact iPhone control render of PreferencesView

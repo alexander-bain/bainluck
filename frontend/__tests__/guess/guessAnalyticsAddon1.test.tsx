@@ -27,7 +27,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
-import { saveGame } from "@/lib/guess/storage";
+import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -133,6 +133,7 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
   beforeEach(() => {
     mockTrackEvent.mockReset();
     window.localStorage.clear();
+    saveBetCheckAnswer("no");
     window.history.replaceState(null, "", "/guess");
     window.scrollTo = jest.fn();
     host = document.createElement("div");
