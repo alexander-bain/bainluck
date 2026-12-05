@@ -5007,13 +5007,10 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                         )
                         for oid in chunk
                     }
-                    if (
-                        len({
-                            ("event", eid) if eid is not None else ("row", oid)
-                            for oid, eid in units.items()
-                        }) > 1
-                        or (units and all(eid is None for eid in units.values()))
-                    ):
+                    if len({
+                        ("event", eid) if eid is not None else ("row", oid)
+                        for oid, eid in units.items()
+                    }) > 1:
                         skip_units = units
                 try:
                     if stage_trace is not None:
@@ -5194,8 +5191,13 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             # episode's first timeout (no probe yet) was the logged error — on
             # the 50 ms budget; a fast game chunk's 1 ms first try is counted.
             # Rerank and commit failures keep their error log on every attempt.
+            non_event_chunk = bool(chunk) and all(
+                event_id_by_outcome.get(oid) is None or oid in non_blend_outcome_ids
+                for oid in chunk
+            )
             counted_timeout = (
-                (probe or (short_first_wait and not final)) and price_lock_timed_out
+                (probe or ((short_first_wait or non_event_chunk) and not final))
+                and price_lock_timed_out
             )
             if probe_refused or counted_timeout:
                 # #10090 recovery: a refused probe waited for nothing (a timed

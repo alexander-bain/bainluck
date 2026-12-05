@@ -57,12 +57,14 @@ def test_pm_rerank_execution_caches_skip_locked_separately_from_blocking():
 
 
 @pytest.mark.asyncio
-async def test_pm_single_unit_standalone_chunk_uses_skip_units_while_game_event_keeps_wait(
+async def test_pm_single_unit_standalone_chunk_waits_then_counts_timeout_without_flush_error(
     monkeypatch,
 ):
     clock = _FakeTime(monkeypatch, t=1000)
 
-    # Single standalone outcome (eid is None) on PostgreSQL uses skip_units.
+    # Single standalone outcome (eid is None) on PostgreSQL keeps its 50 ms first wait
+    # (`skip_units=None`) so brief locks finish inside one attempt; if that 50 ms wait
+    # times out (`LockNotAvailable`), it yields via `price_lock_timeouts` with 0 errors.
     r_standalone, state_standalone = writer_rig(
         clock,
         batch={1: 0.6},
@@ -71,6 +73,7 @@ async def test_pm_single_unit_standalone_chunk_uses_skip_units_while_game_event_
     )
     r_standalone.ns["non_blend_outcome_ids"].add(1)
     r_standalone.ns["open_outcome_ids"] = set()
+    state_standalone.refusal_message = "canceling statement due to lock timeout"
     sessions = r_standalone.ns["get_task_session"]
 
     @asynccontextmanager
@@ -81,13 +84,12 @@ async def test_pm_single_unit_standalone_chunk_uses_skip_units_while_game_event_
 
     r_standalone.ns["get_task_session"] = pg_bound
     res = await r_standalone.ns["write_chunk"]({1: 0.6})
-    assert state_standalone.skip == [True]
+    assert state_standalone.skip == [False]
     assert res is None
-    assert r_standalone.ns["stats"]["price_rows_skipped_locked"] == 1
-    assert r_standalone.ns["lock_retry_until"] == {1: 0}
+    assert r_standalone.ns["stats"]["price_lock_timeouts"] == 1
     assert not r_standalone.ns["stats"].get("errors")
 
-    # Single-event game chunk (eid = 10) keeps wait/NOWAIT instead of skip_units.
+    # Single-event game chunk (eid = 10) keeps wait/NOWAIT and error accounting on 50 ms wait.
     r_game, state_game = writer_rig(
         clock,
         batch={1: 0.6, 2: 0.4},
@@ -106,3 +108,5 @@ async def test_pm_single_unit_standalone_chunk_uses_skip_units_while_game_event_
     r_game.ns["get_task_session"] = pg_bound_game
     assert await r_game.ns["write_chunk"]({1: 0.6, 2: 0.4}) is None
     assert state_game.skip == [False]
+    assert r_game.ns["stats"]["errors"] == 1
+    assert not r_game.ns["stats"].get("price_lock_timeouts")
