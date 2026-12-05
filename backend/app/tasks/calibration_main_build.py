@@ -792,6 +792,10 @@ class PhaseRunner:
         #: CAL-P1064 (#4275) adds the second setter, in :func:`build_runner`: a
         #: beat that CARRIES the futures phase never reaches the first one.
         self.rebuild_deferred: bool = False
+        #: #14845: optional (gen_digest, chunks, unbanked_assignment) handoff
+        #: populated when defer_rebuild=True so _deferred_rebuild_pass can skip
+        #: re-reading the 2M+ roster when unbanked work is bounded.
+        self._deferred_rebuild_plan: Optional[tuple[str, list, dict[int, tuple[str, bool]]]] = None
 
     # -- staging --------------------------------------------------------------
 
@@ -809,6 +813,27 @@ class PhaseRunner:
         CAL-P1064, #4275). Idempotent either way.
         """
         self.rebuild_deferred = True
+
+    def stash_deferred_rebuild_plan(
+        self,
+        gen_digest: str,
+        chunks: list,
+        assignment: dict[int, tuple[str, bool]],
+    ) -> None:
+        """Stash planned chunks + unbanked assignments for _deferred_rebuild_pass (#14845)."""
+        self._deferred_rebuild_plan = (gen_digest, chunks, assignment)
+
+    def take_deferred_rebuild_plan(
+        self,
+    ) -> Optional[tuple[str, list, dict[int, tuple[str, bool]]]]:
+        """Pop and return any stashed deferred-rebuild plan, releasing runner's ref."""
+        plan = self._deferred_rebuild_plan
+        self._deferred_rebuild_plan = None
+        return plan
+
+    def clear_deferred_rebuild_plan(self) -> None:
+        """Release any unused stashed deferred-rebuild plan."""
+        self._deferred_rebuild_plan = None
 
     @property
     def staged_futures(self) -> bool:
