@@ -73,12 +73,39 @@ function stripComments(source: string): string {
  * leave the tail parsing as code.
  */
 function stripInterpolations(source: string): string {
-  let out = source;
-  for (;;) {
-    const next = out.replace(/\\\((?:[^()]+|\([^()]*\))*\)/g, "");
-    if (next === out) return out;
-    out = next;
+  const parts: string[] = [];
+  let i = 0;
+  while (i < source.length) {
+    if (source[i] === "\\" && source[i + 1] === "(") {
+      let j = i + 2;
+      let depth = 1;
+      let inQuote = false;
+      while (j < source.length && depth > 0) {
+        const ch = source[j];
+        if (ch === "\\" && j + 1 < source.length) {
+          if (source[j + 1] === "(" && !inQuote) {
+            depth += 1;
+          }
+          j += 2;
+          continue;
+        }
+        if (ch === "\"") {
+          inQuote = !inQuote;
+        } else if (!inQuote) {
+          if (ch === "(") depth += 1;
+          else if (ch === ")") depth -= 1;
+        }
+        j += 1;
+      }
+      if (depth === 0) {
+        i = j;
+        continue;
+      }
+    }
+    parts.push(source[i]);
+    i += 1;
   }
+  return parts.join("");
 }
 
 /**
