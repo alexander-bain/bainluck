@@ -47,8 +47,15 @@ describe("#14729 row 1 — phone ConsentBanner is one slim row above the tab bar
     expect(banner.className).toContain("md:bottom-4");
     expect(banner.className).not.toContain("bottom-20");
 
+    const card = host.querySelector('[data-testid="consent-banner-card"]') as HTMLElement;
+    expect(card).not.toBeNull();
+    expect(card.className).toContain("max-h-[calc(100dvh-73px-env(safe-area-inset-bottom))]");
+    expect(card.className).toContain("md:max-h-none");
+    expect(card.className).toContain("flex-col");
+
     const mainRow = host.querySelector('[data-testid="consent-banner"] .flex.flex-row.items-center.justify-between');
     expect(mainRow).not.toBeNull();
+    expect(mainRow?.className).toContain("shrink-0");
 
     const buttons = Array.from(host.querySelectorAll("button"));
     const byText = (label: string) => buttons.find((b) => b.textContent?.trim() === label);
@@ -72,6 +79,10 @@ describe("#14729 row 1 — phone ConsentBanner is one slim row above the tab bar
       mobileDetails.click();
     });
     expect(mobileDetails.textContent?.trim()).toBe("Hide");
+    const detailsPanel = host.querySelector('[data-testid="consent-details-panel"]') as HTMLElement;
+    expect(detailsPanel).not.toBeNull();
+    expect(detailsPanel.className).toContain("overflow-y-auto");
+    expect(detailsPanel.className).toContain("min-h-0");
     expect(host.textContent).toContain("Privacy Policy");
     expect(host.textContent).toContain("Google Analytics, with anonymized data");
 
