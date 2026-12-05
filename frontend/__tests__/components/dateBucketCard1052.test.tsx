@@ -236,7 +236,7 @@ describe("UX-1052 item 4 — the share text gets the same treatment", () => {
 
   it("falls back cleanly when probability is zero/missing", () => {
     expect(buildLadderShareText("When does it launch?", "Before 2027", 0, 1, "date")).toBe(
-      "When does it launch? on Bain Luck.",
+      "When does it launch?",
     );
   });
 

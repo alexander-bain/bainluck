@@ -706,4 +706,33 @@ describe("Fable 3:54 AM PT CHANGES (#14800)", () => {
     expect(sentence).toBe("NBA Champion on Bain Luck.");
     expect(sentence.toLowerCase()).not.toContain("settled");
   });
+
+  it("Call 159: question title with no number sends the question alone (not '…? on Bain Luck.')", () => {
+    const unpricedQuestionMarket = buildMarketShareSentence({
+      name: "Will Example Co IPO next year?",
+      leaderName: "Yes",
+      percent: null,
+    });
+    expect(unpricedQuestionMarket).toBe("Will Example Co IPO next year?");
+
+    const settledQuestionNoWinner = buildMarketShareSentence({
+      name: "Will Example Co IPO next year?",
+      resolved: true,
+      winner: null,
+    });
+    expect(settledQuestionNoWinner).toBe("Will Example Co IPO next year?");
+
+    const unpricedQuestionSet = buildBundleShareText(
+      "Which team will make the 2026-27 NHL Playoffs?",
+      [{ name: "Colorado Avalanche", leaderLabel: "Colorado Avalanche", percent: null }],
+      32,
+    );
+    expect(unpricedQuestionSet).toBe("Which team will make the 2026-27 NHL Playoffs?");
+
+    const unpricedNonQuestion = buildMarketShareSentence({
+      name: "NBA Champion",
+      percent: null,
+    });
+    expect(unpricedNonQuestion).toBe("NBA Champion on Bain Luck.");
+  });
 });

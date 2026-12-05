@@ -448,7 +448,8 @@ export function shareTitlePrefix(rawTitle: string): string {
 }
 
 function formatMarketFallback(title: string): string {
-  const cleaned = title.replace(/\s+/g, " ").trim().replace(/[.:]+$/, "");
+  const cleaned = title.replace(/\s+/g, " ").trim().replace(/[.:]+$/, "").trim();
+  if (cleaned.endsWith("?")) return cleaned;
   return `${cleaned || "Bain Luck"} on Bain Luck.`;
 }
 

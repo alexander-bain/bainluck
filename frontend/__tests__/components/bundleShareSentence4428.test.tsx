@@ -231,13 +231,13 @@ describe("#4428 — the builder's own edges", () => {
     expect(text).toBe("Who wins in 2028? Jon Ossoff, 17% chance.");
   });
 
-  it("a bundle with nothing priced still shares its title cleanly without Follow/Track", () => {
+  it("a bundle with nothing priced sends a question title alone cleanly under Call 159", () => {
     const text = buildBundleShareText(
       "Where is the Middle East conflict heading?",
       [{ name: "Ceasefire by December?", leaderLabel: null, percent: null }],
       4
     );
-    expect(text).toBe("Where is the Middle East conflict heading? on Bain Luck.");
+    expect(text).toBe("Where is the Middle East conflict heading?");
   });
 
   it("uses a colon for a non-question short set title on a single comparison set", () => {
