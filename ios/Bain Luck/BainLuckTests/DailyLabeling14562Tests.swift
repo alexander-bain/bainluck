@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -533,7 +534,10 @@ final class DailyLabeling14562Tests: XCTestCase {
                 .padding(.top, 12)
             DailyLabelingView14562(
                 viewModelForTest: DailyLabelingViewModel14562(
-                    preloadedDetail: Self.sampleBatchDetail(itemCount: 2),
+                    preloadedDetail: Self.sampleBatchDetail(
+                        itemCount: 2,
+                        title: "Today's Discover cards (2026-12-04)"
+                    ),
                     batches: Self.sampleBatchList(remaining: 2).batches
                 )
             )
@@ -548,7 +552,8 @@ final class DailyLabeling14562Tests: XCTestCase {
             ("dark-ax5", .dark, .accessibility5, 1650),
         ]
 
-        let exportDir = ProcessInfo.processInfo.environment["BL_RENDER_DIR_14562"]
+        let exportDir = ProcessInfo.processInfo.environment["TEST_RUNNER_BL_RENDER_DIR_14562"]
+            ?? ProcessInfo.processInfo.environment["BL_RENDER_DIR_14562"]
         if let exportDir, !exportDir.isEmpty {
             try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
         }
@@ -557,10 +562,37 @@ final class DailyLabeling14562Tests: XCTestCase {
             let root = view.frame(width: 390)
             let image = renderAt390(root: root, style: style, dynamicTypeSize: dynSize, height: height)
             XCTAssertGreaterThan(image.size.width, 380)
+            if slug.hasSuffix("-default"), let cg = image.cgImage {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+                let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                let text = lines.joined(separator: " ")
+                XCTAssertTrue(text.contains("Fri Dec 4"), "Expected 'Fri Dec 4' in [\(slug)]: \(text)")
+                XCTAssertFalse(text.contains("2026-12-04"), "ISO date leaked in [\(slug)]: \(text)")
+                XCTAssertTrue(text.contains("Keep") && text.contains("Fix") && text.contains("Drop"),
+                              "Expected readable Keep/Fix/Drop in [\(slug)]: \(text)")
+            }
             if let exportDir, !exportDir.isEmpty, let png = image.pngData() {
                 try png.write(to: URL(fileURLWithPath: "\(exportDir)/daily-labeling-\(slug).png"))
             }
         }
+    }
+
+    func testHeadingFormatsISODateAsWeekdayMonthDay() {
+        XCTAssertEqual(
+            DailyLabelingView14562.formattedHeadingTitle("Today's Discover cards (2026-12-04)"),
+            "Today's Discover cards (Fri Dec 4)"
+        )
+        XCTAssertEqual(
+            DailyLabelingView14562.formattedHeadingTitle("Discover cards (2026-12-05)"),
+            "Discover cards (Sat Dec 5)"
+        )
+        XCTAssertEqual(
+            DailyLabelingView14562.formattedHeadingTitle("Today's Discover Cards"),
+            "Today's Discover Cards"
+        )
     }
 
     // MARK: - Helpers
@@ -617,7 +649,10 @@ final class DailyLabeling14562Tests: XCTestCase {
         )
     }
 
-    private static func sampleBatchDetail(itemCount: Int) -> UnifiedBatchDetailResponse14562 {
+    private static func sampleBatchDetail(
+        itemCount: Int,
+        title: String = "Today's Discover Cards"
+    ) -> UnifiedBatchDetailResponse14562 {
         let card1 = UnifiedLabelItem14562(
             itemKey: "card-1",
             position: 1,
@@ -681,7 +716,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             batchId: "daily-2026-12-04",
             surface: "daily_triage",
             questionKind: "keep_fix_drop",
-            title: "Today's Discover Cards",
+            title: title,
             shortLabel: "Today's set",
             intro: "Check each Discover card as a casual reader sees it.",
             instructions: [
