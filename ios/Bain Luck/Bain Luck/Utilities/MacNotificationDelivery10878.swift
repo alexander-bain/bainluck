@@ -46,6 +46,8 @@ final class MacNotificationDelivery10878 {
         switch destination {
         case .labeling:
             navigation.navigate(to: .discoverLabeling, tab: .feed)
+        case .dailyGame:
+            navigation.navigate(to: .dailyChallenge, tab: .discover)
         case .url(let url):
             _ = navigation.handleURL(url)
         case .event(let id):

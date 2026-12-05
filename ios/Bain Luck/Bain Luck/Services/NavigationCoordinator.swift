@@ -84,6 +84,7 @@ final class NavigationCoordinator: ObservableObject {
     @Published var isDailyGamePlayedToday625A: Bool = DailyGameReturnPing12619.shared.isPlayedToday(
         dayPT: DailyGameBadge625A.pacificDayString()
     )
+    @Published var activeDailyGameGroupCode: String?
     @Published var showBugReport = false
     @Published var liveGameTitle: String = "Bain Luck"
 
@@ -187,6 +188,8 @@ final class NavigationCoordinator: ObservableObject {
             return (slug, slug)
         case "daily", "challenge":
             return ("discover", "discover")
+        case "guess":
+            return ("daily_game", "daily_game")
         default:
             return ("other", "other")
         }
@@ -476,6 +479,18 @@ final class NavigationCoordinator: ObservableObject {
             // tab first would both change the attached screenshot and leave the
             // reader somewhere new when they dismiss the form.
             showBugReport = true
+            return true
+
+        case "guess":
+            // #12619 Piece 6: route shared `/guess` / `bainluck://guess` group
+            // links inside the app to the Play tab when the switch is on (`#14725`).
+            // Board standings use the loaded game's own day rather than a link `day`.
+            // Note: `apple-app-site-association` is intentionally left untouched.
+            guard dailyGameEnabledForTabRouting else { return false }
+            let rawGroup = queryItems?.first(where: { $0.name == "group" })?.value
+            activeDailyGameGroupCode = DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
+            pendingRoute = nil
+            selectedTab = .play
             return true
 
         default:

@@ -415,13 +415,13 @@ describe("/guess — the link carries the group", () => {
 
   it("writes a short message in the sender's voice, with the link on its own line", () => {
     expect(shareMessage([{ name: "Ann", points: 143 }], 96, "https://bainluck.com/guess#g=c1.x")).toBe(
-      "I scored 143 on Guess the Chance. That beats a coin flip by 47. Your turn:\nhttps://bainluck.com/guess#g=c1.x",
+      "I scored 143 on Guess the Chance. That beats pure luck by 47. Your turn:\nhttps://bainluck.com/guess#g=c1.x",
     );
     expect(shareMessage([{ name: "Ann", points: 211 }], 140, "u", ["Easy 4 of 5", "Medium 3 of 5", "Hard 71"])).toBe(
-      "I scored 211 on Guess the Chance (Easy 4 of 5, Medium 3 of 5, Hard 71). That beats a coin flip by 71. Your turn:\nu",
+      "I scored 211 on Guess the Chance (Easy 4 of 5, Medium 3 of 5, Hard 71). That beats pure luck by 71. Your turn:\nu",
     );
-    expect(shareMessage([{ name: "Ann", points: 80 }], 92, "u")).toContain("A coin flip beat me by 12.");
-    expect(shareMessage([{ name: "Ann", points: 80 }], 80, "u")).toContain("I tied a coin flip.");
+    expect(shareMessage([{ name: "Ann", points: 80 }], 92, "u")).toContain("Pure luck beat me by 12.");
+    expect(shareMessage([{ name: "Ann", points: 80 }], 80, "u")).toContain("I tied pure luck.");
     expect(
       shareMessage(
         [

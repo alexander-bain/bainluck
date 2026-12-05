@@ -152,13 +152,13 @@ final class SearchAnswerGradedLeaderReadsAsResult8640Tests: XCTestCase {
 
     // MARK: - Both leader rows ask the rule
 
-    /// `searchFamilyRow` and `searchFuturesRow` are the two places `SearchView`
+    /// `searchFamilyRowTrailing` and `searchFuturesRow` are the two places `SearchView`
     /// prints a futures leader's percentage. A row that stops asking prints the
     /// price over a called leg again, and no decode test can see that.
     func testBothLeaderRowsAskTheVerdictBeforeThePrice() throws {
         let view = try repoFile("ios/Bain Luck/Bain Luck/Views/SearchView.swift")
         XCTAssertEqual(view.components(separatedBy: ".verdict(in: market)").count - 1, 2)
-        for row in ["private func searchFamilyRow(", "private func searchFuturesRow("] {
+        for row in ["private func searchFamilyRowTrailing(", "private func searchFuturesRow("] {
             let start = try XCTUnwrap(view.range(of: row))
             let next = view.range(of: "private func ", range: start.upperBound..<view.endIndex)?.lowerBound ?? view.endIndex
             let body = view[start.upperBound..<next]
