@@ -2011,7 +2011,7 @@ def to_plain(
             )
             market_row[_MARKET_METADATA_COLUMN_INDEX] = folded_meta
         outcome_rows = []
-        withheld = (withheld_by_market or {}).get(market.id, ())
+        withheld = (withheld_by_market or {}).get(market.__dict__.get("id"), ())
         for outcome in outcomes:
             values = _row(outcome, OUTCOME_COLUMNS)
             derived = [outcome_producers[name](outcome) for name in DERIVED_OUTCOME_COLUMNS]

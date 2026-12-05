@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+from app.services.durable_snapshot_reads import read_snapshots
 from app.utils.feed_market_quality import is_empty_book_midpoint
 from app.utils.futures_dated_trades import marked_trade_outcome_ids
 from app.utils.futures_unsupported_price import (
@@ -32,7 +33,13 @@ from app.utils.futures_unsupported_price import (
     row_carries_a_verdict,
     unsupported_legs_above_the_supported_head,
 )
-from app.utils.generic_market_history import TRADE_EXECUTION_TIER, VenuePoint, validate_payload
+from app.utils.generic_market_history import (
+    CACHE_VERSION,
+    TRADE_EXECUTION_TIER,
+    VenuePoint,
+    durable_identity,
+    validate_payload,
+)
 from app.utils.kalshi_empty_book import KALSHI_BOOKMAKER
 from app.utils.outcome_display import open_kalshi_yes_bid
 
@@ -486,6 +493,36 @@ async def _newest_venue_trade_rows(
     return out
 
 
+async def _read_durable_histories(
+    db: AsyncSession, market_ids: list[int], *, now: datetime
+) -> dict[int, dict]:
+    """Read retained trade evidence for marked boards with one bounded query."""
+    if not market_ids:
+        return {}
+    identities = {durable_identity(market_id): market_id for market_id in market_ids}
+    try:
+        nested = await db.begin_nested()
+        try:
+            reads = await read_snapshots(
+                db,
+                list(identities),
+                expected_version=CACHE_VERSION,
+                max_age_s=float("inf"),
+                now=now,
+            )
+        finally:
+            # The read's SET LOCAL timeout must end with this savepoint.
+            await nested.rollback()
+    except Exception:
+        logger.warning("could not read the candidate boards' venue history", exc_info=True)
+        return {}
+    return {
+        identities[identity]: read.envelope.payload
+        for identity, read in reads.items()
+        if read.ok and read.envelope is not None
+    }
+
+
 async def load_thin_midpoint_trades(
     db: AsyncSession, markets: Sequence[FuturesMarket], *, now: datetime | None = None,
 ) -> dict[int, VenuePoint | None]:
@@ -494,8 +531,6 @@ async def load_thin_midpoint_trades(
     A candidate with no verified execution has a null value so every surface
     can withhold it. A book capture's last-price field has no execution time.
     """
-    from app.tasks.generic_market_history_fill import read_durable_histories
-
     candidates: dict[int, tuple[FuturesMarket, list[FuturesOutcome]]] = {}
     for market in markets:
         venue = getattr(market, "source", None)
@@ -529,7 +564,7 @@ async def load_thin_midpoint_trades(
     if not candidates:
         return {}
     now = now or datetime.now(timezone.utc)
-    banks = await read_durable_histories(db, list(candidates), now=now)
+    banks = await _read_durable_histories(db, list(candidates), now=now)
     selected: dict[int, VenuePoint | None] = {}
     for market_id, (market, outcomes) in candidates.items():
         series, _refusals = validate_payload(banks.get(market_id), market, outcomes)

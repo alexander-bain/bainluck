@@ -45,6 +45,7 @@ from sqlalchemy import text
 
 from app.tasks import generic_market_history_fill as fill
 from app.utils import generic_market_history as gmh
+from app.utils.futures_price_screen import _read_durable_histories
 
 DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL")
 
@@ -153,9 +154,11 @@ async def test_dated_executions_survive_the_quote_cache_expiry(pg_session):
     assert await fill.read_durable_history(
         pg_session, MARKET_ID, now=later, for_trade_retention=True
     ) == payload
-    assert await fill.read_durable_histories(pg_session, [MARKET_ID], now=later) == {
+    await pg_session.execute(text("SET LOCAL statement_timeout = '17s'"))
+    assert await _read_durable_histories(pg_session, [MARKET_ID], now=later) == {
         MARKET_ID: payload
     }
+    assert await _timeout_now(pg_session) == "17s"
 
 
 async def test_worker_selects_three_same_venue_swings_in_the_last_48_hours(pg_session):

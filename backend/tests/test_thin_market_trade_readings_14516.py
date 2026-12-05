@@ -101,7 +101,7 @@ def _stub_polymarket_bank(monkeypatch, market, points, *, built_at, trade_ids=(1
         return {market.id: payload}
 
     monkeypatch.setattr(
-        generic_market_history_fill, "read_durable_histories", read_banks
+        futures_price_screen, "_read_durable_histories", read_banks
     )
 
 
@@ -126,7 +126,8 @@ def test_the_reported_comb_qualifies_only_through_the_venues_own_history():
 
 
 @pytest.mark.asyncio
-async def test_current_reading_agrees_on_detail_and_card(monkeypatch):
+@pytest.mark.parametrize("trade_age", [timedelta(minutes=19), timedelta(days=21)])
+async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age):
     observed = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
     market = _market(
         [
@@ -145,7 +146,7 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch):
     )
     market.market_type = "field"
     market.mutually_exclusive = False
-    executed = observed - timedelta(minutes=19)
+    executed = observed - trade_age
     trade = VenuePoint(executed, 0.23, tier=TRADE_EXECUTION_TIER)
     quote = VenuePoint(observed, 0.78, tier="polymarket_clob")
     future = VenuePoint(
