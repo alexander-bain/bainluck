@@ -9,6 +9,7 @@ const REST_PAGE_SIZE = 100;
 const REST_QUOTA_RESERVE = 6;
 // The browser checks once a minute. A 45-second shared reading keeps a
 // healthy source under two minutes without polling between visits.
+// At that cadence the public REST quota runs low, so the issue view covers the rest of the hour until the quota resets.
 const READ_INTERVAL_MS = 45_000;
 const READ_TIMEOUT_MS = 4_500;
 const REST_TIMEOUT_MS = 2_500;

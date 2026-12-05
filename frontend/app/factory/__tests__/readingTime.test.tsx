@@ -5,6 +5,14 @@ import fixture from "./fixtures/dec4-now-wait-lamps.json";
 
 const [ownerPost] = fixture;
 
+beforeAll(() => {
+  jest.useFakeTimers().setSystemTime(new Date(ownerPost.created_at));
+});
+
+afterAll(() => {
+  jest.useRealTimers();
+});
+
 test("keeps the time and PT in the same header timestamp", () => {
   const at = ownerPost.created_at;
   expect(renderToStaticMarkup(<ReadingTime at={at} />)).toBe(
