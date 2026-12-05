@@ -468,6 +468,37 @@ async def write_finished_event_history(
         return {"status": "error", "error": str(exc)[:200], "bytes": len(raw_bytes)}
 
 
+def refresh_stored_win_prob_sources(payload: dict[str, Any]) -> dict[str, Any]:
+    """Overwrite stored static `WIN_PROB_SOURCES` copy at serve time (#14789).
+
+    Stored finished-game charts keep counts and series intact across config
+    copy revisions; refresh only reader-facing prose and attribution from the
+    current registry rather than rebuilding stored rows.
+    """
+    from app.config.win_prob_sources import WIN_PROB_SOURCES
+
+    out = dict(payload)
+    stored_sources = payload.get("win_prob_sources")
+    if not isinstance(stored_sources, dict):
+        return out
+
+    refreshed: dict[str, Any] = {}
+    for source_key, meta in stored_sources.items():
+        if isinstance(meta, dict) and source_key in WIN_PROB_SOURCES:
+            cfg = WIN_PROB_SOURCES[source_key]
+            updated = dict(meta)
+            updated["display_name"] = cfg.get("display_name", source_key)
+            updated["description"] = cfg.get("description", "")
+            updated["methodology"] = cfg.get("methodology", "")
+            updated["attribution_name"] = cfg.get("attribution_name")
+            updated["attribution_url"] = cfg.get("attribution_url")
+            refreshed[source_key] = updated
+        else:
+            refreshed[source_key] = copy.deepcopy(meta)
+    out["win_prob_sources"] = refreshed
+    return out
+
+
 def derive_since_start_payload(
     all_payload: dict[str, Any],
     *,
@@ -507,7 +538,7 @@ def derive_since_start_payload(
     out["range_fallback"] = None
     out["points"] = len(history)
     out["bookmaker_count"] = len(bookmaker_history)
-    return out
+    return refresh_stored_win_prob_sources(out)
 
 
 _RESOLVE_DUP_SQL = text(
