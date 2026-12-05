@@ -10413,11 +10413,14 @@ class LiveBlendRefresher:
         self.stats["preview_authority_halt_reason"] = reason
         now = _mono()
         if self._authority_stopped_logged_at is None:
+            from app.utils.dnpl_authority_registry import record_preview_authority_stopped_marker
+
             logger.warning(
                 "live_blend_refresh[%s]: preview authority stopped "
                 "(reason=%s, phase=%s); backing off previews and summarizing once per minute",
                 self.source, reason, phase,
             )
+            record_preview_authority_stopped_marker(self.source, reason)
             self._authority_stopped_logged_at = now
             self._authority_stopped_suppressed.clear()
             return
@@ -10426,6 +10429,8 @@ class LiveBlendRefresher:
         )
         elapsed_s = now - self._authority_stopped_logged_at
         if elapsed_s >= PREVIEW_AUTHORITY_STOPPED_LOG_INTERVAL_S:
+            from app.utils.dnpl_authority_registry import record_preview_authority_stopped_marker
+
             total = sum(self._authority_stopped_suppressed.values())
             breakdown = ", ".join(
                 f"{k}={v}" for k, v in sorted(self._authority_stopped_suppressed.items())
@@ -10435,6 +10440,7 @@ class LiveBlendRefresher:
                 "(reason=%s, suppressed=%d in %.0fs: %s)",
                 self.source, reason, total, elapsed_s, breakdown,
             )
+            record_preview_authority_stopped_marker(self.source, reason)
             self._authority_stopped_suppressed.clear()
             self._authority_stopped_logged_at = now
 
