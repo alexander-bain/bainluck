@@ -1107,22 +1107,16 @@ def feed_response_cache_key(
     now go through this function, and ``test_feed_prewarm.py`` pins that the
     warmed shapes equal the keys the route derives from the real request params.
 
-    The principal segment mirrors the L2-242 shared-anon contract: an
-    authenticated user and a session both get their own key; only a request with
-    neither shares the ``anon`` key.
+    A signed-in user or a session gets a private SHA-256 key. The anonymous
+    shape keeps its legacy key so both apps can keep using the warmed copy
+    during a rolling release.
 
     ``opening_seating`` (#5105, default ``False``): see
     ``FEED_OPENING_SEATING_KEY_MARKER``. ``False`` hashes exactly what this
     function always hashed.
     """
-    if user_id is not None:
-        user_part = f"u:{user_id}"
-    elif session_id:
-        user_part = f"s:{session_id}"
-    else:
-        user_part = "anon"
     parts = (
-        f"feed:{user_part}:{sport or 'all'}:{limit}:{offset}:"
+        f"feed:anon:{sport or 'all'}:{limit}:{offset}:"
         f"{include_events}:{include_futures}:{tags or ''}:{event_pct or ''}:"
         f"{my_teams_only}:{mode or 'discover'}"
     )
@@ -1178,7 +1172,13 @@ def feed_response_cache_key(
         # #13097 / Ruling 272: A. Prepended under the `if` so switch-OFF keys
         # stay byte-identical and toggling the switch never reads a stale build.
         parts = f"fun=1|{parts}"
-    return f"{FEED_RESPONSE_CACHE_PREFIX}:{hashlib.md5(parts.encode()).hexdigest()}"
+    if user_id is None and not session_id:
+        return f"{FEED_RESPONSE_CACHE_PREFIX}:{hashlib.md5(parts.encode()).hexdigest()}"
+
+    # Keep the private identifier out of the legacy anonymous key material.
+    principal = f"u:{user_id}" if user_id is not None else f"s:{session_id}"
+    private_parts = f"{len(principal)}:{principal}|{parts}"
+    return f"{FEED_RESPONSE_CACHE_PREFIX}:{hashlib.sha256(private_parts.encode()).hexdigest()}"
 
 
 def feed_response_cache_ttl(

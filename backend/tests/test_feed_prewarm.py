@@ -74,27 +74,32 @@ def _legacy_key(
         {"limit": 20, "offset": 0, "mode": "sports"},
         {"limit": 50, "offset": 0, "event_pct": 0.15, "mode": "discover"},
         {"limit": 20, "offset": 20, "event_pct": 0.15},
-        {"limit": 20, "offset": 0, "session_id": "abc-123"},
-        {"limit": 20, "offset": 0, "user_id": 42},
         {"limit": 20, "offset": 0, "my_teams_only": True},
         {"limit": 20, "offset": 0, "sport": "basketball", "tags": '["sport:basketball"]'},
         {"limit": 20, "offset": 0, "include_events": False, "include_futures": False},
     ],
 )
-def test_extracted_key_matches_the_legacy_inline_formula(kwargs):
-    """Extracting the key builder must not change a single byte of any key.
-
-    A changed key would silently invalidate every warm entry in production.
-    """
+def test_anonymous_key_matches_the_legacy_inline_formula(kwargs):
+    """Keep the anonymous response keys warmed by the current release."""
     assert feed_response_cache_key(**kwargs) == _legacy_key(**kwargs)
 
 
 def test_principal_segments_are_distinct():
     base = {"limit": 20, "offset": 0, "event_pct": 0.15}
     anon = feed_response_cache_key(**base)
-    session = feed_response_cache_key(**base, session_id="s1")
+    session = feed_response_cache_key(**base, session_id="7")
     user = feed_response_cache_key(**base, user_id=7)
     assert len({anon, session, user}) == 3, "principals must never share a cache key"
+    assert user == feed_response_cache_key(**base, user_id=7, session_id="7")
+
+
+@pytest.mark.parametrize("params,principal", [({"user_id": 7}, "u:7"), ({"session_id": "7"}, "s:7")])
+def test_private_cache_keys_hash_the_length_delimited_principal_with_sha256(params, principal):
+    shape = {"limit": 20, "offset": 0, "event_pct": 0.15}
+    parts = f"{len(principal)}:{principal}|feed:anon:all:20:0:True:True::0.15:False:discover"
+    key = feed_response_cache_key(**shape, **params)
+    assert key == f"feed_cache:{hashlib.sha256(parts.encode()).hexdigest()}"
+    assert key != _legacy_key(**shape, **params)
 
 
 def test_anon_ttl_is_the_longest_lived():
