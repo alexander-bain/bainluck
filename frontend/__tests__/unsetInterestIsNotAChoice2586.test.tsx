@@ -176,8 +176,8 @@ function registerPreferencesMocks(interests: Record<string, number>) {
   jest.doMock("@/lib/api", () => ({
     fetchUserPreferences: () => Promise.resolve({ favorites: [] }),
     removeFavorite: () => Promise.resolve(),
-    fetchEventsByIds: () => Promise.resolve([]),
-    fetchFuturesByIds: () => Promise.resolve([]),
+    fetchEventsByIdsSettled: () => Promise.resolve({ items: [], failedIds: [] }),
+    fetchFuturesByIdsSettled: () => Promise.resolve({ items: [], failedIds: [] }),
   }));
   jest.doMock("swr", () => ({
     __esModule: true,

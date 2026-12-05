@@ -457,6 +457,40 @@ final class DailyGame12619Tests: XCTestCase {
         XCTAssertTrue(oldNameHits.isEmpty, "Decision 647: C forbids 'The Coin' in app code: \(oldNameHits)")
     }
 
+    func testIsPlayedTodayInitializedFromLocalCompletionBeforeNetworkCall() {
+        let suiteName = "DailyGame12619Tests.Item18.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        let todayPT = "2026-12-04"
+
+        let unplayedVM = DailyGameViewModel12619(
+            tracker: tracker,
+            runClockLoop: false,
+            todayDayPT: todayPT
+        )
+        XCTAssertFalse(unplayedVM.isPlayedToday)
+
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: todayPT,
+                answers: Array(repeating: 0, count: 15),
+                timedOutIndices: []
+            )
+        )
+        let playedVM = DailyGameViewModel12619(
+            tracker: tracker,
+            runClockLoop: false,
+            todayDayPT: todayPT
+        )
+        XCTAssertTrue(
+            playedVM.isPlayedToday,
+            "isPlayedToday must reflect today's saved completion immediately before load() hits the network"
+        )
+    }
+
     func testReloadIfPacificDayChangedRefreshesFinishedYesterdayEdition() async throws {
         let suiteName = "DailyGame12619Tests.Piece1b.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

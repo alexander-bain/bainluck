@@ -2174,11 +2174,16 @@ export default function ChanceGame({
   const cardHead = (answered: boolean) => (
     <div>
       {!answered && (
-        <div className="mb-2 flex items-center gap-1.5">
+        <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="card-head-row">
           <span className="shrink-0 whitespace-nowrap rounded-full bg-text-primary px-2.5 py-1 text-xs font-black uppercase tracking-wide text-white">
             {kindLabel(card)}
           </span>
-          <span className={`min-w-0 truncate rounded-full px-2.5 py-1 text-xs font-black uppercase tracking-wide ${tint.chip}`}>{card.topic}</span>
+          <span
+            className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-black uppercase tracking-wide ${tint.chip}`}
+            data-testid="card-topic-chip"
+          >
+            {card.topic}
+          </span>
           <span className="ml-auto shrink-0 text-sm font-bold tabular-nums text-text-secondary" data-testid="progress">
             {pack.steps[step].name} · {game.index + 1} of {total}
           </span>
