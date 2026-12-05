@@ -156,3 +156,60 @@ async def test_explicit_preview_total_still_bounds_all_reads(subject):
             store, redis, expected, ("a" * 40, "b" * 40), budget_s=0.01
         )
     redis.info.assert_awaited_once()
+
+
+@pytest.mark.parametrize("io_ms", [150, 3000])
+async def test_configured_preview_uses_warmed_single_connection_pool(
+    subject, monkeypatch, io_ms
+):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import redis.asyncio as redis
+    import sqlalchemy.ext.asyncio as sa
+
+    expected, _, _ = subject
+    monkeypatch.setenv(
+        "DNPL_COMMAND_DATABASE_URL", "postgresql://user:password@localhost/test"
+    )
+    monkeypatch.setenv("DNPL_COMMAND_REDIS_URL", "redis://localhost:1/0")
+    events = []
+    conn = SimpleNamespace(
+        execute=AsyncMock(side_effect=lambda stmt: events.append(f"warm:{stmt.text}"))
+    )
+
+    @asynccontextmanager
+    async def connect():
+        events.append("connect")
+        yield conn
+
+    engine = SimpleNamespace(connect=connect, dispose=AsyncMock())
+    factory = Mock(return_value=engine)
+    client = SimpleNamespace(aclose=AsyncMock())
+    redis_factory = Mock(return_value=client)
+    monkeypatch.setattr(sa, "create_async_engine", factory)
+    monkeypatch.setattr(redis.Redis, "from_url", redis_factory)
+
+    async def fail_preview(*args, **kwargs):
+        events.append("preview")
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(command, "preview", fail_preview)
+    with pytest.raises(RuntimeError):
+        await command._configured_preview(
+            expected,
+            ("a" * 40, "b" * 40),
+            budgets=command.OperatorBudgets(io_ms, 5000),
+        )
+    assert events == ["connect", "warm:SELECT 1", "preview"]
+    assert factory.call_args.kwargs["pool_size"] == 1
+    assert factory.call_args.kwargs["max_overflow"] == 0
+    assert factory.call_args.kwargs["pool_pre_ping"] is True
+    assert "poolclass" not in factory.call_args.kwargs
+    assert factory.call_args.kwargs["connect_args"]["server_settings"] == {
+        "default_transaction_read_only": "on",
+        "statement_timeout": str(io_ms),
+        "lock_timeout": "150",
+    }
+    client.aclose.assert_awaited_once()
+    engine.dispose.assert_awaited_once()
