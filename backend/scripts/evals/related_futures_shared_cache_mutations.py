@@ -99,10 +99,10 @@ MUTANTS: list[tuple[str, pathlib.Path, str, str, str]] = [
         "M2",
         ROUTE,
         "publish the EMPTY exits too — 'no futures' sticks for a TTL after they arrive",
-        """    if not cacheable:
-        # An `empty` exit. NOT published, and that is carried across from the""",
-        """    if False:
-        # An `empty` exit. NOT published, and that is carried across from the""",
+        """                if not cacheable:
+                    # An `empty` exit. NOT published, and that is carried across from the""",
+        """                if False:
+                    # An `empty` exit. NOT published, and that is carried across from the""",
     ),
     (
         "M3",
