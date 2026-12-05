@@ -25,7 +25,7 @@
       "hockey",
       "soccer"
     ],
-    "card_rows": 3,
+    "card_rows": 5,
     "card_section_key": "big_championships_2027",
     "suppress_card_photo": true,
     "card_image_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0d/Cape_Town_Stadium%2C_Cape_Town%2C_South_Africa_%28Unsplash%29.jpg/960px-Cape_Town_Stadium%2C_Cape_Town%2C_South_Africa_%28Unsplash%29.jpg",
@@ -48,7 +48,7 @@
           "min_items": 3,
           "max_items": 10,
           "max_outcomes": 1,
-          "initial_visible_limit": 3,
+          "initial_visible_limit": 5,
           "min_lifetime_volume": 1
         }
       }
