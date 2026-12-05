@@ -1,4 +1,4 @@
-"""Guard #14671 Group 9/9: scan server copy surfaces for exchange venue names with allow-lists."""
+"""Guard #14671 Group 9/9 + inline calibration guard: scan server copy surfaces for exchange venue names."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import inspect
 import re
 
 from app.config.win_prob_sources import WIN_PROB_SOURCES
+from app.tasks import calibration_paired_publication as cpp
 from app.tasks import precompute_calibration as pc
+from app.utils import calibration_coverage_bridge as ccb
 from app.utils.calibration_source_labels import CALIBRATION_SOURCE_LABELS
 from app.utils.registered_futures_pairs import REGISTERED_FUTURES_PAIRS
 
@@ -46,6 +48,12 @@ _EXCLUSION_SYMMETRY_NOTE_EXPECTED: tuple[int, str] = (
     2,
     "compares two named sources side by side, so each must be named",
 )
+_INLINE_BRIDGE_ALLOWLIST: dict[str, tuple[int, str]] = {
+    "BRIDGE_RUNGS.phantom_liquidity": (
+        2,
+        "compares two named sources side by side, so each must be named",
+    ),
+}
 
 
 def _extract_payload_subdict_str(func, outer_key: str, inner_key: str) -> str:
@@ -145,8 +153,8 @@ def test_all_calibration_rule_texts_venue_guard_with_allowlist():
         assert count == expected, f"{name}: count {count} != {expected}"
 
 
-def test_comparative_asymmetry_notes_venue_allowlist():
-    """Only explicit side-by-side comparison notes in exclusion metadata name both sources."""
+def test_comparative_asymmetry_notes_and_inline_calibration_venue_allowlist():
+    """Only explicit side-by-side comparisons in exclusion/bridge/inline copy name venues."""
     seen_exclusions: dict[tuple[str, str], int] = {}
     for source_key, meta in pc.SOURCE_LIQUIDITY_EXCLUSIONS.items():
         for field, val in meta.items():
@@ -174,3 +182,49 @@ def test_comparative_asymmetry_notes_venue_allowlist():
     assert reason_sym
     sym_hits = _VENUE_RE.findall(symmetry_note)
     assert len(sym_hits) == expected_sym, f"exclusion_symmetry.note hits={len(sym_hits)}"
+
+    inline_strings = {
+        "writer_bar_filter.relation_to_liquidity_filter": _extract_payload_subdict_str(
+            pc.compute_calibration_payload,
+            "writer_bar_filter",
+            "relation_to_liquidity_filter",
+        ),
+        "heuristic_filter.rule": _extract_payload_subdict_str(
+            pc.compute_calibration_payload,
+            "heuristic_filter",
+            "rule",
+        ),
+        "truth_evidence.rule": pc._build_truth_evidence(
+            None,
+            mex_normalized_markets=0,
+            mex_published_markets=0,
+            published_outcomes=0,
+            published_questions=0,
+        )["rule"],
+        "coverage_unit_rule": ccb.COVERAGE_UNIT_RULE,
+        "observation_unit_rule": ccb.OBSERVATION_UNIT_RULE,
+        "resolved_unit_rule": ccb.RESOLVED_UNIT_RULE,
+    }
+    for key, rule in ccb.BRIDGE_RUNGS:
+        inline_strings[f"BRIDGE_RUNGS.{key}"] = rule
+    for key, rule in ccb.REACHABILITY_TIERS:
+        inline_strings[f"REACHABILITY_TIERS.{key}"] = rule
+    for key, val in cpp._policy().items():
+        if isinstance(val, str):
+            inline_strings[f"paired_accuracy.policy.{key}"] = val
+
+    seen_inline: dict[str, int] = {}
+    for name, text in inline_strings.items():
+        hits = _VENUE_RE.findall(text)
+        if hits:
+            seen_inline[name] = len(hits)
+
+    assert set(seen_inline) == set(_INLINE_BRIDGE_ALLOWLIST), (
+        f"inline calibration venue mismatch: "
+        f"extra={set(seen_inline) - set(_INLINE_BRIDGE_ALLOWLIST)}, "
+        f"missing={set(_INLINE_BRIDGE_ALLOWLIST) - set(seen_inline)}"
+    )
+    for name, count in seen_inline.items():
+        expected, reason = _INLINE_BRIDGE_ALLOWLIST[name]
+        assert reason
+        assert count == expected, f"{name}: count {count} != {expected}"

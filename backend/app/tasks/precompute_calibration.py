@@ -1277,8 +1277,8 @@ CALIBRATION_CORRECTIONS = [
                        "real-bid rows' rule — real-bid rows are corrupt too (a "
                        "scorer and a non-scorer in one market both carry cp 0.995 "
                        "with a live 0.99 bid). The honest discriminator is the "
-                       "CURVE PRICE, not the bid. Now excluded: (A) rows in the "
-                       "degenerate settlement-collapse band (curve price >= 0.90, "
+                       "SCORED PROBABILITY, not the bid. Now excluded: (A) rows in the "
+                       "degenerate settlement-collapse band (scored probability >= 0.90, "
                        "which resolves 0.11–0.48 across every series), and (B) the "
                        "whole NHL goal-family (category='hockey'), corrupt at every "
                        "band (opening 0.82→winrate 0.05) though its resolution is "
@@ -1287,7 +1287,7 @@ CALIBRATION_CORRECTIONS = [
                        "series are an honest diagonal and are KEPT, bringing their "
                        "high-band actual within ~10pp of predicted (NBAPTS -2pp, "
                        "MLBKS -2pp). No regrade: the sign-flip premise is disproven "
-                       "and no honest price exists to recover (gotcha #21). "
+                       "and no honest probability exists to recover (gotcha #21). "
                        "Read-side only.",
     },
     {
@@ -1342,8 +1342,8 @@ CALIBRATION_CORRECTIONS = [
         # filled from the same rebuild.
         "rows": None,
         "description": "We only score ourselves against an answer that came "
-                       "from somewhere other than the market's own price — "
-                       "otherwise the price is marking its own homework. One "
+                       "from somewhere other than the market's own probability — "
+                       "otherwise the probability is marking its own homework. One "
                        "way a market settles is by every other answer losing, "
                        "and we used to throw all of those away as unsafe. But "
                        "when a market is a single yes-or-no proposition "
@@ -1356,7 +1356,7 @@ CALIBRATION_CORRECTIONS = [
                        "results came true 29% of the time against forecasts "
                        "averaging about 50%, because every one we let in had "
                        "been picked out for having lost. Taken together they "
-                       "come true 51% — the coin flip the prices said they "
+                       "come true 51% — the coin flip the probabilities said they "
                        "should be. This is the first change on this list that "
                        "adds markets back rather than removing them, so "
                        "earlier numbers here were incomplete rather than "
@@ -2616,12 +2616,12 @@ def forced_midpoint_predicate(outcome_alias: str = "fo") -> str:
 
 
 PLAYER_PROPS_PLACEHOLDER_RULE_TEXT = (
-    "Excludes Polymarket baseball rows whose PUBLISHED price is ours rather than "
+    "Excludes Polymarket baseball rows whose PUBLISHED probability is ours rather than "
     "the market's. Four arms, every one load-bearing: both legs of a two-leg "
     "Over/Under market opening at exactly 0.5000 (the placeholder pair, where the "
     "Under leg was written as 1 minus a price the Over leg never traded); a "
-    "two-leg pair whose OPENING prices sum to 1 but whose PUBLISHED prices do "
-    "not; a 'Player Props' container whose published prices sum past 1.15; and "
+    "two-leg pair whose OPENING probabilities sum to 1 but whose PUBLISHED probabilities do "
+    "not; a 'Player Props' container whose published probabilities sum past 1.15; and "
     "any row published into [0.45, 0.55] having opened more than 0.25 away. That "
     "last arm is separated from ordinary line movement by measurement, not "
     "assertion: rows that moved as far but landed elsewhere error two-sidedly "
@@ -2804,7 +2804,7 @@ ESPORTS_MULTI_BUNDLE_RULE_TEXT = (
     "(cumulative Total-Kills Over/Under ladders per game, per-game winners, "
     "first-blood props) into one non-partition market with >=3 outcomes that "
     "resolves with >=2 winners. Because the Over rungs are cumulative, many "
-    "resolve YES at once (gotcha #17), so the prices neither sum to ~1.0 (can't "
+    "resolve YES at once (gotcha #17), so the probabilities neither sum to ~1.0 (can't "
     "be normalized — multiple partitions mashed) nor bucket as a clean prediction "
     "(OPS-557 census: 93,629 outcomes, winrate 0.395 vs cp 0.487 = +9.2pp, avg "
     "per-market cp-sum 17.9). The >=3-outcome sibling of the malformed-binary "
@@ -2826,7 +2826,7 @@ ESPORTS_MULTI_BUNDLE_RULE_TEXT = (
     # cannot account for the rows that left.
     "Since 2026-08-31 the shape test is STRUCTURAL as well as realized: a market "
     "of >=3 outcomes that is not a proved-exclusive partition is excluded when it "
-    "resolved with >=2 winners OR when its published prices sum past 1.15. A "
+    "resolved with >=2 winners OR when its published probabilities sum past 1.15. A "
     "genuine partition sums to ~1 whatever it resolves to, so the sum is what "
     "identifies a bundle that happened to land on a single rung — the class the "
     ">=2-winner test could never see. Read-side only; never mutates resolutions. "
@@ -3135,7 +3135,7 @@ EXCLUSIVITY_EVIDENCE_RULE_TEXT = (
     "every member by the market's own sibling sum. Category is never consulted: "
     "the same structure is judged identically in cricket, esports and "
     "entertainment. A market that loses candidacy is NOT dropped — it flows to the "
-    "multi pool with its raw captured price. Read-side only; never mutates "
+    "multi pool with its raw captured probability. Read-side only; never mutates "
     "resolutions."
 )
 
@@ -3218,7 +3218,7 @@ def exclusivity_proved_sql(info_alias: str = "mi", shape_alias: str = "mrs") -> 
 NONEXCLUSIVE_BUNDLE_CENSUS_RULE_TEXT = (
     "Category-independent census of the non-exclusive bundle shape (>=3 outcomes "
     "resolving with >=2 winners — independent binaries packed into one market, so "
-    "not a partition at any price). The esports cohort is EXCLUDED from the curve "
+    "not a partition at any probability). The esports cohort is EXCLUDED from the curve "
     "(OPS-557 measured +9.2pp there); every other category is MEASURED ONLY, "
     "because a blanket exclusion would delete 81% of hockey (ECE 0.87pp) and 47% "
     "of tennis (ECE 2.42pp) — well-calibrated cohorts with no evidence of the "
@@ -3375,11 +3375,11 @@ KALSHI_PROP_THRESHOLD_RULE_TEXT = (
     "Excludes the corrupt slice of Kalshi player-prop threshold outcomes "
     "(single-sided 'Player: N+' OVER markets — points/assists/goals/total-bases/"
     "hits/HR/strikeouts/rebounds/blocks). Two exclusions: (A) the NHL goal-family "
-    "(llm_sport_category='hockey') at/above 0.50, whose prices are degenerate in "
+    "(llm_sport_category='hockey') at/above 0.50, whose probabilities are degenerate in "
     "the high band (0.50–0.70 winrate 0.31, >=0.90 winrate 0.18) — an illiquid "
     "capture (gotcha #14), not a sign-flip or resolution bug — while its honest "
     "low band (<0.50, ~3pp calibrated) is RECOVERED (Queue #194/#1089, correcting "
-    "#941's over-broad wholesale drop); and (B) any row whose curve price "
+    "#941's over-broad wholesale drop); and (B) any row whose scored probability "
     "(closing line, else opening) sits in the degenerate settlement-collapse band "
     "(>= 0.90), which resolves 0.11–0.48 across every series — the settled "
     "post-game quote stamped as the line ('6+ total bases' at 0.96, physically "
@@ -3388,9 +3388,9 @@ KALSHI_PROP_THRESHOLD_RULE_TEXT = (
     "high-band actual within ~10pp of predicted. Queue #186 (2026-07-13) corrects "
     "#167: its no-live-bid discriminator was itself an artifact — real-bid rows are "
     "corrupt too (a scorer and a non-scorer in one market both carry cp 0.995 with "
-    "ybid 0.99), so the curve price, not the bid, is the honest discriminator. No "
-    "regrade: the sign-flip premise is disproven (low prices resolve low, honestly) "
-    "and there is no honest price to recover for the excluded rows (gotcha #21). "
+    "ybid 0.99), so the scored probability, not the bid, is the honest discriminator. No "
+    "regrade: the sign-flip premise is disproven (low probabilities resolve low, honestly) "
+    "and there is no honest probability to recover for the excluded rows (gotcha #21). "
     "Read-side only; never mutates resolutions or probabilities."
 )
 
@@ -3471,7 +3471,7 @@ WEATHER_WIDE_SPREAD_EXCLUDE = (
 )
 
 WEATHER_WIDE_SPREAD_RULE_TEXT = (
-    "Excludes Kalshi WEATHER outcomes whose captured price is a fabricated "
+    "Excludes Kalshi WEATHER outcomes whose captured probability is a fabricated "
     "wide-spread midpoint: a quote with yes_ask - yes_bid >= 0.50 and NO trade in any "
     "snapshot has no real price discovery at its midpoint (#182). These rows carry a "
     "live bid so the #940 liquidity filter keeps them — the wide spread is the "
@@ -8746,7 +8746,7 @@ async def compute_calibration_payload(db, *, runner=None) -> dict:
             "relation_to_liquidity_filter": (
                 "Strictly stronger than liquidity_filter: that rung admits an "
                 "outcome that ever showed a bid OR a trade, this one requires a "
-                "two-sided book the Kalshi poller would itself have recorded an "
+                "two-sided book the source's poller would itself have recorded an "
                 "opening from. The cohorts nest, so the counts overlap and are "
                 "not additive."
             ),
@@ -8760,7 +8760,7 @@ async def compute_calibration_payload(db, *, runner=None) -> dict:
         "exclusion_symmetry": {  # Queue #220/221 Item 3
             "note": (
                 "The never-traded liquidity filter is asymmetric across sources. "
-                "Kalshi excludes every never-traded outcome (all price bands); "
+                "Kalshi excludes every never-traded outcome (all probability bands); "
                 "Polymarket only excludes never-traded outcomes in the near-0.50 "
                 "placeholder band. poly_never_traded_in_curve is the cohort that "
                 "never traded but sits outside that band, so it is STILL counted "
@@ -9109,7 +9109,7 @@ async def compute_calibration_payload(db, *, runner=None) -> dict:
                 "Outcomes resolved by legacy heuristic passes (pass2_guess, "
                 "pass2_loser, all_losers) are excluded from the published curve: "
                 "they were guessed, not authoritatively settled (Lane-2 #754 "
-                "measured pass2_loser at 0.0% winrate even at 0.5-0.9 prices), and "
+                "measured pass2_loser at 0.0% winrate even at 0.5-0.9 probabilities), and "
                 "97% lack a polymarket_event_id so authoritative re-resolution is "
                 "infeasible. EXCEPT on a lone-claim market (exactly one captured "
                 "outcome), where all_losers is the venue's own answer rather than a "
@@ -9184,11 +9184,11 @@ def _build_truth_evidence(
     return {
         "rule": (
             "A source may grade a published forecast only if its winner is "
-            "established INDEPENDENTLY of the market's own price (venue/API "
-            "settlement or deterministic public-data). Price-derived truth "
+            "established INDEPENDENTLY of the market's own probability (venue/API "
+            "settlement or deterministic public-data). Probability-derived truth "
             "(clean_resolution / settlement_sync) is excluded — Queue #261 — "
             "EXCEPT on a lone-claim market (exactly one captured outcome), "
-            "where no sibling's price can be grading the row and the venue's "
+            "where no sibling's probability can be grading the row and the venue's "
             "own answer is therefore independent (D112, #997)."
         ),
         # D112 (#997, CAL-P1138): WHAT THIS COUNT IS, now that the two can
