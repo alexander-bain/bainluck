@@ -60,7 +60,7 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var answers: [Int?] = []
     @Published private(set) var timedOutIndices: Set<Int> = []
     @Published private(set) var secondsRemaining: Int = DailyGameScoring12619.cardTimeLimitSeconds
-    @Published private(set) var isPlayedToday: Bool = false
+    @Published private(set) var isPlayedToday: Bool
     @Published var draftGuess: Int?
     @Published private(set) var betCheckChoice: DailyGameBetCheckChoice12619?
     @Published private(set) var betCheckCompletedOnDevice: Bool
@@ -78,13 +78,16 @@ final class DailyGameViewModel12619: ObservableObject {
         loader: (@Sendable () async throws -> DailyGameEdition12619)? = nil,
         tracker: DailyGameReturnPing12619 = .shared,
         funnel: DailyGameFunnelRecorder12619 = .live,
-        runClockLoop: Bool = true
+        runClockLoop: Bool = true,
+        todayDayPT: String = DailyGameBadge625A.pacificDayString()
     ) {
         self.loader = loader ?? { try await APIClient.shared.fetchDailyGameToday12619() }
         self.tracker = tracker
         self.funnel = funnel
         self.runClockLoop = runClockLoop
         self.betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
+        let hasLocalCompletion = tracker.loadLocalCompletion(for: todayDayPT) != nil
+        self.isPlayedToday = tracker.isPlayedToday(dayPT: todayDayPT) || hasLocalCompletion
     }
 
     deinit {
