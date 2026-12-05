@@ -126,7 +126,7 @@ final class APinnedItemShowsInMyStuffOutsideTheTeamFeed10011Tests: XCTestCase {
         XCTAssertTrue(section.items.isEmpty)
         XCTAssertEqual(section.fallbacks, [game, market, gone])
         XCTAssertEqual(gone.displayTitle(for: SavedPinContent.unavailable.metadata),
-                       "A saved game that's no longer listed")
+                       "A pinned game that's no longer listed")
     }
 
     func testContentOfTheWrongTypeIsNeverDrawnForAPin() throws {

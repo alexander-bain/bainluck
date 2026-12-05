@@ -282,21 +282,28 @@ nonisolated enum FilmBoxOfficeCard14555 {
         weekendNumber <= 1 ? "Opening weekend" : "Weekend box office"
     }
 
-    /// 592: A headline pill reads "40% chance"; open-market `0` reads "<1% chance".
+    /// 592: A headline pill reads "40% chance", with the same bounds as the columns.
     static func chancePillText(percent: Int, isOpenMarket: Bool = true) -> String {
-        let clamped = max(0, min(100, percent))
-        return (clamped == 0 && isOpenMarket) ? "<1% chance" : "\(clamped)% chance"
+        "\(columnPercentText(percent, isOpenMarket: isOpenMarket)) chance"
     }
 
-    /// Open-market column percents print `"<1%"` instead of `"0%"` when a range sits at zero.
+    /// Open-market columns show a bound when the server rounds to an endpoint.
     static func columnPercentText(_ percent: Int, isOpenMarket: Bool = true) -> String {
         let clamped = max(0, min(100, percent))
-        return (clamped == 0 && isOpenMarket) ? "<1%" : "\(clamped)%"
+        switch (isOpenMarket, clamped) {
+        case (true, 0): return "<1%"
+        case (true, 100): return ">99%"
+        default: return "\(clamped)%"
+        }
     }
 
     static func spokenPercentText(_ percent: Int, isOpenMarket: Bool = true) -> String {
         let clamped = max(0, min(100, percent))
-        return (clamped == 0 && isOpenMarket) ? "under 1 percent" : "\(clamped) percent"
+        switch (isOpenMarket, clamped) {
+        case (true, 0): return "under 1 percent"
+        case (true, 100): return "more than 99 percent"
+        default: return "\(clamped) percent"
+        }
     }
 
     /// Fractional horizontal center `[0, 1]` of column `index` within a `count`-column row.

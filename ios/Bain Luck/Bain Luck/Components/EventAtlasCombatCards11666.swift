@@ -1456,7 +1456,7 @@ enum EventAtlasCombatCards11666 {
 
         return RoundCard(
             eventID: String(event.id),
-            eyebrow: "ROUND BETTING",
+            eyebrow: "ROUND MARKETS",
             caption: "Each fighter’s round is an independent market.",
             phase: phase,
             scheduledRounds: scheduledRounds,

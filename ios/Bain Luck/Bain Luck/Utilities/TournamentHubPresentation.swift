@@ -279,7 +279,7 @@ nonisolated struct TournamentHubPresentation: Equatable, Sendable {
         // back into it either.
         boardsEmptyNote = boardSections.isEmpty
             ? (response.boards.contains { $0.decided != nil }
-                ? nil : "Nobody is priced to win the title yet.")
+                ? nil : "Nobody has a probability to win the title yet.")
             : nil
 
         let allProps = response.props
@@ -358,7 +358,7 @@ nonisolated struct TournamentHubPresentation: Equatable, Sendable {
             statusText: statusText(for: match),
             isLive: match.isLive,
             sides: sides,
-            noPriceNote: priced ? nil : "No price on this match yet."
+            noPriceNote: priced ? nil : "No probability on this match yet."
         )
     }
 
@@ -733,7 +733,7 @@ nonisolated struct TournamentHubPresentation: Equatable, Sendable {
         // looking for the wrong thing.
         let note: String?
         if series.isEmpty {
-            note = "No contender on this board has a price to chart."
+            note = "No contender on this board has a probability to chart."
         } else if drawable.isEmpty {
             note = "Only one reading so far — there is no line to draw yet."
         } else {
@@ -1055,13 +1055,13 @@ nonisolated struct TournamentHubPresentation: Equatable, Sendable {
     /// what time it runs (gotcha #44).
     static func priceAgeNote(hours: Double?) -> String? {
         guard let hours, hours >= 0 else { return nil }
-        if hours < 1 / 60.0 { return "Match prices updated just now." }
+        if hours < 1 / 60.0 { return "Match probabilities updated just now." }
         if hours < 1 {
             let minutes = max(Int((hours * 60).rounded()), 1)
-            return "Match prices last updated \(minutes) minute\(minutes == 1 ? "" : "s") ago."
+            return "Match probabilities last updated \(minutes) minute\(minutes == 1 ? "" : "s") ago."
         }
         let whole = Int(hours.rounded())
-        return "Match prices last updated \(whole) hour\(whole == 1 ? "" : "s") ago."
+        return "Match probabilities last updated \(whole) hour\(whole == 1 ? "" : "s") ago."
     }
 }
 

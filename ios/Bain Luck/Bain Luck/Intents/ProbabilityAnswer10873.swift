@@ -98,7 +98,7 @@ extension ProbabilityAnswer10873 {
         switch pair.reading {
         case .openingLine:
             return Self(kind: .openingLine,
-                        text: joined(stopped, "\(subject): \(team) \(figure), from the opening line. No newer price has been quoted."),
+                        text: joined(stopped, "\(subject): \(team) \(figure), from the opening line. No newer probability has been quoted."),
                         figure: figure)
         case .current(let context):
             return Self(kind: .current,
@@ -144,7 +144,7 @@ extension ProbabilityAnswer10873 {
         switch pair.reading {
         case .openingLine:
             return Self(kind: .openingLine,
-                        text: joined(stopped, "\(subject): \(named), from the opening line.\(note) No newer price has been quoted."),
+                        text: joined(stopped, "\(subject): \(named), from the opening line.\(note) No newer probability has been quoted."),
                         figure: nil, figures: figures)
         case .current(let context):
             return Self(kind: .current,
@@ -343,7 +343,7 @@ extension ProbabilityAnswer10873 {
                         figure: nil)
         case .none:
             return Self(kind: .unavailable,
-                        text: "\(market.name): Bain Luck has no price for \(outcome.name) right now.",
+                        text: "\(market.name): Bain Luck has no probability for \(outcome.name) right now.",
                         figure: nil)
         case .price(let probability):
             let percent = futuresDetailRenderedPercents(market.outcomes)[outcome.id]
@@ -375,7 +375,7 @@ extension ProbabilityAnswer10873 {
     static func failure(_ error: Error, subject: String) -> Self {
         if isOffline(error) {
             return Self(kind: .offline,
-                        text: "Bain Luck couldn't reach its prices for \(subject). Check your connection and try again.",
+                        text: "Bain Luck couldn't reach its probabilities for \(subject). Check your connection and try again.",
                         figure: nil)
         }
         if case APIError.httpError(let status, _) = error, status == 404 {

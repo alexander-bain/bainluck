@@ -645,7 +645,7 @@ struct PlayerPropsCardView: View {
         .accessibilityIdentifier("props-target")
         .accessibilityLabel(rung.priced
             ? "\(label) \(spokenStat(item)), \(percent)"
-            : "\(label) \(spokenStat(item)), not priced")
+            : "\(label) \(spokenStat(item)), no probability")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 

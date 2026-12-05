@@ -73,12 +73,39 @@ function stripComments(source: string): string {
  * leave the tail parsing as code.
  */
 function stripInterpolations(source: string): string {
-  let out = source;
-  for (;;) {
-    const next = out.replace(/\\\([^()]*\)/g, "");
-    if (next === out) return out;
-    out = next;
+  const parts: string[] = [];
+  let i = 0;
+  while (i < source.length) {
+    if (source[i] === "\\" && source[i + 1] === "(") {
+      let j = i + 2;
+      let depth = 1;
+      let inQuote = false;
+      while (j < source.length && depth > 0) {
+        const ch = source[j];
+        if (ch === "\\" && j + 1 < source.length) {
+          if (source[j + 1] === "(" && !inQuote) {
+            depth += 1;
+          }
+          j += 2;
+          continue;
+        }
+        if (ch === "\"") {
+          inQuote = !inQuote;
+        } else if (!inQuote) {
+          if (ch === "(") depth += 1;
+          else if (ch === ")") depth -= 1;
+        }
+        j += 1;
+      }
+      if (depth === 0) {
+        i = j;
+        continue;
+      }
+    }
+    parts.push(source[i]);
+    i += 1;
   }
+  return parts.join("");
 }
 
 /**
@@ -273,6 +300,62 @@ d("the app never says \"bookmaker\", and the source name wraps", () => {
       // Read from the constant rather than the call site: a test that hard-codes
       // the number keeps passing after the view stops asking for it.
       expect(geometry()).toMatch(/static let sourceNameLineLimit: Int = 2/);
+    });
+  });
+
+  describe("#14701 (Ruling 138 / List 34) — no 'curated' or probability-'price' in reader strings", () => {
+    const EXEMPT_PRICE_FILES = new Set([
+      // Web-pinned CORRECTION_TITLE_OVERRIDES checked byte-for-byte by correctionsLogCopyParity7759.
+      "Utilities/CalibrationCorrections.swift",
+      // Real-world economic goods/consumer/gas prices (allowed by Ruling 138).
+      "Views/EconomicsView.swift",
+      // Internal labeler review sheet (listed labelers only).
+      "ViewModels/DiscoverLabelingViewModel.swift",
+      // Internal NSLog/error-pair developer string.
+      "ViewModels/EventDetailViewModel.swift",
+    ]);
+
+    const RULED_COPY_BANS: Array<[string, RegExp]> = [
+      ["the ruled word \"price(s/d)/unpriced\" (Ruling 138: say probability)", /\b(un)?pric(e|es|ed)\b/i],
+      ["the internal word \"curated\" (List 34)", /\bcurated\b/i],
+    ];
+
+    it("no reader-facing string literal in the iOS app carries 'curated' or a probability-'price'", () => {
+      const offenders: string[] = [];
+
+      for (const path of swiftFiles(IOS_ROOT)) {
+        const rel = path.slice(IOS_ROOT.length + 1);
+        for (const literal of stringLiterals(readFileSync(path, "utf8"))) {
+          if (KEY_SHAPED.test(literal)) continue;
+          for (const [desc, re] of RULED_COPY_BANS) {
+            if (desc.includes("price") && EXEMPT_PRICE_FILES.has(rel)) continue;
+            if (re.test(literal)) {
+              offenders.push(`${rel} — ${desc} — "${literal.trim()}"`);
+            }
+          }
+        }
+      }
+
+      expect(offenders).toEqual([]);
+    });
+
+    it("no narrative venue names in TournamentHubPresentation or PlayerPropsFamily", () => {
+      const narrativeFiles = [
+        "Utilities/TournamentHubPresentation.swift",
+        "Utilities/PlayerPropsFamily.swift",
+      ];
+      const offenders: string[] = [];
+      for (const rel of narrativeFiles) {
+        const src = readFileSync(join(IOS_ROOT, rel), "utf8");
+        for (const literal of stringLiterals(src)) {
+          if (KEY_SHAPED.test(literal)) continue;
+          if (/^https?:\/\//i.test(literal.trim())) continue;
+          if (/\b(kalshi|polymarket)\b/i.test(literal)) {
+            offenders.push(`${rel} — "${literal.trim()}"`);
+          }
+        }
+      }
+      expect(offenders).toEqual([]);
     });
   });
 });

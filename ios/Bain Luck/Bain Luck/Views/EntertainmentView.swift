@@ -707,7 +707,7 @@ struct EntertainmentView: View {
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 SectionKicker(text: "Tech & Culture")
-                SectionTitle(title: "Platform bets & social", count: shown.count)
+                SectionTitle(title: "Platforms & social", count: shown.count)
             }
             .padding(.horizontal)
 

@@ -30,7 +30,7 @@ import {
 } from "@/lib/analytics/consentBanner";
 import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
 import { GUESS_PACK, LEGACY_PACKS_BY_CODE } from "@/lib/guess/pack";
-import { loadGame, loadLastPlayerName, saveGame, saveLastPlayerName } from "@/lib/guess/storage";
+import { loadGame, loadLastPlayerName, saveBetCheckAnswer, saveGame, saveLastPlayerName } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,6 +68,7 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date("2026-12-04T20:00:00Z") });
     localStorage.clear();
+    saveBetCheckAnswer("no");
     boardPosts.length = 0;
     window.history.replaceState({}, "", "/guess");
     window.scrollTo = jest.fn();
@@ -339,6 +340,7 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
       root?.unmount();
     });
     localStorage.clear();
+    saveBetCheckAnswer("no");
     window.history.replaceState({}, "", `${sentUrl.pathname}${sentUrl.search}${sentUrl.hash}`);
     root = createRoot(host);
 

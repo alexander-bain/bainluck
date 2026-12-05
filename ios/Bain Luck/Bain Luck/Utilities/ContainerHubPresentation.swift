@@ -218,7 +218,7 @@ nonisolated struct ContainerHubPresentation: Sendable {
     static func outcomeLabel(_ outcome: SearchFuturesOutcome, market: SearchFuturesMarket) -> String {
         if let verdict = outcome.verdict(in: market) { return verdict.label }
         if market.status == "resolved" { return "Result unavailable" }
-        return outcome.probability.map { formatProbability($0) } ?? "Price unavailable"
+        return outcome.probability.map { formatProbability($0) } ?? "Probability unavailable"
     }
 }
 

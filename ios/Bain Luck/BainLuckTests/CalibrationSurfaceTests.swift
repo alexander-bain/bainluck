@@ -127,7 +127,7 @@ final class CalibrationSurfaceTests: XCTestCase {
         XCTAssertEqual(
             vm.heroPopulationText,
             "600 resolved predictions \u{2014} every outcome we measured except the 100 untraded "
-                + "ones, whose price never moved off its opening line (700 measured in all)")
+                + "ones, whose probability never moved off its opening line (700 measured in all)")
         // The pre-fix bug: leading with total_outcomes (700) under the default
         // cohort, i.e. a number the cohort below it contradicts.
         XCTAssertNotEqual(vm.heroPopulationText, vm.formattedTotalOutcomes)
@@ -162,7 +162,7 @@ final class CalibrationSurfaceTests: XCTestCase {
                        "Traded sits at 5.0pp and untraded at 0.0pp. "
                        + "These are two different sets of outcomes, not the same forecasts "
                        + "measured twice, so the gap between them does not tell you whether "
-                       + "trading moved a price closer to the truth.")
+                       + "trading moved a probability closer to the truth.")
         // The ranking #6176 withdrew, and the strings L2-230 removed before it.
         for phrase in ["carries the higher", "more accurately calibrated", "better calibrated",
                        "dramatically", "x the"] {
@@ -284,7 +284,7 @@ final class CalibrationSurfaceTests: XCTestCase {
             }
             // #8504: every renderable state — ordered, tied, zero — gets the one
             // sentence; it names both figures and ranks neither.
-            XCTAssertTrue(sentence.hasSuffix("trading moved a price closer to the truth."), c.name)
+            XCTAssertTrue(sentence.hasSuffix("trading moved a probability closer to the truth."), c.name)
         }
     }
 

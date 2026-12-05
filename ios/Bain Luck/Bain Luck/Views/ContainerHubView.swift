@@ -474,9 +474,9 @@ struct ContainerHubView: View {
                     // than the Discover hero's current `nil -> 0%` treatment.
                     FuturesCardView(futures: feed)
                     if search.topOutcomes?.isEmpty != false {
-                        Text("Prices aren't available right now.").font(.caption).foregroundStyle(hubTextSecondary)
+                        Text("Probabilities aren't available right now.").font(.caption).foregroundStyle(hubTextSecondary)
                     } else if search.topOutcomes?.contains(where: { $0.probability == nil }) == true {
-                        Text("Some prices aren't available right now.").font(.caption).foregroundStyle(hubTextSecondary)
+                        Text("Some probabilities aren't available right now.").font(.caption).foregroundStyle(hubTextSecondary)
                     }
                 }
             }

@@ -390,6 +390,8 @@ const FUNNEL_STEP_LABEL: Record<string, string> = {
   reminder_no: "Reminder no",
   account_yes: "Account yes",
   account_no: "Account no",
+  bet_check_yes: "Bet check yes",
+  bet_check_no: "Bet check no",
   invite_sent: "Invite sent",
   opened_next_day: "Next day",
   opened_within_week: "Within week",

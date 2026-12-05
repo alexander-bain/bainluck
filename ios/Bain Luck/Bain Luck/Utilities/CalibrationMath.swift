@@ -246,7 +246,7 @@ nonisolated enum CalibrationMath {
             sentence: "Traded sits at \(movedText)pp and untraded at \(unchangedText)pp. "
                 + "These are two different sets of outcomes, not the same forecasts "
                 + "measured twice, so the gap between them does not tell you whether "
-                + "trading moved a price closer to the truth."
+                + "trading moved a probability closer to the truth."
         )
     }
 }

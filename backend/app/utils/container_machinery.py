@@ -2153,6 +2153,39 @@ _BARE_MONTH_YEAR_OR_YEAR_RE = re.compile(
     re.IGNORECASE,
 )
 _RANK_RANGE_OUTCOME_RE = re.compile(r"^Rank\s+(\d+)\s+to\s+(\d+)$", re.IGNORECASE)
+_COUNT_ANSWER_RE = re.compile(
+    r"^(?:\d+\+?|none|zero|\d+\s*(?:\+|or more|or fewer))$",
+    re.IGNORECASE,
+)
+_RANGE_ANSWER_RE = re.compile(
+    r"^(?:[<>]=?\s*[$€£]?\d"
+    r"|[$€£]?\d[\d,.]*\s*[TBMK%°FC]?\s*(?:-|–|—|\bto\b)\s*[$€£]?\d"
+    r"|(?:under|over|below|above|between|at least|at most|fewer than|more than)\s+[$€£]?\d"
+    r"|Rank\s+\d+(?:\s+to\s+\d+|\s+or\s+(?:lower|higher|worse|better)))",
+    re.IGNORECASE,
+)
+
+
+def _is_count_range_or_date_answer(ans: str) -> bool:
+    """True when ``ans`` is a numeric count, numeric/rank range, or date-ladder outcome."""
+    cleaned = ans.strip().rstrip("?").strip()
+    if not cleaned:
+        return False
+    return bool(
+        _COUNT_ANSWER_RE.match(cleaned)
+        or _RANGE_ANSWER_RE.match(cleaned)
+        or _PREP_DATE_OUTCOME_RE.match(cleaned)
+        or _BARE_MONTH_DAY_RE.match(cleaned)
+        or _BARE_MONTH_YEAR_OR_YEAR_RE.match(cleaned)
+    )
+
+
+def _answer_already_named_in_title(title: str, ans: str) -> bool:
+    """True only when a non-numeric named answer already appears as a whole token in ``title``."""
+    cleaned = ans.strip().rstrip("?").strip()
+    if not cleaned or _is_count_range_or_date_answer(cleaned):
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(cleaned)}(?!\w)", title, re.IGNORECASE))
 
 
 def _format_rank_range_phrase(lead_ans: str) -> tuple[Optional[str], Optional[str]]:
@@ -2204,6 +2237,14 @@ def _format_fun_lead_answer_label(
       with ``is_date_timing_row = False``.
     """
     ans = lead_ans.strip().rstrip("?").strip()
+    if "{answer}" in base_title:
+        if ans and ans.lower() not in {"yes", "no"}:
+            return base_title.replace("{answer}", ans).strip(), False
+        plain = (fallback_base_title or "").strip()
+        if plain and "{answer}" not in plain:
+            base_title = plain
+        else:
+            base_title = base_title.replace("{answer}", "").strip()
     if "{rank_slot}" in base_title or "{the_rank_slot}" in base_title:
         rank_slot, the_rank_slot = _format_rank_range_phrase(ans)
         if rank_slot and the_rank_slot:
@@ -2226,7 +2267,7 @@ def _format_fun_lead_answer_label(
     if m_prep:
         prep = m_prep.group(1).lower()
         rest = _abbreviate_month_names(m_prep.group(2).strip())
-        if rest.lower() in base_title.lower():
+        if re.search(rf"(?<!\w){re.escape(f'{prep} {rest}')}(?!\w)", base_title, re.IGNORECASE):
             return base_title, True
         return f"{base_title} {prep} {rest}", True
     if _BARE_MONTH_DAY_RE.match(ans):
@@ -2235,7 +2276,7 @@ def _format_fun_lead_answer_label(
     if _BARE_MONTH_YEAR_OR_YEAR_RE.match(ans):
         short_date = _abbreviate_month_names(ans)
         return f"{base_title} in {short_date}", True
-    if ans.lower() in base_title.lower():
+    if _answer_already_named_in_title(base_title, ans):
         return base_title, False
     return f"{base_title}: {ans}", False
 
@@ -4756,7 +4797,7 @@ def _format_benchmark_row_title(
     ans = str(lead_outcome_name or "").strip().rstrip("?").strip()
     if not ans or ans.lower() in {"yes", "no"}:
         return clean_title
-    if ans.lower() in clean_title.lower():
+    if _answer_already_named_in_title(clean_title, ans):
         return clean_title
     hp = str(headline_phrase or "").strip().rstrip("?").strip()
     for suffix in (" at {pct}%", " ({pct}%)"):

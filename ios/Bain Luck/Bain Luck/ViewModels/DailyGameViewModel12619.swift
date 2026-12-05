@@ -61,7 +61,7 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var stepTimes: [Int] = []
     @Published private(set) var timedOutIndices: Set<Int> = []
     @Published private(set) var secondsRemaining: Int = DailyGameScoring12619.cardTimeLimitSeconds
-    @Published private(set) var isPlayedToday: Bool = false
+    @Published private(set) var isPlayedToday: Bool
     @Published var draftGuess: Int?
     @Published private(set) var betCheckChoice: DailyGameBetCheckChoice12619?
     @Published private(set) var betCheckCompletedOnDevice: Bool
@@ -74,18 +74,23 @@ final class DailyGameViewModel12619: ObservableObject {
     private let funnel: DailyGameFunnelRecorder12619
     private let runClockLoop: Bool
     private var clockTask: Task<Void, Never>?
+    private var isLoadingInFlight: Bool = false
+    private var lastAttemptedDayPT: String?
 
     init(
         loader: (@Sendable () async throws -> DailyGameEdition12619)? = nil,
         tracker: DailyGameReturnPing12619 = .shared,
         funnel: DailyGameFunnelRecorder12619 = .live,
-        runClockLoop: Bool = true
+        runClockLoop: Bool = true,
+        todayDayPT: String = DailyGameBadge625A.pacificDayString()
     ) {
         self.loader = loader ?? { try await APIClient.shared.fetchDailyGameToday12619() }
         self.tracker = tracker
         self.funnel = funnel
         self.runClockLoop = runClockLoop
         self.betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
+        let hasLocalCompletion = tracker.loadLocalCompletion(for: todayDayPT) != nil
+        self.isPlayedToday = tracker.isPlayedToday(dayPT: todayDayPT) || hasLocalCompletion
     }
 
     deinit {
@@ -221,7 +226,26 @@ final class DailyGameViewModel12619: ObservableObject {
         return (start..<end).filter { $0 < answers.count }.count
     }
 
-    func load(restoreSavedCompletion: Bool = true) async {
+    /// Reloads today's edition when nothing has loaded yet or when the Pacific
+    /// calendar day has rolled over since the loaded edition (`#12619` Piece 1b).
+    func reloadIfPacificDayChanged(date: Date = Date()) async {
+        guard !isLoadingInFlight else { return }
+        let currentDay = DailyGameBadge625A.pacificDayString(for: date)
+        if case .loading = phase {
+            await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
+            return
+        }
+        let loadedDay = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT
+        if loadedDay != currentDay {
+            await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
+        }
+    }
+
+    func load(restoreSavedCompletion: Bool = true, expectedDayPT: String? = nil) async {
+        guard !isLoadingInFlight else { return }
+        isLoadingInFlight = true
+        defer { isLoadingInFlight = false }
+        lastAttemptedDayPT = expectedDayPT ?? DailyGameBadge625A.pacificDayString()
         stopClock()
         phase = .loading
         isPracticeReplay = false
@@ -229,6 +253,7 @@ final class DailyGameViewModel12619: ObservableObject {
             let loaded = try await loader()
             edition = loaded
             let dayPT = loaded.pack.id
+            lastAttemptedDayPT = loaded.day ?? dayPT
             if restoreSavedCompletion,
                let saved = tracker.loadLocalCompletion(for: dayPT),
                saved.answers.count == loaded.pack.cards.count {

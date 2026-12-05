@@ -159,6 +159,12 @@ struct DailyGameView12619: View {
                 keptGroupCodeState = incoming
             }
         }
+        .onChange(of: vm.isPlayedToday) { played in
+            guard played else { return }
+            Task {
+                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: 0)
+            }
+        }
         .sheet(
             item: $boardNamePromptPurpose,
             onDismiss: {
@@ -1009,7 +1015,6 @@ struct DailyGameView12619: View {
             }
         }
     }
-
     private func syncGroupBoardAndWinnerCrown(groupCode activeGroupCode: String, day: String?) async {
         let boardKey = "\(activeGroupCode)|\(day ?? "")"
         let needsLoad: Bool = {
@@ -1517,20 +1522,45 @@ struct DailyGameView12619: View {
         .accessibilityIdentifier("dailyGame12619.ask.reminder")
     }
 
+    @MainActor
+    @discardableResult
+    static func performReminderOptIn14725(
+        vm: DailyGameViewModel12619,
+        isSignedIn: Bool,
+        playedToday: Bool,
+        onRequestReminder: (() async -> Bool)?,
+        morningReminder: DailyGameMorningReminder14725 = .shared,
+        fallbackPermissionRequester: () async -> Bool = {
+            let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+            return GameAlertsPreference13083.isNotificationAuthorized(status)
+        }
+    ) async -> Bool {
+        let accepted: Bool
+        if let onRequestReminder {
+            accepted = await onRequestReminder()
+        } else {
+            accepted = await fallbackPermissionRequester()
+        }
+        if accepted {
+            morningReminder.setEnabled(true)
+            await morningReminder.sync(playedToday: playedToday, streak: 0)
+        }
+        vm.recordReminderOutcome(accepted: accepted)
+        vm.advancePostResultAsk(isSignedIn: isSignedIn)
+        return accepted
+    }
+
     private func triggerReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
         Task {
             defer { isReminderBusy = false }
-            let accepted: Bool
-            if let onRequestReminder {
-                accepted = await onRequestReminder()
-            } else {
-                let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
-                accepted = GameAlertsPreference13083.isNotificationAuthorized(status)
-            }
-            vm.recordReminderOutcome(accepted: accepted)
-            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+            await Self.performReminderOptIn14725(
+                vm: vm,
+                isSignedIn: isSignedIn,
+                playedToday: vm.isPlayedToday,
+                onRequestReminder: onRequestReminder
+            )
         }
     }
 
@@ -1612,6 +1642,7 @@ struct DailyGameTabHost12619: View {
     @StateObject private var vm = DailyGameViewModel12619()
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -1638,14 +1669,27 @@ struct DailyGameTabHost12619: View {
             #endif
         }
         .task {
-            if case .loading = vm.phase {
-                await vm.load(restoreSavedCompletion: true)
+            await reloadIfPacificDayChanged()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await reloadIfPacificDayChanged() }
             }
-            await syncBadgeState(playedToday: vm.isPlayedToday)
+        }
+        .onChange(of: navCoordinator.selectedTab) { _, tab in
+            if tab == .play {
+                Task { await reloadIfPacificDayChanged() }
+            }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
         }
+    }
+
+    @MainActor
+    private func reloadIfPacificDayChanged() async {
+        await vm.reloadIfPacificDayChanged()
+        await syncBadgeState(playedToday: vm.isPlayedToday)
     }
 
     @MainActor
