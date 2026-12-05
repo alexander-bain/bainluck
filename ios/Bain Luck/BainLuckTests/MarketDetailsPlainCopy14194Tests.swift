@@ -263,7 +263,7 @@ final class MarketDetailsPlainCopy14194Tests: XCTestCase {
         // Render the inner body rows cleanly (ScrollView inside UIHostingController collapses without a height constraint).
         let view = VStack(alignment: .leading, spacing: 14) {
             FuturesAtlasDetailsSheetView11666(details: details)
-                .frame(height: 460)
+                .frame(height: 600)
         }
         let img = try renderToImage(view, colorScheme: .light)
         let joined = try recognizeText(in: img).joined(separator: "\n")
