@@ -1175,7 +1175,7 @@ CALIBRATION_CORRECTIONS = [
         "title": "Polymarket no-bid placeholder exclusion",
         "rows": None,  # live count in payload.poly_placeholder_filter.excluded
         "description": "Illiquid poly props stamped a no-signal ~0.50 midpoint "
-                       "(Gamma synthetic prices, gotcha #19). #151's census proved "
+                       "(Gamma synthetic probabilities, gotcha #19). #151's census proved "
                        "no-bid near-0.50 outcomes resolve at 0.10–0.28 (placeholders) "
                        "vs 0.43–0.55 for has-bid coin-flips. Now excluded from the "
                        "curve by bid presence — read-side only, no regrade.",
@@ -1195,7 +1195,7 @@ CALIBRATION_CORRECTIONS = [
         "date": "2026-07-09",
         "title": "Golf FIELD one-sided-ask placeholder exclusion",
         "rows": None,  # live count in payload.golf_placeholder_filter.excluded
-        "description": "Golf winner/round-leader outcomes priced >=0.80 in a "
+        "description": "Golf winner/round-leader outcomes at >=0.80 in a "
                        "mutually-exclusive market with >=2 such outcomes are "
                        "Kalshi one-sided-ask placeholders (mex probs can't have "
                        "two 80%+ outcomes; 98.6% lose). Excluded; genuine single "
@@ -1232,10 +1232,10 @@ CALIBRATION_CORRECTIONS = [
     },
     {
         "date": "2026-10-12",
-        "title": "Soccer prices since September 16 are scored as home, draw or away",
+        "title": "Soccer probabilities since September 16 are scored as home, draw or away",
         "rows": None,  # live counts in payload.soccer_2way_filter.three_way
         "description": "Since 2026-09-16 17:43:41 UTC the sportsbook writer "
-                       "keeps the draw (#1011): a soccer price now leaves room "
+                       "keeps the draw (#1011): a soccer probability now leaves room "
                        "for it instead of splitting it between the two teams. "
                        "Those readings are graded as the three-way market "
                        "they are — home, draw and away, drawn matches included "
@@ -1254,7 +1254,7 @@ CALIBRATION_CORRECTIONS = [
                        "first-blood props) into one non-partition market with >=3 "
                        "outcomes. Cumulative Over rungs legitimately resolve many "
                        "YES at once (gotcha #17), so the market has >=2 winners and "
-                       "its prices neither sum to ~1.0 (can't be normalized) nor "
+                       "its probabilities neither sum to ~1.0 (can't be normalized) nor "
                        "bucket as a clean prediction — the counter-class #157 "
                        "refuses to normalize (OPS-557: 93,629 outcomes over-predict "
                        "+9.2pp, avg cp-sum 17.9). The >=3-outcome sibling of the "
@@ -1582,7 +1582,7 @@ def kalshi_writer_bar_met_sql(
 KALSHI_WRITER_BAR_MET = kalshi_writer_bar_met_sql()
 
 KALSHI_WRITER_BAR_RULE_TEXT = (
-    "Excludes Kalshi outcomes whose opening price no snapshot ever justified: "
+    "Excludes Kalshi outcomes whose opening probability no snapshot ever justified: "
     "the poller records an opening only when a real bid exists and the bid-ask "
     "spread is under 0.50, and these rows meet neither in any snapshot. The "
     "curve does not publish an opening its own writer would have refused. "
@@ -1591,18 +1591,18 @@ KALSHI_WRITER_BAR_RULE_TEXT = (
 
 KALSHI_LIQUIDITY_RULE_TEXT = (
     "Excludes outcomes that never showed a real bid (yes_bid > 0) or trade "
-    "(last_price > 0) in any snapshot — pure one-sided, never-traded placeholder "
-    "prices. Applied to Kalshi only; never mutates resolutions."
+    "(last trade > 0) in any snapshot — pure one-sided, never-traded placeholder "
+    "probabilities. Applied to Kalshi only; never mutates resolutions."
 )
 
 #: #5355. The SQL is written inside ``_calibration_population_ctes`` (so the
 #: fingerprints hash it); this is the disclosure sentence that rides beside its
 #: count on the payload.
 DATAGOLF_OPENING_TIMING_RULE_TEXT = (
-    "Excludes DataGolf model outcomes priced at their opening when no DataGolf "
+    "Excludes DataGolf model outcomes recorded at their opening when no DataGolf "
     "reading of that opening value was captured before the tournament's start "
     "date: the outcome was first read while the tournament was being played, or "
-    "at a time that cannot be placed before it. A price moved to a pre-start "
+    "at a time that cannot be placed before it. A probability moved to a pre-start "
     "closing line is kept. Applied to DataGolf only; never mutates resolutions."
 )
 
@@ -1611,8 +1611,8 @@ DATAGOLF_OPENING_TIMING_RULE_TEXT = (
 #: sentence that rides beside its count on the payload.
 GOLF_ROUND_TIMING_RULE_TEXT = (
     "Excludes Kalshi golf round markets (round leader and round top-N) because "
-    "no stored time places their price before the round began: the only start "
-    "time Kalshi gives them is the round's close, so the stored price can be a "
+    "no stored time places their probability before the round began: the only start "
+    "time Kalshi gives them is the round's close, so the stored probability can be a "
     "quote taken during or after the round. Tournament-long golf markets are "
     "kept. Applied to Kalshi golf only; never mutates resolutions."
 )
@@ -1700,7 +1700,7 @@ POLY_PLACEHOLDER_EXCLUDE = (
 
 POLY_PLACEHOLDER_RULE_TEXT = (
     "Excludes Polymarket outcomes near 0.50 (cp in [0.45, 0.55]) that never showed "
-    "a real bid or trade in any snapshot — Gamma synthetic placeholder prices, not "
+    "a real bid or trade in any snapshot — Gamma synthetic placeholder probabilities, not "
     "genuine coin-flips (#151 census: no-bid near-0.50 resolve at 0.10–0.28 vs "
     "has-bid at 0.43–0.55). Pair-symmetric: on a two-outcome market the partner of "
     "an excluded leg is excluded with it, because Polymarket writes only the Over "
@@ -1784,8 +1784,8 @@ MALFORMED_BINARY_RULE_TEXT = (
 GOLF_PLACEHOLDER_HIGH_BAND = 0.80
 
 GOLF_PLACEHOLDER_RULE_TEXT = (
-    "Excludes golf winner/round-leader outcomes priced >=0.80 in mutually-exclusive "
-    "markets that have >=2 outcomes in that band — one-sided-ask placeholder prices "
+    "Excludes golf winner/round-leader outcomes at >=0.80 in mutually-exclusive "
+    "markets that have >=2 outcomes in that band — one-sided-ask placeholder probabilities "
     "(mex probabilities can't have two 80%+ outcomes; ~98.6% resolve as losers). "
     "Genuine single-leader markets (one outcome >=0.80, 82% win) stay in. "
     "Read-side only; never mutates resolutions."
@@ -2042,9 +2042,9 @@ SOCCER_2WAY_RULE_TEXT = (
 # three-way question they are. Contract, evidence and the per-row proof:
 # ``app/utils/soccer_three_way.py``.
 SOCCER_THREE_WAY_RULE_TEXT = (
-    "Soccer game winners priced since the 3-way capture went live "
+    "Soccer game winners captured since the 3-way capture went live "
     "(2026-09-16 17:43:41 UTC) are graded as three outcomes — home, draw, away — "
-    "with drawn matches included, using the draw the price left room for. A "
+    "with drawn matches included, using the draw the probability left room for. A "
     "reading is graded 3-way only when its own numbers keep the draw (home + away "
     "at least 1pp under 100%); one that does not stays excluded rather than being "
     "graded as two losses on a draw. The market settles on the 90-minute score, "
@@ -2780,7 +2780,7 @@ NONEXCLUSIVE_BUNDLE_FILTER_RULE_TEXT = (
     "Excludes non-exclusive BUNDLES — markets of >=3 outcomes that are not proved "
     "single-winner partitions, where independent markets were packed into one. "
     "A market qualifies when it resolved with >=2 winners OR when its "
-    "published prices sum past 1.15: a genuine partition sums to ~1 whatever it "
+    "published probabilities sum past 1.15: a genuine partition sums to ~1 whatever it "
     "resolves to, so the sum identifies a bundle even on a day it happened to "
     "land on a single rung. Scoped per ruled (source, category) cell — never by "
     "category alone, which was measured to take polymarket/economics from 3.91 to "
@@ -3075,7 +3075,7 @@ def market_omits_draw_authority(
 ORPHAN_PARTITION_RULE_TEXT = (
     "Excludes 'field' markets (>2 named competitors, one wins) that captured "
     "<=1 member — an orphan half of a partition whose siblings are missing, so "
-    "its lone price is a fragment of a distribution never observed and its "
+    "its lone probability is a fragment of a distribution never observed and its "
     "result cannot be verified against the rest of the field. Scoped to the field "
     "shape only: a standalone Yes/No claim with one outcome is a complete "
     "prediction and stays in. Read-side only; never mutates resolutions."
