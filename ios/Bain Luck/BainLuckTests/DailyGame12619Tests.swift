@@ -68,9 +68,9 @@ final class DailyGame12619Tests: XCTestCase {
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
     }
 
-    // MARK: - Condition 1 & 4: Default-OFF switch, unreachable from 1.0.8, old quiz preserved
+    // MARK: - Condition 1 & 4: Feature-flag parsing, view isolation, old quiz preserved
 
-    func testDailyGameSwitchIsOffByDefaultAndNothingUnlocksItInAppViews() throws {
+    func testDailyGameSwitchFollowsBuildSettingAndIsolatesLegacyQuizViews() throws {
         XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
         XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": "YES"]))
         XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))

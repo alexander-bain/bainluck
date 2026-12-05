@@ -168,7 +168,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         XCTAssertEqual(vmSignedIn.postResultAsk, .done)
     }
 
-    func testZeroCoinsCurrencyCopyAndFeatureSwitchRemainsOff() throws {
+    func testZeroCoinsCurrencyCopyAndFeatureSwitchFailsClosed() throws {
         XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
         XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
         let root = repoRoot()
