@@ -25,7 +25,7 @@ jest.mock("@/hooks", () => ({
 
 jest.mock("@/components/AuthProvider", () => ({
   useAuthContext: () => ({
-    user: { uid: "u1", displayName: "Alex", email: "alex@example.com", photoURL: null },
+    user: { uid: "u1", displayName: "Jordan", email: "jordan@example.com", photoURL: null },
     isAuthenticated: true,
     isLoading: false,
     signInWithGoogle: jest.fn(async () => {}),
@@ -81,7 +81,6 @@ jest.mock("@/components/discover/SignInToPersonalizeInvite", () => ({
 }));
 
 import PreferencesPage from "@/app/preferences/page";
-import { bindToPrincipal } from "@/lib/clientPrincipal";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
