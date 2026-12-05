@@ -172,13 +172,13 @@ final class PinManagementHoldStill14341Tests: XCTestCase {
             }
 
             // Frame 0 while loadPins & metadata lookups are still in flight (150ms < 350ms):
-            // no inline "Loading saved pins..." row above Games/Markets, no "Loading details..." 2nd line,
+            // no inline "Loading pinned items..." row above Games/Markets, no "Loading details..." 2nd line,
             // and open Settings banner already rendered from cached .denied status.
             try? await Task.sleep(for: .milliseconds(150))
             let img0 = snapshot(container, height: h)
             let obs0 = try ocrObservations(img0, heightPt: h)
             let t0Text = obs0.map(\.text).joined(separator: " ")
-            XCTAssertFalse(t0Text.localizedCaseInsensitiveContains("Loading saved pins"), "Transient loading row shifted sections [\(tag)]: \(t0Text)")
+            XCTAssertFalse(t0Text.localizedCaseInsensitiveContains("Loading pinned"), "Transient loading row shifted sections [\(tag)]: \(t0Text)")
             XCTAssertFalse(t0Text.localizedCaseInsensitiveContains("Loading details"), "Transient Loading details subtitle would shrink row [\(tag)]: \(t0Text)")
             XCTAssertTrue(t0Text.localizedCaseInsensitiveContains("open Settings"), "Cached denied status missing at t=0 [\(tag)]: \(t0Text)")
 
