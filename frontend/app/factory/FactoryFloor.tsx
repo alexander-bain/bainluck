@@ -33,6 +33,7 @@ import Worker from "./Worker";
 import EventScene from "./EventScene";
 import BuilderNamePanel from "./BuilderNamePanel";
 import BuilderWaitLamp from "./BuilderWaitLamp";
+import ReadingTime from "./ReadingTime";
 import CrewCard from "./CrewCard";
 import DailyPictures from "./DailyPictures";
 import { crewAction, crewPose, placeCrew, type FloorCrew } from "./crewMotion";
@@ -466,7 +467,7 @@ export default function FactoryFloor(initial: {
     quiet: "Quiet floor",
     waiting: "Waiting for a machine",
     "last-known": "Last published floor",
-    current: shownReadAt ? `Read at ${time(shownReadAt)} PT` : "Read from GitHub",
+    current: shownReadAt ? <>Read at <ReadingTime at={shownReadAt} /></> : "Read from GitHub",
   }[readingState ?? "current"];
   const onFloor = data.changes.filter(onActiveFloor);
   const lesson = lessonForFloor(data, now);
@@ -717,7 +718,7 @@ export default function FactoryFloor(initial: {
                 day: "numeric",
               }).format(new Date(data.generated_at))}
               {(behind || !shownReadAt || time(shownReadAt) !== time(data.generated_at)) &&
-                ` at ${time(data.generated_at)} PT`}
+                <> at <ReadingTime at={data.generated_at} /></>}
             </span>
           </div>
         </div>
