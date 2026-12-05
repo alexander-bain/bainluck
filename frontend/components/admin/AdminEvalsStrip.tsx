@@ -198,6 +198,127 @@ export default function AdminEvalsStrip({
       <p className="text-[11px] text-text-muted">
         Daily saved-reading history (since yesterday / since last week across all rows) is held for owner approval on #14082.
       </p>
+
+      {guessData?.return_forecast_grades && (
+        <div
+          className="rounded-lg border border-surface-border bg-surface-elevated/40 p-3 space-y-2"
+          data-testid="admin-return-forecast-grades"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-xs font-semibold text-text-primary">
+              Chance You&apos;re Back Tomorrow — Morning Grade vs. Plain Rate (#14564)
+            </h3>
+            <span className="text-[11px] text-text-secondary">
+              {guessData.return_forecast_grades.latest_run
+                ? `Latest run ${guessData.return_forecast_grades.latest_run.day} (${guessData.return_forecast_grades.latest_run.status}): $${guessData.return_forecast_grades.latest_run.estimated_cost_usd.toFixed(4)} / $${guessData.return_forecast_grades.daily_cap_usd.toFixed(2)} cap`
+                : `Cap $${guessData.return_forecast_grades.daily_cap_usd.toFixed(2)}/day`}
+            </span>
+          </div>
+          {typeof guessData.return_forecast_grades.signed_in_players_today === "number" && (
+            <p className="text-[11px] text-text-secondary" data-testid="return-forecast-signed-in-count">
+              Signed-in players queued to grade today: {guessData.return_forecast_grades.signed_in_players_today}
+              {guessData.return_forecast_grades.signed_in_players_today <
+              (guessData.return_forecast_grades.small_sample_threshold ?? 20)
+                ? " (small sample — handful of signed-in accounts so far)"
+                : ""}
+            </p>
+          )}
+          {guessData.return_forecast_grades.model_behind_plain_14d && (
+            <p className="text-xs font-semibold text-accent-danger" data-testid="return-forecast-14d-alert">
+              Model trails the plain return rate over the trailing 14 graded days.
+            </p>
+          )}
+          {guessData.return_forecast_grades.days.length === 0 ? (
+            <p className="text-xs text-text-secondary">No morning return-forecast grades recorded yet.</p>
+          ) : (
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-surface-border text-text-muted">
+                  <th className="py-1 pr-2 text-left font-medium">Day</th>
+                  <th className="py-1 pr-2 text-right font-medium">Signed-In Graded</th>
+                  <th className="py-1 pr-2 text-right font-medium">Actual</th>
+                  <th className="py-1 pr-2 text-right font-medium">Plain Rate</th>
+                  <th className="py-1 pr-2 text-right font-medium">Model Brier</th>
+                  <th className="py-1 text-right font-medium">Plain Brier</th>
+                </tr>
+              </thead>
+              <tbody>
+                {guessData.return_forecast_grades.days.slice(0, 7).map((row) => (
+                  <tr key={row.day} className="border-b border-surface-border/60 text-text-primary">
+                    <td className="py-1 pr-2 tabular-nums">{row.day}</td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.n_graded}
+                      {row.n_graded < (guessData.return_forecast_grades?.small_sample_threshold ?? 20) && (
+                        <span className="ml-1 text-[10px] text-text-secondary">(small sample)</span>
+                      )}
+                    </td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.actual_return_rate != null ? `${Math.round(row.actual_return_rate * 100)}%` : "—"}
+                    </td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.plain_rate_pct != null ? `${row.plain_rate_pct}%` : "—"}
+                    </td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.model_brier != null ? row.model_brier.toFixed(3) : "—"}
+                    </td>
+                    <td className="py-1 text-right tabular-nums">
+                      {row.plain_brier != null ? row.plain_brier.toFixed(3) : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {guessData.return_forecast_grades.observed_bases && (
+            <div className="pt-2 border-t border-surface-border/60" data-testid="admin-return-forecast-bases">
+              <div className="text-[11px] font-semibold text-text-secondary mb-1">
+                28-day observed Door G bases (n ≥ 100 required on site)
+              </div>
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-surface-border text-text-muted">
+                    <th className="py-1 pr-2 text-left font-medium">Basis</th>
+                    <th className="py-1 pr-2 text-right font-medium">Day 1</th>
+                    <th className="py-1 pr-2 text-right font-medium">Returned</th>
+                    <th className="py-1 pr-2 text-right font-medium">Rate</th>
+                    <th className="py-1 text-right font-medium">±Margin</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[
+                    "plain",
+                    "easy_finished",
+                    "all_finished",
+                    "self_yes",
+                    "self_maybe",
+                    "self_no",
+                    "ask_reminder",
+                    "ask_challenge",
+                    "ask_follow",
+                    "ask_account",
+                  ].map((basisKey) => {
+                    const row = guessData.return_forecast_grades?.observed_bases?.[basisKey];
+                    if (!row) return null;
+                    return (
+                      <tr key={basisKey} className="border-b border-surface-border/60 text-text-primary">
+                        <td className="py-1 pr-2 font-mono text-[11px]">{basisKey}</td>
+                        <td className="py-1 pr-2 text-right tabular-nums">{row.n}</td>
+                        <td className="py-1 pr-2 text-right tabular-nums">{row.returned}</td>
+                        <td className="py-1 pr-2 text-right tabular-nums">
+                          {row.pct !== null ? `${row.pct}%` : "<100"}
+                        </td>
+                        <td className="py-1 text-right tabular-nums">
+                          {row.margin_pct !== null ? `±${row.margin_pct}%` : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

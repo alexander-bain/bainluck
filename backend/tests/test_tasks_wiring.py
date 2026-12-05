@@ -594,6 +594,9 @@ class TestBeatScheduleCompleteness:
         "maintain-futures-chart-cache",
         # #12031 — daily 90-day search_query_logs retention (dry-run until env enabled).
         "enforce-search-log-retention-daily",
+        # #14564 (606: A, 609: A) — nightly /guess return forecast & morning Brier grade.
+        "compute-guess-return-forecast",
+        "grade-guess-return-forecast",
     }
 
     def test_no_missing_entries(self):

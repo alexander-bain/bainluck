@@ -4057,6 +4057,93 @@ class GuessCardUserRating(Base):
     )
 
 
+class GuessReturnModelRun(Base):
+    """Nightly return-forecast model rules + aggregate plain rate (#14564, 606: A, 609: A)."""
+
+    __tablename__ = "guess_return_model_runs"
+
+    day_pt: Mapped[date] = mapped_column(Date, primary_key=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    plain_rate_pct: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    rules_json: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    estimated_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, server_default="0.0")
+    cap_usd: Mapped[float] = mapped_column(Float, nullable=False, server_default="0.5")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class GuessReturnUserForecast(Base):
+    """Per-signed-in-user daily return forecast and next-day settlement (#14564, 609: A)."""
+
+    __tablename__ = "guess_return_user_forecasts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    day_pt: Mapped[date] = mapped_column(Date, nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    predicted_pct: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    basis_text: Mapped[str] = mapped_column(String(240), nullable=False)
+    signals_json: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    self_forecast: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    asks_accepted: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    returned_next_day: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    played_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    settled_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "day_pt",
+            "user_id",
+            name="uq_guess_return_user_forecasts_day_user",
+        ),
+        Index("ix_guess_return_user_forecasts_user_day", "user_id", "day_pt"),
+    )
+
+
+class GuessReturnDailyGrade(Base):
+    """Morning grade comparing return forecast vs plain return rate (#14564, 606: A)."""
+
+    __tablename__ = "guess_return_daily_grades"
+
+    day_pt: Mapped[date] = mapped_column(Date, primary_key=True)
+    n_graded: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    actual_return_rate: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    plain_rate_pct: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    model_brier: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    plain_brier: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    model_beats_plain: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    trailing_14d_model_brier: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    trailing_14d_plain_brier: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    trailing_14d_days: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    model_behind_plain_14d: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+    graded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class GuessReturnCount(Base):
     """Aggregate daily-game return counter (#14505 Piece 3, 569: A).
 

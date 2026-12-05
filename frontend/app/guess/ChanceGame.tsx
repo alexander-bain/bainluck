@@ -109,6 +109,23 @@ import {
 } from "@/lib/guess/dailyCheckIn";
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
 import { clearGame, loadGame, loadLastPlayerName, saveGame, saveLastPlayerName, type Phase, type SavedGame } from "@/lib/guess/storage";
+import {
+  defaultReturnForecastConfig,
+  evaluateReturnForecast,
+  fetchReturnForecast,
+  readFirstSessionSelections,
+  recordReturnForecastPlayActivity,
+  recordReturnForecastSelection,
+  resolveLocalReturnStage,
+  saveFirstSessionAskAccepted,
+  saveFirstSessionSelfForecast,
+  updateFirstSessionReturnPct,
+  type LocalReturnResolution,
+  type ReturnAskKind,
+  type ReturnForecastResponse,
+  type ReturnForecastStage,
+  type ReturnSelfForecast,
+} from "@/lib/guess/returnForecast";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
 import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
@@ -167,6 +184,85 @@ const PRIMARY =
 const QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
 const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
+
+function ReturnForecastCard({
+  forecast,
+  selfForecast,
+  onChooseSelf,
+  showSelfForecast = false,
+  className = PANEL,
+}: {
+  forecast: { pct: number | null; basis: string };
+  selfForecast: ReturnSelfForecast | null;
+  onChooseSelf: (val: ReturnSelfForecast) => void;
+  showSelfForecast?: boolean;
+  className?: string;
+}) {
+  const hasNumber = forecast.pct !== null;
+  if (!hasNumber && !showSelfForecast) {
+    return null;
+  }
+
+  const selfPrompt = (
+    <>
+      <div className="text-xs font-black text-text-primary">Back tomorrow?</div>
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        {(
+          [
+            { value: "yes", label: "Yes" },
+            { value: "maybe", label: "Maybe" },
+            { value: "no", label: "No" },
+          ] as const
+        ).map((opt) => {
+          const selected = selfForecast === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => onChooseSelf(opt.value)}
+              data-testid={`return-self-${opt.value}`}
+              className={`min-h-[44px] rounded-2xl border-2 px-2 text-sm font-black active:scale-95 ${
+                selected
+                  ? "border-text-primary bg-text-primary text-white"
+                  : "border-surface-border bg-surface-card text-text-primary"
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+
+  if (!hasNumber) {
+    return (
+      <section className={className} data-testid="return-self-forecast">
+        {selfPrompt}
+      </section>
+    );
+  }
+
+  return (
+    <section className={className} data-testid="return-forecast-card">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-sm font-black text-text-primary">Chance you&apos;re back tomorrow</span>
+        <span className="text-lg font-black tabular-nums text-text-primary" data-testid="return-forecast-pct">
+          {forecast.pct}%
+        </span>
+      </div>
+      <p className="mt-1 text-sm font-medium text-text-primary" data-testid="return-forecast-basis">
+        {forecast.basis}
+      </p>
+      {showSelfForecast && (
+        <div className="mt-3 border-t border-surface-border pt-3" data-testid="return-self-forecast">
+          {selfPrompt}
+        </div>
+      )}
+    </section>
+  );
+}
 
 // The chance of winning is an estimate from played-out games, so
 // it never prints a flat 0% or 100% while cards are still to come.
@@ -830,6 +926,16 @@ export default function ChanceGame({
   const [unhideBusyId, setUnhideBusyId] = useState<number | null>(null);
   const [moderationError, setModerationError] = useState<string | null>(null);
   const [cardVotes, setCardVotes] = useState<Record<string, CardRatingVote>>({});
+  const [returnConfig, setReturnConfig] = useState<ReturnForecastResponse>(() => defaultReturnForecastConfig(pack.id));
+  const [localReturnState, setLocalReturnState] = useState<LocalReturnResolution>({
+    stage: "first_session",
+    line: null,
+  });
+  const [returnSelfForecast, setReturnSelfForecast] = useState<ReturnSelfForecast | null>(null);
+  const [returnAsksAccepted, setReturnAsksAccepted] = useState<ReturnAskKind[]>([]);
+  const [settledOnHomeThisVisit, setSettledOnHomeThisVisit] = useState(false);
+  const resolvedPackRef = useRef<string | null>(null);
+  const returnActivityRef = useRef<Set<string>>(new Set());
   // When the card in front of the current player was shown, to time the decision.
   const shownAt = useRef<{ at: string; time: number }>({ at: "", time: 0 });
   const savedKeysRef = useRef<Set<string>>(new Set());
@@ -860,9 +966,125 @@ export default function ChanceGame({
   }, [pack.id, dailyCheckIn]);
 
   useEffect(() => {
+    if (isLegacyPack) return;
+    let cancelled = false;
+    const localSel = readFirstSessionSelections(pack.id);
+    setReturnSelfForecast(localSel.selfForecast);
+    setReturnAsksAccepted(localSel.asksAccepted);
+    void fetchReturnForecast(pack.id).then((cfg) => {
+      if (cancelled) return;
+      setReturnConfig(cfg);
+      if (cfg.self_forecast) setReturnSelfForecast(cfg.self_forecast);
+      if (Array.isArray(cfg.asks_accepted) && cfg.asks_accepted.length > 0) {
+        setReturnAsksAccepted((prev) => {
+          const merged = [...prev];
+          for (const ask of cfg.asks_accepted ?? []) {
+            if (!merged.includes(ask)) merged.push(ask);
+          }
+          return merged;
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pack.id, isLegacyPack]);
+
+  useEffect(() => {
     recordFunnelStep("G", "arrived");
     checkAndRecordFunnelReturn("G");
   }, [pack.id]);
+
+  const doneCardsCount = game.here[0]?.guesses.filter((g) => g !== null).length ?? 0;
+  const liveReturnForecast = useMemo(
+    () =>
+      evaluateReturnForecast(returnConfig, {
+        easy_finished: doneCardsCount >= pack.perRound || game.phase === "round" || game.phase === "results",
+        all_finished: game.phase === "results" || doneCardsCount >= total,
+        self_forecast: returnSelfForecast,
+        asks_accepted: returnAsksAccepted,
+      }),
+    [returnConfig, doneCardsCount, pack.perRound, game.phase, total, returnSelfForecast, returnAsksAccepted],
+  );
+
+  useEffect(() => {
+    if (isLegacyPack) return;
+    if (resolvedPackRef.current !== pack.id) {
+      resolvedPackRef.current = pack.id;
+      setSettledOnHomeThisVisit(false);
+      setLocalReturnState(resolveLocalReturnStage(pack.id, liveReturnForecast.pct));
+    } else if (localReturnState.stage === "first_session") {
+      updateFirstSessionReturnPct(pack.id, liveReturnForecast.pct);
+    }
+  }, [isLegacyPack, pack.id, liveReturnForecast.pct, localReturnState.stage]);
+
+  const effectiveReturnStage: ReturnForecastStage =
+    localReturnState.stage === "done"
+      ? "done"
+      : returnConfig.mode === "account"
+        ? (returnConfig.stage ?? "first_session")
+        : localReturnState.stage;
+
+  useEffect(() => {
+    if (isLegacyPack) return;
+    if (returnConfig.mode === "account" && returnConfig.stage === "first_return") {
+      const ackKey = `${pack.id}:grade_shown`;
+      if (!returnActivityRef.current.has(ackKey)) {
+        returnActivityRef.current.add(ackKey);
+        void recordReturnForecastPlayActivity(pack.id, "grade_shown");
+      }
+      return;
+    }
+    if (effectiveReturnStage !== "first_session") return;
+    const stages: Array<"started" | "easy_finished" | "all_finished"> = [];
+    if (doneCardsCount >= 1) stages.push("started");
+    if (doneCardsCount >= pack.perRound || game.phase === "round" || game.phase === "results") stages.push("easy_finished");
+    if (game.phase === "results" || doneCardsCount >= total) stages.push("all_finished");
+    for (const stage of stages) {
+      const key = `${pack.id}:${stage}`;
+      if (!returnActivityRef.current.has(key)) {
+        returnActivityRef.current.add(key);
+        void recordReturnForecastPlayActivity(pack.id, stage);
+      }
+    }
+  }, [
+    isLegacyPack,
+    pack.id,
+    pack.perRound,
+    total,
+    doneCardsCount,
+    game.phase,
+    returnConfig.mode,
+    returnConfig.stage,
+    effectiveReturnStage,
+  ]);
+
+  const returnSettlementLine =
+    effectiveReturnStage !== "first_return"
+      ? null
+      : returnConfig.mode === "account"
+        ? (returnConfig.yesterday?.line ?? null)
+        : localReturnState.line;
+
+  const chooseReturnSelfForecast = useCallback(
+    (choice: ReturnSelfForecast) => {
+      if (isLegacyPack || effectiveReturnStage !== "first_session") return;
+      setReturnSelfForecast(choice);
+      saveFirstSessionSelfForecast(pack.id, choice);
+      void recordReturnForecastSelection(pack.id, { self_forecast: choice });
+    },
+    [isLegacyPack, effectiveReturnStage, pack.id],
+  );
+
+  const acceptReturnAsk = useCallback(
+    (ask: ReturnAskKind) => {
+      if (isLegacyPack || effectiveReturnStage !== "first_session") return;
+      setReturnAsksAccepted((prev) => (prev.includes(ask) ? prev : [...prev, ask]));
+      saveFirstSessionAskAccepted(pack.id, ask);
+      void recordReturnForecastSelection(pack.id, { ask_accepted: ask });
+    },
+    [isLegacyPack, effectiveReturnStage, pack.id],
+  );
 
   const answerDailyCheckIn = useCallback(
     (answerValue: string) => {
@@ -1098,6 +1320,7 @@ export default function ChanceGame({
     if (named.length > 0 && named[0].toLowerCase() !== "you") {
       saveLastPlayerName(named[0]);
     }
+    if (effectiveReturnStage === "first_return") setSettledOnHomeThisVisit(true);
     setNameDraft("");
     setBoardNameDraft("");
     savedKeysRef.current.clear();
@@ -1114,10 +1337,11 @@ export default function ChanceGame({
       is_legacy_pack: isLegacyPack,
     });
     setGame((g) => ({ phase: "play", index: 0, turn: 0, here: all.map((n) => emptyEntry(pack, n, "here")), link: g.link }));
-  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack]);
+  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack, effectiveReturnStage]);
 
   const carryOn = useCallback(() => {
     if (!saved) return;
+    if (effectiveReturnStage === "first_return") setSettledOnHomeThisVisit(true);
     if (!isLegacyPack && saved.groupCode && !groupCode) {
       setGroupCode(saved.groupCode);
       void loadBoard(saved.groupCode);
@@ -1127,7 +1351,7 @@ export default function ChanceGame({
     setPendingJoinBoard(false);
     setGame({ phase: saved.phase, index: saved.index, turn: saved.turn, here: saved.here, link: saved.link });
     setSaved(null);
-  }, [saved, isLegacyPack, groupCode, loadBoard]);
+  }, [saved, isLegacyPack, groupCode, loadBoard, effectiveReturnStage]);
 
   const startOver = useCallback(() => {
     clearGame(pack.id);
@@ -1669,6 +1893,12 @@ export default function ChanceGame({
             </div>
           )}
 
+          {!isLegacyPack && effectiveReturnStage === "first_return" && returnSettlementLine && (
+            <div className={PANEL} data-testid="return-settlement">
+              <div className="text-sm font-black text-text-primary">{returnSettlementLine}</div>
+            </div>
+          )}
+
           {saved && (
             <div className={PANEL} data-testid="saved-game">
               <div className="text-sm font-black text-text-primary">
@@ -1907,6 +2137,14 @@ export default function ChanceGame({
               {joinNames(earlier)} played this card earlier. You see {earlier.length === 1 ? "that guess" : "those guesses"} after you lock in.
             </p>
           )}
+          {!isLegacyPack && effectiveReturnStage === "first_session" && (
+            <ReturnForecastCard
+              forecast={liveReturnForecast}
+              selfForecast={returnSelfForecast}
+              onChooseSelf={chooseReturnSelfForecast}
+              className={`${PANEL} mt-2`}
+            />
+          )}
         </div>
       </div>
     );
@@ -2100,6 +2338,7 @@ export default function ChanceGame({
                 canShare={canShare}
                 testId="step-share-panel"
                 onShared={(method) => {
+                  acceptReturnAsk("challenge");
                   recordFunnelStep("G", "invite_sent", { flushImmediately: true });
                   trackGuessLinkShare({
                     guess_day: pack.id,
@@ -2111,6 +2350,13 @@ export default function ChanceGame({
                 }}
               />
             </details>
+          )}
+          {!isLegacyPack && effectiveReturnStage === "first_session" && (
+            <ReturnForecastCard
+              forecast={liveReturnForecast}
+              selfForecast={returnSelfForecast}
+              onChooseSelf={chooseReturnSelfForecast}
+            />
           )}
         </div>
       </div>
@@ -2288,6 +2534,21 @@ export default function ChanceGame({
           </div>
         )}
 
+        {!isLegacyPack && effectiveReturnStage === "first_session" && (
+          <ReturnForecastCard
+            forecast={liveReturnForecast}
+            selfForecast={returnSelfForecast}
+            onChooseSelf={chooseReturnSelfForecast}
+            showSelfForecast
+          />
+        )}
+
+        {!isLegacyPack && effectiveReturnStage === "first_return" && returnSettlementLine && !settledOnHomeThisVisit && (
+          <section className={PANEL} data-testid="return-settlement">
+            <p className="text-sm font-bold text-text-primary">{returnSettlementLine}</p>
+          </section>
+        )}
+
         <section className={PANEL} data-testid="share">
           <div className="text-sm font-black text-text-primary">
             Which friend could beat {challengeScore}? 🤔
@@ -2339,6 +2600,7 @@ export default function ChanceGame({
             canShare={canShare}
             testId="share-panel"
             onShared={(method) => {
+              acceptReturnAsk("challenge");
               recordFunnelStep("G", "invite_sent", { flushImmediately: true });
               trackGuessLinkShare({
                 guess_day: pack.id,
@@ -2389,8 +2651,14 @@ export default function ChanceGame({
           <AccountPitchCard
             moment="first_guess_finish"
             testId="guess-account-pitch"
-            onSignInGoogle={auth.signInWithGoogle}
-            onSignInApple={auth.signInWithApple}
+            onSignInGoogle={() => {
+              acceptReturnAsk("account");
+              void auth.signInWithGoogle();
+            }}
+            onSignInApple={() => {
+              acceptReturnAsk("account");
+              void auth.signInWithApple();
+            }}
             onDismiss={() => {
               dismissMoment("first_guess_finish");
               setPitchDismissed(true);

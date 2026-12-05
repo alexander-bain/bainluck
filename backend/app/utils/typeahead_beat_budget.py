@@ -2243,7 +2243,14 @@ def free_background_slots(
 #: 155 -> 156, explicit 118 -> 119, fall-through UNMOVED at 37
 #: (`write-guess-daily-cards`, daily 03:00 UTC = evening PT on `background`,
 #: bounded `<= 4` LLM calls / `<= 24k` tokens / `<= $0.25` per night).
-BACKGROUND_BEAT_COUNT = 156
+#: RE-DERIVED at builder-e/14564-return-forecast (#14564, 606: A):
+#: 156 -> 158, explicit 119 -> 121, fall-through UNMOVED at 37
+#: (`compute-guess-return-forecast` daily 03:15 UTC on `background`, bounded
+#: `<= 1` LLM call / `$0.50` daily cap, skipped until `>= 20` settled outcomes;
+#: `grade-guess-return-forecast` daily 15:15 UTC on `background`, pure SQL
+#: grading + 60d retention prune). Census over assembled `beat_schedule`:
+#: `explicit 121 implicit 37 total 158`.
+BACKGROUND_BEAT_COUNT = 158
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

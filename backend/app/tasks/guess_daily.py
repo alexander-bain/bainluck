@@ -196,3 +196,48 @@ async def run_guess_daily_maintenance(
         "fallback_reason": fallback_reason,
         **swept,
     }
+
+
+async def run_compute_guess_return_forecast(
+    *,
+    now_utc: Optional[datetime] = None,
+    target_day: Optional[date] = None,
+    client: Any = None,
+) -> dict[str, Any]:
+    """Nightly PT task recording 28d Door G return counts for tomorrow's /guess set (Call 146: no LLM)."""
+    from app.utils.guess_return_forecast import run_nightly_return_forecast
+
+    del client  # Call 146: nightly model call stays off.
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    day = target_day or (today_pt(now) + timedelta(days=1))
+
+    async with get_task_session() as db:
+        return await run_nightly_return_forecast(
+            db,
+            target_day=day,
+            reference_time=now,
+            client=None,
+        )
+
+
+async def run_grade_guess_return_forecast(
+    *,
+    now_utc: Optional[datetime] = None,
+    graded_day: Optional[date] = None,
+) -> dict[str, Any]:
+    """Morning PT task grading yesterday's /guess return forecasts against plain rate (#14564)."""
+    from app.utils.guess_return_forecast import run_morning_return_forecast_grade
+
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    day = graded_day or (today_pt(now) - timedelta(days=2))
+
+    async with get_task_session() as db:
+        return await run_morning_return_forecast_grade(
+            db,
+            graded_day=day,
+            reference_time=now,
+        )
