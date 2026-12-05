@@ -182,6 +182,27 @@ describe("#14729 rows 2, 3, 4 — waiting screen vs start over, send today's gam
   let root: Root | null = null;
   let postedSteps: string[];
 
+  beforeAll(() => {
+    jest
+      .useFakeTimers({
+        doNotFake: [
+          "nextTick",
+          "setImmediate",
+          "clearImmediate",
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "queueMicrotask",
+        ],
+      })
+      .setSystemTime(new Date("2026-12-04T20:00:00Z"));
+  });
+
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
   beforeEach(() => {
     localStorageShim.clear();
     _resetFunnelQueueForTest();
