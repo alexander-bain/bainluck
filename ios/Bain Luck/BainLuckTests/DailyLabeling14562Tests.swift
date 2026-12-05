@@ -99,6 +99,71 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertFalse(store.hasPendingDailyCards)
     }
 
+    func testServerLabelTriageSurfaceAndBatchPrefixMatchDailyTriage() {
+        let serverDaily = UnifiedBatchSummaryOption14562(
+            batchId: "label-triage-daily-2025-04-15",
+            surface: "label_triage",
+            questionKind: "keep_fix_drop",
+            title: "Today's Discover Cards",
+            shortLabel: "Today's set",
+            intro: "Check today's cards.",
+            exampleCount: 1,
+            totalItems: 10,
+            completedCount: 3
+        )
+        let matchingPrefixOnly = UnifiedBatchSummaryOption14562(
+            batchId: "label-triage-daily-2025-04-16",
+            surface: "custom",
+            questionKind: "keep_fix_drop",
+            title: "Tomorrow's Discover Cards",
+            shortLabel: "Next set",
+            intro: "Check cards.",
+            exampleCount: 1,
+            totalItems: 5,
+            completedCount: 1
+        )
+        let nonDaily = UnifiedBatchSummaryOption14562(
+            batchId: "sports-cleanup-2025-04-15",
+            surface: "category_audit",
+            questionKind: "keep_fix_drop",
+            title: "Sports Cleanup",
+            shortLabel: "Sports",
+            intro: "Audit sports cards.",
+            exampleCount: 1,
+            totalItems: 8,
+            completedCount: 0
+        )
+
+        XCTAssertTrue(serverDaily.isDailyTriage)
+        XCTAssertTrue(matchingPrefixOnly.isDailyTriage)
+        XCTAssertFalse(nonDaily.isDailyTriage)
+
+        let store = DailyLabelingStore14562 {
+            UnifiedBatchListResponse14562(
+                grader: "casey",
+                allowedCategories: ["sports"],
+                dailyStreak: 2,
+                flaggedResolvedCount: 0,
+                flaggedResolvedMessage: nil,
+                dailyStatusMessage: nil,
+                batches: [nonDaily, serverDaily]
+            )
+        }
+        store.apply(batchList: UnifiedBatchListResponse14562(
+            grader: "casey",
+            allowedCategories: ["sports"],
+            dailyStreak: 2,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            dailyStatusMessage: nil,
+            batches: [nonDaily, serverDaily]
+        ))
+
+        XCTAssertEqual(store.primaryDailyBatch?.batchId, "label-triage-daily-2025-04-15")
+        XCTAssertEqual(store.remainingDailyCount, 7)
+        XCTAssertTrue(store.hasPendingDailyCards)
+    }
+
     func testSignedOutAccountIsNeverListedLabeler() async {
         let suiteName = "DailyLabeling14562Tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

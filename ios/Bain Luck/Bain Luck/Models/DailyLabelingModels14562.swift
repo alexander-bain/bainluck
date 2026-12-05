@@ -121,7 +121,10 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
     }
 
     var isDailyTriage: Bool {
-        surface == "daily_triage" || batchId.hasPrefix("daily-")
+        surface == "label_triage"
+            || surface == "daily_triage"
+            || batchId.hasPrefix("label-triage-daily-")
+            || batchId.hasPrefix("daily-")
     }
 }
 
