@@ -1,0 +1,869 @@
+{
+  "allowed_categories": [
+    "sports"
+  ],
+  "already_completed": 0,
+  "batch_id": "label-triage-daily-2025-04-15",
+  "check_score": {
+    "accuracy_pct": 100.0,
+    "checks_correct": 1,
+    "checks_total": 1
+  },
+  "choices": [
+    {
+      "hint": "Good for readers right now",
+      "label": "Keep",
+      "value": "keep"
+    },
+    {
+      "hint": "Worth keeping once wording or detail is fixed",
+      "label": "Fix",
+      "value": "fix"
+    },
+    {
+      "hint": "Does not belong in the feed",
+      "label": "Drop",
+      "value": "drop"
+    }
+  ],
+  "daily_streak": 2,
+  "examples": [
+    {
+      "card": {
+        "category": "Politics",
+        "date_line": "Nov 30, 2026",
+        "footer_note": null,
+        "headline": "Resolving soon: Alberto Núñez Feijóo leads at 88%",
+        "issue_context": "",
+        "layout": "rows",
+        "outcomes": [
+          "Alberto Núñez Feijóo",
+          "Pedro Sánchez"
+        ],
+        "preview_rows": [
+          {
+            "display_value": null,
+            "label": "Alberto Núñez Feijóo",
+            "percent": 88
+          },
+          {
+            "display_value": null,
+            "label": "Pedro Sánchez",
+            "percent": 10
+          }
+        ],
+        "probability_text": null,
+        "source": "",
+        "title": "Next Prime Minister of Spain?",
+        "what_to_check": [
+          "Check if the headline, leader name, number, and date all match cleanly."
+        ]
+      },
+      "correct_answer": "keep",
+      "explanation": "Keep. It states who leads, the exact probability (88%), and when it resolves in plain English.",
+      "item_key": "ex_triage_1",
+      "kind": "keep_fix_drop",
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+      "rule_tip": "Use Keep when a card reads cleanly for a casual fan with no missing or broken facts."
+    },
+    {
+      "card": {
+        "category": "Tech",
+        "date_line": "Dec 31, 2026",
+        "footer_note": null,
+        "headline": null,
+        "issue_context": "",
+        "layout": "bare",
+        "outcomes": [],
+        "preview_rows": [],
+        "probability_text": null,
+        "source": "",
+        "title": "By December 31",
+        "what_to_check": [
+          "Check if a reader scrolling the feed can tell what this card is actually about."
+        ]
+      },
+      "correct_answer": "fix",
+      "explanation": "Fix. Readers only see 'By December 31' and cannot tell what event is supposed to happen by then.",
+      "item_key": "ex_triage_2",
+      "kind": "keep_fix_drop",
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+      "rule_tip": "Use Fix when the underlying topic is real, but the headline or context needs repair before showing it."
+    },
+    {
+      "card": {
+        "category": "Tech",
+        "date_line": "Apr 1, 2027",
+        "footer_note": null,
+        "headline": "14% chance",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "display_value": null,
+            "label": "Yes",
+            "percent": 14
+          },
+          {
+            "display_value": null,
+            "label": "No",
+            "percent": 86
+          }
+        ],
+        "probability_text": null,
+        "source": "",
+        "title": "Jensen Huang divorce?",
+        "what_to_check": [
+          "Check whether personal relationship gossip belongs in a general discovery feed."
+        ]
+      },
+      "correct_answer": "drop",
+      "explanation": "Drop. Personal divorce speculation does not belong on Discover even though odds exist upstream.",
+      "item_key": "ex_triage_3",
+      "kind": "keep_fix_drop",
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+      "rule_tip": "Use Drop for intrusive personal gossip, spam, duplicate noise, or unintelligible markets."
+    },
+    {
+      "card": {
+        "category": "Politics",
+        "date_line": "Nov 30, 2026",
+        "footer_note": null,
+        "headline": "PSOE leads at 98%",
+        "issue_context": "",
+        "layout": "rows",
+        "outcomes": [
+          "PSOE",
+          "PP"
+        ],
+        "preview_rows": [
+          {
+            "display_value": null,
+            "label": "PSOE",
+            "percent": 98
+          },
+          {
+            "display_value": null,
+            "label": "PP",
+            "percent": 2
+          }
+        ],
+        "probability_text": null,
+        "source": "",
+        "title": "Spain General Election Winner",
+        "what_to_check": [
+          "Check if the headline, party name, percentage, and date read clearly for readers."
+        ]
+      },
+      "correct_answer": "keep",
+      "explanation": "Keep. Clear election card with plain percentages and no confusing jargon.",
+      "item_key": "ex_triage_4",
+      "kind": "keep_fix_drop",
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+      "rule_tip": "Cards with clear titles and plain percentages are solid Keep cards."
+    },
+    {
+      "card": {
+        "category": "Tech",
+        "date_line": "Jan 1, 2028",
+        "footer_note": null,
+        "headline": "China Chip Manufacturing Export Restrictions (MATCH... shifted since Nov 19",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "display_value": null,
+            "label": "Yes",
+            "percent": 56
+          },
+          {
+            "display_value": null,
+            "label": "No",
+            "percent": 44
+          }
+        ],
+        "probability_text": null,
+        "source": "",
+        "title": "China Chip Manufacturing Export Restrictions (MATCH ACT) become law?",
+        "what_to_check": [
+          "Check if the headline cuts off mid-word or repeats the title awkwardly."
+        ]
+      },
+      "correct_answer": "fix",
+      "explanation": "Fix. The headline cuts off with 'MATCH...' and misses saying which way the probability moved.",
+      "item_key": "ex_triage_5",
+      "kind": "keep_fix_drop",
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+      "rule_tip": "Truncated ellipsis headlines ('MATCH...') or redundant copy earn Fix rather than Keep."
+    }
+  ],
+  "flagged_resolved_count": 0,
+  "flagged_resolved_message": null,
+  "instructions": [
+    "Keep: clear, accurate, interesting to a casual reader.",
+    "Fix: real topic worth showing, but headline or detail needs work.",
+    "Drop: personal gossip, spam, or empty filler."
+  ],
+  "intro": "Today's Discover cards (2025-04-15): decide whether each real card should be kept for readers, needs wording/detail fixed, or dropped.",
+  "items": [
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 2 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 2 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88002",
+      "kind": "keep_fix_drop",
+      "position": 1,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 15 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 15 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88015",
+      "kind": "keep_fix_drop",
+      "position": 2,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 10 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 10 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88010",
+      "kind": "keep_fix_drop",
+      "position": 3,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 3 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 3 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88003",
+      "kind": "keep_fix_drop",
+      "position": 4,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 9 stands",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 9 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "triage:2025-04-15:80e97710e812",
+      "kind": "keep_fix_drop",
+      "position": 5,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 13 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 13 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88013",
+      "kind": "keep_fix_drop",
+      "position": 6,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 1 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 1 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88001",
+      "kind": "keep_fix_drop",
+      "position": 7,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "Jun 2027",
+        "footer_note": null,
+        "headline": "Colorado Avalanche lead at 18%",
+        "issue_context": "",
+        "layout": "rows",
+        "outcomes": [
+          "Colorado Avalanche",
+          "Florida Panthers"
+        ],
+        "preview_rows": [
+          {
+            "label": "Colorado Avalanche",
+            "percent": 18
+          },
+          {
+            "label": "Florida Panthers",
+            "percent": 15
+          }
+        ],
+        "probability_text": null,
+        "source": "",
+        "title": "Team to win the 2027 Stanley Cup?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "triage:daily_stanley_cup_2027",
+      "kind": "keep_fix_drop",
+      "position": 8,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 12 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 12 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88012",
+      "kind": "keep_fix_drop",
+      "position": 9,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 8 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 8 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88008",
+      "kind": "keep_fix_drop",
+      "position": 10,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 7 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 7 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88007",
+      "kind": "keep_fix_drop",
+      "position": 11,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 5 stands at 14 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 5 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "triage:2025-04-15:d4738b455b46",
+      "kind": "keep_fix_drop",
+      "position": 12,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 14 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 14 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88014",
+      "kind": "keep_fix_drop",
+      "position": 13,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 4 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 4 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88004",
+      "kind": "keep_fix_drop",
+      "position": 14,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2027 Awards",
+        "footer_note": null,
+        "headline": "Jeremiah Smith for the Heisman Trophy is at 86%, with Victor Wembanyama for NBA MVP at 51%",
+        "issue_context": "",
+        "layout": "rows",
+        "outcomes": [
+          "Jeremiah Smith · Heisman",
+          "Victor Wembanyama · NBA MVP"
+        ],
+        "preview_rows": [
+          {
+            "label": "Jeremiah Smith · Heisman",
+            "percent": 86
+          },
+          {
+            "label": "Victor Wembanyama · NBA MVP",
+            "percent": 51
+          }
+        ],
+        "probability_text": null,
+        "source": "",
+        "title": "Major Championships 2027",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "triage:daily_major_awards_2027",
+      "kind": "keep_fix_drop",
+      "position": 15,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 5 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 5 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88005",
+      "kind": "keep_fix_drop",
+      "position": 16,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 6 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 6 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88006",
+      "kind": "keep_fix_drop",
+      "position": 17,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 9 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 9 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88009",
+      "kind": "keep_fix_drop",
+      "position": 18,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    },
+    {
+      "card": {
+        "category": "Sports",
+        "date_line": "2025-07-01",
+        "footer_note": null,
+        "headline": "Synthetic Contender 11 stands at 61 percent right now",
+        "issue_context": "",
+        "layout": "binary",
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 61
+          },
+          {
+            "label": "No",
+            "percent": 39
+          }
+        ],
+        "probability_text": null,
+        "source": "kalshi, polymarket",
+        "title": "Synthetic Contender 11 wins the regional finals?",
+        "what_to_check": [
+          "Check if title, headline, and printed percentages read cleanly for a casual reader."
+        ]
+      },
+      "item_key": "futures:88011",
+      "kind": "keep_fix_drop",
+      "position": 19,
+      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+    }
+  ],
+  "question_kind": "keep_fix_drop",
+  "short_label": "Daily Discover",
+  "surface": "label_triage",
+  "title": "Today's Discover cards (2025-04-15)",
+  "total_items": 19
+}

@@ -1,0 +1,8 @@
+{
+  "access_level": "labeler",
+  "authorized": true,
+  "display_name": "Casey",
+  "email": "labeler@example.com",
+  "method": "account",
+  "user_id": 9001
+}
