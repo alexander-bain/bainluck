@@ -406,6 +406,8 @@ def record_committing_publications(
         "divergent": 0,
         "divergent_same_blend": 0,
         "divergent_blend_changed": 0,
+        "conflict_missing": 0,
+        "diagnosis_errors": 0,
         "missing_row": 0,
     }
     if not by_event:
@@ -476,59 +478,96 @@ def record_committing_publications(
             for p in publications:
                 if (p["event_id"], p["rev"]) in inserted:
                     continue
-                existing = (
-                    connection.execute(
-                        select(
-                            table.c.payload_sha256,
-                            table.c.blend_probability,
-                            table.c.event_status,
-                            table.c.blend_inputs,
-                            table.c.sources,
-                            table.c.blend_tier,
-                            table.c.blend_method,
-                        ).where(
-                            table.c.event_id == p["event_id"],
-                            table.c.rev == p["rev"],
-                        )
+                existing_sha = connection.execute(
+                    select(table.c.payload_sha256).where(
+                        table.c.event_id == p["event_id"],
+                        table.c.rev == p["rev"],
                     )
-                    .mappings()
-                    .one_or_none()
-                )
-                if existing is None:
+                ).scalar_one_or_none()
+                if existing_sha is None:
+                    counts["conflict_missing"] += 1
+                    logger.warning(
+                        "probability publication conflict with no existing row: "
+                        "event=%s rev=%s refused=%s",
+                        p["event_id"],
+                        p["rev"],
+                        p["payload_sha256"],
+                    )
                     continue
-                if existing["payload_sha256"] == p["payload_sha256"]:
+                if existing_sha == p["payload_sha256"]:
                     counts["idempotent"] += 1
                     continue
                 counts["divergent"] += 1
-                diff_fields = _diff_hashed_fields(existing, p)
-                if _blends_equal(
-                    existing["blend_probability"], p["blend_probability"]
-                ):
-                    counts["divergent_same_blend"] += 1
-                    _note_same_blend_divergence(p["event_id"], diff_fields)
-                    continue
-                counts["divergent_blend_changed"] += 1
-                if _claim_blend_divergent_log(
-                    p["event_id"], p["rev"], p["payload_sha256"]
-                ):
-                    logger.error(
-                        "probability publication DIVERGENT under one identity: "
-                        "event=%s rev=%s kept_blend=%s refused_blend=%s "
-                        "kept_status=%s refused_status=%s fields=%s "
-                        "kept=%s refused=%s coverage=%s — the blend changed "
-                        "without the bag revision moving (a non-bag blend input "
-                        "changed, or the revision trigger is absent); the "
-                        "existing row is kept",
+                try:
+                    with connection.begin_nested():
+                        existing = (
+                            connection.execute(
+                                select(
+                                    table.c.blend_probability,
+                                    table.c.event_status,
+                                    table.c.blend_inputs,
+                                    table.c.sources,
+                                    table.c.blend_tier,
+                                    table.c.blend_method,
+                                ).where(
+                                    table.c.event_id == p["event_id"],
+                                    table.c.rev == p["rev"],
+                                )
+                            )
+                            .mappings()
+                            .one_or_none()
+                        )
+                    if existing is None:
+                        counts["conflict_missing"] += 1
+                        logger.warning(
+                            "probability publication conflict row vanished "
+                            "before diagnosis: event=%s rev=%s kept=%s refused=%s",
+                            p["event_id"],
+                            p["rev"],
+                            existing_sha,
+                            p["payload_sha256"],
+                        )
+                        continue
+                    diff_fields = _diff_hashed_fields(existing, p)
+                    if _blends_equal(
+                        existing["blend_probability"], p["blend_probability"]
+                    ):
+                        counts["divergent_same_blend"] += 1
+                        _note_same_blend_divergence(p["event_id"], diff_fields)
+                        continue
+                    counts["divergent_blend_changed"] += 1
+                    if _claim_blend_divergent_log(
+                        p["event_id"], p["rev"], p["payload_sha256"]
+                    ):
+                        logger.error(
+                            "probability publication DIVERGENT under one identity: "
+                            "event=%s rev=%s kept_blend=%s refused_blend=%s "
+                            "kept_status=%s refused_status=%s fields=%s "
+                            "kept=%s refused=%s coverage=%s — the blend changed "
+                            "without the bag revision moving (a non-bag blend input "
+                            "changed, or the revision trigger is absent); the "
+                            "existing row is kept",
+                            p["event_id"],
+                            p["rev"],
+                            _number(existing["blend_probability"]),
+                            p["blend_probability"],
+                            existing["event_status"],
+                            p["event_status"],
+                            ",".join(diff_fields),
+                            existing_sha,
+                            p["payload_sha256"],
+                            p["coverage"],
+                        )
+                except Exception:
+                    counts["diagnosis_errors"] += 1
+                    logger.warning(
+                        "probability publication divergence diagnosis failed: "
+                        "event=%s rev=%s kept=%s refused=%s",
                         p["event_id"],
                         p["rev"],
-                        _number(existing["blend_probability"]),
-                        p["blend_probability"],
-                        existing["event_status"],
-                        p["event_status"],
-                        ",".join(diff_fields),
-                        existing["payload_sha256"],
+                        existing_sha,
                         p["payload_sha256"],
-                        p["coverage"],
+                        exc_info=True,
                     )
     except Exception:
         logger.error(

@@ -301,3 +301,153 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
     finally:
         engine.dispose()
         pp._reset_divergent_log_state_for_tests()
+
+
+def test_idempotent_repeat_reads_only_payload_sha256(monkeypatch):
+    pp._reset_divergent_log_state_for_tests()
+    _install_sqlite_conflict_handler(monkeypatch)
+    engine = _sqlite_session_factory()
+    executed: list[str] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_sql(_conn, _cursor, statement, _params, _ctx, _executemany):
+        if "SELECT " in statement and "probability_publications" in statement:
+            executed.append(statement)
+
+    try:
+        bag = {"polymarket": 0.84}
+        _seed_event_and_kept_pub(
+            engine,
+            event_id=99101,
+            sources=bag,
+            rev=1,
+            status="scheduled",
+            espn_win_prob_home=None,
+            opening_home_probability=0.80,
+        )
+        executed.clear()
+        obs = _obs("betting", None, bag, rev=1)
+        with Session(engine) as s:
+            counts = pp.record_committing_publications(s, [(99101, obs, None)])
+        assert counts["idempotent"] == 1
+        assert counts["divergent"] == 0
+        assert len(executed) == 1
+        assert "payload_sha256" in executed[0]
+        for heavy_col in ("blend_probability", "sources", "blend_inputs", "event_status"):
+            assert heavy_col not in executed[0]
+    finally:
+        engine.dispose()
+        pp._reset_divergent_log_state_for_tests()
+
+
+def test_diagnosis_fault_does_not_roll_back_inserted_rows(monkeypatch, caplog):
+    pp._reset_divergent_log_state_for_tests()
+    _install_sqlite_conflict_handler(monkeypatch)
+    caplog.set_level(logging.WARNING, logger=_LOGGER)
+    engine = _sqlite_session_factory()
+    try:
+        bag = {"polymarket": 0.84}
+        _seed_event_and_kept_pub(
+            engine,
+            event_id=99102,
+            sources=bag,
+            rev=2,
+            status="live",
+            espn_win_prob_home=None,
+            opening_home_probability=0.80,
+        )
+        with Session(engine) as s:
+            ev = s.get(Event, 99102)
+            ev.opening_home_probability = 0.82
+            s.add(
+                Event(
+                    id=99103,
+                    sport_id=1,
+                    external_id="ext_99103",
+                    home_team_name="Home2",
+                    away_team_name="Away2",
+                    commence_time=datetime.now(timezone.utc),
+                    status="live",
+                    win_probability_sources={"mlb": 0.6},
+                    win_probability_sources_rev=1,
+                    box_score_data={},
+                )
+            )
+            s.commit()
+
+        monkeypatch.setattr(
+            pp,
+            "_diff_hashed_fields",
+            lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("unexpected shape")),
+        )
+
+        entries = [
+            (99102, _obs("betting", None, bag, rev=2), None),
+            (99103, _obs("mlb", 0.6, {"mlb": 0.6}, rev=1), None),
+        ]
+        with Session(engine) as s:
+            counts = pp.record_committing_publications(s, entries)
+            s.commit()
+
+        assert counts["inserted"] == 1
+        assert counts["divergent"] == 1
+        assert counts["diagnosis_errors"] == 1
+        assert counts.get("failed", 0) == 0
+
+        with Session(engine) as s:
+            row = (
+                s.query(ProbabilityPublication)
+                .filter(ProbabilityPublication.event_id == 99103)
+                .one_or_none()
+            )
+            assert row is not None
+            assert row.rev == 1
+            assert row.blend_probability == pytest.approx(0.6)
+        assert "divergence diagnosis failed" in caplog.text
+    finally:
+        engine.dispose()
+        pp._reset_divergent_log_state_for_tests()
+
+
+def test_conflict_missing_existing_row_is_counted_under_its_own_key(
+    monkeypatch, caplog
+):
+    pp._reset_divergent_log_state_for_tests()
+    _install_sqlite_conflict_handler(monkeypatch)
+    caplog.set_level(logging.WARNING, logger=_LOGGER)
+    engine = _sqlite_session_factory()
+    try:
+        bag = {"polymarket": 0.84}
+        _seed_event_and_kept_pub(
+            engine,
+            event_id=99104,
+            sources=bag,
+            rev=1,
+            status="scheduled",
+            espn_win_prob_home=None,
+            opening_home_probability=0.80,
+        )
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _delete_before_hash_lookup(
+            _conn, cursor, statement, _params, _ctx, _executemany
+        ):
+            if (
+                "SELECT " in statement
+                and "payload_sha256" in statement
+                and "probability_publications" in statement
+            ):
+                aux = cursor.connection.cursor()
+                aux.execute("DELETE FROM probability_publications WHERE event_id = 99104")
+                aux.close()
+
+        obs = _obs("betting", None, bag, rev=1)
+        with Session(engine) as s:
+            counts = pp.record_committing_publications(s, [(99104, obs, None)])
+        assert counts["inserted"] == 0
+        assert counts["conflict_missing"] == 1
+        assert counts["divergent"] == 0
+        assert "no existing row" in caplog.text
+    finally:
+        engine.dispose()
+        pp._reset_divergent_log_state_for_tests()
