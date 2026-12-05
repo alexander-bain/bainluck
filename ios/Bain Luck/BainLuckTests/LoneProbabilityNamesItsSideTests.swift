@@ -220,7 +220,7 @@ final class LoneProbabilityNamesItsSideTests: XCTestCase {
     func testShareMessageNamesBothSidesBesideTheirOwnNumbers() {
         XCTAssertEqual(
             eventShareMessage(away: "Elena Rybakina", home: "Qinwen Zheng", awayPercent: 72, homePercent: 28),
-            "Elena Rybakina 72% vs Qinwen Zheng 28% on Bain Luck"
+            "Qinwen Zheng 28% chance, Elena Rybakina 72%."
         )
     }
 
@@ -241,7 +241,7 @@ final class LoneProbabilityNamesItsSideTests: XCTestCase {
                 awayPercent: duel[0], homePercent: duel[1]
             )
             XCTAssertTrue(
-                message.contains("\(row.away) \(row.expected)%"),
+                message.contains(", \(row.away) \(row.expected)%."),
                 "share message must attribute \(row.expected)% to \(row.away): \(message)"
             )
             XCTAssertFalse(
@@ -255,7 +255,7 @@ final class LoneProbabilityNamesItsSideTests: XCTestCase {
         let message = eventShareMessage(
             away: "Elena Rybakina", home: "Qinwen Zheng", awayPercent: nil, homePercent: nil
         )
-        XCTAssertEqual(message, "Elena Rybakina vs Qinwen Zheng on Bain Luck")
+        XCTAssertEqual(message, "Elena Rybakina vs Qinwen Zheng on Bain Luck.")
         XCTAssertFalse(message.contains("%"), "a price we do not have is not a price")
     }
 
@@ -264,7 +264,7 @@ final class LoneProbabilityNamesItsSideTests: XCTestCase {
     func testAShareWithHalfAPairQuotesNoNumber() {
         XCTAssertEqual(
             eventShareMessage(away: "A", home: "B", awayPercent: 72, homePercent: nil),
-            "A vs B on Bain Luck"
+            "A vs B on Bain Luck."
         )
     }
 }

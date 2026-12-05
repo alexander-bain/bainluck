@@ -4,6 +4,7 @@ import { Inter, Space_Grotesk } from "next/font/google";
 import FactoryFloor from "./FactoryFloor";
 import { loadFactoryReading } from "./displayReading";
 import { factoryTabTitle, floorVerdict } from "./verdict";
+import RequestWindowPreview from "./RequestWindowPreview";
 
 export const revalidate = 60;
 export const dynamic = "force-dynamic";
@@ -19,6 +20,7 @@ const spaceGrotesk = Space_Grotesk({
   variable: "--factory-heading",
 });
 const loadFactory = cache(loadFactoryReading);
+const showRequestWindowPreview = false;
 
 export async function generateMetadata(): Promise<Metadata> {
   const { data, readFailed, renderedAt, activity } = await loadFactory();
@@ -34,7 +36,10 @@ export default async function FactoryPage() {
   const read = await loadFactory();
   return (
     <div className={`${inter.variable} ${spaceGrotesk.variable}`}>
-      <FactoryFloor {...read} />
+      <FactoryFloor
+        {...read}
+        requestWindowPreview={showRequestWindowPreview ? <RequestWindowPreview /> : undefined}
+      />
     </div>
   );
 }

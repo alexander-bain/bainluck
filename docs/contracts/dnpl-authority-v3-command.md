@@ -146,9 +146,12 @@ they do not erase facts established by earlier steps in the same plan.
 All input is validated before clients are configured. The same explicit
 `DNPL_COMMAND_DATABASE_URL` and `DNPL_COMMAND_REDIS_URL` variables select targets;
 application defaults are never used. Unlike preview, operator PG connections
-permit the selected writes, retaining 150ms statement/lock timeouts, independent
-short controller budgets, NullPool and bounded Redis connections with no retry.
-Both clients are closed even on failure.
+permit the selected writes; both operator and preview open a single-connection
+pool (`pool_size=1`, `max_overflow=0`, `pool_pre_ping=True`) warmed with one
+read-only `SELECT 1` before step execution, with connection `statement_timeout`
+set to `--io-budget-ms`, `lock_timeout` kept at `150ms`, independent short
+controller budgets, and bounded Redis connections with no retry. Both clients
+are closed even on failure.
 
 The existing private run directory receives an exclusive, fsynced `plan.json`
 before any command. It cannot be reused to replay or resume a plan. One actual
@@ -200,10 +203,13 @@ scheduling remain outside a claim of hard end-to-end real-time completion.
 
 Only the explicit operator/preview factories select OperatorAuthorityStore.
 Normal AuthorityStore still refuses budgets above 150ms; producer sampling even
-on the operator subclass delegates to a normal 150ms store. Existing SQL
-statement/lock limits (100ms in control transactions, 150ms connection defaults),
-live preview TTLs, fanout deadlines, writer-observation freshness (120s) and clock
-skew checks are unchanged. A longer preview may consume the observation freshness
+on the operator subclass delegates to a normal 150ms store. Guarded control
+transactions still apply `SET LOCAL` 100ms statement and lock timeouts on every
+write, while the operator/preview connection keeps `150ms` `lock_timeout` and sets
+connection-level `statement_timeout` to `--io-budget-ms` so slow connection
+setup, `BEGIN;`, or read-only samples outside control writes are bounded by the
+run's allowance rather than aborting at 150ms. Live preview TTLs, fanout deadlines,
+writer-observation freshness (120s) and clock skew checks are unchanged. A longer preview may consume the observation freshness
 budget: the runner still refuses before send if it is stale. There is no refresh
 retry or extended writer-exclusion claim.
 

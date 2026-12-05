@@ -239,6 +239,7 @@ struct DailyLabelingView14562: View {
     @EnvironmentObject private var authManager: AuthManager
     @ObservedObject private var labelingStore = DailyLabelingStore14562.shared
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vm: DailyLabelingViewModel14562
     @State private var reminderEnabled = false
@@ -433,9 +434,10 @@ struct DailyLabelingView14562: View {
             if let item = vm.currentItem {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text(detail.title)
+                        Text(Self.formattedHeadingTitle(detail.title))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         Text("\(vm.remainingCount) left")
                             .font(.caption.weight(.bold))
@@ -608,13 +610,13 @@ struct DailyLabelingView14562: View {
             .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(tint.opacity(0.12))
+                    .fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.14))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(tint.opacity(0.45), lineWidth: 1)
+                    .stroke(tint.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1)
             )
-            .foregroundStyle(tint)
+            .foregroundStyle(DS.textPrimary)
         }
         .buttonStyle(.plain)
         .disabled(vm.isSubmitting)
@@ -632,6 +634,39 @@ struct DailyLabelingView14562: View {
         default:
             return Color.accentColor
         }
+    }
+
+    /// Formats any `YYYY-MM-DD` calendar date inside a Daily Labeling heading as `"Fri Dec 4"`.
+    nonisolated static func formattedHeadingTitle(_ rawTitle: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "\\b(\\d{4}-\\d{2}-\\d{2})\\b") else {
+            return rawTitle
+        }
+        let parser = DateFormatter()
+        parser.calendar = Calendar(identifier: .gregorian)
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(identifier: "UTC")
+        parser.dateFormat = "yyyy-MM-dd"
+
+        let display = DateFormatter()
+        display.calendar = Calendar(identifier: .gregorian)
+        display.locale = Locale(identifier: "en_US_POSIX")
+        display.timeZone = TimeZone(identifier: "UTC")
+        display.dateFormat = "EEE MMM d"
+
+        let nsRange = NSRange(rawTitle.startIndex..<rawTitle.endIndex, in: rawTitle)
+        let matches = regex.matches(in: rawTitle, range: nsRange)
+        guard !matches.isEmpty else { return rawTitle }
+
+        var result = rawTitle
+        for match in matches.reversed() {
+            guard match.numberOfRanges > 1,
+                  let range = Range(match.range(at: 1), in: result) else { continue }
+            let iso = String(result[range])
+            if let date = parser.date(from: iso) {
+                result.replaceSubrange(range, with: display.string(from: date))
+            }
+        }
+        return result
     }
 
     private func completedView(detail: UnifiedBatchDetailResponse14562) -> some View {

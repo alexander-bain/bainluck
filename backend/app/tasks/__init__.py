@@ -8543,9 +8543,9 @@ _LIVE_PREWARM_SOFT_LIMIT_S = 24
 )
 def prewarm_live_feed_shapes(self):
     """Republish live-containing feed shapes inside the #2216 60s ceiling (#2236)."""
-    from app.tasks.precompute_category_pages import _prewarm_live_feed_shapes
+    from app.tasks.precompute_category_pages import _prewarm_live_feed_shapes_task_result
 
-    return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes())
+    return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes_task_result())
 
 
 @celery_app.task(bind=True, soft_time_limit=60, time_limit=90, name="app.tasks.refresh_open_commentary")

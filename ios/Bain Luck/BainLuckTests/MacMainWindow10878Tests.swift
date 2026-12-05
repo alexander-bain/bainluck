@@ -66,13 +66,27 @@ final class MacMainWindow10878Tests: XCTestCase {
     // MARK: - Sidebar
 
     func testTheSidebarHasThePhonesFivePlacesInOrder() {
+        let expectedTabs: [AppTab] = ReleaseSurfaces.dailyGameEnabled
+            ? [.myStuff, .discover, .play, .feed, .leagues, .search]
+            : [.myStuff, .discover, .feed, .leagues, .search]
+        let expectedTitles = ReleaseSurfaces.dailyGameEnabled
+            ? ["My Stuff", "Discover", "Play", "Sports", "Browse", "Search"]
+            : ["My Stuff", "Discover", "Sports", "Browse", "Search"]
         XCTAssertEqual(
             MacMainWindow10878.destinations.map(\.tab),
-            [.myStuff, .discover, .feed, .leagues, .search]
+            expectedTabs
         )
         XCTAssertEqual(
             MacMainWindow10878.destinations.map(\.title),
-            ["My Stuff", "Discover", "Sports", "Browse", "Search"]
+            expectedTitles
+        )
+        XCTAssertEqual(
+            MacMainWindow10878.destinations(dailyGameEnabled: true).map(\.tab),
+            [.myStuff, .discover, .play, .feed, .leagues, .search]
+        )
+        XCTAssertEqual(
+            MacMainWindow10878.destinations(dailyGameEnabled: true).map(\.title),
+            ["My Stuff", "Discover", "Play", "Sports", "Browse", "Search"]
         )
         XCTAssertEqual(MacMainWindow10878.quickLinks.map(\.tab), [.preferences, .calibration])
         XCTAssertEqual(MacMainWindow10878.quickLinks.map(\.title), ["Preferences", CalibrationView.readerTitle])

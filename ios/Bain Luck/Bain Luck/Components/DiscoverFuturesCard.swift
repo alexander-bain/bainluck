@@ -185,11 +185,7 @@ struct NativeFuturesDiscoverCard: View {
     }
 
     private var shareMessage: String {
-        if let leader, leader.probability != nil {
-            let heroText = discoverFuturesCardPercentLabel(renderedPercents.first ?? nil, probability: leader.probability)
-            return "\(leader.name) at \(heroText) — \(data.name) on Bain Luck"
-        }
-        return "\(data.name) on Bain Luck"
+        futuresShareMessage(for: data, renderedLeaderPercent: renderedPercents.first ?? nil)
     }
 
     /// #4265 — the caption chain now resolves whole in `DiscoverCaption`, at the
