@@ -205,7 +205,7 @@ enum DailyGameCopy12619 {
     static let followActionLabel = "Follow"
     static let followingActionLabel = "Following"
     static let reminderHeading = "Play again tomorrow"
-    static let reminderBody = "Get one daily reminder when tomorrow's 15 cards open at 6:00 AM PT."
+    static let reminderBody = "One reminder at 9:00 AM on days you have not played."
     static let reminderAcceptCTA = "Remind me tomorrow"
     static let accountHeading = "Save your score"
     static let accountBody = "Sign in to keep today's plays and follows synced across devices."
