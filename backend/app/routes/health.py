@@ -200,6 +200,18 @@ async def api_health_check():
             preview_authority = read_preview_authority_health(_redis_client)
         except Exception:
             preview_authority = None
+    if isinstance(preview_authority, dict):
+        last_rebind_at = None
+        rebind_count_24h = 0
+        if db_ok:
+            try:
+                from app.services.dnpl_auto_rebind import read_auto_rebind_health
+
+                last_rebind_at, rebind_count_24h = await read_auto_rebind_health()
+            except Exception:
+                last_rebind_at, rebind_count_24h = None, 0
+        preview_authority["last_auto_rebind_at"] = last_rebind_at
+        preview_authority["auto_rebind_count_24h"] = rebind_count_24h
 
     from fastapi.responses import JSONResponse
     return JSONResponse(
@@ -217,6 +229,13 @@ async def api_health_check():
                 "elapsed_ms": redis_elapsed_ms,
             },
             "preview_authority": preview_authority,
+            # #14652: unique top-level key for keyword monitors telling both
+            # preview sources bound (true) apart from one or zero bound (false).
+            "dnpl_all_preview_sources_bound": (
+                bool(preview_authority.get("bound"))
+                if isinstance(preview_authority, dict)
+                else None
+            ),
             # #13146 / #13718: rolling 10-minute counts of failed Discover
             # round-up reads on this web process (pure in-memory, 0 I/O).
             "roundup_reads_10m": roundup_reads_10m,
