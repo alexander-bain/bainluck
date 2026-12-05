@@ -165,14 +165,14 @@ final class VerifiedTitleReconciliation9387Tests: XCTestCase {
 
     func testAVerifiedShareNamesTheQuestionAndCarriesNoNumber() throws {
         let message = futuresDetailShareMessage(try detail(F.detailVerified))
-        XCTAssertEqual(message, "NFL Super Bowl Winner on Bain Luck")
+        XCTAssertEqual(message, "NFL Super Bowl Winner on Bain Luck.")
         XCTAssertFalse(message.contains("%"))
     }
 
     func testASourceShareIsUnchanged() throws {
         XCTAssertEqual(futuresDetailShareMessage(try detail(F.detailDefault)),
-                       "Buffalo Bills at 11% — NFL Super Bowl Winner on Bain Luck")
-        XCTAssertEqual(futuresDetailShareMessage(nil), "Check this out on Bain Luck")
+                       "NFL Super Bowl Winner: Buffalo Bills, 11% chance.")
+        XCTAssertEqual(futuresDetailShareMessage(nil), "Check this out on Bain Luck.")
     }
 
     // MARK: - The request on the wire (real APIClient, stubbed server)

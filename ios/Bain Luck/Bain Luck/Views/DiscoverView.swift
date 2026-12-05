@@ -3721,6 +3721,7 @@ struct DiscoverView: View {
             return bainLuckFallbackURL
         }()
         let name = itemName(item)
+        let message = feedItemShareMessage(item)
         return DiscoverCardLikeAction420D(
             itemKey: key,
             isLiked: likedStore.isLiked(key),
@@ -3728,7 +3729,7 @@ struct DiscoverView: View {
             pinId: pinInfo?.id,
             shareURL: shareURL,
             shareTitle: name,
-            shareMessage: name,
+            shareMessage: message,
             onToggle: { toggleLike(key: key, item: item, source: "card") },
             onShare: { recordInteraction(for: item, action: .share, source: ShareSurface.discoverCard.rawValue) }
         )
@@ -3775,6 +3776,17 @@ struct DiscoverView: View {
             if let e = primary?.event { return ("event", e.id) }
             return nil
         }()
+        let effectiveRef = collectionRef
+            ?? primary?.bundle?.roundupCollectionRef
+            ?? primary?.bundle?.themeCollectionRef
+        let shareSentence = bundleShareMessage(
+            title: title,
+            items: items,
+            kind: kind,
+            collectionRef: effectiveRef,
+            isPairedComparison: primary?.bundle?.pairedMetricSet != nil
+                || primary?.bundle?.roundupContract?.pairedMetricSet != nil
+        )
         return DiscoverCardLikeAction420D(
             itemKey: key,
             isLiked: likedStore.isLiked(key),
@@ -3782,7 +3794,7 @@ struct DiscoverView: View {
             pinId: pinInfo?.id,
             shareURL: shareURL,
             shareTitle: title,
-            shareMessage: title,
+            shareMessage: shareSentence,
             onToggle: { toggleLike(key: key, item: primary, source: "card") },
             onShare: {
                 if let primary {
@@ -4156,8 +4168,20 @@ struct DiscoverView: View {
             groupItems: items,
             feedItems: vm.items
         ) {
+            let effectiveRef = collectionRef
+                ?? items.first?.bundle?.roundupCollectionRef
+                ?? items.first?.bundle?.themeCollectionRef
+            let shareSentence = bundleShareMessage(
+                title: title,
+                items: items,
+                kind: kind,
+                collectionRef: effectiveRef,
+                isPairedComparison: items.first?.bundle?.pairedMetricSet != nil
+                    || items.first?.bundle?.roundupContract?.pairedMetricSet != nil
+            )
             CollectionContextMenuItems(
                 slug: setSlug,
+                shareSentence: shareSentence,
                 onCopyLink: {
                     if let primary = items.first {
                         recordInteraction(for: primary, action: .share, source: "copy_link")
