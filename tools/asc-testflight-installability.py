@@ -105,10 +105,10 @@ def call148_external_group_gap(
             f"Call 148 BLOCKED: external group(s) ({names}) hold build {build_version}, "
             f"and Call 148 record at {path} is missing or unreadable (failing closed)."
         )
-    except ValueError as exc:
+    except json.JSONDecodeError as json_err:
         return (
             f"Call 148 BLOCKED: external group(s) ({names}) hold build {build_version}, "
-            f"and Call 148 record at {path} is corrupt ({exc}) (failing closed)."
+            f"and Call 148 record at {path} is corrupt ({json_err}) (failing closed)."
         )
     builds = data.get("builds") if isinstance(data, dict) else None
     entry = builds.get(str(build_version)) if isinstance(builds, dict) else None

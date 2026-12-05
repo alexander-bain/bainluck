@@ -179,9 +179,9 @@ def call148_game_gate(
             f"Call 148 record missing or unreadable at {path} "
             f"(treating build {build_version} as daily game on)"
         )
-    except ValueError as exc:
+    except json.JSONDecodeError as json_err:
         return False, (
-            f"Call 148 record at {path} is corrupt ({exc}) "
+            f"Call 148 record at {path} is corrupt ({json_err}) "
             f"(treating build {build_version} as daily game on)"
         )
     if not isinstance(data, dict) or not isinstance(data.get("builds"), dict):
