@@ -1,5 +1,5 @@
 import { minimalDom } from "../helpers/minimalDom";
-import React, { act } from "react";
+import React, { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 type DomNode = {
@@ -289,5 +289,41 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     await flushUi();
     expect(container.textContent).toContain("Who is playing?");
     expect(container.textContent).not.toMatch(/phone/i);
+  });
+
+  it("renders desktop copy on the very first client frame before any useEffect runs", async () => {
+    setDesktopMatchMedia(true);
+    let effectRan = false;
+    let effectRanAtCommit: boolean | null = null;
+    let capturedTextBeforeEffects = "";
+
+    function FirstFrameProbe() {
+      useEffect(() => {
+        effectRan = true;
+      }, []);
+
+      return (
+        <div
+          ref={(el) => {
+            if (el && effectRanAtCommit === null) {
+              effectRanAtCommit = effectRan;
+              capturedTextBeforeEffects = (el as unknown as DomNode).textContent;
+            }
+          }}
+        >
+          <ChanceGame pack={GUESS_PACK} isLegacyPack={false} isToday={true} />
+        </div>
+      );
+    }
+
+    await act(async () => {
+      root!.render(<FirstFrameProbe />);
+    });
+    await flushUi();
+
+    expect(effectRanAtCommit).toBe(false);
+    expect(capturedTextBeforeEffects).toContain("Who is playing?");
+    expect(capturedTextBeforeEffects).toContain("take turns");
+    expect(capturedTextBeforeEffects).not.toMatch(/phone/i);
   });
 });

@@ -23,7 +23,7 @@
 //   • something to play against when you are first      → the Coin
 //   • easy, medium and hard, and a score for each       → the step screen, Results
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import AccountPitchCard from "@/components/AccountPitchCard";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
@@ -928,29 +928,42 @@ function EditionNotices({
 
 // ---------------------------------------------------------------------------
 
-/** True at Tailwind's `lg` breakpoint (`>= 1024px`) so desktop copy/layout adapt without shifting phone views. */
+const DESKTOP_GUESS_QUERY = "(min-width: 1024px)";
+
+function subscribeDesktopGuess(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => {};
+  }
+  const mq = window.matchMedia(DESKTOP_GUESS_QUERY);
+  if (typeof mq.addEventListener === "function") {
+    mq.addEventListener("change", onStoreChange);
+    return () => mq.removeEventListener("change", onStoreChange);
+  }
+  if (typeof mq.addListener === "function") {
+    mq.addListener(onStoreChange);
+    return () => mq.removeListener(onStoreChange);
+  }
+  return () => {};
+}
+
+function getDesktopGuessSnapshot(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia(DESKTOP_GUESS_QUERY).matches;
+}
+
+function getDesktopGuessServerSnapshot(): boolean {
+  return false;
+}
+
+/** True at Tailwind's `lg` breakpoint (`>= 1024px`) so desktop copy/layout render right on the first client frame while SSR stays `false`. */
 export function useIsDesktopGuess(): boolean {
-  const [isDesktop, setIsDesktop] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return;
-    }
-    const mq = window.matchMedia("(min-width: 1024px)");
-    const sync = () => setIsDesktop(mq.matches);
-    sync();
-    if (typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", sync);
-      return () => mq.removeEventListener("change", sync);
-    }
-    if (typeof mq.addListener === "function") {
-      mq.addListener(sync);
-      return () => mq.removeListener(sync);
-    }
-    return undefined;
-  }, []);
-
-  return isDesktop;
+  return useSyncExternalStore(
+    subscribeDesktopGuess,
+    getDesktopGuessSnapshot,
+    getDesktopGuessServerSnapshot,
+  );
 }
 
 export default function ChanceGame({
