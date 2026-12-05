@@ -1,0 +1,303 @@
+"""#14796 step 1: separate unchanged-blend hash mismatches from real blend divergence."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import logging
+
+import pytest
+from sqlalchemy import BigInteger, create_engine, event
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session
+
+from app.models.models import Base, Event, ProbabilityPublication, Sport
+from app.utils import probability_publication as pp
+
+_LOGGER = "app.utils.probability_publication"
+
+
+@compiles(BigInteger, "sqlite")
+def _bigint_on_sqlite(type_, compiler, **kw):
+    return "INTEGER"
+
+
+@compiles(JSONB, "sqlite")
+def _jsonb_on_sqlite(type_, compiler, **kw):
+    return "JSON"
+
+
+@compiles(ARRAY, "sqlite")
+def _array_on_sqlite(type_, compiler, **kw):
+    return "TEXT"
+
+
+def _obs(source: str, value: float | None, bag: dict, *, rev: int = 1) -> dict:
+    return {
+        "source": source,
+        "value": value,
+        "removed": value is None,
+        "rev": rev,
+        "stamped_at": datetime.now(timezone.utc).isoformat(),
+        "returned_sources": dict(bag),
+        "metadata_keys": [],
+        "prior_txn_row_write": False,
+        "evidence": None,
+    }
+
+
+def _sqlite_session_factory():
+    wanted = [
+        t
+        for t in Base.metadata.sorted_tables
+        if t.name in {"sports", "events", "probability_publications"}
+    ]
+    engine = create_engine("sqlite://")
+
+    @event.listens_for(engine, "connect")
+    def _register_sqlite_clock_timestamp(dbapi_conn, _conn_record):
+        dbapi_conn.create_function(
+            "clock_timestamp", 0, lambda: datetime.now(timezone.utc).isoformat()
+        )
+
+    Base.metadata.create_all(engine, tables=wanted)
+    return engine
+
+
+def _install_sqlite_conflict_handler(monkeypatch):
+    """Emulate `ON CONFLICT DO NOTHING RETURNING` cleanly on SQLite."""
+    from sqlalchemy import insert
+
+    class _CompatInsert:
+        def __init__(self, table):
+            self._stmt = insert(table)
+
+        def values(self, rows):
+            self._stmt = self._stmt.values(rows)
+            return self
+
+        def on_conflict_do_nothing(self, index_elements=None):
+            del index_elements
+            self._stmt = self._stmt.prefix_with("OR IGNORE")
+            return self
+
+        def returning(self, *cols):
+            self._stmt = self._stmt.returning(*cols)
+            return self._stmt
+
+    monkeypatch.setattr(pp, "pg_insert", lambda table: _CompatInsert(table))
+
+
+def _seed_event_and_kept_pub(
+    engine,
+    *,
+    event_id: int,
+    sources: dict,
+    rev: int,
+    status: str,
+    espn_win_prob_home: float | None,
+    opening_home_probability: float | None,
+) -> dict:
+    sport = Sport(id=1, key="basketball_nba", name="NBA", group="Basketball", active=True)
+    event = Event(
+        id=event_id,
+        sport_id=1,
+        external_id=f"ext_{event_id}",
+        home_team_name="Home",
+        away_team_name="Away",
+        commence_time=datetime.now(timezone.utc),
+        status=status,
+        espn_win_prob_home=espn_win_prob_home,
+        opening_home_probability=opening_home_probability,
+        win_probability_sources=dict(sources),
+        win_probability_sources_rev=rev,
+        box_score_data={},
+    )
+    pub = pp.build_publication(
+        event_id=event_id,
+        sources=sources,
+        rev=rev,
+        status=status,
+        espn_win_prob_home=espn_win_prob_home,
+        opening_home_probability=opening_home_probability,
+        observations=[_obs("betting", None, sources, rev=rev)],
+        queued_frame=None,
+    )
+    with Session(engine) as s:
+        if s.get(Sport, 1) is None:
+            s.add(sport)
+        s.add(event)
+        s.add(
+            ProbabilityPublication(
+                **pub,
+                txn_started_at=datetime.now(timezone.utc),
+                recorded_at=datetime.now(timezone.utc),
+            )
+        )
+        s.commit()
+    return pub
+
+
+def test_blends_equal_and_diff_hashed_fields():
+    assert pp._blends_equal(None, None) is True
+    assert pp._blends_equal(0.5, 0.5000001) is True
+    assert pp._blends_equal(0.5, 0.500001) is False
+    assert pp._blends_equal(0.5, None) is False
+
+    kept = pp.build_publication(
+        event_id=10,
+        sources={"polymarket": 0.84},
+        rev=1,
+        status="scheduled",
+        espn_win_prob_home=None,
+        opening_home_probability=0.80,
+        observations=[_obs("betting", None, {"polymarket": 0.84}, rev=1)],
+        queued_frame=None,
+    )
+    refused = pp.build_publication(
+        event_id=10,
+        sources={"polymarket": 0.84},
+        rev=1,
+        status="scheduled",
+        espn_win_prob_home=None,
+        opening_home_probability=0.82,
+        observations=[_obs("betting", None, {"polymarket": 0.84}, rev=1)],
+        queued_frame=None,
+    )
+    assert kept["blend_probability"] == refused["blend_probability"] == 0.84
+    assert kept["payload_sha256"] != refused["payload_sha256"]
+    assert pp._diff_hashed_fields(kept, refused) == ["opening_home_probability"]
+
+
+def test_same_blend_mismatch_is_counted_and_summarized_at_info_never_error(
+    monkeypatch, caplog
+):
+    pp._reset_divergent_log_state_for_tests()
+    _install_sqlite_conflict_handler(monkeypatch)
+    now_s = [100.0]
+    monkeypatch.setattr(pp, "_mono", lambda: now_s[0])
+
+    caplog.set_level(logging.INFO, logger=_LOGGER)
+    engine = _sqlite_session_factory()
+    try:
+        bag = {"polymarket": 0.84}
+        _seed_event_and_kept_pub(
+            engine,
+            event_id=15358590,
+            sources=bag,
+            rev=1,
+            status="scheduled",
+            espn_win_prob_home=None,
+            opening_home_probability=0.80,
+        )
+        # Non-bag `opening_home_probability` moves; `rev` stays 1 and blend stays 0.84.
+        with Session(engine) as s:
+            ev = s.get(Event, 15358590)
+            ev.opening_home_probability = 0.82
+            s.commit()
+
+        obs = _obs("betting", None, bag, rev=1)
+        caplog.clear()
+        with Session(engine) as s:
+            counts1 = pp.record_committing_publications(s, [(15358590, obs, None)])
+        assert counts1["divergent"] == 1
+        assert counts1["divergent_same_blend"] == 1
+        assert counts1["divergent_blend_changed"] == 0
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert not caplog.records  # window not elapsed yet
+
+        # Second mismatch before 60s stays quiet too.
+        now_s[0] = 120.0
+        with Session(engine) as s:
+            counts2 = pp.record_committing_publications(s, [(15358590, obs, None)])
+        assert counts2["divergent_same_blend"] == 1
+        assert not caplog.records
+
+        # Once 60s elapse, one INFO summary emits with count and differing field.
+        now_s[0] = 161.0
+        with Session(engine) as s:
+            counts3 = pp.record_committing_publications(s, [(15358590, obs, None)])
+        assert counts3["divergent_same_blend"] == 1
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        info_records = [r for r in caplog.records if r.name == _LOGGER]
+        assert len(info_records) == 1
+        msg = info_records[0].getMessage()
+        assert info_records[0].levelno == logging.INFO
+        assert "count=3" in msg
+        assert "events=1" in msg
+        assert "opening_home_probability=3" in msg
+    finally:
+        engine.dispose()
+        pp._reset_divergent_log_state_for_tests()
+
+
+def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blends(
+    monkeypatch, caplog
+):
+    pp._reset_divergent_log_state_for_tests()
+    _install_sqlite_conflict_handler(monkeypatch)
+    caplog.set_level(logging.INFO, logger=_LOGGER)
+    engine = _sqlite_session_factory()
+    try:
+        bag = {"kalshi": 0.8, "betting": 0.4}
+        kept_pub = _seed_event_and_kept_pub(
+            engine,
+            event_id=99001,
+            sources=bag,
+            rev=2,
+            status="live",
+            espn_win_prob_home=None,
+            opening_home_probability=None,
+        )
+        # Status flips live -> completed without rev moving; kalshi drops out so blend shifts 0.6 -> 0.4.
+        with Session(engine) as s:
+            ev = s.get(Event, 99001)
+            ev.status = "completed"
+            s.commit()
+
+        obs = _obs("stat_model", None, bag, rev=2)
+        caplog.clear()
+        with Session(engine) as s:
+            counts1 = pp.record_committing_publications(s, [(99001, obs, None)])
+        assert counts1["divergent"] == 1
+        assert counts1["divergent_blend_changed"] == 1
+        assert counts1["divergent_same_blend"] == 0
+
+        err_records = [
+            r for r in caplog.records if r.name == _LOGGER and r.levelno == logging.ERROR
+        ]
+        assert len(err_records) == 1
+        msg = err_records[0].getMessage()
+        assert "DIVERGENT" in msg
+        assert "kept_blend=0.6" in msg
+        assert "refused_blend=0.4" in msg
+        assert "kept_status=live" in msg
+        assert "refused_status=completed" in msg
+        assert "blend" in msg
+        assert "status" in msg
+        assert kept_pub["payload_sha256"] in msg
+
+        # Identical poll repeat on same (event, rev, refused_sha) emits 0 additional ERROR lines.
+        caplog.clear()
+        with Session(engine) as s:
+            counts2 = pp.record_committing_publications(s, [(99001, obs, None)])
+        assert counts2["divergent_blend_changed"] == 1
+        assert not [
+            r for r in caplog.records if r.name == _LOGGER and r.levelno == logging.ERROR
+        ]
+
+        # A distinct refused hash on the same (event, rev) logs a new ERROR line.
+        with Session(engine) as s:
+            ev = s.get(Event, 99001)
+            ev.espn_win_prob_home = 0.25
+            s.commit()
+        with Session(engine) as s:
+            pp.record_committing_publications(s, [(99001, obs, None)])
+        err_records2 = [
+            r for r in caplog.records if r.name == _LOGGER and r.levelno == logging.ERROR
+        ]
+        assert len(err_records2) == 1
+        assert "espn_win_prob_home" in err_records2[0].getMessage()
+    finally:
+        engine.dispose()
+        pp._reset_divergent_log_state_for_tests()
