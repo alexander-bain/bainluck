@@ -284,3 +284,115 @@ def test_assignment_and_planned_order_deleted_before_finalize():
             if isinstance(node, ast.Name) and node.id == name and node.lineno > min(del_lines[name])
         ]
         assert late_uses == [], f"{name} referenced after del at {late_uses}"
+
+
+@pytest.mark.asyncio
+async def test_assignment_covers_post_promotion_trailing_deferred_slot_while_skipping_earlier_banked_slots(
+    monkeypatch,
+):
+    """Trailing banked/deferred slots after last unbanked unit survive mid-loop promote_if_complete (#14845)."""
+    from app.utils.calibration_staged_futures import (
+        attempt_order,
+        advance,
+        note_unit_cancelled,
+        retain_planned_units,
+        slot_ref,
+        unit_key,
+    )
+
+    roster = _roster(80)
+    chunks = plan_units(roster, buckets=8)
+    assert len(chunks) >= 4
+    gen_digest = generation_fingerprint(roster)
+
+    # First mark one chunk as cancelled once so attempt_order places it LAST, after
+    # an unbanked chunk. Bank all chunks except `unbanked_chunk`.
+    deferred_chunk = chunks[0]
+    unbanked_chunk = chunks[-1]
+    assert deferred_chunk.key != unbanked_chunk.key
+
+    cursor = new_staged_cursor(
+        population_version=VERSION,
+        input_fingerprint=pc.staged_unit_fingerprint(),
+        generation_fingerprint=gen_digest,
+        owner=OWNER,
+        generation=1,
+    )
+    cursor, _dropped = retain_planned_units(cursor, chunks)
+    cursor = note_unit_cancelled(cursor, slot_ref(deferred_chunk))
+    for ch in chunks:
+        if ch.key != unbanked_chunk.key:
+            cursor = advance(
+                cursor,
+                ch.key,
+                [_population_row()],
+                owner=OWNER,
+                lease_expires_at=0.0,
+            )
+
+    order = attempt_order(chunks, cursor)
+    assert order[-1].key == deferred_chunk.key
+    assert not cursor.has(unbanked_chunk.key)
+    assert cursor.has(deferred_chunk.key)
+
+    runner = _make_phase_runner(total_budget_ms=1_200_000)
+    saved_cursors = []
+
+    async def _fake_load(**_kwargs):
+        return cursor, "resume", "resumable"
+
+    async def _fake_save(cur, *, terminal="partial", banks_a_unit=True):
+        saved_cursors.append(cur)
+        return True
+
+    monkeypatch.setattr(cmb, "load_staged_cursor", _fake_load)
+    monkeypatch.setattr(cmb, "save_staged_cursor", _fake_save)
+    monkeypatch.setattr(cmb, "STAGED_FUTURES_BUCKETS", 8)
+    monkeypatch.setattr(cmb, "staged_lease", lambda: 0.0)
+    monkeypatch.setattr(pc, "_futures_generation_sql", lambda: "SELECT 1")
+
+    db = _FakeDB(roster)
+    await pc._run_staged_futures(db, runner, lambda frozen: "SELECT 1")
+    # Unbanked chunk finished -> promote_if_complete emptied committed_units ->
+    # trailing deferred_chunk ran next in the same loop without KeyError!
+    assert db.unit_reads >= 2
+    assert saved_cursors
+    assert unit_key(deferred_chunk.key) in saved_cursors[-1].committed_units
+
+
+@pytest.mark.asyncio
+async def test_missing_assignment_records_named_stage_and_continues_other_units(monkeypatch):
+    """If a unit somehow lacks an assignment entry, record a named stage and continue (#14845)."""
+    roster = _roster(40)
+    chunks, partial_cursor, _store = await _install_cursor_store(
+        monkeypatch, roster, bank_fraction=0.25
+    )
+    unbanked = [ch for ch in chunks if not partial_cursor.has(ch.key)]
+    assert len(unbanked) >= 2
+
+    broken_chunk = unbanked[0]
+    healthy_chunk = unbanked[1]
+    drop_mid = broken_chunk.market_ids[0]
+    incomplete_assignment = {
+        int(row.market_id): (str(row.vm_id), bool(row.is_grouped))
+        for row in roster
+        if int(row.market_id) != drop_mid
+    }
+
+    gen_digest = generation_fingerprint(roster)
+    runner = _make_phase_runner(total_budget_ms=1_200_000)
+    runner.defer_rebuild()
+    runner.stash_deferred_rebuild_plan(gen_digest, chunks, incomplete_assignment)
+
+    db = _FakeDB(roster)
+    rows = await pc._run_staged_futures(db, runner, lambda frozen: "SELECT 1", rebuild_only=True)
+    # Skipping broken_chunk leaves the generation partial (never KeyError), while
+    # recording the named stage and executing all remaining healthy unbanked units.
+    assert rows is None
+    assert "staged:unit_missing_assignment" in runner.ledger.stages
+    assert (
+        runner.ledger.stages.get(f"staged:unit_missing_assignment:{broken_chunk.key}")
+        == 1
+    )
+    assert db.unit_reads == len(unbanked) - 1
+    assert healthy_chunk.market_ids[0] in incomplete_assignment

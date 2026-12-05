@@ -6605,6 +6605,7 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
     )
 
     defer_rebuild = False
+    planned_order: tuple = ()
     if chunks:
         # CAL-P016: the roster moves between every pair of hourly beats, so a cursor
         # is now kept and pruned per unit instead of discarded whole. Only units the
@@ -6640,13 +6641,31 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
             and cursor.served_covers(chunks)
             and not cursor.covers(chunks)
         )
+        # CAL-P1301 (#6599): the ATTEMPT order, which is the plan re-sorted so slots
+        # this build has recorded cancelling come last. Not a filter — every planned
+        # unit is in it — and identical to ``chunks`` until a cancellation is
+        # recorded against a slot. Computed here so ``assignment`` covers both
+        # currently-unbanked units AND any trailing slots that become runnable if
+        # completing the last unbanked unit triggers rolling ``promote_if_complete``
+        # mid-loop (#14845).
+        planned_order = attempt_order(chunks, cursor)
         if handoff is None:
+            unbanked_indices = [
+                idx for idx, ch in enumerate(planned_order) if not cursor.has(ch.key)
+            ]
+            if unbanked_indices:
+                last_unbanked = unbanked_indices[-1]
+                runnable_chunks = [
+                    planned_order[idx] for idx in unbanked_indices
+                ] + list(planned_order[last_unbanked + 1:])
+            else:
+                runnable_chunks = []
             needed_market_ids = {
                 int(mid)
-                for chunk in chunks
-                if not cursor.has(chunk.key)
-                for mid in chunk.market_ids
+                for ch in runnable_chunks
+                for mid in ch.market_ids
             }
+            del unbanked_indices, runnable_chunks
             if defer_rebuild:
                 # #14845: Stage 2 will not run in this call, so do not retain a
                 # full 2M-entry assignment dict across finalize/publish. Stash
@@ -6725,11 +6744,6 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
         # Ruling 075, second clause: "we have no carried cost" must not render
         # identically to "the carried cost is zero".
         runner.ledger.record_gauge("staged:prior_unit_reason:unmeasured", 1)
-    # CAL-P1301 (#6599): the ATTEMPT order, which is the plan re-sorted so slots
-    # this build has recorded cancelling come last. Not a filter — every planned
-    # unit is in it — and identical to ``chunks`` until a cancellation is
-    # recorded against a slot. See :func:`attempt_order` for the livelock.
-    planned_order = attempt_order(chunks, cursor)
     # Recorded on EVERY beat, including as a zero: "no slot is deferred" and "the
     # beat never got as far as sorting" must not render the same (gotcha #53).
     runner.ledger.record_gauge(
@@ -6847,6 +6861,24 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
         # Three PARALLEL arrays, one entry per market, unnest-ed back into the
         # (market_id, vm_id, is_grouped) roster the chunk statement joins to.
         market_ids = list(chunk.market_ids)
+        missing_market_ids = [m for m in market_ids if m not in assignment]
+        if missing_market_ids:
+            # #14845: never crash the whole beat on a bare KeyError if a unit
+            # reaches Stage 2 without its assignment; record loudly and advance.
+            runner.ledger.record_stage("staged:unit_missing_assignment", 1)
+            runner.ledger.record_gauge(
+                f"staged:unit_missing_assignment:{chunk.key}",
+                len(missing_market_ids),
+            )
+            logger.error(
+                "calibration staged futures: unit %s missing %d/%d market assignment(s) "
+                "(first=%s) — skipping unit, the beat continues (#14845)",
+                chunk.key,
+                len(missing_market_ids),
+                len(market_ids),
+                missing_market_ids[0],
+            )
+            continue
         try:
             with runner.stage("read:futures_unit"):
                 result = await db.execute(
