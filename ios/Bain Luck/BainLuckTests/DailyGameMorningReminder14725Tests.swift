@@ -102,4 +102,78 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
             .dailyGame
         )
     }
+
+    @MainActor
+    func testSharedStorageWithDailyGameBadgeAndHostOnRequestReminderSchedulesNotification() async {
+        let suiteName = "DailyGameMorningReminder14725Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var added: [UNNotificationRequest] = []
+        let reminder = DailyGameMorningReminder14725(
+            defaults: defaults,
+            addRequestHandler: { req in added.append(req) },
+            cancelRequestsHandler: { _ in },
+            authorizationStatusHandler: { .authorized }
+        )
+
+        XCTAssertFalse(reminder.isEnabled)
+        DailyGameBadge625A.setDailyReminderEnabled(true, defaults: defaults)
+        XCTAssertTrue(reminder.isEnabled)
+        reminder.setEnabled(false)
+        XCTAssertFalse(DailyGameBadge625A.isDailyReminderEnabled(defaults: defaults))
+
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        let accepted = await DailyGameView12619.performReminderOptIn14725(
+            vm: vm,
+            isSignedIn: false,
+            playedToday: true,
+            onRequestReminder: {
+                DailyGameBadge625A.setDailyReminderEnabled(true, defaults: defaults)
+                return true
+            },
+            morningReminder: reminder
+        )
+
+        XCTAssertTrue(accepted)
+        XCTAssertTrue(reminder.isEnabled)
+        XCTAssertTrue(DailyGameBadge625A.isDailyReminderEnabled(defaults: defaults))
+        XCTAssertEqual(added.count, 1)
+        XCTAssertEqual(added[0].identifier, DailyGameMorningReminder14725.notificationIdentifier)
+    }
+
+    #if os(iOS)
+    @MainActor
+    func testNotificationTapSelectsPlayTabWhenSwitchOnAndDiscoverFallbackWhenOff() async throws {
+        let onCoord = NavigationCoordinator()
+        onCoord.usesSidebarQuickLinks = false
+        onCoord.dailyGameEnabledForTabRouting = true
+        onCoord.selectedTab = .discover
+        onCoord.pendingRoute = .dailyChallenge
+
+        NotificationManager.routeDestinationOnIOS(
+            .dailyGame,
+            navCoordinator: onCoord,
+            closePresentations: { $0() }
+        )
+        XCTAssertEqual(onCoord.selectedTab, .play)
+        XCTAssertNil(onCoord.pendingRoute)
+
+        let offCoord = NavigationCoordinator()
+        offCoord.usesSidebarQuickLinks = false
+        offCoord.dailyGameEnabledForTabRouting = false
+        offCoord.selectedTab = .feed
+
+        NotificationManager.routeDestinationOnIOS(
+            .dailyGame,
+            navCoordinator: offCoord,
+            closePresentations: { $0() }
+        )
+        for _ in 0..<40 where offCoord.pendingRoute == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(offCoord.selectedTab, .discover)
+        XCTAssertEqual(offCoord.pendingRoute, .dailyChallenge)
+    }
+    #endif
 }

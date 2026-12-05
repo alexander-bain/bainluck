@@ -396,6 +396,11 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                    navCoordinator?.handleURL(guessURL) == true {
                     return
                 }
+                if navCoordinator?.dailyGameEnabledForTabRouting == true {
+                    navCoordinator?.selectedTab = .play
+                    navCoordinator?.pendingRoute = nil
+                    return
+                }
                 navCoordinator?.navigate(to: .dailyChallenge, tab: .discover)
             }
         case .url(let url):

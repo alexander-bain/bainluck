@@ -15,7 +15,6 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
     nonisolated static let routeKey = "daily_game"
     nonisolated static let kindKey = "daily_game_morning_reminder"
     nonisolated static let morningHour = 9
-    private static let enabledDefaultsKey = "bl_14725_daily_game_morning_reminder_enabled"
 
     typealias AddRequestHandler = @Sendable (UNNotificationRequest) async throws -> Void
     typealias CancelRequestsHandler = @Sendable ([String]) -> Void
@@ -48,12 +47,12 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
     var isEnabled: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return defaults.bool(forKey: Self.enabledDefaultsKey)
+        return DailyGameBadge625A.isDailyReminderEnabled(defaults: defaults)
     }
 
     func setEnabled(_ enabled: Bool) {
         lock.lock()
-        defaults.set(enabled, forKey: Self.enabledDefaultsKey)
+        DailyGameBadge625A.setDailyReminderEnabled(enabled, defaults: defaults)
         lock.unlock()
     }
 
@@ -166,7 +165,7 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
 
     func resetForTests() {
         lock.lock()
-        defaults.removeObject(forKey: Self.enabledDefaultsKey)
+        defaults.removeObject(forKey: DailyGameBadge625A.dailyReminderEnabledDefaultsName)
         lock.unlock()
         cancelRequestsHandler([Self.notificationIdentifier])
     }
