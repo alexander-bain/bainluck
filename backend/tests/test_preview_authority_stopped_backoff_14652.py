@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -312,19 +311,16 @@ async def test_hanging_redis_marker_write_never_blocks_refresher_loop(monkeypatc
     monkeypatch.setattr(blend_preview, "registry", lambda: reg)
     monkeypatch.setattr(worker, "_client", lambda: _HangingAsyncRedis())
 
-    t0 = time.monotonic()
     worker._note_preview_authority_stopped("claim", reg)
-    elapsed_sync = time.monotonic() - t0
-    assert elapsed_sync < 0.02
     assert worker._authority_marker_task is not None
+    assert not worker._authority_marker_task.done()
 
     # Next batch continues without waiting on the hanging Redis set.
-    t1 = time.monotonic()
     await worker._publish_previews(
         [],
         prepare_frames=lambda: pytest.fail("prepare_frames ran while authority halted"),
     )
-    assert (time.monotonic() - t1) < 0.02
+    assert not worker._authority_marker_task.done()
 
     await worker._authority_marker_task
     assert worker.preview_stats["authority_marker_errors"] == 1
