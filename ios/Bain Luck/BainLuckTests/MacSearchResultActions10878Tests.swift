@@ -21,11 +21,12 @@ final class MacSearchResultActions10878Tests: XCTestCase {
 
     /// "dodgers" → Brewers vs Dodgers, event 15330459.
     func testAGameOffersCopyLinkShareAndOpenInNewWindow() {
+        let expected = eventShareURL(15330459, surface: .menu)
         XCTAssertEqual(
             MacSearchResultAction10878.actions(for: .eventDetail(id: 15330459)),
             [
-                .copyLink("https://bainluck.com/events/15330459"),
-                .share(URL(string: "https://bainluck.com/events/15330459")!),
+                .copyLink(expected),
+                .share(URL(string: expected)!),
                 .openInNewWindow(eventID: 15330459),
             ]
         )
@@ -36,41 +37,53 @@ final class MacSearchResultActions10878Tests: XCTestCase {
     /// Open in New Window.
     func testAMarketOffersCopyLinkAndShareOnly() {
         for id in [6173044, 27988771] {
+            let expected = futuresShareURL(id, surface: .menu)
             XCTAssertEqual(
                 MacSearchResultAction10878.actions(for: .futuresDetail(id: id)),
                 [
-                    .copyLink("https://bainluck.com/futures/\(id)"),
-                    .share(URL(string: "https://bainluck.com/futures/\(id)")!),
+                    .copyLink(expected),
+                    .share(URL(string: expected)!),
                 ]
             )
         }
     }
 
-    /// The links are the app's own share URLs, in the `.plain` style Sports and
-    /// My Stuff copy — no tracking query on a link a reader pastes.
-    func testTheLinksAreTheSharedPlainURLs() {
+    /// #14758: Mac Search context-menu links route through the one outgoing share builder
+    /// with `surface: .menu`.
+    func testTheLinksCarryTheMenuShareCampaign() {
         let game = MacSearchResultAction10878.actions(for: .eventDetail(id: 7))
-        XCTAssertEqual(game.first, .copyLink(eventShareURL(7, style: .plain)))
-        XCTAssertEqual(game.dropFirst().first, .share(URL(string: eventShareURL(7, style: .plain))!))
+        XCTAssertEqual(game.first, .copyLink(eventShareURL(7, surface: .menu)))
+        XCTAssertEqual(game.dropFirst().first, .share(URL(string: eventShareURL(7, surface: .menu))!))
         let market = MacSearchResultAction10878.actions(for: .futuresDetail(id: 7))
-        XCTAssertEqual(market.first, .copyLink(futuresShareURL(7, style: .plain)))
-        XCTAssertEqual(market.dropFirst().first, .share(URL(string: futuresShareURL(7, style: .plain))!))
+        XCTAssertEqual(market.first, .copyLink(futuresShareURL(7, surface: .menu)))
+        XCTAssertEqual(market.dropFirst().first, .share(URL(string: futuresShareURL(7, surface: .menu))!))
         for action in game + market {
+            let raw: String
             switch action {
-            case .copyLink(let link): XCTAssertFalse(link.contains("?"), link)
-            case .share(let url): XCTAssertNil(url.query, url.absoluteString)
-            case .openInNewWindow: break
+            case .copyLink(let link): raw = link
+            case .share(let url): raw = url.absoluteString
+            case .openInNewWindow: continue
             }
+            let components = URLComponents(string: raw)
+            let query = Dictionary(
+                uniqueKeysWithValues: (components?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                }
+            )
+            XCTAssertEqual(query["utm_source"], "share")
+            XCTAssertEqual(query["utm_medium"], "native")
+            XCTAssertEqual(query["utm_campaign"], "menu")
         }
     }
 
-    /// #13103: a set / collection row offers Copy Link and Share using `collectionShareURL`.
+    /// #13103 / #14758: a set / collection row offers Copy Link and Share using `collectionShareURL(..., surface: .menu)`.
     func testACollectionOffersCopyLinkAndShareOnly() {
+        let expected = collectionShareURL("mlb-postseason-2026", surface: .menu)
         XCTAssertEqual(
             MacSearchResultAction10878.actions(for: .containerHub(slug: "mlb-postseason-2026", name: "MLB Postseason")),
             [
-                .copyLink("https://bainluck.com/collections/mlb-postseason-2026"),
-                .share(URL(string: "https://bainluck.com/collections/mlb-postseason-2026")!),
+                .copyLink(expected),
+                .share(URL(string: expected)!),
             ]
         )
     }

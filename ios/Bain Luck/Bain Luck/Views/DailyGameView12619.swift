@@ -40,6 +40,7 @@ struct DailyGameView12619: View {
     private struct DailyGameShareItem12619: Identifiable {
         let id = UUID()
         let text: String
+        let dayPT: String
     }
 
     init(
@@ -184,6 +185,14 @@ struct DailyGameView12619: View {
             }
         ) { item in
             DailyGameShareSheet12619(text: item.text)
+                .onAppear {
+                    AnalyticsService.trackShareOpened(
+                        contentType: OutgoingShareContentType14758.game.rawValue,
+                        itemId: item.dayPT,
+                        method: "native",
+                        sourceSection: OutgoingShareSurface14758.game.rawValue
+                    )
+                }
         }
     }
 
@@ -1354,7 +1363,7 @@ struct DailyGameView12619: View {
             groupCode: result.groupCode
         )
         vm.recordChallengeInviteSent()
-        let shareItem = DailyGameShareItem12619(text: shareText)
+        let shareItem = DailyGameShareItem12619(text: shareText, dayPT: dayPT)
         if boardNamePromptPurpose != nil {
             queuedShareItemAfterNameSheet = shareItem
             boardNamePromptPurpose = nil

@@ -181,7 +181,7 @@ struct NativeFuturesDiscoverCard: View {
     }
 
     private var shareURL: URL {
-        URL(string: futuresShareURL(data.id, style: .nativeCard)) ?? bainLuckFallbackURL
+        URL(string: futuresShareURL(data.id, surface: .card)) ?? bainLuckFallbackURL
     }
 
     private var shareMessage: String {

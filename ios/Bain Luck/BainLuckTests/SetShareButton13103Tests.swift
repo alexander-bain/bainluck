@@ -18,33 +18,29 @@ final class SetShareButton13103Tests: XCTestCase {
         return try makeDecoder().decode(FeedItem.self, from: data)
     }
 
-    func testCollectionShareURLBuildsCanonicalPlainLink() {
+    func testCollectionShareURLBuildsOutgoingCampaignLink() {
         XCTAssertEqual(
             collectionShareURL("oscars-2027"),
-            "https://bainluck.com/collections/oscars-2027"
+            "https://bainluck.com/collections/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=oscars-2027"
         )
         XCTAssertEqual(
             collectionShareURL("machinery-nfl-week"),
-            "https://bainluck.com/collections/machinery-nfl-week"
+            "https://bainluck.com/collections/machinery-nfl-week?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=machinery-nfl-week"
         )
         XCTAssertEqual(
             collectionShareURL("roundup-cfb-playoff-picture"),
-            "https://bainluck.com/collections/roundup-cfb-playoff-picture"
-        )
-        XCTAssertFalse(
-            collectionShareURL("oscars-2027").contains("?"),
-            "Set share URLs must be clean `bainluck.com/collections/<slug>` links for message previews"
+            "https://bainluck.com/collections/roundup-cfb-playoff-picture?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=roundup-cfb-playoff-picture"
         )
         XCTAssertEqual(
             collectionShareURL("  oscars-2027  "),
-            "https://bainluck.com/collections/oscars-2027"
+            "https://bainluck.com/collections/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=oscars-2027"
         )
     }
 
     func testContainerHubShareLinkURLAndShareInstrumentationRow() {
         XCTAssertEqual(
             ContainerHubView.shareLinkURL(slug: "oscars-2027").absoluteString,
-            "https://bainluck.com/collections/oscars-2027"
+            "https://bainluck.com/collections/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=page&content_type=collection&item_id=oscars-2027"
         )
 
         let event = ShareInstrumentation.shareOpenedEvent(
@@ -185,7 +181,10 @@ final class SetShareButton13103Tests: XCTestCase {
         defer { SetShareSheetPresenter13103.shared.testInterceptPresent = nil }
 
         SetShareSheetPresenter13103.shared.present(urlString: collectionShareURL("oscars-2027"))
-        XCTAssertEqual(captured.map(\.absoluteString), ["https://bainluck.com/collections/oscars-2027"])
+        XCTAssertEqual(
+            captured.map(\.absoluteString),
+            ["https://bainluck.com/collections/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=oscars-2027"]
+        )
     }
 
     func testEverySetSurfaceWiresShareButtonAndPressAndHoldMenu() throws {
@@ -203,7 +202,7 @@ final class SetShareButton13103Tests: XCTestCase {
 
         let menuSource = try String(contentsOf: appRoot.appendingPathComponent("Components/CardContextMenu.swift"), encoding: .utf8)
         XCTAssertTrue(menuSource.contains("struct CollectionContextMenuItems: View"))
-        XCTAssertTrue(menuSource.contains("let url = collectionShareURL(slug)"))
+        XCTAssertTrue(menuSource.contains("let url = collectionShareURL(slug, surface: surface)"))
         XCTAssertTrue(menuSource.contains("SetShareSheetPresenter13103.shared.present(urlString: url)"))
 
         let discoverSource = try String(contentsOf: appRoot.appendingPathComponent("Views/DiscoverView.swift"), encoding: .utf8)
@@ -271,7 +270,7 @@ final class SetShareButton13103Tests: XCTestCase {
                 ),
                 card: previewCard
             )?.absoluteString,
-            "https://bainluck.com/collections/machinery-unpublished-test"
+            "https://bainluck.com/collections/machinery-unpublished-test?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=machinery-unpublished-test"
         )
     }
 
