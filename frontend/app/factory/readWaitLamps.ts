@@ -9,7 +9,7 @@ const REST_PAGE_SIZE = 100;
 const REST_QUOTA_RESERVE = 6;
 // The browser checks once a minute. A 45-second shared reading keeps a
 // healthy source under two minutes without polling between visits.
-// At that cadence the public REST quota runs low, so the issue view covers the rest of the hour until the quota resets.
+// The issue view checks visibility and supplies the text when the public REST quota runs low.
 const READ_INTERVAL_MS = 45_000;
 const READ_TIMEOUT_MS = 4_500;
 const REST_TIMEOUT_MS = 2_500;
@@ -45,16 +45,32 @@ type ThreadComment = {
   author_association?: string;
 };
 
-function comments(timeline: Timeline) {
-  return timeline.edges.flatMap(edge => {
+function comments(timeline: Timeline, documented: ReadonlyMap<number, ThreadComment>) {
+  const ids: number[] = [];
+  const withheld: number[] = [];
+  const visible: ThreadComment[] = [];
+  for (const edge of timeline.edges) {
     const node = edge?.node;
-    if (node?.__typename !== "IssueComment" || node.isHidden || node.isMinimized ||
-        typeof node.databaseId !== "number" || !Number.isSafeInteger(node.databaseId)) return [];
-    return [{
-      id: node.databaseId, body: node.body, created_at: node.createdAt,
+    if (node?.__typename !== "IssueComment" || typeof node.databaseId !== "number" ||
+        !Number.isSafeInteger(node.databaseId)) continue;
+    const id = node.databaseId;
+    ids.push(id);
+    if (node.isHidden || node.isMinimized) {
+      withheld.push(id);
+      continue;
+    }
+    if (node.isHidden !== false || node.isMinimized !== false) {
+      throw new Error("NOW did not confirm comment visibility");
+    }
+    // The view confirms visibility and can include a newer edit than REST.
+    const restBody = documented.get(id)?.body;
+    const body = typeof node.body === "string" && node.body !== restBody ? node.body : restBody;
+    visible.push({
+      id, body, created_at: node.createdAt,
       author_association: node.authorAssociation,
-    }];
-  });
+    });
+  }
+  return { ids, withheld, visible };
 }
 
 function rolloverIssue(recent: ThreadComment[], issue: number) {
@@ -102,12 +118,11 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
     return state.reading;
   }
 
-  async function refreshFromRest(issue: number, state: IssueReading, signal: AbortSignal) {
+  async function readDocumentedComments(issue: number, state: IssueReading) {
     const started = now();
-    const posts = { ...state.posts };
-    const fromThisIssue: IssueReading["posts"] = {};
-    let lastComment = state.lastComment ?? 0;
-    let nextIssue: number | undefined;
+    if (started < restPausedUntil) return;
+    const signal = AbortSignal.timeout(REST_TIMEOUT_MS);
+    const documented = new Map<number, ThreadComment>();
     const since = state.restReadAt === undefined ? undefined : new Date(state.restReadAt - 1000).toISOString();
 
     async function page(number: number) {
@@ -129,28 +144,23 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
         }
         throw new Error("NOW's issue comments could not be read");
       }
-      const rows: (ThreadComment & { minimized?: unknown })[] = await response.json();
+      const rows: ThreadComment[] = await response.json();
       if (!Array.isArray(rows) || rows.some(row => !Number.isSafeInteger(row?.id))) {
         throw new Error("NOW did not return issue comments");
       }
-      const visible = rows.filter(row => !row.minimized);
-      return { visible, headers: response.headers };
+      return { rows, headers: response.headers };
     }
 
     function take(rows: ThreadComment[]) {
-      for (const row of rows) lastComment = Math.max(lastComment, row.id);
-      addLanePosts(posts, rows);
-      if (!since) addLanePosts(fromThisIssue, rows);
-      // Cold reads walk backwards. The newest rollover is the first one found.
-      if (since || !nextIssue) nextIssue = rolloverIssue(rows, issue) ?? nextIssue;
+      for (const row of rows) documented.set(row.id, row);
     }
 
     const first = await page(1);
     if (since) {
-      take(first.visible);
+      take(first.rows);
       for (let number = linkedPage(first.headers, "next"); number !== undefined;) {
         const next = await page(number);
-        take(next.visible);
+        take(next.rows);
         const following = linkedPage(next.headers, "next");
         if (following !== undefined && following <= number) throw new Error("NOW's issue pages did not advance");
         number = following;
@@ -158,18 +168,12 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
     } else {
       const last = linkedPage(first.headers, "last");
       if (!last && linkedPage(first.headers, "next")) throw new Error("NOW's last issue page was missing");
-      for (let number = last ?? 1; number > 0; number--) {
-        take((number === 1 ? first : await page(number)).visible);
-        if (builderLanes.every(lane => fromThisIssue[lane])) break;
-      }
+      take((last && last > 1 ? await page(last) : first).rows);
     }
-
-    if (nextIssue) return followRollover(state, posts, nextIssue);
-    state.restReadAt = started;
-    return keepReading(state, posts, lastComment);
+    return { documented, started };
   }
 
-  async function refreshFromView(issue: number, state: IssueReading) {
+  async function refresh(issue: number, state: IssueReading) {
     const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
     async function page(number?: number) {
       const url = ISSUE_VIEW + issue + (number ? "?timeline_page=" + number : "");
@@ -189,19 +193,38 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
       return { front, back };
     }
 
-    // Use the public issue view's JSON, which has the same timeline a visitor
-    // sees and does not use the anonymous GitHub REST API quota.
-    const { front, back } = await page();
-    const recent = comments(back?.edges.length ? back : front);
-    const hasOlder = back?.edges.length ? back.pageInfo.hasPreviousPage : front.pageInfo.hasNextPage;
+    const [{ front, back }, rest] = await Promise.all([
+      page(), readDocumentedComments(issue, state).catch(() => undefined),
+    ]);
+    const documented = rest?.documented ?? new Map<number, ThreadComment>();
+    const newest = back?.edges.length ? back : undefined;
+    const first = comments(front, documented);
+    const recent = newest ? comments(newest, documented) : first;
+    const hasOlder = newest ? newest.pageInfo.hasPreviousPage : front.pageInfo.hasNextPage;
     const tailPage = hasOlder ? Math.max(1, Math.ceil((front.totalCount - front.edges.length) / EXPANDED_PAGE_SIZE)) : 0;
     const posts = { ...state.posts };
-    addLanePosts(posts, recent);
-    const nextIssue = rolloverIssue(recent, issue);
+    const withheld = new Set(first.withheld);
+
+    function applyTimeline(reading: ReturnType<typeof comments>) {
+      for (const id of reading.withheld) withheld.add(id);
+      let removed = false;
+      for (const lane of builderLanes) {
+        const previous = posts[lane];
+        if (previous && withheld.has(previous.id)) {
+          delete posts[lane];
+          removed = true;
+        }
+      }
+      addLanePosts(posts, reading.visible.filter(comment => !withheld.has(comment.id)));
+      return removed;
+    }
+
+    const removed = applyTimeline(recent);
+    const nextIssue = rolloverIssue(recent.visible.filter(comment => !withheld.has(comment.id)), issue);
     if (nextIssue) return followRollover(state, posts, nextIssue);
     const anchor = state.lastComment ?? 0;
-    let gap = anchor > 0 && hasOlder && !recent.some(comment => comment.id <= anchor);
-    let history = state.historyPage ?? tailPage;
+    let gap = anchor > 0 && hasOlder && !recent.ids.some(id => id <= anchor);
+    let history = removed ? tailPage : state.historyPage ?? tailPage;
 
     // The compact view includes the newest comments. If they no longer
     // overlap the previous reading, read through the gap before replacing it.
@@ -209,12 +232,12 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
          (gap || !builderLanes.every(lane => posts[lane])); number--) {
       try {
         const expanded = await page(number);
-        const older = comments(expanded.front);
+        const older = comments(expanded.front, documented);
         if (number === tailPage && expanded.front.pageInfo.hasNextPage) {
           throw new Error("NOW's last timeline page moved");
         }
-        addLanePosts(posts, older);
-        if (gap && older.some(comment => comment.id <= anchor)) gap = false;
+        applyTimeline(older);
+        if (gap && older.ids.some(id => id <= anchor)) gap = false;
         if (number === history) history--;
       } catch {
         break;
@@ -222,21 +245,12 @@ export function createWaitLampReader(fetcher: typeof fetch = fetch, now = Date.n
     }
     if (gap) return state.reading;
 
-    if (history === 0 && hasOlder) addLanePosts(posts, comments(front));
+    if (history === 0 && hasOlder) applyTimeline(first);
     state.historyPage = history;
-    return keepReading(state, posts, Math.max(anchor, ...recent.map(comment => comment.id)));
-  }
-
-  async function refresh(issue: number, state: IssueReading) {
-    if (now() >= restPausedUntil) {
-      try {
-        return await refreshFromRest(issue, state, AbortSignal.timeout(REST_TIMEOUT_MS));
-      } catch {
-        // Public REST access shares an hourly IP allowance. Keep the public
-        // issue view available while that allowance or the API is unavailable.
-      }
-    }
-    return refreshFromView(issue, state);
+    if (rest) state.restReadAt = rest.started;
+    // An absent comment can be off this page. Only a visibility flag clears
+    // a saved post without a newer lane line to replace it.
+    return keepReading(state, posts, Math.max(anchor, ...recent.ids));
   }
 
   async function read(issue: number | undefined): Promise<WaitLampReading | undefined> {
