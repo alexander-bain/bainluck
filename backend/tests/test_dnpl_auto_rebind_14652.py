@@ -39,6 +39,9 @@ def test_identity_changed_controller_enforces_uptime_single_fire_and_latch():
     assert not ctrl.restart_event.is_set()
 
     now[0] = 1070.0
+    # Caller passing no current_primary (live_blend_refresh hook path) still stays suppressed.
+    assert not ctrl.notify("kalshi")
+    assert not ctrl.restart_event.is_set()
     assert not ctrl.notify("kalshi", current_primary=failed)
     assert not ctrl.restart_event.is_set()
 
