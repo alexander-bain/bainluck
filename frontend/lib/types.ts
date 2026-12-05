@@ -3733,3 +3733,12 @@ export interface SourceMark {
   settled?: { source: string | null; result: string; at: string | null };
   reason?: string;
 }
+
+/**
+ * Batch result for multi-ID lookups that distinguishes healthy items from
+ * individual failures so a caller never drops failed items silently (#14655).
+ */
+export interface SettledBatchResult<T> {
+  items: T[];
+  failedIds: number[];
+}

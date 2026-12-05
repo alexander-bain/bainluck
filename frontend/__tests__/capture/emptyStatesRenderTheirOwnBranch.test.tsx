@@ -202,8 +202,8 @@ function registerMyStuffMocks(opts: { authenticated: boolean; teamCount?: number
   jest.doMock("@/lib/api", () => ({
     fetchFeed: () => {},
     fetchMyTeamFutures: () => {},
-    fetchEventsByIds: () => {},
-    fetchFuturesByIds: () => {},
+    fetchEventsByIdsSettled: () => {},
+    fetchFuturesByIdsSettled: () => {},
   }));
   jest.doMock("@/lib/myStuffTelemetry", () => ({
     classifyMyStuffOutcome: () => (opts.authenticated ? "empty" : "signed-out"),

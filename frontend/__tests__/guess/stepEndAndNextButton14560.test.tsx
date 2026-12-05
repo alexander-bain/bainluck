@@ -24,7 +24,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
-import { saveGame } from "@/lib/guess/storage";
+import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -90,6 +90,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date("2026-12-04T20:00:00Z") });
     localStorage.clear();
+    saveBetCheckAnswer("no");
     ratingCalls.length = 0;
     window.scrollTo = jest.fn();
     host = document.createElement("div");
@@ -324,7 +325,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     expect(host.querySelector('[data-testid="winner"]')).toBeNull();
     expect(host.textContent).not.toContain("🏆");
     expect(host.textContent).not.toContain("🪙");
-    expect(host.textContent).toMatch(/coin flip|tied a coin flip/i);
+    expect(host.textContent).toMatch(/beat Pure Luck by|Pure Luck beat you|You tied Pure Luck/);
   });
 
   it("hides winner headline and trophy when tied at top with another board player while keeping 1st of N place line", async () => {

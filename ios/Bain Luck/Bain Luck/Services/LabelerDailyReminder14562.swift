@@ -1,0 +1,185 @@
+import Foundation
+import UserNotifications
+
+/// Piece 8 (#14562 / #14725): on-device daily reminder for listed labelers.
+///
+/// Schedules a single non-repeating local notification (`com.bainluck.labeler.dailyReminder`)
+/// at 9:15 AM local time only when:
+///  1. A user is signed in (`userId != nil`),
+///  2. The server listed that account as `labeler`, `admin`, or `owner` (`isListedLabeler`),
+///  3. That user opted in on this device (`isEnabled(for:)`), and
+///  4. System notification authorization is granted.
+///
+/// Sign-out or demotion immediately cancels pending notifications. Zero server calls tonight.
+final class LabelerDailyReminder14562: @unchecked Sendable {
+    static let shared = LabelerDailyReminder14562()
+
+    nonisolated static let notificationIdentifier = "com.bainluck.labeler.dailyReminder"
+    nonisolated static let routeKey = "daily_labeling"
+    nonisolated static let kindKey = "labeler_daily_reminder"
+    nonisolated static let morningHour = 9
+    nonisolated static let morningMinute = 15
+    private static let enabledDefaultsPrefix = "bl_14562_labeler_daily_reminder_enabled_"
+
+    typealias AddRequestHandler = @Sendable (UNNotificationRequest) async throws -> Void
+    typealias CancelRequestsHandler = @Sendable ([String]) -> Void
+    typealias AuthorizationStatusHandler = @Sendable () async -> UNAuthorizationStatus
+
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private let addRequestHandler: AddRequestHandler
+    private let cancelRequestsHandler: CancelRequestsHandler
+    private let authorizationStatusHandler: AuthorizationStatusHandler
+
+    init(
+        defaults: UserDefaults = .standard,
+        addRequestHandler: @escaping AddRequestHandler = { request in
+            try await UNUserNotificationCenter.current().add(request)
+        },
+        cancelRequestsHandler: @escaping CancelRequestsHandler = { identifiers in
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
+        },
+        authorizationStatusHandler: @escaping AuthorizationStatusHandler = {
+            await NotificationManager.shared.notificationAuthorizationStatus()
+        }
+    ) {
+        self.defaults = defaults
+        self.addRequestHandler = addRequestHandler
+        self.cancelRequestsHandler = cancelRequestsHandler
+        self.authorizationStatusHandler = authorizationStatusHandler
+    }
+
+    func isEnabled(for userId: Int?) -> Bool {
+        guard let userId else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults.bool(forKey: "\(Self.enabledDefaultsPrefix)\(userId)")
+    }
+
+    func setEnabled(_ enabled: Bool, for userId: Int?) {
+        guard let userId else { return }
+        lock.lock()
+        defaults.set(enabled, forKey: "\(Self.enabledDefaultsPrefix)\(userId)")
+        lock.unlock()
+    }
+
+    /// Proposed daily labeling reminder copy (zero ruled words, no snapshot count).
+    nonisolated static func notificationContent() -> (title: String, body: String) {
+        (
+            title: "Today's labeling set is ready",
+            body: "Open Bain Luck to review today's cards."
+        )
+    }
+
+    /// Schedules 9:15 AM local time today when before 9:15 AM with remaining cards;
+    /// otherwise schedules tomorrow at 9:15 AM.
+    nonisolated static func nextFireDateComponents(
+        now: Date,
+        hasRemainingToday: Bool,
+        calendar: Calendar = .current
+    ) -> DateComponents {
+        let startOfToday = calendar.startOfDay(for: now)
+        var todayFire = calendar.dateComponents([.year, .month, .day], from: startOfToday)
+        todayFire.hour = morningHour
+        todayFire.minute = morningMinute
+        todayFire.second = 0
+
+        let targetDay: Date
+        if hasRemainingToday, let fireToday = calendar.date(from: todayFire), now < fireToday {
+            targetDay = startOfToday
+        } else {
+            targetDay = calendar.date(byAdding: .day, value: 1, to: startOfToday) ?? startOfToday
+        }
+
+        var result = calendar.dateComponents([.year, .month, .day], from: targetDay)
+        result.hour = morningHour
+        result.minute = morningMinute
+        result.second = 0
+        return result
+    }
+
+    @discardableResult
+    func sync(
+        userId: Int?,
+        isListedLabeler: Bool,
+        remainingCount: Int,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) async -> Bool {
+        guard let userId, isListedLabeler, isEnabled(for: userId) else {
+            cancelAll()
+            return false
+        }
+
+        let status = await authorizationStatusHandler()
+        guard GameAlertsPreference13083.isNotificationAuthorized(status) else {
+            cancelAll()
+            return false
+        }
+
+        cancelAll()
+
+        let copy = Self.notificationContent()
+        let content = UNMutableNotificationContent()
+        content.title = copy.title
+        content.body = copy.body
+        content.sound = .default
+        content.userInfo = [
+            "route": Self.routeKey,
+            "kind": Self.kindKey,
+        ]
+
+        let fireComponents = Self.nextFireDateComponents(
+            now: now,
+            hasRemainingToday: remainingCount > 0,
+            calendar: calendar
+        )
+        let trigger = UNCalendarNotificationTrigger(dateMatching: fireComponents, repeats: false)
+        let request = UNNotificationRequest(
+            identifier: Self.notificationIdentifier,
+            content: content,
+            trigger: trigger
+        )
+        do {
+            try await addRequestHandler(request)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
+    static func syncOnSceneActiveIfListed(
+        userId: Int?,
+        isListedLabeler: Bool,
+        remainingCount: Int,
+        reminder: LabelerDailyReminder14562 = .shared,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) async -> Bool {
+        // Unlisted / unresolved at scene activation must never cancel an existing 9:15 AM
+        // reminder before `AuthManager.refreshAccessLevel` finishes resolving access (`#14769`).
+        // Explicit reader resolution, sign-out, and opt-out cancel on their own paths.
+        guard isListedLabeler else { return false }
+        return await reminder.sync(
+            userId: userId,
+            isListedLabeler: true,
+            remainingCount: remainingCount,
+            now: now,
+            calendar: calendar
+        )
+    }
+
+    func cancelAll() {
+        cancelRequestsHandler([Self.notificationIdentifier])
+    }
+
+    func resetForTests(userId: Int?) {
+        if let userId {
+            lock.lock()
+            defaults.removeObject(forKey: "\(Self.enabledDefaultsPrefix)\(userId)")
+            lock.unlock()
+        }
+        cancelAll()
+    }
+}

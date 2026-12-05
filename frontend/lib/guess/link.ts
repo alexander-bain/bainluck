@@ -170,7 +170,7 @@ export function shareMessage(players: { name: string; points: number }[], coinPo
   if (players.length === 0) return `Guess the Chance. Your turn:\n${url}`;
   if (players.length === 1) {
     const by = players[0].points - coinPoints;
-    const coin = by > 0 ? `That beats a coin flip by ${by}.` : by < 0 ? `A coin flip beat me by ${-by}.` : "I tied a coin flip.";
+    const coin = by > 0 ? `That beats pure luck by ${by}.` : by < 0 ? `Pure luck beat me by ${-by}.` : "I tied pure luck.";
     const detail = steps.length > 0 ? ` (${steps.join(", ")})` : "";
     return `I scored ${players[0].points} on Guess the Chance${detail}. ${coin} Your turn:\n${url}`;
   }
