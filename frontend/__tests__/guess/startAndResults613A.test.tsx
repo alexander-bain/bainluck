@@ -332,7 +332,15 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     expect(urlMatch).not.toBeNull();
     const sentUrl = new URL(urlMatch![0]);
     expect(sentUrl.pathname).toBe("/guess");
-    expect(sentUrl.search).toBe("");
+    expect(sentUrl.searchParams.has("n")).toBe(false);
+    expect(sentUrl.searchParams.has("s")).toBe(false);
+    expect(sentUrl.searchParams.has("group")).toBe(false);
+    expect(sentUrl.searchParams.has("day")).toBe(false);
+    expect(sentUrl.searchParams.get("utm_source")).toBe("share");
+    expect(sentUrl.searchParams.get("utm_medium")).toBe("web");
+    expect(sentUrl.searchParams.get("utm_campaign")).toBe("game");
+    expect(sentUrl.searchParams.get("content_type")).toBe("game");
+    expect(sentUrl.searchParams.get("item_id")).toBe("2026-12-04");
     expect(sentUrl.hash).toBe("");
 
     // Open that exact sent URL in a second browser (fresh storage + fresh root).

@@ -109,6 +109,7 @@ import {
   type DailyCheckInState,
 } from "@/lib/guess/dailyCheckIn";
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
+import { buildOutgoingShareUrl } from "@/lib/share";
 import { clearGame, hasAnsweredBetCheck, loadGame, loadLastPlayerName, saveBetCheckAnswer, saveGame, saveLastPlayerName, type Phase, type SavedGame } from "@/lib/guess/storage";
 import {
   defaultReturnForecastConfig,
@@ -1909,19 +1910,19 @@ export default function ChanceGame({
       : null;
   const url = (() => {
     if (typeof window === "undefined") return "";
-    const params = new URLSearchParams();
-    if (!isLegacyPack && groupCode) {
-      params.set("group", groupCode);
-      params.set("day", pack.id);
-    }
-    if (finishedNamedPlayer) {
-      params.set("n", cleanDraftName(finishedNamedPlayer.name));
-      params.set("s", String(totalPoints(pack, finishedNamedPlayer)));
-    }
-    const qs = params.toString();
-    const querySuffix = qs ? `?${qs}` : "";
-    const fragment = !isLegacyPack && groupCode && game.phase === "results" ? "" : hashPart;
-    return `${window.location.origin}/guess${querySuffix}${fragment}`;
+    return buildOutgoingShareUrl({
+      path: "/guess",
+      surface: "game",
+      contentType: "game",
+      itemId: pack.id,
+      params: {
+        group: !isLegacyPack && groupCode ? groupCode : undefined,
+        day: !isLegacyPack && groupCode ? pack.id : undefined,
+        n: finishedNamedPlayer ? cleanDraftName(finishedNamedPlayer.name) : undefined,
+        s: finishedNamedPlayer ? String(totalPoints(pack, finishedNamedPlayer)) : undefined,
+      },
+      hash: !isLegacyPack && groupCode && game.phase === "results" ? undefined : hashPart,
+    });
   })();
 
   const boardAdminModeration = useMemo<BoardAdminModerationProps | undefined>(
