@@ -400,4 +400,26 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let maxY = try XCTUnwrap(headerMaxY, "Expected 'Today's 15 Cards' header in reveal render")
         XCTAssertGreaterThan(maxY, 0.72, "Reveal block header must sit near the top under the title, got Vision maxY=\(maxY)")
     }
+
+    func testGivenNameExtractsFirstWordAndNeverCutsTwoWordDisplayNameMidSecondWord() {
+        XCTAssertEqual(DailyGameChallengeLink639A.givenName(from: "Jordan Example"), "Jordan")
+        XCTAssertEqual(DailyGameChallengeLink639A.givenName(from: "  Jordan   Example-Lee  "), "Jordan")
+        XCTAssertEqual(DailyGameChallengeLink639A.givenName(from: "Mary"), "Mary")
+        XCTAssertEqual(DailyGameChallengeLink639A.givenName(from: "VeryLongGivenName Example"), "VeryLongGive")
+        XCTAssertNil(DailyGameChallengeLink639A.givenName(from: "You Example"))
+        XCTAssertNil(DailyGameChallengeLink639A.givenName(from: "   "))
+        XCTAssertNil(DailyGameChallengeLink639A.givenName(from: nil))
+
+        let given = DailyGameChallengeLink639A.givenName(from: "Jordan Example")
+        let url = DailyGameChallengeLink639A.buildURL(
+            score: 165,
+            maxScore: 225,
+            playerName: given,
+            day: "2026-12-04",
+            groupCode: "crew8f2a99"
+        )
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(items.first(where: { $0.name == "n" })?.value, "Jordan")
+        XCTAssertFalse(url.absoluteString.contains("Jordan%20Examp"))
+    }
 }

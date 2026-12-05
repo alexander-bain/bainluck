@@ -18,9 +18,11 @@ struct DailyGameView12619: View {
 
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
     @State private var lastLoadedBoardKey: String?
+    @State private var canReloadExistingBoard = false
 
     init(
         vm: DailyGameViewModel12619,
@@ -833,6 +835,13 @@ struct DailyGameView12619: View {
                 .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
                     await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
                 }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        Task {
+                            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+                        }
+                    }
+                }
                 .onChange(of: groupBoardVM.state) { _, _ in
                     syncWinnerCrownFromLoadedBoard()
                 }
@@ -919,19 +928,27 @@ struct DailyGameView12619: View {
     }
 
     private var effectiveGroupDay: String? {
-        groupDay ?? vm.edition?.day
+        vm.edition?.day
     }
 
     private func syncGroupBoardAndWinnerCrown(groupCode activeGroupCode: String, day: String?) async {
         let boardKey = "\(activeGroupCode)|\(day ?? "")"
         let needsLoad: Bool = {
             if case .idle = groupBoardVM.state { return true }
+            if canReloadExistingBoard { return true }
             return lastLoadedBoardKey != nil && lastLoadedBoardKey != boardKey
         }()
         if needsLoad {
-            lastLoadedBoardKey = boardKey
-            await groupBoardVM.load(groupCode: activeGroupCode, day: day)
+            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: day)
+        } else {
+            syncWinnerCrownFromLoadedBoard()
         }
+    }
+
+    private func reloadGroupBoardAndCrown(groupCode activeGroupCode: String, day: String?) async {
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(activeGroupCode)|\(day ?? "")"
+        await groupBoardVM.load(groupCode: activeGroupCode, day: day)
         syncWinnerCrownFromLoadedBoard()
     }
 
@@ -1386,7 +1403,7 @@ struct DailyGameTabHost12619: View {
             DailyGameView12619(
                 vm: vm,
                 isSignedIn: authManager.isAuthenticated,
-                playerName: authManager.user?.displayName,
+                playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
                 groupCode: navCoordinator.activeDailyGameGroupCode,
                 groupDay: navCoordinator.activeDailyGameDay,
                 onRequestReminder: {
