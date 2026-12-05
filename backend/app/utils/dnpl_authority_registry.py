@@ -361,6 +361,7 @@ class AuthorityLedgerRegistry(LedgerRegistry):
 
 PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX = "bainluck:preview_authority_stopped:"
 PREVIEW_AUTHORITY_HEALTH_TTL_S = 300
+PREVIEW_AUTHORITY_MARKER_TIMEOUT_S = 0.5
 PREVIEW_AUTHORITY_HEALTH_SOURCES = ("kalshi", "polymarket")
 ALLOWED_HALT_REASONS: frozenset[str] = frozenset(
     {
@@ -383,41 +384,36 @@ def sanitize_halt_reason(reason: Optional[str]) -> str:
     return "authority_stopped"
 
 
-def record_preview_authority_stopped_marker(
+def build_preview_authority_stopped_marker(
     source: str,
     reason: Optional[str],
     *,
-    redis_client=None,
     dyno: Optional[str] = None,
     reported_at: Optional[str] = None,
-) -> bool:
-    """Best-effort short-TTL Redis marker so /api/health surfaces stopped preview workers (#14652)."""
+) -> Optional[tuple[str, str, int]]:
+    """Build ``(key, json_payload, ttl_s)`` for an async stopped-preview marker (#14652)."""
     if source not in PREVIEW_AUTHORITY_HEALTH_SOURCES:
-        return False
-    try:
-        if redis_client is None:
-            from app.tasks.redis_state import get_redis_client
-
-            redis_client = get_redis_client()
-        payload = {
-            "stopped": True,
-            "source": source,
-            "reason": sanitize_halt_reason(reason),
-            "dyno": dyno if dyno is not None else (os.getenv("DYNO") or None),
-            "reported_at": reported_at or datetime.now(timezone.utc).isoformat(),
-        }
-        redis_client.set(
-            f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{source}",
-            json.dumps(payload),
-            ex=PREVIEW_AUTHORITY_HEALTH_TTL_S,
-        )
-        return True
-    except Exception:
-        return False
+        return None
+    payload = {
+        "stop_reported": True,
+        "source": source,
+        "reason": sanitize_halt_reason(reason),
+        "dyno": dyno if dyno is not None else (os.getenv("DYNO") or None),
+        "reported_at": reported_at or datetime.now(timezone.utc).isoformat(),
+    }
+    return (
+        f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{source}",
+        json.dumps(payload),
+        PREVIEW_AUTHORITY_HEALTH_TTL_S,
+    )
 
 
 def read_preview_authority_health(redis_client) -> Optional[dict[str, Any]]:
-    """Read active stopped-preview markers in one MGET on an existing Redis client."""
+    """Read active stopped-preview markers in one MGET on an existing Redis client.
+
+    ``stop_reported: False`` means no stop was reported in the last ``window_s``
+    seconds (not positive proof that every preview worker is active).
+    """
     if redis_client is None:
         return None
     try:
@@ -445,7 +441,8 @@ def read_preview_authority_health(redis_client) -> Optional[dict[str, Any]]:
                 "reported_at": reported_val if isinstance(reported_val, str) else None,
             }
         return {
-            "stopped": bool(stopped_sources),
+            "stop_reported": bool(stopped_sources),
+            "window_s": PREVIEW_AUTHORITY_HEALTH_TTL_S,
             "sources": stopped_sources,
         }
     except Exception:

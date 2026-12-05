@@ -364,6 +364,8 @@ RECEIPT_GRAPH_MAX_AGE_ENV = "PREVIEW_AT_RECEIPT_GRAPH_MAX_AGE_S"
 RECEIPT_STATS_LOG_INTERVAL_S = 60.0
 #: #14652: summarize stopped preview authority at most once per minute per venue.
 PREVIEW_AUTHORITY_STOPPED_LOG_INTERVAL_S = 60.0
+#: #14652: bound fire-and-forget /api/health marker writes so slow Redis never stalls the loop.
+PREVIEW_AUTHORITY_MARKER_TIMEOUT_S = 0.5
 
 
 def _is_preview_authority_stopped(preview, exc: Optional[BaseException] = None) -> bool:
@@ -3944,11 +3946,12 @@ class LiveBlendRefresher:
         self._preview_maintenance_closed = False
         self.preview_stats: dict[str, int] = {
             "published": 0, "revoked": 0, "fenced": 0, "publish_errors": 0,
-            "authority_stopped": 0,
+            "authority_stopped": 0, "authority_marker_errors": 0,
         }
         self.preview_authority_stopped: bool = False
         self._authority_stopped_logged_at: Optional[float] = None
         self._authority_stopped_suppressed: dict[str, int] = {}
+        self._authority_marker_task: Optional[asyncio.Task] = None
         #: #10090 preview receipt — capacity passes by `end`, and the
         #: per-minute line itself (`app.utils.preview_receipt`). Log only.
         self._capacity_ends: dict[str, int] = {}
@@ -10404,6 +10407,35 @@ class LiveBlendRefresher:
             return await send(*args)
         return call
 
+    async def _write_preview_authority_marker(self, reason: str) -> None:
+        from app.utils.dnpl_authority_registry import build_preview_authority_stopped_marker
+
+        built = build_preview_authority_stopped_marker(self.source, reason)
+        if built is None:
+            return
+        key, payload_json, ttl_s = built
+        try:
+            await asyncio.wait_for(
+                self._client().set(key, payload_json, ex=ttl_s),
+                timeout=PREVIEW_AUTHORITY_MARKER_TIMEOUT_S,
+            )
+        except Exception:
+            self.preview_stats["authority_marker_errors"] = (
+                self.preview_stats.get("authority_marker_errors", 0) + 1
+            )
+
+    def _schedule_preview_authority_marker(self, reason: str) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._authority_marker_task is not None and not self._authority_marker_task.done():
+            return
+        self._authority_marker_task = loop.create_task(
+            self._write_preview_authority_marker(reason),
+            name=f"preview-authority-marker-{self.source}",
+        )
+
     def _note_preview_authority_stopped(self, phase: str, preview) -> None:
         """Record stopped preview authority cleanly: loud once, then once per minute without traceback."""
         self.preview_stats["authority_stopped"] = self.preview_stats.get("authority_stopped", 0) + 1
@@ -10413,14 +10445,12 @@ class LiveBlendRefresher:
         self.stats["preview_authority_halt_reason"] = reason
         now = _mono()
         if self._authority_stopped_logged_at is None:
-            from app.utils.dnpl_authority_registry import record_preview_authority_stopped_marker
-
             logger.warning(
                 "live_blend_refresh[%s]: preview authority stopped "
                 "(reason=%s, phase=%s); backing off previews and summarizing once per minute",
                 self.source, reason, phase,
             )
-            record_preview_authority_stopped_marker(self.source, reason)
+            self._schedule_preview_authority_marker(reason)
             self._authority_stopped_logged_at = now
             self._authority_stopped_suppressed.clear()
             return
@@ -10429,8 +10459,6 @@ class LiveBlendRefresher:
         )
         elapsed_s = now - self._authority_stopped_logged_at
         if elapsed_s >= PREVIEW_AUTHORITY_STOPPED_LOG_INTERVAL_S:
-            from app.utils.dnpl_authority_registry import record_preview_authority_stopped_marker
-
             total = sum(self._authority_stopped_suppressed.values())
             breakdown = ", ".join(
                 f"{k}={v}" for k, v in sorted(self._authority_stopped_suppressed.items())
@@ -10440,7 +10468,7 @@ class LiveBlendRefresher:
                 "(reason=%s, suppressed=%d in %.0fs: %s)",
                 self.source, reason, total, elapsed_s, breakdown,
             )
-            record_preview_authority_stopped_marker(self.source, reason)
+            self._schedule_preview_authority_marker(reason)
             self._authority_stopped_suppressed.clear()
             self._authority_stopped_logged_at = now
 
