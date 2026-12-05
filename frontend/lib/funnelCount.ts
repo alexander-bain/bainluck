@@ -133,15 +133,24 @@ export function resolveWebFunnelCampaign(override?: string | null): FunnelCampai
   try {
     const params = new URLSearchParams(window.location.search || "");
     const rawC = params.get("c");
-    const rawParam = rawC !== null ? rawC : params.get("utm_campaign");
-    if (rawParam !== null) {
-      const parsed = parseFunnelCampaign(rawParam);
+    if (rawC !== null) {
+      const parsed = parseFunnelCampaign(rawC);
       if (parsed !== "none") {
         window.sessionStorage?.setItem(SESSION_CAMPAIGN_KEY, parsed);
       } else {
         window.sessionStorage?.removeItem(SESSION_CAMPAIGN_KEY);
       }
       return parsed;
+    }
+    const rawUtm = params.get("utm_campaign");
+    if (rawUtm !== null) {
+      const parsed = parseFunnelCampaign(rawUtm);
+      if (parsed !== "none") {
+        window.sessionStorage?.setItem(SESSION_CAMPAIGN_KEY, parsed);
+        return parsed;
+      }
+      // Unknown utm_campaign values (e.g. utm_campaign=game on #14802) leave the
+      // session's existing campaign intact and fall back to what is stored.
     }
     return parseFunnelCampaign(window.sessionStorage?.getItem(SESSION_CAMPAIGN_KEY));
   } catch {

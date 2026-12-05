@@ -223,6 +223,58 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
     expect(window.sessionStorage.getItem("bl_617a_campaign")).toBeNull();
   });
 
+  it("leaves a stored session campaign intact on an unknown utm_campaign while c= still overrides/clears", async () => {
+    const fetchMock = global.fetch as jest.Mock;
+
+    // 1. Arriving on utm_campaign=game with "family" stored records "family" and keeps it.
+    window.sessionStorage.setItem("bl_617a_campaign", "family");
+    window.history.replaceState({}, "", "/guess?utm_source=share&utm_medium=web&utm_campaign=game");
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    const keptBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(keptBody.campaign).toBe("family");
+    expect(window.sessionStorage.getItem("bl_617a_campaign")).toBe("family");
+
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    _resetFunnelQueueForTest();
+    fetchMock.mockClear();
+
+    // 2. Arriving on utm_campaign=game with nothing stored records "none" and stores nothing.
+    window.history.replaceState({}, "", "/guess?utm_source=share&utm_medium=web&utm_campaign=game");
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    const emptyBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(emptyBody.campaign).toBe("none");
+    expect(window.sessionStorage.getItem("bl_617a_campaign")).toBeNull();
+
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    _resetFunnelQueueForTest();
+    fetchMock.mockClear();
+
+    // 3. ?c=friends beside utm_campaign=game records "friends" (and updates sessionStorage).
+    window.sessionStorage.setItem("bl_617a_campaign", "family");
+    window.history.replaceState({}, "", "/guess?c=friends&utm_campaign=game");
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    const explicitCBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(explicitCBody.campaign).toBe("friends");
+    expect(window.sessionStorage.getItem("bl_617a_campaign")).toBe("friends");
+
+    window.localStorage.clear();
+    _resetFunnelQueueForTest();
+    fetchMock.mockClear();
+
+    // 4. An unknown explicit c= still clears a stored session campaign and records "none".
+    window.history.replaceState({}, "", "/guess?c=unknown&utm_campaign=family");
+    expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-04T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    const clearedCBody = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(clearedCBody.campaign).toBe("none");
+    expect(window.sessionStorage.getItem("bl_617a_campaign")).toBeNull();
+  });
+
   it("renders morning funnel summary table per door in AdminFunnelSummarySection", async () => {
     useSWRMock.mockReturnValue({
       data: {
