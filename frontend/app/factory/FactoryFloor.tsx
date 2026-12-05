@@ -240,6 +240,7 @@ export default function FactoryFloor(initial: {
   activity?: GitHubActivity;
   waitReading?: WaitLampReading;
   renderedAt: string;
+  requestWindowPreview?: ReactNode;
 }) {
   usePageTracking({ pageType: "home", pageTitle: "The Factory" });
   useScrollDepth({ pageType: "home" });
@@ -722,6 +723,8 @@ export default function FactoryFloor(initial: {
           </div>
         </div>
       </header>
+
+      {initial.requestWindowPreview}
 
       <div className={styles.statusBand}>
         <StackLight
