@@ -156,6 +156,9 @@ def build_gate(target: dict, included: list) -> tuple[bool, str]:
     return build_verdict(by_id.get(rel["id"], {}).get("attributes", {}))
 
 
+OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION = "1.1"
+
+
 def default_call148_record_path() -> str:
     return os.environ.get("NATIVE_CALL148_RECORD_PATH") or os.path.expanduser(
         "~/.bainluck/call148-build-record.json"
@@ -163,11 +166,14 @@ def default_call148_record_path() -> str:
 
 
 def call148_game_gate(
-    build_version: str | None, record_path: str | None = None
+    build_version: str | None,
+    record_path: str | None = None,
+    app_version: str | None = None,
 ) -> tuple[bool, str]:
     """Call 148 fail-closed gate: App Store review builds MUST be recorded locally
-    with daily_game_enabled=False and internal_only=False. Missing, unreadable,
-    or unrecorded builds are treated as daily-game-on (GAP)."""
+    with daily_game_enabled=False and internal_only=False, OR for 1.1 carry
+    owner_line_game_release='1.1' with timestamp and internal_only=False. Missing,
+    unreadable, or unrecorded builds are treated as daily-game-on (GAP)."""
     if not build_version:
         return False, "no attached build version to check against Call 148 record"
     path = record_path or default_call148_record_path()
@@ -197,17 +203,30 @@ def call148_game_gate(
         )
     game_enabled = entry.get("daily_game_enabled")
     internal_only = entry.get("internal_only")
-    if game_enabled is not False:
-        return False, (
-            f"build {build_version} recorded daily_game_enabled={game_enabled!r} "
-            "— Call 148 blocks App Store review"
+    owner_rel = entry.get("owner_line_game_release")
+    owner_rel_at = entry.get("owner_line_game_release_at")
+    if game_enabled is False:
+        if internal_only is not False:
+            return False, (
+                f"build {build_version} was uploaded --internal-only "
+                "— Call 148 blocks App Store review"
+            )
+        return True, f"build {build_version} recorded daily_game_enabled=False, internal_only=False"
+    if (
+        app_version == OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION
+        and internal_only is False
+        and owner_rel == OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION
+        and isinstance(owner_rel_at, str)
+        and bool(owner_rel_at.strip())
+    ):
+        return True, (
+            f"build {build_version} recorded owner_line_game_release="
+            f"{OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION!r} at {owner_rel_at}"
         )
-    if internal_only is not False:
-        return False, (
-            f"build {build_version} was uploaded --internal-only "
-            "— Call 148 blocks App Store review"
-        )
-    return True, f"build {build_version} recorded daily_game_enabled=False, internal_only=False"
+    return False, (
+        f"build {build_version} recorded daily_game_enabled={game_enabled!r} "
+        "— Call 148 blocks App Store review"
+    )
 
 
 def text_verdict(attrs: dict) -> tuple[bool, str]:
@@ -374,7 +393,13 @@ def main() -> None:
         {},
     )
     attached_version = attached_attrs.get("version")
-    verdict("Call 148 daily game off", *call148_game_gate(str(attached_version) if attached_version is not None else None))
+    verdict(
+        "Call 148 daily game off",
+        *call148_game_gate(
+            str(attached_version) if attached_version is not None else None,
+            app_version=str(vstring) if vstring is not None else None,
+        ),
+    )
 
     locs = get(
         f"/appStoreVersions/{vid}/appStoreVersionLocalizations", bearer, soft=True
@@ -622,9 +647,25 @@ def self_check() -> None:
             json.dump({"builds": {
                 "6001": {"daily_game_enabled": False, "internal_only": True},
                 "6002": {"daily_game_enabled": False, "internal_only": False},
+                "6003": {
+                    "daily_game_enabled": True,
+                    "internal_only": False,
+                    "owner_line_game_release": "1.1",
+                    "owner_line_game_release_at": "2026-12-05T23:00:00+00:00",
+                },
+                "6004": {
+                    "daily_game_enabled": True,
+                    "internal_only": False,
+                    "owner_line_game_release": "1.1",
+                },
             }}, fh)
         check("call148 internal_only rejected for submission", call148_game_gate("6001", rec)[0], False)
         check("call148 explicit off and non-internal passes", call148_game_gate("6002", rec)[0], True)
+        check("call148 owner_line_game_release passes for 1.1", call148_game_gate("6003", rec, app_version="1.1")[0], True)
+        check("call148 owner_line_game_release fails for 1.0.10", call148_game_gate("6003", rec, app_version="1.0.10")[0], False)
+        check("call148 owner_line_game_release fails for 1.2", call148_game_gate("6003", rec, app_version="1.2")[0], False)
+        check("call148 owner_line_game_release fails with no app_version", call148_game_gate("6003", rec)[0], False)
+        check("call148 owner_line_game_release fails without timestamp", call148_game_gate("6004", rec, app_version="1.1")[0], False)
 
     if failures:
         print("SELF-CHECK FAILED")

@@ -762,13 +762,19 @@ def test_call148_refuses_internal_only_with_validate_even_if_game_off(rig):
     assert not rig.built()
 
 
-def _write_upload_export_shims(rig, *, plist_daily_game: bool | None, build_number: str):
+def _write_upload_export_shims(
+    rig,
+    *,
+    plist_daily_game: bool | None,
+    build_number: str,
+    short_version: str = "1.0.10",
+):
     """Install shims for xcodebuild (creating .xcarchive + 1MB+ .ipa) and xcrun (altool)."""
     import plistlib
     import zipfile
 
     app_plist_bytes = plistlib.dumps({
-        "CFBundleShortVersionString": "1.0.10",
+        "CFBundleShortVersionString": short_version,
         "CFBundleVersion": build_number,
         **({"BLDailyGameEnabled": plist_daily_game} if plist_daily_game is not None else {}),
     })
@@ -869,6 +875,168 @@ def test_call148_upload_writes_record_for_internal_and_game_off_builds(rig):
     assert data["builds"]["8"]["internal_only"] is True
     assert data["builds"]["9"]["daily_game_enabled"] is False
     assert data["builds"]["9"]["internal_only"] is False
+
+
+def test_call148_owner_line_game_release_refuses_wrong_values_and_combination(rig):
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 10;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    for bad in ("1.0.10", "1.2", "1.1.0", ""):
+        rc, out = rig.run("--dry-run", "--owner-line-game-release", bad)
+        assert rc == 2, f"{bad!r}: {out}"
+        assert "--owner-line-game-release only accepts '1.1'" in out, out
+        assert not rig.built()
+
+    rc_missing, out_missing = rig.run("--dry-run", "--owner-line-game-release")
+    assert rc_missing == 2, out_missing
+    assert "--owner-line-game-release requires '1.1'" in out_missing, out_missing
+    assert not rig.built()
+
+    rc_combo, out_combo = rig.run(
+        "--dry-run", "--internal-only", "--owner-line-game-release", "1.1"
+    )
+    assert rc_combo == 2, out_combo
+    assert "cannot be combined with --internal-only" in out_combo, out_combo
+    assert not rig.built()
+
+
+def test_call148_owner_line_game_release_refuses_game_on_without_flag(rig):
+    key_file = rig.root / "AuthKey_K.p8"
+    key_file.write_text("dummy-key")
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6003;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    _write_upload_export_shims(rig, plist_daily_game=True, build_number="6003", short_version="1.1")
+    rc, out = rig.run(
+        "--upload",
+        "--reuse-archive",
+        "--build",
+        "6003",
+        env_extra={"ASC_KEY_ID": "K", "ASC_ISSUER_ID": "I", "ASC_KEY_PATH": str(key_file)},
+    )
+    assert rc == 2, out
+    assert "Call 148 blocks non-internal builds" in out, out
+    assert not rig.built()
+
+
+def test_call148_owner_line_game_release_refuses_non_1_1_ipa(rig):
+    key_file = rig.root / "AuthKey_K.p8"
+    key_file.write_text("dummy-key")
+    rec_path = rig.root / "call148-record.json"
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6003;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    for bad_ver in ("1.0.10", "1.1.0"):
+        _write_upload_export_shims(
+            rig, plist_daily_game=True, build_number="6003", short_version=bad_ver
+        )
+        env = dict(os.environ)
+        env["PATH"] = f"{rig.bin}:{env['PATH']}"
+        env["NATIVE_EXPORT_OPTIONS"] = str(rig.options)
+        env["NATIVE_PROFILE_DIR"] = str(rig.profiles)
+        env["NATIVE_UPLOAD_ARCHIVE"] = str(rig.root / "archive.xcarchive")
+        env["NATIVE_UPLOAD_EXPORT_DIR"] = str(rig.root / "export")
+        env["NATIVE_UPLOAD_LOG_DIR"] = str(rig.root)
+        env["HOME"] = str(rig.root / "fakehome")
+        env["ASC_KEY_ID"] = "K1234"
+        env["ASC_ISSUER_ID"] = "I1234"
+        env["ASC_KEY_PATH"] = str(key_file)
+        env["NATIVE_CALL148_RECORD_PATH"] = str(rec_path)
+        p = subprocess.run(
+            [
+                "bash",
+                str(rig.script),
+                "--upload",
+                "--reuse-archive",
+                "--owner-line-game-release",
+                "1.1",
+                "--build",
+                "6003",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=env,
+        )
+        out = p.stdout + p.stderr
+        assert p.returncode == 1, out
+        assert f"CFBundleShortVersionString={bad_ver}, expected '1.1'" in out, out
+        assert "This upload carries the daily game." not in out, out
+        assert not rec_path.exists()
+
+
+def test_call148_owner_line_game_release_upload_records_and_keeps_external_blocked(rig):
+    import importlib.util
+    import json
+
+    key_file = rig.root / "AuthKey_K.p8"
+    key_file.write_text("dummy-key")
+    rec_path = rig.root / "call148-record.json"
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6003;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    _write_upload_export_shims(
+        rig, plist_daily_game=True, build_number="6003", short_version="1.1"
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{rig.bin}:{env['PATH']}"
+    env["NATIVE_EXPORT_OPTIONS"] = str(rig.options)
+    env["NATIVE_PROFILE_DIR"] = str(rig.profiles)
+    env["NATIVE_UPLOAD_ARCHIVE"] = str(rig.root / "archive.xcarchive")
+    env["NATIVE_UPLOAD_EXPORT_DIR"] = str(rig.root / "export")
+    env["NATIVE_UPLOAD_LOG_DIR"] = str(rig.root)
+    env["HOME"] = str(rig.root / "fakehome")
+    env["ASC_KEY_ID"] = "K1234"
+    env["ASC_ISSUER_ID"] = "I1234"
+    env["ASC_KEY_PATH"] = str(key_file)
+    env["NATIVE_CALL148_RECORD_PATH"] = str(rec_path)
+
+    p = subprocess.run(
+        [
+            "bash",
+            str(rig.script),
+            "--upload",
+            "--reuse-archive",
+            "--owner-line-game-release",
+            "1.1",
+            "--build",
+            "6003",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    out = p.stdout + p.stderr
+    assert p.returncode == 0, out
+    assert "This upload carries the daily game. It runs only on the owner's own line." in out, out
+
+    data = json.loads(rec_path.read_text())
+    entry = data["builds"]["6003"]
+    assert entry["daily_game_enabled"] is True
+    assert entry["internal_only"] is False
+    assert entry["owner_line_game_release"] == "1.1"
+    assert isinstance(entry["owner_line_game_release_at"], str) and entry["owner_line_game_release_at"]
+
+    repo_root = Path(__file__).resolve().parents[2]
+    readiness_spec = importlib.util.spec_from_file_location(
+        "asc_readiness", repo_root / "tools" / "asc-submission-readiness.py"
+    )
+    readiness = importlib.util.module_from_spec(readiness_spec)
+    readiness_spec.loader.exec_module(readiness)
+    assert readiness.call148_game_gate("6003", str(rec_path), app_version="1.1")[0] is True
+    assert readiness.call148_game_gate("6003", str(rec_path), app_version="1.0.10")[0] is False
+    assert readiness.call148_game_gate("6003", str(rec_path), app_version=None)[0] is False
+
+    install_spec = importlib.util.spec_from_file_location(
+        "asc_installability", repo_root / "tools" / "asc-testflight-installability.py"
+    )
+    installability = importlib.util.module_from_spec(install_spec)
+    install_spec.loader.exec_module(installability)
+    ext_gap = installability.call148_external_group_gap(
+        "6003", ["External Bain Luck Testers"], str(rec_path)
+    )
+    assert ext_gap is not None and "Call 148 BLOCKED" in ext_gap, ext_gap
 
 
 # ── manual signing & App Clip profile-map checks (#13051) ────────────────────
