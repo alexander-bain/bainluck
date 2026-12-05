@@ -171,7 +171,7 @@ from app.utils.kalshi_occurrence_start import (
     loaded_sport_key,
     recover_kalshi_occurrence_starts,
 )
-from app.utils.name_normalization import names_match, nation_spelling, strip_diacritics
+from app.utils.name_normalization import nation_spelling, strip_diacritics
 from app.utils.proven_duplicates import (
     apply_scheduled_stale_betting_override,
     flip_probability_sources,
@@ -2182,11 +2182,8 @@ def _anchored_claim_name_clusters(
         else:
             return False
         for side in disputed:
-            if _one_club_named_twice(names[left][side], names[right][side]):
-                continue
-            if len(disputed) == 1 and names_match(names[left][side], names[right][side]):
-                continue
-            return False
+            if not _one_club_named_twice(names[left][side], names[right][side]):
+                return False
         return not _objectively_different_games(groups[left], groups[right])
 
     # Every key in a bucket shares element 3, so there is no time order to walk
