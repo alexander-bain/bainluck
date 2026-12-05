@@ -6,6 +6,7 @@ import {
   renderGuessShareCard,
 } from "@/lib/guess/shareCardImage";
 import { fetchPackForMetadata, pickPreviewSubjects } from "@/lib/guess/sharePreview";
+import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 
 export const runtime = "edge";
 export const alt = "Guess the Chance — 15 cards on Bain Luck. No betting.";
@@ -22,6 +23,6 @@ export default async function Image() {
       challengeName: null,
       challengeScore: null,
     }),
-    { ...size },
+    unfurlImageOptions(size, "moving"),
   );
 }

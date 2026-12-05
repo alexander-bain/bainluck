@@ -270,6 +270,7 @@ export function pickPreviewSubjects(cards: readonly PackCard[]): PreviewSubjectP
   let pickedSportsHalf = false;
   if (distinctTopics.size > 1) {
     for (const topicKey of topicOrder) {
+      if (hasNonSports && isSportsTopic(topicKey) && pickedSportsHalf) continue;
       const firstHalf = indexedEligible.find(
         (entry) => entry.topicKey === topicKey && entry.half !== null,
       );
@@ -399,7 +400,7 @@ export function buildGuessShareImageUrl(input: {
   if (cleanDay) {
     params.set("day", cleanDay);
   }
-  return `/api/guess/og?${params.toString()}`;
+  return `/guess/share-image?${params.toString()}`;
 }
 
 export function buildGuessShareMetadata(input: {

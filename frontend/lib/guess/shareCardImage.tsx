@@ -135,7 +135,7 @@ export function renderGuessShareCard({
             lineHeight: 1.0,
           }}
         >
-          Guess the chance
+          Guess the Chance
         </div>
       )}
 

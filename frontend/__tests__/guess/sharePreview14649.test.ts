@@ -193,9 +193,9 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
     );
     expect(meta.twitter?.description).toBe(meta.openGraph?.description);
     expect(meta.openGraph?.images).toEqual([
-      { url: "/api/guess/og?s=165&n=Sam", width: 1200, height: 630, alt: GUESS_SHARE_ALT },
+      { url: "/guess/share-image?s=165&n=Sam", width: 1200, height: 630, alt: GUESS_SHARE_ALT },
     ]);
-    expect(meta.twitter?.images).toEqual(["/api/guess/og?s=165&n=Sam"]);
+    expect(meta.twitter?.images).toEqual(["/guess/share-image?s=165&n=Sam"]);
   });
 
   test("row 3: valid s with missing or control-only n uses Can you beat {s} today?", () => {
@@ -578,5 +578,20 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
       expect(meta.openGraph?.title).toBe(daySpec.expectedTitle);
       expect(meta.twitter?.title).toBe(daySpec.expectedTitle);
     }
+  });
+
+  test("distinctTopics Pass 1 caps sports halves at one when non-sports topics exist", () => {
+    const cards = [
+      makeSideCard("nba-1", "NBA", "Celtics win the East"),
+      makeSideCard("nfl-1", "NFL", "Chiefs win the AFC"),
+      makeSideCard("pol-1", "Politics", "Senate passes the bill"),
+      makeSideCard("tech-1", "Tech", "OpenAI ships new model"),
+    ];
+    const picked = pickPreviewSubjects(cards);
+    expect(picked).not.toBeNull();
+    // At most 1 of the 3 halfSentences comes from NBA/NFL when Politics/Tech exist.
+    const halves = picked?.halfSentences ?? [];
+    expect(halves).toHaveLength(3);
+    expect(halves.filter((h) => h.startsWith("Celtics") || h.startsWith("Chiefs"))).toHaveLength(1);
   });
 });

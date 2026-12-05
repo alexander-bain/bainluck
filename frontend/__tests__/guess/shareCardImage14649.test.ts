@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { isCrawlerDisallowed } from "@/lib/crawlPolicy";
 import { renderGuessShareCard } from "@/lib/guess/shareCardImage";
 import {
+  buildGuessShareImageUrl,
   buildGuessShareMetadata,
   GUESS_SHARE_IMAGE,
   pickPreviewSubjects,
@@ -64,7 +66,7 @@ describe("#14649 Decision 642: B /guess share picture", () => {
     );
     expect(html).toContain("Bain Luck");
     expect(html).toContain("No betting.");
-    expect(html).toContain("Guess the chance");
+    expect(html).toContain("Guess the Chance");
     expect(html).toContain("Brady runs for\u2026");
     expect(html).toContain("Hathaway wins\u2026");
     expect(html).toContain("McIlroy wins\u2026");
@@ -82,7 +84,7 @@ describe("#14649 Decision 642: B /guess share picture", () => {
     );
     expect(html).toContain("Sam · 165");
     expect(html).toContain("Can you beat it?");
-    expect(html).not.toContain("Guess the chance");
+    expect(html).not.toContain("Guess the Chance");
     expect(html.match(/\?%/g)).toHaveLength(3);
     expect(html.replace(/<[^>]+>/g, " ")).not.toMatch(/\d+\s*%/);
 
@@ -105,12 +107,12 @@ describe("#14649 Decision 642: B /guess share picture", () => {
         challengeScore: null,
       }),
     );
-    expect(html).toContain("Guess the chance");
+    expect(html).toContain("Guess the Chance");
     expect(html).toContain("Fifteen cards a day");
     expect(html).not.toContain("?%");
   });
 
-  it("routes plain links to /guess/opengraph-image and challenge links to /api/guess/og identically on og and twitter", () => {
+  it("routes plain links to /guess/opengraph-image and challenge links to /guess/share-image identically on og and twitter", () => {
     const pack = makeTestPack();
 
     const plain = buildGuessShareMetadata({ pack });
@@ -118,6 +120,7 @@ describe("#14649 Decision 642: B /guess share picture", () => {
       expect.objectContaining({ url: GUESS_SHARE_IMAGE, width: 1200, height: 630 }),
     ]);
     expect(plain.twitter?.images).toEqual([GUESS_SHARE_IMAGE]);
+    expect(isCrawlerDisallowed(GUESS_SHARE_IMAGE)).toBe(false);
 
     const challenge = buildGuessShareMetadata({
       pack,
@@ -125,11 +128,22 @@ describe("#14649 Decision 642: B /guess share picture", () => {
       rawScore: "145",
       rawDay: "2024-06-14",
     });
-    const expectedUrl = "/api/guess/og?s=145&n=Sam&day=2024-06-14";
+    const expectedUrl = "/guess/share-image?s=145&n=Sam&day=2024-06-14";
     expect(challenge.openGraph?.images).toEqual([
       expect.objectContaining({ url: expectedUrl, width: 1200, height: 630 }),
     ]);
     expect(challenge.twitter?.images).toEqual([expectedUrl]);
+    expect(isCrawlerDisallowed(expectedUrl)).toBe(false);
+    expect(
+      isCrawlerDisallowed(
+        buildGuessShareImageUrl({ rawDay: "2024-06-14", challenge: { name: "Sam", score: 145 } }),
+      ),
+    ).toBe(false);
+    expect(
+      renderToStaticMarkup(
+        renderGuessShareCard({ halfSentences: null, challengeName: null, challengeScore: null }),
+      ),
+    ).toContain("Guess the Chance");
 
     // Out-of-bounds score (> max 150) drops back to plain image route.
     const invalidChallenge = buildGuessShareMetadata({ pack, rawName: "Sam", rawScore: "999" });

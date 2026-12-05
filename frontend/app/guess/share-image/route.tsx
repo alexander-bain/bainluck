@@ -12,6 +12,7 @@ import {
   parseChallengeParams,
   pickPreviewSubjects,
 } from "@/lib/guess/sharePreview";
+import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 
 export const runtime = "edge";
 
@@ -33,12 +34,6 @@ export async function GET(request: NextRequest) {
       challengeName: challenge.name,
       challengeScore: challenge.score,
     }),
-    {
-      width: GUESS_IMAGE_WIDTH,
-      height: GUESS_IMAGE_HEIGHT,
-      headers: {
-        "Cache-Control": "public, s-maxage=600, stale-while-revalidate=3600",
-      },
-    },
+    unfurlImageOptions({ width: GUESS_IMAGE_WIDTH, height: GUESS_IMAGE_HEIGHT }, "moving"),
   );
 }
