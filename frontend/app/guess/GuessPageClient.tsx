@@ -15,7 +15,7 @@ import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from 
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
 import type { GamePack } from "@/lib/guess/types";
 
-import ChanceGame from "./ChanceGame";
+import ChanceGame, { useIsDesktopGuess } from "./ChanceGame";
 
 interface ResolvedEdition {
   pack: GamePack;
@@ -34,6 +34,7 @@ export default function GuessPage() {
   useEngagementTime({ pageType: "guess" });
 
   const [edition, setEdition] = useState<ResolvedEdition | null>(null);
+  const isDesktop = useIsDesktopGuess();
 
   const loadEdition = useCallback(async () => {
     const params = new URLSearchParams(window.location.search);
@@ -131,7 +132,9 @@ export default function GuessPage() {
     <ErrorBoundary
       fallback={
         <div className="px-5 py-10 text-center text-text-primary">
-          Something went wrong. Reload the page to carry on; your game is kept on this phone.
+          {isDesktop
+            ? "Something went wrong. Reload the page to carry on; your game is kept on this device."
+            : "Something went wrong. Reload the page to carry on; your game is kept on this phone."}
         </div>
       }
     >
