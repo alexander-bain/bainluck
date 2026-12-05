@@ -59,9 +59,8 @@ enum MacMainWindow10878 {
     ]
 
     /// Category pages are hidden from navigation until web parity (#884), as
-    /// on iPad. They stay in the detail switch so nothing that selects them
-    /// lands on an empty window.
-    static let detailOnlyTabs: Set<AppTab> = [.futures, .weather, .economics, .politics, .entertainment]
+    /// on iPad. `.play` stays detail-only until `ReleaseSurfaces.dailyGameEnabled` ships.
+    static let detailOnlyTabs: Set<AppTab> = [.futures, .weather, .economics, .politics, .entertainment, .play]
 
     /// Maps any `AppTab` (including `detailOnlyTabs` category views) onto the
     /// visible sidebar item that owns it so the Mac and iPad sidebars never
@@ -189,6 +188,8 @@ struct MacMainWindowView: View {
         case .feed:
             FeedView()
         case .discover:
+            DiscoverView(macPlace: places.discover)
+        case .play:
             DiscoverView(macPlace: places.discover)
         case .leagues:
             LeaguesView()
