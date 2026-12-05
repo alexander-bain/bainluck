@@ -11,7 +11,7 @@ const AASA_PATH = path.join(
 const NEXT_CONFIG_PATH = path.join(FRONTEND_ROOT, "next.config.mjs");
 
 describe("#14822 C1: /guess universal link association", () => {
-  test("apple-app-site-association includes /guess and /guess?* while preserving existing paths", () => {
+  test("apple-app-site-association includes /guess and excludes /guess?* and image routes", () => {
     const raw = fs.readFileSync(AASA_PATH, "utf-8");
     const parsed = JSON.parse(raw);
 
@@ -30,9 +30,21 @@ describe("#14822 C1: /guess universal link association", () => {
         "/my-stuff",
         "/preferences",
         "/guess",
-        "/guess?*",
       ])
     );
+    expect(paths).not.toContain("/guess?*");
+
+    // Apple matches AASA paths only against URL path (? matches any single char, * matches 0+ chars)
+    const regexes = paths.map((pattern) => {
+      const escaped = pattern
+        .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*/g, ".*")
+        .replace(/\?/g, ".");
+      return new RegExp(`^${escaped}$`);
+    });
+    expect(regexes.some((re) => re.test("/guess"))).toBe(true);
+    expect(regexes.some((re) => re.test("/guess/share-image"))).toBe(false);
+    expect(regexes.some((re) => re.test("/guess/opengraph-image"))).toBe(false);
   });
 
   test("next.config.mjs serves apple-app-site-association with application/json", () => {
