@@ -75,7 +75,7 @@ function stripComments(source: string): string {
 function stripInterpolations(source: string): string {
   let out = source;
   for (;;) {
-    const next = out.replace(/\\\((?:[^()]*|\([^()]*\))*\)/g, "");
+    const next = out.replace(/\\\((?:[^()]+|\([^()]*\))*\)/g, "");
     if (next === out) return out;
     out = next;
   }
