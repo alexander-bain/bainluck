@@ -45,6 +45,6 @@ describe("#10404 the fullscreen chart sits above the first-visit privacy banner"
 
   it("CONTROL — the banner itself still sits anchored above mobile nav at its own z-[100] layer", () => {
     const banner = readFileSync(join(process.cwd(), "components/Analytics/ConsentBanner.tsx"), "utf8");
-    expect(banner).toContain('className="fixed bottom-[57px] md:bottom-4 left-0 right-0 z-[100] px-2 pb-1 sm:p-4 animate-slide-up"');
+    expect(banner).toContain('className="fixed bottom-[calc(57px+env(safe-area-inset-bottom))] md:bottom-4 left-0 right-0 z-[100] px-2 pb-1 sm:p-4 animate-slide-up"');
   });
 });

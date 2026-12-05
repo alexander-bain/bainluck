@@ -24,27 +24,38 @@ export function ConsentBanner() {
 
   return (
     <div
-      className="fixed bottom-[57px] md:bottom-4 left-0 right-0 z-[100] px-2 pb-1 sm:p-4 animate-slide-up"
+      className="fixed bottom-[calc(57px+env(safe-area-inset-bottom))] md:bottom-4 left-0 right-0 z-[100] px-2 pb-1 sm:p-4 animate-slide-up"
       data-testid="consent-banner"
     >
       <div className="max-w-4xl mx-auto bg-surface-card rounded-xl shadow-2xl border border-surface-border overflow-hidden">
-        {/* Main Banner — one slim horizontal row directly above BottomNav on phones (#14729 Row 1) */}
+        {/* Main Banner — one slim horizontal row directly above BottomNav + safe-area inset on phones (#14729 Row 1) */}
         <div className="px-3 py-2 sm:p-6">
           <div className="flex flex-row items-center justify-between gap-2 sm:items-start sm:gap-4">
             {/* Icon and Text */}
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 sm:gap-2 sm:mb-2">
-                <span className="text-sm sm:text-xl" aria-hidden="true">🍪</span>
+                <span className="text-sm sm:text-xl shrink-0" aria-hidden="true">🍪</span>
                 <h3 className="text-xs sm:text-base font-semibold text-text-primary whitespace-nowrap truncate">
                   We value your privacy
                 </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowDetails(!showDetails)}
+                  aria-expanded={showDetails}
+                  data-testid="consent-mobile-details-toggle"
+                  className="sm:hidden text-[11px] font-medium text-accent-brand underline underline-offset-2 shrink-0 whitespace-nowrap"
+                >
+                  {showDetails ? 'Hide' : 'Details'}
+                </button>
               </div>
               <p className="text-xs sm:text-sm text-text-secondary leading-relaxed hidden sm:block">
                 We use cookies and similar technologies to understand how you use Bain Luck
                 and improve your experience. You can choose which types of tracking to allow.
               </p>
               <button
+                type="button"
                 onClick={() => setShowDetails(!showDetails)}
+                aria-expanded={showDetails}
                 className="hidden sm:inline-block mt-2 text-sm text-blue-600 hover:text-blue-700 underline underline-offset-2"
               >
                 {showDetails ? 'Hide details' : 'Learn more'}

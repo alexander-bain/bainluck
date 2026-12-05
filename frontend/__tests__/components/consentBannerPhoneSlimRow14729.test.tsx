@@ -36,14 +36,14 @@ describe("#14729 row 1 — phone ConsentBanner is one slim row above the tab bar
     host.remove();
   });
 
-  it("renders a single slim row right above BottomNav with Decline and Accept, hiding desktop details below sm", async () => {
+  it("renders a single slim row above BottomNav (including safe-area inset) with Decline, Accept, and reachable phone Details", async () => {
     await act(async () => {
       root?.render(<ConsentBanner />);
     });
 
     const banner = host.querySelector('[data-testid="consent-banner"]') as HTMLElement;
     expect(banner).not.toBeNull();
-    expect(banner.className).toContain("bottom-[57px]");
+    expect(banner.className).toContain("bottom-[calc(57px+env(safe-area-inset-bottom))]");
     expect(banner.className).toContain("md:bottom-4");
     expect(banner.className).not.toContain("bottom-20");
 
@@ -54,15 +54,26 @@ describe("#14729 row 1 — phone ConsentBanner is one slim row above the tab bar
     const byText = (label: string) => buttons.find((b) => b.textContent?.trim() === label);
     const decline = byText("Decline")!;
     const accept = byText("Accept")!;
+    const mobileDetails = host.querySelector('[data-testid="consent-mobile-details-toggle"]') as HTMLButtonElement;
     const learnMore = byText("Learn more")!;
     const analyticsOnly = byText("Analytics only")!;
 
     expect(decline).toBeDefined();
     expect(accept).toBeDefined();
+    expect(mobileDetails).not.toBeNull();
+    expect(mobileDetails.textContent?.trim()).toBe("Details");
     expect(decline.className).not.toContain("hidden");
     expect(accept.className).not.toContain("hidden");
     expect(learnMore.className).toContain("hidden sm:inline-block");
     expect(analyticsOnly.className).toContain("hidden sm:block");
+
+    expect(host.textContent).not.toContain("Privacy Policy");
+    await act(async () => {
+      mobileDetails.click();
+    });
+    expect(mobileDetails.textContent?.trim()).toBe("Hide");
+    expect(host.textContent).toContain("Privacy Policy");
+    expect(host.textContent).toContain("Google Analytics, with anonymized data");
 
     await act(async () => {
       decline.click();
