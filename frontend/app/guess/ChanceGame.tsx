@@ -545,6 +545,30 @@ function SharePanel({
   );
 }
 
+/** Collapsible "Send today's game" share box shared by Home and card reveals (#14729). */
+function SendTodaysGame({
+  message,
+  canShare,
+  testId,
+  onShared,
+}: {
+  message: string;
+  canShare: boolean;
+  testId: string;
+  onShared: (method: "native_share" | "copy") => void;
+}) {
+  return (
+    <details
+      className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
+      data-testid={testId}
+    >
+      <summary className="min-h-[28px] cursor-pointer font-bold">Send today&apos;s game</summary>
+      <p className="mt-1 text-text-secondary">They play the same cards and see your answers if you have played any so far.</p>
+      <SharePanel message={message} canShare={canShare} testId={`${testId}-panel`} onShared={onShared} />
+    </details>
+  );
+}
+
 function BoardErrorBanner({ message, canRetry, onRetry }: { message: string; canRetry: boolean; onRetry: () => void }) {
   return (
     <div className={PANEL} data-testid="board-error" role="alert">
@@ -1929,72 +1953,90 @@ export default function ChanceGame({
                 <button type="button" className={PRIMARY} onClick={carryOn} data-testid="carry-on">
                   Carry on
                 </button>
-                <button type="button" className={QUIET} onClick={startOver}>
+                <button type="button" className={QUIET} onClick={startOver} data-testid="start-over">
                   Start over
                 </button>
               </div>
             </div>
           )}
 
-          <div className={PANEL}>
-            <label htmlFor="guess-name" className="text-sm font-black text-text-primary">
-              Who is playing on this phone?
-            </label>
-            {names.length > 0 && (
-              <ul className="mt-2 flex flex-wrap gap-2">
-                {names.map((n) => (
-                  <li key={n} className="flex items-center gap-1 rounded-full bg-surface-elevated py-1 pl-3 pr-1 text-sm font-bold text-text-primary">
-                    {n}
-                    <button
-                      type="button"
-                      aria-label={`Remove ${n}`}
-                      onClick={() => setNames((all) => all.filter((x) => x !== n))}
-                      className="flex h-7 w-7 items-center justify-center rounded-full text-text-secondary"
-                    >
-                      ✕
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="mt-2 flex gap-2">
-              <input
-                id="guess-name"
-                data-testid="name-input"
-                value={nameDraft}
-                onChange={(e) => setNameDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") addName();
-                }}
-                maxLength={12}
-                autoComplete="given-name"
-                placeholder={names.length === 0 ? "Your first name" : "Another name"}
-                className="min-h-[48px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-base font-bold text-text-primary placeholder:text-text-muted"
-              />
-              <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || names.length >= MAX_HERE}>
-                Add
+          {!saved && (
+            <div className={PANEL} data-testid="start-panel">
+              <label htmlFor="guess-name" className="text-sm font-black text-text-primary">
+                Who is playing on this phone?
+              </label>
+              {names.length > 0 && (
+                <ul className="mt-2 flex flex-wrap gap-2">
+                  {names.map((n) => (
+                    <li key={n} className="flex items-center gap-1 rounded-full bg-surface-elevated py-1 pl-3 pr-1 text-sm font-bold text-text-primary">
+                      {n}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${n}`}
+                        onClick={() => setNames((all) => all.filter((x) => x !== n))}
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-text-secondary"
+                      >
+                        ✕
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="mt-2 flex gap-2">
+                <input
+                  id="guess-name"
+                  data-testid="name-input"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") addName();
+                  }}
+                  maxLength={12}
+                  autoComplete="given-name"
+                  placeholder={names.length === 0 ? "Your first name" : "Add a second player (optional)"}
+                  className="min-h-[48px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-bold text-text-primary placeholder:text-sm placeholder:text-text-muted"
+                />
+                <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || names.length >= MAX_HERE} data-testid="add-name-button">
+                  Add
+                </button>
+              </div>
+              <p className="mt-2 text-sm text-text-secondary" data-testid="name-board-notice">
+                {isLegacyPack
+                  ? "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
+                  : `No name needed. Add one to be on ${dayPossessive} public board, or add several to pass one phone around. A nickname is fine.`}
+              </p>
+              {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
+                <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
+                  Letters, numbers, spaces, periods, apostrophes, and hyphens only.
+                </p>
+              )}
+              <button
+                type="button"
+                className={`${PRIMARY} mt-3`}
+                onClick={start}
+                disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
+                data-testid="start-button"
+              >
+                Start
               </button>
             </div>
-            <p className="mt-2 text-sm text-text-secondary" data-testid="name-board-notice">
-              {isLegacyPack
-                ? "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
-                : `No name needed. Add one to be on ${dayPossessive} public board, or add several to pass one phone around. A nickname is fine.`}
-            </p>
-            {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
-              <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
-                Letters, numbers, spaces, periods, apostrophes, and hyphens only.
-              </p>
-            )}
-            <button
-              type="button"
-              className={`${PRIMARY} mt-3`}
-              onClick={start}
-              disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
-              data-testid="start-button"
-            >
-              Start
-            </button>
-          </div>
+          )}
+
+          <SendTodaysGame
+            message={shareMessage([], 0, url)}
+            canShare={canShare}
+            testId="home-send-game"
+            onShared={(method) => {
+              recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+              trackGuessLinkShare({
+                guess_day: pack.id,
+                share_method: method,
+                share_surface: "home",
+                has_group: Boolean(groupCode),
+                is_legacy_pack: isLegacyPack,
+              });
+            }}
+          />
 
           {!isLegacyPack && (
             <div className="space-y-3" data-testid="start-board-section">
@@ -2132,6 +2174,11 @@ export default function ChanceGame({
           )}
           <Board rows={rows} />
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
+            {game.index === 0 && game.here.length >= 2 && (
+              <p className="rounded-2xl bg-surface-elevated px-3 py-2 text-sm font-bold text-text-primary" data-testid="pass-phone-notice">
+                Pass the phone: {game.here[0].name} goes first, then {game.here[1].name}.
+              </p>
+            )}
             {cardHead(false)}
             <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={setDraft} />
           </section>
@@ -2321,6 +2368,21 @@ export default function ChanceGame({
                 </div>
               </div>
             )}
+            <SendTodaysGame
+              message={shareMessage([], 0, url)}
+              canShare={canShare}
+              testId="reveal-send-game"
+              onShared={(method) => {
+                recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+                trackGuessLinkShare({
+                  guess_day: pack.id,
+                  share_method: method,
+                  share_surface: "card_reveal",
+                  has_group: Boolean(groupCode),
+                  is_legacy_pack: isLegacyPack,
+                });
+              }}
+            />
           </section>
         </div>
       </div>
