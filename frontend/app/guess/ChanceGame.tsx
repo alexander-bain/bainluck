@@ -2270,7 +2270,7 @@ export default function ChanceGame({
             )}
             <Board rows={rows} />
             <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-5 space-y-4 shadow-sm" data-testid="bet-check-gate">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
+              <p className="text-xs font-bold uppercase tracking-wider text-text-muted">
                 Before card 1
               </p>
               {betCheckStage === "ask" ? (
@@ -2316,7 +2316,7 @@ export default function ChanceGame({
               )}
             </section>
             <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-4 space-y-2.5" data-testid="bet-check-steps">
-              <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-text-muted">
+              <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-text-muted">
                 <span>Up next</span>
                 <span>{total} cards</span>
               </div>
