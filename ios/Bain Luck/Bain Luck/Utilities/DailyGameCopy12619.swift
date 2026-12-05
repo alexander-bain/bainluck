@@ -70,8 +70,8 @@ enum DailyGameCopy12619 {
     // MARK: - Card Reveal
     static let correctHeading = "Right on"
     static let lockedHeading = "The world says"
-    static let coinCompareTitle = "The Coin picked"
-    static let coinSamePick = "The Coin picked the same"
+    static let coinCompareTitle = "Pure Luck picked"
+    static let coinSamePick = "Pure Luck picked the same"
     static let timedOutNoSelectionLabel = "No pick locked in before 0:00"
     static let nextCardButton = "Next card"
 
@@ -134,10 +134,10 @@ enum DailyGameCopy12619 {
     static let pointsSuffix = "pts"
     static let stepBreakdownHeading = "Step by step"
     static let topicBreakdownHeading = "Your numbers by topic"
-    static let coinComparisonHeading = "You vs The Coin (taps)"
+    static let coinComparisonHeading = "You vs Pure Luck (taps)"
 
     static func coinComparisonValue(playerTapsCorrect: Int, coinTapsCorrect: Int, tapCardCount: Int) -> String {
-        "You \(playerTapsCorrect)/\(tapCardCount) · Coin \(coinTapsCorrect)/\(tapCardCount)"
+        "You \(playerTapsCorrect)/\(tapCardCount) · Pure Luck \(coinTapsCorrect)/\(tapCardCount)"
     }
 
     static func scoreRatioLabel(points: Int, maxPoints: Int) -> String {

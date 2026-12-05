@@ -423,4 +423,30 @@ final class DailyGame12619Tests: XCTestCase {
         }
     }
     #endif
+
+    func testPureLuckNamingReplacesTheCoin647C() throws {
+        XCTAssertEqual(DailyGameCopy12619.coinCompareTitle, "Pure Luck picked")
+        XCTAssertEqual(DailyGameCopy12619.coinSamePick, "Pure Luck picked the same")
+        XCTAssertEqual(DailyGameCopy12619.coinComparisonHeading, "You vs Pure Luck (taps)")
+        XCTAssertEqual(
+            DailyGameCopy12619.coinComparisonValue(playerTapsCorrect: 7, coinTapsCorrect: 5, tapCardCount: 10),
+            "You 7/10 · Pure Luck 5/10"
+        )
+
+        let appRoot = repoRoot().appendingPathComponent("ios/Bain Luck/Bain Luck")
+        let fm = FileManager.default
+        let enumerator = fm.enumerator(at: appRoot, includingPropertiesForKeys: nil)
+        var oldNameHits: [String] = []
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift" else { continue }
+            let raw = try String(contentsOf: url, encoding: .utf8)
+            let stripped = raw
+                .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"(?m)//.*$"#, with: "", options: .regularExpression)
+            if stripped.contains("The Coin") {
+                oldNameHits.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(oldNameHits.isEmpty, "Decision 647: C forbids 'The Coin' in app code: \(oldNameHits)")
+    }
 }
