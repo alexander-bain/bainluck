@@ -22,6 +22,9 @@ final class DailyLabelingViewModel14562: ObservableObject {
     private let fetchBatchesHandler: () async throws -> UnifiedBatchListResponse14562
     private let fetchBatchDetailHandler: (String) async throws -> UnifiedBatchDetailResponse14562
     private let submitAnswerHandler: (UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562
+    private let pacificDayProvider: () -> String
+    private(set) var loadedDayPT: String?
+    private var selectGeneration: UInt64 = 0
 
     init(
         fetchBatchesHandler: @escaping () async throws -> UnifiedBatchListResponse14562 = {
@@ -32,14 +35,20 @@ final class DailyLabelingViewModel14562: ObservableObject {
         },
         submitAnswerHandler: @escaping (UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562 = { body in
             try await APIClient.shared.submitUnifiedLabelAnswer14562(body)
-        }
+        },
+        pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
     ) {
         self.fetchBatchesHandler = fetchBatchesHandler
         self.fetchBatchDetailHandler = fetchBatchDetailHandler
         self.submitAnswerHandler = submitAnswerHandler
+        self.pacificDayProvider = pacificDayProvider
     }
 
-    init(preloadedDetail: UnifiedBatchDetailResponse14562, batches: [UnifiedBatchSummaryOption14562] = []) {
+    init(
+        preloadedDetail: UnifiedBatchDetailResponse14562,
+        batches: [UnifiedBatchSummaryOption14562] = [],
+        pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
+    ) {
         self.fetchBatchesHandler = {
             UnifiedBatchListResponse14562(
                 grader: "test",
@@ -67,6 +76,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 dailyStreak: preloadedDetail.dailyStreak
             )
         }
+        self.pacificDayProvider = pacificDayProvider
         self.batches = batches
         self.selectedBatchId = preloadedDetail.batchId
         self.detail = preloadedDetail
@@ -74,6 +84,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         self.checkScore = preloadedDetail.checkScore
         self.dailyStreak = preloadedDetail.dailyStreak ?? 0
         self.flaggedResolvedMessage = preloadedDetail.flaggedResolvedMessage
+        self.loadedDayPT = pacificDayProvider()
     }
 
     var currentItem: UnifiedLabelItem14562? {
@@ -95,6 +106,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         errorMessage = nil
         defer { isLoading = false }
 
+        let initialSelectGeneration = selectGeneration
         do {
             let list = try await fetchBatchesHandler()
             DailyLabelingStore14562.shared.apply(batchList: list)
@@ -102,6 +114,12 @@ final class DailyLabelingViewModel14562: ObservableObject {
             dailyStreak = list.dailyStreak ?? 0
             flaggedResolvedMessage = list.flaggedResolvedMessage
             dailyStatusMessage = list.dailyStatusMessage
+
+            // If the labeler explicitly picked another batch while the batch list was in flight,
+            // keep that newer selection instead of overwriting it.
+            if selectGeneration != initialSelectGeneration, preferredBatchId == nil {
+                return
+            }
 
             let targetId = preferredBatchId
                 ?? selectedBatchId
@@ -112,6 +130,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             guard let targetId else {
                 detail = nil
                 remainingItems = []
+                loadedDayPT = pacificDayProvider()
                 return
             }
 
@@ -121,13 +140,25 @@ final class DailyLabelingViewModel14562: ObservableObject {
         }
     }
 
+    func reloadIfPacificDayChanged() async {
+        let todayPT = pacificDayProvider()
+        guard loadedDayPT != todayPT else { return }
+        selectedBatchId = nil
+        await load(preferredBatchId: nil)
+    }
+
     func selectBatch(_ batchId: String) async throws {
+        selectGeneration &+= 1
+        let requestToken = selectGeneration
         selectedBatchId = batchId
         lastFeedbackLine = nil
         lastFeedbackCaught = nil
         noteText = ""
 
         let loaded = try await fetchBatchDetailHandler(batchId)
+        guard requestToken == selectGeneration, selectedBatchId == batchId else {
+            return
+        }
         detail = loaded
         remainingItems = loaded.items
         checkScore = loaded.checkScore
@@ -137,6 +168,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         if let resolvedMsg = loaded.flaggedResolvedMessage {
             flaggedResolvedMessage = resolvedMsg
         }
+        loadedDayPT = pacificDayProvider()
         DailyLabelingStore14562.shared.syncBatchDetail(loaded)
     }
 
@@ -207,6 +239,7 @@ struct DailyLabelingView14562: View {
     @EnvironmentObject private var authManager: AuthManager
     @ObservedObject private var labelingStore = DailyLabelingStore14562.shared
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vm: DailyLabelingViewModel14562
     @State private var reminderEnabled = false
     @State private var isUpdatingReminder = false
@@ -257,6 +290,13 @@ struct DailyLabelingView14562: View {
             guard authManager.isListedLabeler else { return }
             if vm.detail == nil {
                 await vm.load(preferredBatchId: initialBatchId)
+            } else {
+                await vm.reloadIfPacificDayChanged()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, authManager.isListedLabeler {
+                Task { await vm.reloadIfPacificDayChanged() }
             }
         }
     }
