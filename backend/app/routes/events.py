@@ -32301,10 +32301,9 @@ async def _sport_has_open_series_markets(
         tuple(sorted(compatible_sport_ids)),
     )
     mono_now = time.monotonic()
-    if bind_token != 0:
-        cached = _rf_cache_get(_SERIES_SPORTS_CACHE, cache_key, mono_now)
-        if cached is not None:
-            return bool(cached)
+    cached = _rf_cache_get(_SERIES_SPORTS_CACHE, cache_key, mono_now)
+    if cached is not None:
+        return bool(cached)
 
     probe_result = await db.execute(
         select(FuturesMarket.id)
@@ -32317,8 +32316,7 @@ async def _sport_has_open_series_markets(
         .limit(1)
     )
     has_series = bool(probe_result.all())
-    if bind_token != 0:
-        _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
+    _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
     return has_series
 
 
