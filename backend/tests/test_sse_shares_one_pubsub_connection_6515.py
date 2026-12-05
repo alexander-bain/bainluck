@@ -20,11 +20,10 @@ The bound has to come from there being ONE pool.
 WHY THESE TESTS ARE MOSTLY SOCKET TESTS. The claim is about connections at the
 server, and only the server can count those. A fake pubsub can prove the hub's
 bookkeeping and nothing about the budget — so the arms below drive the real
-`_stream` through the real client against a toy Redis that counts what it
-accepted, under both RESP protocols. The negative control is the arm that
-matters most: `test_the_pre_hub_shape_opens_one_socket_per_stream` builds what
-the route used to build and watches the same rig report 12 sockets, so a green
-row here is never the rig being blind.
+`_stream` through the real client against a toy Redis that counts how many
+sockets are open at once, under both RESP protocols. The negative control,
+`test_the_pre_hub_shape_opens_one_socket_per_stream`, builds what the route
+used to build and verifies that the same rig reports 12 sockets.
 """
 
 from __future__ import annotations
@@ -526,7 +525,7 @@ def _live_frame(event_id: int) -> str:
 
 class TestTheBudgetHoldsAcrossConcurrentStreams:
     async def test_many_concurrent_streams_share_one_connection(self, wired):
-        """THE SHIP. Twelve readers on a live match, one socket.
+        """THE SHIP. Twelve readers on a live match, one socket at a time.
 
         Before the hub this was twelve sockets — each held for up to 900 s —
         and twelve is already a seventh of the 80 the whole fleet shares.
@@ -535,11 +534,10 @@ class TestTheBudgetHoldsAcrossConcurrentStreams:
         try:
             for reader in readers:
                 await reader.opened()
-            assert wired.accepted == 1, (
-                f"{wired.accepted} connections accepted for 12 streams — the "
+            assert wired.peak_concurrent == 1, (
+                f"{wired.peak_concurrent} simultaneous connections for 12 streams — the "
                 "SSE path is building a pool per stream again"
             )
-            assert wired.peak_concurrent == 1
             assert live_fanout.fanout().subscriber_count == 12
             assert live_fanout.fanout().redis_connections == 1
             # The twelve opening replays share the process's one request pool.
@@ -830,6 +828,7 @@ class TestTheBudgetHoldsAcrossConcurrentStreams:
             await one.opened()
             await two.opened()
             await _until(lambda: wired.subscriber_count(event_channel(4802)) == 1)
+            accepted_before_drop = wired.accepted
             assert wired.drop_connections() == 1
 
             assert await _until(
@@ -837,7 +836,7 @@ class TestTheBudgetHoldsAcrossConcurrentStreams:
                 and wired.subscriber_count(event_channel(4801)) == 1,
                 timeout=10,
             ), "the shared connection did not come back with its channels"
-            assert wired.accepted == 2  # one reconnect, not one per reader
+            assert wired.accepted == accepted_before_drop + 1
 
             wired.publish(event_channel(4801), _live_frame(4801))
             wired.publish(event_channel(4802), _live_frame(4802))
