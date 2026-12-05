@@ -32271,6 +32271,46 @@ def _strip_related_futures_american_odds(payload: Any) -> Any:
 
 
 _RELATED_FUTURES_INFLIGHT: dict[int, Any] = {}
+_RELATED_FUTURES_SPORT_CACHE_TTL_S = 300.0
+_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 64
+_SPORT_PLAYER_META_CACHE: dict[tuple[int, int], tuple[float, dict[str, dict]]] = {}
+_SPORT_FAMILY_ROWS_CACHE: dict[tuple[int, int, str], tuple[float, list[SimpleNamespace]]] = {}
+_SERIES_BASE_SPORT_KEYS = frozenset({
+    "basketball_nba",
+    "basketball_wnba",
+    "icehockey_nhl",
+    "baseball_mlb",
+})
+
+
+def _related_futures_sport_has_series(sport_key: str) -> bool:
+    """True only for leagues that can carry series-level futures markets (#14811)."""
+    if sport_key in _SERIES_BASE_SPORT_KEYS:
+        return True
+    from app.utils.sport_keys import KALSHI_FUTURES_TICKER_TO_SPORT_KEY
+
+    return any(
+        "series" in prefix and sk == sport_key
+        for prefix, sk in KALSHI_FUTURES_TICKER_TO_SPORT_KEY.items()
+    )
+
+
+def _rf_cache_get(cache: dict, key: tuple, now_mono: float):
+    entry = cache.get(key)
+    if entry is None:
+        return None
+    expires_at, value = entry
+    if now_mono >= expires_at:
+        cache.pop(key, None)
+        return None
+    return value
+
+
+def _rf_cache_set(cache: dict, key: tuple, value: Any, now_mono: float) -> None:
+    if len(cache) >= _RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES and key not in cache:
+        oldest_key = min(cache, key=lambda k: cache[k][0])
+        cache.pop(oldest_key, None)
+    cache[key] = (now_mono + _RELATED_FUTURES_SPORT_CACHE_TTL_S, value)
 
 
 class _RelatedFuturesBuildAbandoned(Exception):
@@ -33106,6 +33146,19 @@ async def _build_related_futures(
         is_wrong_sport_leak,
         compute_playoff_stage,
     )
+    from app.utils.unified_game_read import _session_bind_token
+
+    _t_build_start = time.monotonic()
+    _stage_ms: dict[str, float] = {}
+    _t_stage = _t_build_start
+
+    def _mark_stage(name: str) -> None:
+        nonlocal _t_stage
+        now_m = time.monotonic()
+        _stage_ms[name] = round((now_m - _t_stage) * 1000.0, 2)
+        _t_stage = now_m
+
+    _bind_token = _session_bind_token(db)
 
     # 1. Load event with sport
     result = await db.execute(
@@ -33128,6 +33181,7 @@ async def _build_related_futures(
     }
 
     # 2. Determine sport family for filtering
+    _mark_stage("event")
     event_sport_key = event.sport.key if event.sport else None
     if not event_sport_key:
         return empty, event.status or "", [], False
@@ -33434,6 +33488,7 @@ async def _build_related_futures(
         select(FuturesMarket.id).where(*game_prop_filters)
     )
     game_prop_ids = [row.id for row in game_prop_result.all()]
+    _mark_stage("season_and_props")
 
     # Pass 3: Series-level markets (tier 5, not linked to events)
     # During playoffs, Kalshi has rich series-level markets (Series Winner,
@@ -33443,7 +33498,11 @@ async def _build_related_futures(
     # event_id (not loaded in game prop pass). Find them by matching BOTH
     # team names in the market name + series-related ticker prefixes.
     series_market_ids: list[int] = []
-    if event.home_team_name and event.away_team_name:
+    if (
+        event.home_team_name
+        and event.away_team_name
+        and _related_futures_sport_has_series(event_sport_key)
+    ):
         _series_home_patterns = _team_name_patterns(event.home_team_name)
         _series_away_patterns = _team_name_patterns(event.away_team_name)
         # Require a team pattern of at least 4 chars from each side. #10825: each
@@ -33487,6 +33546,7 @@ async def _build_related_futures(
                     .limit(50)
                 )
                 series_market_ids = [row.id for row in series_result.all()]
+    _mark_stage("series_discovery")
 
     sport_market_ids = season_market_ids + game_prop_ids
     # Series markets are returned as a separate top-level array, not mixed
@@ -33597,23 +33657,42 @@ async def _build_related_futures(
     # Supplement player_metadata with ALL rosters in this sport for award headshots.
     # Award outcomes (MVP, DPOY) reference players from any team, not just the event's two.
     if event.sport_id and len(player_metadata) < 500:
-        all_rosters_result = await db.execute(
-            select(Team.roster_players)
-            .where(Team.sport_id == event.sport_id, Team.roster_players.isnot(None))
+        _mono_now = time.monotonic()
+        _meta_cache_key = (_bind_token, int(event.sport_id))
+        _cached_sport_meta = (
+            _rf_cache_get(_SPORT_PLAYER_META_CACHE, _meta_cache_key, _mono_now)
+            if _bind_token != 0
+            else None
         )
-        for row in all_rosters_result.all():
-            roster = row.roster_players
-            if not isinstance(roster, list):
-                continue
-            for item in roster:
-                if isinstance(item, dict):
-                    pname = item.get("name")
-                    if pname and pname.lower() not in player_metadata:
-                        if item.get("espn_id") or item.get("headshot"):
-                            player_metadata[pname.lower()] = {
-                                k: v for k, v in item.items()
-                                if k in ("espn_id", "headshot", "name")
-                            }
+        if _cached_sport_meta is None:
+            all_rosters_result = await db.execute(
+                select(Team.roster_players)
+                .where(Team.sport_id == event.sport_id, Team.roster_players.isnot(None))
+            )
+            _cached_sport_meta = {}
+            for row in all_rosters_result.all():
+                roster = row.roster_players
+                if not isinstance(roster, list):
+                    continue
+                for item in roster:
+                    if isinstance(item, dict):
+                        pname = item.get("name")
+                        if pname and pname.lower() not in _cached_sport_meta:
+                            if item.get("espn_id") or item.get("headshot"):
+                                _cached_sport_meta[pname.lower()] = {
+                                    k: v for k, v in item.items()
+                                    if k in ("espn_id", "headshot", "name")
+                                }
+            if _bind_token != 0:
+                _rf_cache_set(
+                    _SPORT_PLAYER_META_CACHE,
+                    _meta_cache_key,
+                    _cached_sport_meta,
+                    _mono_now,
+                )
+        for _pname_key, _meta in _cached_sport_meta.items():
+            player_metadata.setdefault(_pname_key, _meta)
+    _mark_stage("rosters")
 
     # Outcome name matching: the same rows as one `name ILIKE '%p%'` arm per
     # pattern, but the arms include every roster player, and on a UTF8
@@ -33670,6 +33749,7 @@ async def _build_related_futures(
 
     if not outcomes:
         return empty, event.status or "", [], False
+    _mark_stage("outcomes")
 
     # 6. Classify each outcome as home or away
     # Priority: team_id (reliable for player outcomes) > name matching (team outcomes)
@@ -33842,9 +33922,10 @@ async def _build_related_futures(
                 return False
         return True
 
-    # 7. Count bookmakers per outcome for liquidity scoring (skip discarded props/wrong-sport rows)
-    outcome_ids = [o.id for o in outcomes if _outcome_passes_pre_team_filters(o)]
-    bookmaker_counts = await _count_bookmakers_per_outcome(db, outcome_ids)
+    # 7. Defer `_count_bookmakers_per_outcome` until after home/away classification
+    # and the #9008 withheld drop so `futures_odds_snapshots` recursive scans run
+    # only on outcomes that belong to this event's teams (#14811).
+    _score_inputs_by_oid: dict[int, tuple[int | None, float | None, float | None, float | None]] = {}
 
     # ── #8052 — IN A TWO-CLUB CITY THE TICKER DECIDES WHOSE PAGE A ROW IS ON ─
     #
@@ -33939,7 +34020,17 @@ async def _build_related_futures(
     async def _read_family_rows() -> list:
         nonlocal family_rows_memo
         if family_rows_memo is None:
-            family_rows_memo = (
+            _mono_now = time.monotonic()
+            _fam_key = (_bind_token, int(event.sport_id or 0), sport_prefix)
+            _cached_fam = (
+                _rf_cache_get(_SPORT_FAMILY_ROWS_CACHE, _fam_key, _mono_now)
+                if _bind_token != 0
+                else None
+            )
+            if _cached_fam is not None:
+                family_rows_memo = _cached_fam
+                return family_rows_memo
+            raw_rows = (
                 await db.execute(
                     select(
                         Team.id,
@@ -33960,6 +34051,21 @@ async def _build_related_futures(
                     )
                 )
             ).all()
+            family_rows_memo = [
+                SimpleNamespace(
+                    id=t.id,
+                    sport_id=t.sport_id,
+                    name=t.name,
+                    abbreviation=t.abbreviation,
+                    location=t.location,
+                    alternate_names=list(t.alternate_names) if isinstance(t.alternate_names, list) else t.alternate_names,
+                    logo_url_small=t.logo_url_small,
+                    logo_url=t.logo_url,
+                )
+                for t in raw_rows
+            ]
+            if _bind_token != 0:
+                _rf_cache_set(_SPORT_FAMILY_ROWS_CACHE, _fam_key, family_rows_memo, _mono_now)
         return family_rows_memo
 
     def _build_label_identities(family_rows: list) -> None:
@@ -34184,19 +34290,21 @@ async def _build_related_futures(
         # If matches both teams, prefer home (rare edge case)
         side = "home" if is_home else "away"
 
-        # Compute days to resolution
+        # Compute days to resolution (relevance_score finalized after team filtering & withheld drop)
         days_to_resolution = None
         if market.resolution_date:
             delta = (market.resolution_date - now).total_seconds() / 86400
             days_to_resolution = max(0, delta)
 
-        # Compute relevance score
-        relevance_score, relevance_reason = compute_relevance_score(
-            market_tier=market.market_tier,
-            probability=float(outcome.current_probability) if outcome.current_probability else None,
-            probability_change_24h=float(outcome.probability_change_24h) if outcome.probability_change_24h else None,
-            days_to_resolution=days_to_resolution,
-            bookmaker_count=bookmaker_counts.get(outcome.id, 1),
+        probability = float(outcome.current_probability) if outcome.current_probability else None
+        probability_change_24h = (
+            float(outcome.probability_change_24h) if outcome.probability_change_24h else None
+        )
+        _score_inputs_by_oid[outcome.id] = (
+            market.market_tier,
+            probability,
+            probability_change_24h,
+            days_to_resolution,
         )
 
         # Compute next update time based on source
@@ -34223,7 +34331,6 @@ async def _build_related_futures(
             outcome.name, market.name or ""
         )
 
-        probability = float(outcome.current_probability) if outcome.current_probability else None
         entry = {
             "market_id": market.id,
             "market_name": market.name,
@@ -34257,12 +34364,12 @@ async def _build_related_futures(
             ),
             "opening_probability": float(outcome.opening_probability) if outcome.opening_probability else None,
             "rank": outcome.rank,
-            "relevance_score": relevance_score,
-            "relevance_reason": relevance_reason,
+            "relevance_score": 0.0,
+            "relevance_reason": "",
             "last_updated": outcome.last_updated.isoformat() if outcome.last_updated else None,
             "next_update_expected": next_update.isoformat(),
             "resolution_date": market.resolution_date.isoformat() if market.resolution_date else None,
-            "bookmaker_count": bookmaker_counts.get(outcome.id, 1),
+            "bookmaker_count": 1,
         }
 
         # Add matched player metadata (ESPN headshot) when outcome matches a roster player
@@ -34287,12 +34394,34 @@ async def _build_related_futures(
     # the cross-source merge: the merge keeps the entry with the most bookmakers,
     # so a refused Kalshi leg could otherwise beat a priced Polymarket copy of the
     # same answer, and `relevance_score` above was scored off the refused number.
+    _mark_stage("classify")
     rail_withheld = await _related_futures_withheld_ids(
         db, row_markets.keys(), live_play=event.status == "live"
     )
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
         away_futures = [f for f in away_futures if f["outcome_id"] not in rail_withheld]
+    _mark_stage("withheld")
+
+    surviving_entries = home_futures + away_futures
+    if surviving_entries:
+        surviving_oids = list(dict.fromkeys(f["outcome_id"] for f in surviving_entries))
+        bookmaker_counts = await _count_bookmakers_per_outcome(db, surviving_oids)
+        for entry in surviving_entries:
+            oid = entry["outcome_id"]
+            bm_count = bookmaker_counts.get(oid, 1)
+            m_tier, prob, chg_24h, dtr = _score_inputs_by_oid[oid]
+            rel_score, rel_reason = compute_relevance_score(
+                market_tier=m_tier,
+                probability=prob,
+                probability_change_24h=chg_24h,
+                days_to_resolution=dtr,
+                bookmaker_count=bm_count,
+            )
+            entry["bookmaker_count"] = bm_count
+            entry["relevance_score"] = rel_score
+            entry["relevance_reason"] = rel_reason
+    _mark_stage("bookmaker_counts")
 
     # #9082 — AFTER the #9008 drop, because a refused club leg is what strands a
     # `Tie` under the other club's name. BEFORE the fold and the merges, while
@@ -34805,6 +34934,17 @@ async def _build_related_futures(
             )
             _series_context = None
 
+    _mark_stage("post_and_series")
+    _total_ms = round((time.monotonic() - _t_build_start) * 1000.0, 2)
+    if _total_ms >= 1000.0:
+        logger.info(
+            "related-futures slow build event=%s sport=%s total_ms=%.1f stages=%s",
+            event_id,
+            event_sport_key,
+            _total_ms,
+            _stage_ms,
+        )
+
     resp = {
         "event_id": event_id,
         "home_team": event.home_team_name,
@@ -34832,6 +34972,8 @@ async def _build_related_futures(
             "llm_category": llm_category,
             "home_patterns": home_team_patterns,
             "away_patterns": away_team_patterns,
+            "stage_ms": _stage_ms,
+            "total_ms": _total_ms,
         }
 
     # Caching is the caller's job now (`_publish_related_futures`), so that a
