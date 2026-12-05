@@ -650,6 +650,7 @@ class _KalshiPriceOwner:
         for market_id, market_items in sorted(by_market_items.items()):
             offers = {ticker: ask for _oid, (_mid, ticker, ask) in market_items}
             market_withdrawn: list[int] = []
+            locked_ids: set[int] = set()
             committed_session = None
             try:
                 async with get_task_session() as session:
@@ -665,6 +666,7 @@ class _KalshiPriceOwner:
                         observed_at=datetime.now(timezone.utc),
                         changed_only=True,
                         skip_locked=not final_drain,
+                        locked_outcome_ids=locked_ids if not final_drain else None,
                     )
                     if observations:
                         market_withdrawn.extend(observations)
@@ -690,7 +692,10 @@ class _KalshiPriceOwner:
                 forget_preview_outcomes(blend_refresher, market_withdrawn)
             async with buffer_lock:
                 for outcome_id, book in market_items:
-                    if self.ask_ceilings.get(outcome_id) is book:
+                    if (
+                        (final_drain or outcome_id in locked_ids)
+                        and self.ask_ceilings.get(outcome_id) is book
+                    ):
                         del self.ask_ceilings[outcome_id]
             if committed_session is not None:
                 await blend_refresher.publish_market_changes(committed_session)

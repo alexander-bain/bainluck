@@ -367,9 +367,24 @@ async def test_flush_ask_ceilings_isolates_per_market_sessions_and_forwards_skip
     monkeypatch.setattr(lbr, "forget_preview_outcomes", lambda *_a, **_kw: None)
     monkeypatch.setattr("app.tasks.kalshi_ws.queue_market_change", lambda *_a, **_kw: None)
 
-    async def _fake_record(session, market_id, offers, *, observed_at, changed_only=False, skip_locked=False, **_kw):
+    async def _fake_record(
+        session,
+        market_id,
+        offers,
+        *,
+        observed_at,
+        changed_only=False,
+        skip_locked=False,
+        locked_outcome_ids=None,
+        **_kw,
+    ):
         seen_calls.append((market_id, skip_locked))
-        return {market_id * 10 + 1: observed_at}
+        oid = market_id * 10 + 1 if market_id in (101, 202, 303) else market_id
+        oid_map = {101: 1001, 202: 2001, 303: 3001}
+        target_oid = oid_map.get(market_id, oid)
+        if locked_outcome_ids is not None:
+            locked_outcome_ids.add(target_oid)
+        return {target_oid: observed_at}
 
     monkeypatch.setattr(kalshi_mod, "record_kalshi_ask_ceilings", _fake_record)
 
@@ -426,9 +441,19 @@ async def test_flush_ask_ceilings_yields_quietly_on_lock_timeout_for_one_market(
     class _LockTimeoutOrig(Exception):
         sqlstate = "55P03"
 
-    async def _fake_record(session, market_id, offers, *, observed_at, **_kw):
+    async def _fake_record(
+        session,
+        market_id,
+        offers,
+        *,
+        observed_at,
+        locked_outcome_ids=None,
+        **_kw,
+    ):
         if market_id == 101:
             raise OperationalError("UPDATE", {}, _LockTimeoutOrig("lock not available"))
+        if locked_outcome_ids is not None:
+            locked_outcome_ids.add(2001)
         return {2001: observed_at}
 
     monkeypatch.setattr(kalshi_mod, "record_kalshi_ask_ceilings", _fake_record)
@@ -460,7 +485,7 @@ async def test_flush_ask_ceilings_yields_quietly_on_lock_timeout_for_one_market(
 
 @pytest.mark.anyio
 async def test_record_kalshi_ask_ceilings_skip_locked_emits_for_update_skip_locked():
-    """skip_locked=True compiles a PostgreSQL FOR UPDATE SKIP LOCKED subquery."""
+    """skip_locked=True compiles PostgreSQL FOR UPDATE SKIP LOCKED and reports locked IDs."""
     from sqlalchemy.dialects import postgresql
 
     from app.tasks.kalshi import record_kalshi_ask_ceilings
@@ -470,9 +495,12 @@ async def test_record_kalshi_ask_ceilings_skip_locked_emits_for_update_skip_lock
     class _CapturingSession:
         async def execute(self, statement, params=None):
             captured.append(str(statement.compile(dialect=postgresql.dialect())))
+            if len(captured) == 1:
+                return SimpleNamespace(all=lambda: [(9991,)])
             return SimpleNamespace(all=lambda: [])
 
     now = datetime(2025, 11, 9, 20, 0, tzinfo=UTC)
+    locked: set[int] = set()
     await record_kalshi_ask_ceilings(
         _CapturingSession(),
         999,
@@ -480,6 +508,65 @@ async def test_record_kalshi_ask_ceilings_skip_locked_emits_for_update_skip_lock
         observed_at=now,
         changed_only=True,
         skip_locked=True,
+        locked_outcome_ids=locked,
     )
-    assert len(captured) == 1
+    assert len(captured) == 2
     assert "FOR UPDATE SKIP LOCKED" in captured[0]
+    assert locked == {9991}
+
+
+@pytest.mark.anyio
+async def test_flush_ask_ceilings_retains_skipped_leg_and_clears_locked_unchanged_leg(
+    monkeypatch,
+):
+    """Skipped locked legs remain in ask_ceilings; locked unchanged legs clear cleanly."""
+    import app.tasks.kalshi as kalshi_mod
+    import app.tasks.live_blend_refresh as lbr
+
+    monkeypatch.setattr(lbr, "forget_preview_outcomes", lambda *_a, **_kw: None)
+    monkeypatch.setattr("app.tasks.kalshi_ws.queue_market_change", lambda *_a, **_kw: None)
+
+    async def _partial_record(
+        session,
+        market_id,
+        offers,
+        *,
+        observed_at,
+        locked_outcome_ids=None,
+        **_kw,
+    ):
+        if market_id == 401:
+            if locked_outcome_ids is not None:
+                locked_outcome_ids.add(4011)
+            return {4011: observed_at}
+        if locked_outcome_ids is not None:
+            locked_outcome_ids.add(4021)
+        return {}
+
+    monkeypatch.setattr(kalshi_mod, "record_kalshi_ask_ceilings", _partial_record)
+
+    class _NoopSession:
+        async def execute(self, *_a, **_kw):
+            return SimpleNamespace(rowcount=1)
+
+    @asynccontextmanager
+    async def _get_task_session():
+        yield _NoopSession()
+
+    prices = _KalshiPriceOwner()
+    prices.ask_ceilings[4011] = (401, "KX-401-FREE", 0.03)
+    prices.ask_ceilings[4012] = (401, "KX-401-HELD", 0.04)
+    prices.ask_ceilings[4021] = (402, "KX-402-SAME", 0.02)
+    buffer_lock = asyncio.Lock()
+    refresher = _FakeRefresher()
+    stats = defaultdict(int)
+
+    await prices.flush_ask_ceilings(
+        _get_task_session, buffer_lock, refresher, stats, final_drain=False
+    )
+
+    assert stats["errors"] == 0
+    assert 4011 not in prices.ask_ceilings
+    assert 4012 in prices.ask_ceilings
+    assert 4021 not in prices.ask_ceilings
+    assert len(refresher.published) == 1

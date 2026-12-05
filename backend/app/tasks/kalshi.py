@@ -566,6 +566,7 @@ async def record_kalshi_ask_ceilings(
     poll_fetched_at: datetime | None = None,
     changed_only: bool = False,
     skip_locked: bool = False,
+    locked_outcome_ids: set[int] | None = None,
 ) -> dict[int, datetime]:
     """Record positive evidence of a zero bid without writing a price snapshot."""
     if not asks_by_ticker:
@@ -614,21 +615,24 @@ async def record_kalshi_ask_ceilings(
             ),
         )
     elif skip_locked:
-        # #14651: websocket ask-ceiling writes always yield to stream price
-        # writes holding FuturesOutcome rows rather than stalling or locking out
-        # the primary flush.
-        lockable = FuturesOutcome.__table__.alias("ask_ceiling_lockable")
-        statement = statement.where(
-            FuturesOutcome.id.in_(
-                select(lockable.c.id)
-                .where(
-                    lockable.c.market_id == market_id,
-                    lockable.c.external_id.in_(asks_by_ticker),
-                )
-                .order_by(lockable.c.id)
-                .with_for_update(skip_locked=True)
+        # #14651 / #14744: lock only unlocked rows in deterministic id order so
+        # ask-ceiling writes yield to stream price writes and report exactly
+        # which rows were locked (written or already unchanged).
+        locked_rows = await session.execute(
+            select(FuturesOutcome.id)
+            .where(
+                FuturesOutcome.market_id == market_id,
+                FuturesOutcome.external_id.in_(asks_by_ticker),
             )
+            .order_by(FuturesOutcome.id)
+            .with_for_update(skip_locked=True)
         )
+        acquired_ids = [row[0] for row in locked_rows.all()]
+        if locked_outcome_ids is not None:
+            locked_outcome_ids.update(acquired_ids)
+        if not acquired_ids:
+            return {}
+        statement = statement.where(FuturesOutcome.id.in_(acquired_ids))
     if preserve_previous_price:
         # The existing price keeps its own observation time until it expires.
         statement = statement.where(book_changed)
