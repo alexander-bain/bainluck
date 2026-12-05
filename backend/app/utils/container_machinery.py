@@ -2240,6 +2240,62 @@ def _abbreviate_month_names(text: str) -> str:
     )
 
 
+def _is_singular_count_answer(answer: str) -> bool:
+    """Return True only when a count answer represents singular 1."""
+    return str(answer or "").strip().lower() in {"1", "one"}
+
+
+_HARD_U_OR_W_PREFIXES = ("uni", "use", "eu", "usb")
+_SILENT_H_PREFIXES = ("hour", "honest", "honor", "heir")
+
+
+def _indefinite_article_for(phrase: str) -> str:
+    """Choose English 'a' or 'an' for a substituted phrase by initial sound."""
+    m = re.match(r"^[^A-Za-z0-9]*([A-Za-z]+)", str(phrase or ""))
+    if not m:
+        return "a"
+    word = m.group(1).lower()
+    if word in {"one", "once"} or word.startswith(_HARD_U_OR_W_PREFIXES):
+        return "a"
+    if word.startswith(_SILENT_H_PREFIXES):
+        return "an"
+    return "an" if word[0] in "aeiou" else "a"
+
+
+def _apply_indefinite_article_agreement(tpl: str, lower_val: str, raw_val: str) -> str:
+    """Adjust `a {lower_answer}` / `a {answer}` to `an` when the inserted answer begins with a vowel sound."""
+
+    def _swap(article_word: str, target_val: str) -> str:
+        chosen = _indefinite_article_for(target_val)
+        return chosen.capitalize() if article_word[:1].isupper() else chosen
+
+    out = re.sub(
+        r"\b([Aa])\s+\{lower_answer\}",
+        lambda m: f"{_swap(m.group(1), lower_val)} {{lower_answer}}",
+        tpl,
+    )
+    out = re.sub(
+        r"\b([Aa])\s+\{answer\}",
+        lambda m: f"{_swap(m.group(1), raw_val)} {{answer}}",
+        out,
+    )
+    return out
+
+
+def _format_single_item_odds_note(title: str) -> str:
+    """Format single-item current-odds section note without leaving capitalized 'in A ...'."""
+    clean = str(title or "").strip().rstrip(".").strip()
+    if not clean:
+        return "Current market odds."
+    if re.match(r"^(?:A|An)\s+", clean):
+        lowered = clean[0].lower() + clean[1:]
+        return f"Current odds for {lowered}."
+    if re.match(r"^The\s+", clean):
+        lowered = clean[0].lower() + clean[1:]
+        return f"Current odds in {lowered}."
+    return f"Current odds in {clean}."
+
+
 def _format_fun_lead_answer_label(
     base_title: str,
     lead_ans: str,
@@ -2265,12 +2321,18 @@ def _format_fun_lead_answer_label(
     ans = lead_ans.strip().rstrip("?").strip()
     if "{answer}" in base_title:
         if ans and ans.lower() not in {"yes", "no"}:
-            return base_title.replace("{answer}", ans).strip(), False
+            singular_suffix = "" if _is_singular_count_answer(ans) else "s"
+            return (
+                base_title.replace("{answer}", ans)
+                .replace("{s}", singular_suffix)
+                .strip(),
+                False,
+            )
         plain = (fallback_base_title or "").strip()
         if plain and "{answer}" not in plain:
-            base_title = plain
+            base_title = plain.replace("{s}", "s")
         else:
-            base_title = base_title.replace("{answer}", "").strip()
+            base_title = base_title.replace("{answer}", "").replace("{s}", "s").strip()
     if "{rank_slot}" in base_title or "{the_rank_slot}" in base_title:
         rank_slot, the_rank_slot = _format_rank_range_phrase(ans)
         if rank_slot and the_rank_slot:
@@ -2997,13 +3059,20 @@ def _hydrate_market_visual_item(
                 rank_slot, the_rank_slot = _format_rank_range_phrase(lead_ans_clean)
                 if needs_rank_slot and (not rank_slot or not the_rank_slot):
                     return None
+                singular_suffix = "" if _is_singular_count_answer(lead_ans_for_phrase) else "s"
+                rendered_tpl = _apply_indefinite_article_agreement(
+                    tpl,
+                    lead_ans_for_phrase.lower(),
+                    lead_ans_for_phrase,
+                )
                 return (
-                    tpl.replace("{answer}", lead_ans_for_phrase)
+                    rendered_tpl.replace("{answer}", lead_ans_for_phrase)
                     .replace("{lower_answer}", lead_ans_for_phrase.lower())
                     .replace("{the_answer}", ans_with_the)
                     .replace("{cap_the_answer}", ans_cap_the)
                     .replace("{rank_slot}", rank_slot or "")
                     .replace("{the_rank_slot}", the_rank_slot or "")
+                    .replace("{s}", singular_suffix)
                     .rstrip("?")
                     .strip()
                 )
@@ -4721,7 +4790,7 @@ def _resolve_section_heading(
         if len(shown_titles) >= 2:
             fb_note = f"Current leaders across {_join_human_list(shown_titles)}."
         elif len(shown_titles) == 1:
-            fb_note = f"Current odds in {shown_titles[0]}."
+            fb_note = _format_single_item_odds_note(shown_titles[0])
         else:
             fb_note = "Current market odds."
         return fb_title, fb_note
@@ -4730,7 +4799,7 @@ def _resolve_section_heading(
         dyn_note = (
             f"Current leaders across {_join_human_list(shown_titles)}."
             if len(shown_titles) >= 2
-            else f"Current odds in {shown_titles[0]}."
+            else _format_single_item_odds_note(shown_titles[0])
         )
         return raw_title, dyn_note
 
