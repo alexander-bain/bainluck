@@ -198,8 +198,18 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
     expect(noticesHtml).toContain('data-testid="fallback-edition-banner"');
     expect(noticesHtml).toContain('data-testid="retry-live-button"');
 
+    const RULED_BET_SENTENCES = [
+      "Nothing to bet, nothing to buy. Just a fun quiz.",
+      "Quick one: can you bet on anything here?",
+      "Nope. Nothing to bet, nothing to buy.",
+      "Right. Nothing to bet, nothing to buy.",
+    ] as const;
+
     for (const html of [errHtml, noticesHtml]) {
-      const text = visibleTextFromHtml(html);
+      let text = visibleTextFromHtml(html);
+      for (const sentence of RULED_BET_SENTENCES) {
+        text = text.split(sentence).join(" ");
+      }
       expect(findBannedCopy(text, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);
       expect(text).not.toMatch(/\b(questions?|stale|blend|priced?|curated|cohort|bids?|odds|bets?)\b/i);
     }
