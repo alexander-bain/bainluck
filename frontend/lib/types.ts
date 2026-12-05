@@ -3734,6 +3734,15 @@ export interface SourceMark {
   reason?: string;
 }
 
+/**
+ * Batch result for multi-ID lookups that distinguishes healthy items from
+ * individual failures so a caller never drops failed items silently (#14655).
+ */
+export interface SettledBatchResult<T> {
+  items: T[];
+  failedIds: number[];
+}
+
 export type OutgoingShareSurface = "card" | "page" | "game" | "my_stuff" | "menu";
 
 export type OutgoingShareContentType =

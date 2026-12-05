@@ -223,7 +223,8 @@
       "entries": [
         {
           "id": 60607593,
-          "short_label": "More AI Millennium Prize solutions in 2026",
+          "short_label": "{answer} more AI Millennium Prize solutions in 2026",
+          "plain_short_label": "AI Millennium Prize solutions in 2026",
           "headline_phrase": "AI solving {answer} more Millennium Prize problem in 2026",
           "headline_with_phrase": "{answer} more AI Millennium solution this year"
         },

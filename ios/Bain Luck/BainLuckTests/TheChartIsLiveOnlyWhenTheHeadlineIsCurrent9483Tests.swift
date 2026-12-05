@@ -89,7 +89,13 @@ final class TheChartIsLiveOnlyWhenTheHeadlineIsCurrent9483Tests: XCTestCase {
     func testThePageGivesTheChartTheHeadlinesCurrentnessOnTheQuotesClock() throws {
         let text = try page()
         XCTAssertEqual(text.components(separatedBy: "OddsChartView(").count - 1, 1, "control: one chart mount")
-        let call = try XCTUnwrap(text.range(of: "quoteIsCurrent: EventHeadlinePhase9483.isCurrent("))
+        let noResultGate = try XCTUnwrap(text.range(of: "quoteIsCurrent: !endedNoResult"))
+        let call = try XCTUnwrap(text.range(
+            of: "&& EventHeadlinePhase9483.isCurrent(",
+            range: noResultGate.upperBound..<text.endIndex
+        ))
+        XCTAssertTrue(text[noResultGate.upperBound..<call.lowerBound].allSatisfy(\.isWhitespace),
+                      "the chart declines a current quote when the game ended without a result")
         let args = String(text[call.upperBound...].prefix(600))
         // #10090 — the displayed number's clock: committed, or a shown preview's own;
         // decision J: aged by a confirmation of it (`displayedProbabilityAgeClock`).
@@ -100,7 +106,11 @@ final class TheChartIsLiveOnlyWhenTheHeadlineIsCurrent9483Tests: XCTestCase {
         XCTAssertTrue(args.contains("now: displayNow(tick.date)"), "the chart must age on the minute tick")
         let mount = try XCTUnwrap(text.range(of: "OddsChartView("))
         XCTAssertLessThan(mount.lowerBound, call.lowerBound, "the argument belongs to the chart mount")
-        let before = String(text[..<mount.lowerBound].suffix(120))
+        let chartBlock = try XCTUnwrap(text.range(
+            of: "let chartBlock = stackBoundary12278",
+            range: text.startIndex..<mount.lowerBound
+        ))
+        let before = text[chartBlock.upperBound..<mount.lowerBound]
         XCTAssertTrue(before.contains("TimelineView(.periodic(from: .now, by: 60)) { tick in"),
                       "with no new price, only the tick can age the edge out")
     }
@@ -113,7 +123,7 @@ final class TheChartIsLiveOnlyWhenTheHeadlineIsCurrent9483Tests: XCTestCase {
     /// at the same caller, on the same tick.
     func testThePageDeclinesTheChartsCurrentnessOnAVenueSettledVerdict() throws {
         let text = try page()
-        let call = try XCTUnwrap(text.range(of: "quoteIsCurrent: EventHeadlinePhase9483.isCurrent("))
+        let call = try XCTUnwrap(text.range(of: "&& EventHeadlinePhase9483.isCurrent("))
         let close = try XCTUnwrap(text.range(of: "now: displayNow(tick.date))", range: call.upperBound..<text.endIndex))
         let rest = text[close.upperBound...]
         XCTAssertTrue(rest.drop(while: \.isWhitespace).hasPrefix("&& !EventState.showsVenueSettledVerdict("),
