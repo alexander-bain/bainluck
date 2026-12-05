@@ -238,7 +238,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     }
   });
 
-  it("row 9 (Yes path): asks once on card 1 reveal, replies 'Nope. Nothing to bet, nothing to buy.', records bet_check_yes, never repeats", async () => {
+  it("row 9 + 11 (Yes path): asks before card 1 on first visit, replies 'Nope. Nothing to bet, nothing to buy.', records bet_check_yes, begins card 1 cleanly, never repeats", async () => {
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
     });
@@ -251,11 +251,10 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     });
     await flushUi();
 
-    await answerCardOne(host);
-
-    const card = findByTestId(host, "bet-check-card");
-    expect(card).toBeDefined();
-    expect(card?.textContent).toContain("Quick one: can you bet on anything here?");
+    const gate = findByTestId(host, "bet-check-gate");
+    expect(gate).toBeDefined();
+    expect(gate?.textContent).toContain("Quick one before you start: can you bet on anything here?");
+    expect(findByTestId(host, "card")).toBeUndefined();
 
     const yesBtn = findByTestId(host, "bet-check-yes");
     if (!yesBtn) throw new Error("Missing bet-check-yes");
@@ -269,13 +268,24 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     );
     expect(postedSteps).toContain("bet_check_yes");
 
+    const beginBtn = findByTestId(host, "bet-check-begin");
+    if (!beginBtn) throw new Error("Missing bet-check-begin");
+    await act(async () => {
+      invokeClick(beginBtn);
+    });
+    await flushUi();
+    expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
+    expect(findByTestId(host, "card")).toBeDefined();
+
+    await answerCardOne(host);
+    expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
+
     const nextBtn = findByTestId(host, "next-button");
     if (!nextBtn) throw new Error("Missing next-button");
     await act(async () => {
       invokeClick(nextBtn);
     });
     await flushUi();
-    expect(findByTestId(host, "bet-check-card")).toBeUndefined();
 
     // New mount / next game on same browser never asks again
     await act(async () => {
@@ -294,11 +304,11 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
       invokeClick(findByTestId(host, "start-button")!);
     });
     await flushUi();
-    await answerCardOne(host);
-    expect(findByTestId(host, "bet-check-card")).toBeUndefined();
+    expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
+    expect(findByTestId(host, "card")).toBeDefined();
   });
 
-  it("row 9 (No path): replies 'Right. Nothing to bet, nothing to buy.' and records bet_check_no", async () => {
+  it("row 9 + 11 (No path): replies 'Right. Nothing to bet, nothing to buy.' before card 1 and records bet_check_no", async () => {
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
     });
@@ -307,7 +317,6 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
       invokeClick(findByTestId(host, "start-button")!);
     });
     await flushUi();
-    await answerCardOne(host);
 
     const noBtn = findByTestId(host, "bet-check-no");
     if (!noBtn) throw new Error("Missing bet-check-no");

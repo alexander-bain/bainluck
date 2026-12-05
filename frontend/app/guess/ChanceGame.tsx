@@ -489,22 +489,27 @@ function StepTable({
   );
 }
 
-/** The message to send, with a button to share it and one to copy it. */
+/** The message to send, with a phone share-sheet view or desktop text-box fallback (#14729 652: A). */
 function SharePanel({
   message,
+  shareUrl,
+  shareText,
   canShare,
   testId,
   onShared,
 }: {
   message: string;
+  shareUrl: string;
+  shareText?: string;
   canShare: boolean;
   testId: string;
   onShared?: (method: "native_share" | "copy") => void;
 }) {
   const [copied, setCopied] = useState<"" | "yes" | "select">("");
+  const [sent, setSent] = useState(false);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(message);
+      await navigator.clipboard.writeText(canShare ? shareUrl : message);
       setCopied("yes");
       onShared?.("copy");
     } catch {
@@ -513,12 +518,39 @@ function SharePanel({
   };
   const share = async () => {
     try {
-      await navigator.share({ text: message });
+      await navigator.share({
+        url: shareUrl,
+        text: shareText ?? "Play today's Guess the Chance.",
+      });
+      setSent(true);
       onShared?.("native_share");
     } catch {
       // The person closed the share sheet. Nothing to do.
     }
   };
+  if (canShare) {
+    return (
+      <div data-testid={testId} className="mt-2">
+        <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
+          Send to a friend
+        </button>
+        {sent && (
+          <p className="mt-2 text-xs font-semibold text-accent-success" data-testid={`${testId}-sent`}>
+            Sent. When they finish, their score shows up on this board.
+          </p>
+        )}
+        <button
+          type="button"
+          className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
+          onClick={copy}
+          data-testid={`${testId}-copy`}
+        >
+          {copied === "yes" ? "Link copied" : "Copy link"}
+        </button>
+        {copied === "select" && <p className="mt-1 text-center text-xs text-text-secondary">Copying is blocked here.</p>}
+      </div>
+    );
+  }
   return (
     <div data-testid={testId}>
       <textarea
@@ -531,12 +563,7 @@ function SharePanel({
         className="mt-2 w-full rounded-2xl border-2 border-surface-border bg-surface-elevated p-3 text-sm text-text-primary [overflow-wrap:anywhere]"
       />
       <div className="mt-2 flex gap-2">
-        {canShare && (
-          <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
-            Share
-          </button>
-        )}
-        <button type="button" className={canShare ? QUIET : PRIMARY} onClick={copy} data-testid={`${testId}-copy`}>
+        <button type="button" className={PRIMARY} onClick={copy} data-testid={`${testId}-copy`}>
           {copied === "yes" ? "Copied" : "Copy"}
         </button>
       </div>
@@ -548,11 +575,15 @@ function SharePanel({
 /** Collapsible "Send today's game" share box shared by Home and card reveals (#14729). */
 function SendTodaysGame({
   message,
+  shareUrl,
+  shareText,
   canShare,
   testId,
   onShared,
 }: {
   message: string;
+  shareUrl: string;
+  shareText?: string;
   canShare: boolean;
   testId: string;
   onShared: (method: "native_share" | "copy") => void;
@@ -564,7 +595,7 @@ function SendTodaysGame({
     >
       <summary className="min-h-[28px] cursor-pointer font-bold">Send today&apos;s game</summary>
       <p className="mt-1 text-text-secondary">They play the same cards and see your answers if you have played any so far.</p>
-      <SharePanel message={message} canShare={canShare} testId={`${testId}-panel`} onShared={onShared} />
+      <SharePanel message={message} shareUrl={shareUrl} shareText={shareText} canShare={canShare} testId={`${testId}-panel`} onShared={onShared} />
     </details>
   );
 }
@@ -984,23 +1015,13 @@ export default function ChanceGame({
   const [pitchDismissed, setPitchDismissed] = useState<boolean>(() =>
     isMomentDismissed("first_guess_finish"),
   );
-  const [betCheckVisible, setBetCheckVisible] = useState(false);
+  const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask" | "replied">("hidden");
   const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
-
-  useEffect(() => {
-    if (game.phase === "reveal" && game.index === 0) {
-      if (betCheckAnswer === null && !hasAnsweredBetCheck()) {
-        setBetCheckVisible(true);
-      }
-      return;
-    }
-    setBetCheckVisible(false);
-    setBetCheckAnswer(null);
-  }, [game.phase, game.index, betCheckAnswer]);
 
   const handleBetCheck = useCallback((answer: "yes" | "no") => {
     saveBetCheckAnswer(answer);
     setBetCheckAnswer(answer);
+    setBetCheckStage("replied");
     recordFunnelStep("G", answer === "yes" ? "bet_check_yes" : "bet_check_no", { flushImmediately: true });
   }, []);
 
@@ -1330,8 +1351,10 @@ export default function ChanceGame({
 
   // The clock for a decision starts when the card is in front of the player.
   useEffect(() => {
-    if (game.phase === "play" && shownAt.current.at !== draftAt) shownAt.current = { at: draftAt, time: Date.now() };
-  }, [game.phase, draftAt]);
+    if (game.phase === "play" && betCheckStage === "hidden" && shownAt.current.at !== draftAt) {
+      shownAt.current = { at: draftAt, time: Date.now() };
+    }
+  }, [game.phase, betCheckStage, draftAt]);
 
   // ---- actions -------------------------------------------------------------
 
@@ -1373,6 +1396,12 @@ export default function ChanceGame({
     setPendingJoinBoard(false);
     setSaveStatus("idle");
     setSaveError(null);
+    if (!hasAnsweredBetCheck()) {
+      setBetCheckAnswer(null);
+      setBetCheckStage("ask");
+    } else {
+      setBetCheckStage("hidden");
+    }
     trackGuessGameStart({
       guess_day: pack.id,
       player_count: all.length,
@@ -1392,6 +1421,12 @@ export default function ChanceGame({
     setShowStartBoard(false);
     setPublicPage(1);
     setPendingJoinBoard(false);
+    if (saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
+      setBetCheckAnswer(null);
+      setBetCheckStage("ask");
+    } else {
+      setBetCheckStage("hidden");
+    }
     setGame({ phase: saved.phase, index: saved.index, turn: saved.turn, here: saved.here, link: saved.link });
     setSaved(null);
   }, [saved, isLegacyPack, groupCode, loadBoard, effectiveReturnStage]);
@@ -1410,6 +1445,8 @@ export default function ChanceGame({
     autoSubmittedRef.current = null;
     setSaveStatus("idle");
     setSaveError(null);
+    setBetCheckStage("hidden");
+    setBetCheckAnswer(null);
     setGame((g) => ({ ...FRESH, link: g.link }));
   }, [pack.id]);
 
@@ -2024,6 +2061,8 @@ export default function ChanceGame({
 
           <SendTodaysGame
             message={shareMessage([], 0, url)}
+            shareUrl={url}
+            shareText="Think you can beat Pure Luck today?"
             canShare={canShare}
             testId="home-send-game"
             onShared={(method) => {
@@ -2155,6 +2194,67 @@ export default function ChanceGame({
   );
 
   if (game.phase === "play") {
+    if (game.index === 0 && betCheckStage !== "hidden") {
+      return (
+        <div className="px-1 pb-4">
+          <div className="mx-auto max-w-md space-y-2">
+            {boardError && (
+              <BoardErrorBanner
+                message={boardError}
+                canRetry={Boolean(groupCode)}
+                onRetry={() => {
+                  if (groupCode) void loadBoard(groupCode);
+                }}
+              />
+            )}
+            <Board rows={rows} />
+            <section className={`${PANEL} mt-2 space-y-4`} data-testid="bet-check-gate">
+              {betCheckStage === "ask" ? (
+                <>
+                  <h2 className="text-lg font-black leading-snug text-text-primary">
+                    Quick one before you start: can you bet on anything here?
+                  </h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleBetCheck("yes")}
+                      data-testid="bet-check-yes"
+                      className="min-h-[52px] rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary active:scale-95"
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBetCheck("no")}
+                      data-testid="bet-check-no"
+                      className="min-h-[52px] rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary active:scale-95"
+                    >
+                      No
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-lg font-black leading-snug text-text-primary" data-testid="bet-check-reply">
+                    {betCheckAnswer === "yes"
+                      ? "Nope. Nothing to bet, nothing to buy."
+                      : "Right. Nothing to bet, nothing to buy."}
+                  </p>
+                  <button
+                    type="button"
+                    className={PRIMARY}
+                    onClick={() => setBetCheckStage("hidden")}
+                    data-testid="bet-check-begin"
+                  >
+                    Start card 1
+                  </button>
+                </>
+              )}
+            </section>
+          </div>
+        </div>
+      );
+    }
     const who = game.here[game.turn];
     const earlier = people.filter((p) => p.from !== "here" && p.guesses[game.index] !== null).map((p) => p.name);
     // A tap card has nothing to lock in until something is tapped.
@@ -2279,44 +2379,6 @@ export default function ChanceGame({
             <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
               {nextWord}
             </button>
-            {game.index === 0 && betCheckVisible && (
-              <div
-                className="rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2.5"
-                data-testid="bet-check-card"
-              >
-                {betCheckAnswer === null ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-text-primary">
-                      Quick one: can you bet on anything here?
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleBetCheck("yes")}
-                        data-testid="bet-check-yes"
-                        className="min-h-[34px] rounded-lg border border-surface-border bg-surface-card px-3 text-xs font-bold text-text-primary"
-                      >
-                        Yes
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleBetCheck("no")}
-                        data-testid="bet-check-no"
-                        className="min-h-[34px] rounded-lg border border-surface-border bg-surface-card px-3 text-xs font-bold text-text-primary"
-                      >
-                        No
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-xs font-bold text-text-primary" data-testid="bet-check-reply">
-                    {betCheckAnswer === "yes"
-                      ? "Nope. Nothing to bet, nothing to buy."
-                      : "Right. Nothing to bet, nothing to buy."}
-                  </p>
-                )}
-              </div>
-            )}
             <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="card-rating-bar">
               <span className="text-xs font-bold text-text-primary">Was this a good card?</span>
               <div className="flex items-center gap-1.5">
@@ -2370,6 +2432,8 @@ export default function ChanceGame({
             )}
             <SendTodaysGame
               message={shareMessage([], 0, url)}
+              shareUrl={url}
+              shareText="Think you can beat Pure Luck today?"
               canShare={canShare}
               testId="reveal-send-game"
               onShared={(method) => {
@@ -2454,6 +2518,8 @@ export default function ChanceGame({
               <p className="mt-1 text-text-secondary">They play the same cards and see your answers as they go. You can carry on here either way.</p>
               <SharePanel
                 message={stepMessage}
+                shareUrl={url}
+                shareText={`Play ${info.name} on Guess the Chance.`}
                 canShare={canShare}
                 testId="step-share-panel"
                 onShared={(method) => {
@@ -2716,6 +2782,12 @@ export default function ChanceGame({
           )}
           <SharePanel
             message={message}
+            shareUrl={url}
+            shareText={
+              winners.length === 1
+                ? `${winners[0]} scored ${final[0].points} on Guess the Chance.`
+                : "Play today's Guess the Chance."
+            }
             canShare={canShare}
             testId="share-panel"
             onShared={(method) => {

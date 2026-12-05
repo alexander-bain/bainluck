@@ -88,7 +88,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { _resetFunnelQueueForTest } from "@/lib/funnelCount";
 import { emptyEntry } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
-import { saveGame } from "@/lib/guess/storage";
+import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -205,6 +205,7 @@ describe("#14729 rows 2, 3, 4 — waiting screen vs start over, send today's gam
 
   beforeEach(() => {
     localStorageShim.clear();
+    saveBetCheckAnswer("no");
     _resetFunnelQueueForTest();
     clipboardWrite.mockClear();
     postedSteps = [];

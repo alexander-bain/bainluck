@@ -201,6 +201,7 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
     const RULED_BET_SENTENCES = [
       "Nothing to bet, nothing to buy. Just a fun quiz.",
       "Quick one: can you bet on anything here?",
+      "Quick one before you start: can you bet on anything here?",
       "Nope. Nothing to bet, nothing to buy.",
       "Right. Nothing to bet, nothing to buy.",
     ] as const;
