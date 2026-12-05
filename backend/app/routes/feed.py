@@ -43,6 +43,7 @@ from sqlalchemy import (
     values,
     String,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, defer, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -4531,6 +4532,18 @@ async def _load_live_sports_size_scores(
             elapsed_ms,
             str(exc)[:200],
         )
+        nested_rolled_back = False
+        if nested is not None:
+            try:
+                await nested.rollback()
+                nested_rolled_back = True
+            except Exception:  # noqa: BLE001 — unwind savepoint GUC + clean any aborted state
+                pass
+            nested = None
+        if not nested_rolled_back or getattr(db, "is_active", True) is False:
+            await _rollback_feed_session_after_stage_error(
+                db, stage="sports_live_size_lookup", exc=exc
+            )
         return {}
     finally:
         if nested is not None:
@@ -5816,8 +5829,11 @@ async def get_feed(
                 session_id=feed_session_id,
                 config=discover_config,
             )
-        except Exception:
+        except Exception as e:
             logger.exception("Personalization context failed — falling back to anonymous")
+            await _rollback_feed_session_after_stage_error(
+                db, stage="personalization", exc=e
+            )
             ctx = PersonalizationContext()
         _previous_at = _record_feed_timing(
             _timings, _started_at, _previous_at, "personalization"
@@ -6721,6 +6737,9 @@ async def get_feed(
                         logger.error(
                             "Feed: event scoring failed, returning partial feed: %s", e
                         )
+                        await _rollback_feed_session_after_stage_error(
+                            db, stage="events", exc=e
+                        )
                 # Read off the deadline, not the exception: this also catches a
                 # cancellation something inside swallowed — the stage returned,
                 # but it did not finish inside the budget.
@@ -6880,6 +6899,9 @@ async def get_feed(
                     if not _golf_deadline.expired():
                         logger.error(
                             "Feed: golf scoring failed, returning partial feed: %s", e
+                        )
+                        await _rollback_feed_session_after_stage_error(
+                            db, stage="golf", exc=e
                         )
                 # Read off the deadline, not the exception (see #10534 above).
                 if _golf_deadline.expired():
@@ -7081,6 +7103,9 @@ async def get_feed(
                     logger.error(
                         "Feed: event-concept scoring failed, partial feed: %s", e
                     )
+                    await _rollback_feed_session_after_stage_error(
+                        db, stage="concepts", exc=e
+                    )
             if _concepts_deadline.expired():
                 _concept_stage_incomplete = "concepts_timeout"
         if _concept_stage_incomplete is not None:
@@ -7280,6 +7305,9 @@ async def get_feed(
                     e,
                     exc_info=True,
                 )
+                await _rollback_feed_session_after_stage_error(
+                    db, stage="futures", exc=e
+                )
                 _build_quality = "degraded"
                 _degraded_reason = "futures_error"
                 import sentry_sdk
@@ -7404,8 +7432,11 @@ async def get_feed(
         ):
             try:
                 await annotate_game_signals(db, feed_items, now)
-            except Exception:  # noqa: BLE001 — a failed read keeps the pregame/upset reasons (gotcha #42)
+            except Exception as e:  # noqa: BLE001 — a failed read keeps the pregame/upset reasons (gotcha #42)
                 logger.warning("Discover game-reason signals failed; using card values only", exc_info=True)
+                await _rollback_feed_session_after_stage_error(
+                    db, stage="game_signals", exc=e
+                )
             _previous_at = _record_feed_timing(
                 _timings, _started_at, _previous_at, "game_signals"
             )
@@ -8771,6 +8802,70 @@ async def _release_cancelled_review_session(
             stage,
         )
         return "abandoned"
+
+
+def _is_db_session_error(exc: BaseException | None) -> bool:
+    """True when `exc` (or its cause/context chain) is a DB/transport error (#14819)."""
+    from app.utils.db_cancellation import is_query_canceled
+
+    seen: set[int] = set()
+    stack: list[BaseException | None] = [exc]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, SQLAlchemyError) or (
+            isinstance(cur, OSError) and not isinstance(cur, TimeoutError)
+        ):
+            return True
+        mod = getattr(type(cur), "__module__", "") or ""
+        if mod.startswith(("asyncpg", "psycopg", "sqlalchemy")):
+            return True
+        if is_query_canceled(cur):
+            return True
+        stack.append(getattr(cur, "__cause__", None))
+        stack.append(getattr(cur, "__context__", None))
+    return False
+
+
+async def _rollback_feed_session_after_stage_error(
+    db: Any, *, stage: str, exc: BaseException | None = None
+) -> None:
+    """Clear an aborted transaction after a non-fatal feed stage fails (#14819).
+
+    Optional/partial feed stages catch SQL and connection errors so the rest of
+    the page can still build, but a failed SQL statement leaves an asyncpg/SA
+    transaction invalidated (`Can't reconnect until invalid transaction is
+    rolled back`) for every subsequent stage on the same session. Skip rollback
+    only when an ordinary non-DB Python/provider exception left the session
+    healthy (`db.is_active` not False and `exc` not a DB/transport error,
+    preserving #10534/#10574). Bound the rollback so cleanup cannot stall the
+    request budget, and keep MagicMock test doubles safe by only awaiting
+    awaitable return values.
+    """
+    if (
+        exc is not None
+        and getattr(db, "is_active", True) is not False
+        and not _is_db_session_error(exc)
+    ):
+        return
+    rollback = getattr(db, "rollback", None)
+    if not callable(rollback):
+        return
+    try:
+        async with asyncio.timeout(_REVIEW_SQL_CLEANUP_BUDGET_S):
+            res = rollback()
+            if inspect.isawaitable(res):
+                await res
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — cleanup must never mask the stage fallback
+        logger.warning(
+            "Feed: rollback after failed %s stage did not complete (#14819)",
+            stage,
+            exc_info=True,
+        )
 
 
 async def _apply_manual_review_decisions(
@@ -15273,8 +15368,11 @@ async def _attach_card_projected_pairs(
             pairs = await read_card_projected_pairs_bounded(
                 db, cards, timeout_ms=timeout_ms
             )
-    except Exception:  # noqa: BLE001 — see the docstring
+    except Exception as e:  # noqa: BLE001 — see the docstring
         logger.exception("Feed: projected-pair read failed; cards keep no pair")
+        await _rollback_feed_session_after_stage_error(
+            db, stage="projected_pairs", exc=e
+        )
         return
     for item in items:
         data = item.get("data") if item.get("type") == "event" else None
@@ -19587,6 +19685,9 @@ async def _score_golf_tournaments(
         raise
     except Exception as e:
         logger.warning("Feed: failed to load golf base: %s", e)
+        await _rollback_feed_session_after_stage_error(
+            db, stage="golf_base", exc=e
+        )
         # The base could not be consulted at all — a truthful, allowlisted signal.
         if provenance_sink is not None:
             provenance_sink["golf"] = "unavailable"
@@ -20329,6 +20430,9 @@ async def _resolve_concept_champion(db: AsyncSession, key: str) -> Optional[dict
         return {"winner": name, "result_summary": None}
     except Exception as e:  # never break the feed for a recap flourish
         logger.warning("Feed: failed to resolve concept champion for %s: %s", key, e)
+        await _rollback_feed_session_after_stage_error(
+            db, stage="concept_champion", exc=e
+        )
         return None
 
 

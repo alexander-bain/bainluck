@@ -85,6 +85,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import json
 import logging
 import math
@@ -817,6 +818,28 @@ async def read_card_projected_pairs(
 _DEFAULT_READ_CARD_PROJECTED_PAIRS = read_card_projected_pairs
 
 
+_ROLLBACK_CLEANUP_BUDGET_S = 1.0
+
+
+async def _rollback_session_after_abort(db: Any) -> None:
+    """Clear an invalidated session transaction after a savepoint abort (#14819)."""
+    rollback = getattr(db, "rollback", None)
+    if not callable(rollback):
+        return
+    try:
+        async with asyncio.timeout(_ROLLBACK_CLEANUP_BUDGET_S):
+            res = rollback()
+            if inspect.isawaitable(res):
+                await res
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — never mask optional read degradation
+        logger.warning(
+            "card_projected_pair: outer session rollback after abort failed (#14819)",
+            exc_info=True,
+        )
+
+
 async def read_card_projected_pairs_bounded(
     db: Any,
     cards: list[dict],
@@ -930,9 +953,11 @@ async def read_card_projected_pairs_bounded(
             )
             for eid, card in batch_wanted.items()
         )
+        entered_savepoint = False
         try:
             if batch_needs_db:
                 async with db.begin_nested() as savepoint:
+                    entered_savepoint = True
                     await db.execute(
                         text(f"SET LOCAL statement_timeout = '{batch_timeout_ms}ms'")
                     )
@@ -955,6 +980,12 @@ async def read_card_projected_pairs_bounded(
                 completed_cards,
                 exc,
             )
+            if (
+                not batch_needs_db
+                or not entered_savepoint
+                or getattr(db, "is_active", True) is False
+            ):
+                await _rollback_session_after_abort(db)
             break
 
         fresh_pairs.update(batch_pairs)

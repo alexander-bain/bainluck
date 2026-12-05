@@ -152,6 +152,7 @@ import asyncio
 from collections import OrderedDict
 import copy
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -683,6 +684,8 @@ async def read_pregame_projections(
     if timeout_ms is not None and timeout_ms <= 0:
         answers.update(failed)
         return _answered()
+    nested = None
+    nested_rolled_back = False
     try:
         nested = await db.begin_nested()
         try:
@@ -699,15 +702,33 @@ async def read_pregame_projections(
         finally:
             try:
                 await nested.rollback()
+                nested_rolled_back = True
             except Exception:  # noqa: BLE001 — the read's own error wins
                 # Savepoint already aborted or closed; keep original exception.
                 pass
+    except asyncio.CancelledError:
+        raise
     except Exception:  # noqa: BLE001 — one optional key, never the page
         logging.getLogger(__name__).warning(
             "pregame projection read failed for %d event(s)",
             len(query_plan["ids"]),
             exc_info=True,
         )
+        if not nested_rolled_back or getattr(db, "is_active", True) is False:
+            rollback = getattr(db, "rollback", None)
+            if callable(rollback):
+                try:
+                    async with asyncio.timeout(1.0):
+                        res = rollback()
+                        if inspect.isawaitable(res):
+                            await res
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 — cleanup must never mask the fallback
+                    logging.getLogger(__name__).warning(
+                        "pregame projection outer rollback after abort failed (#14819)",
+                        exc_info=True,
+                    )
         answers.update(failed)
         return _answered()
 
