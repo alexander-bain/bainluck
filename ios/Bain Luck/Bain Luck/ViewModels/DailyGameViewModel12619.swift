@@ -153,6 +153,12 @@ final class DailyGameViewModel12619: ObservableObject {
         return pct
     }
 
+    /// Consecutive Pacific-day streak reported by the device tracker for reminders.
+    var currentStreak: Int {
+        let dayPT = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? DailyGameBadge625A.pacificDayString()
+        return tracker.currentStreak(on: dayPT)
+    }
+
     /// Up to three distinct followable subjects drawn from the pack's `follow_targets`.
     var followBridgeTargets: [DailyGameFollowTarget12619] {
         guard let pack else { return [] }
