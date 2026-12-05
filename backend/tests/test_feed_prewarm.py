@@ -940,18 +940,24 @@ def test_every_warm_target_is_in_the_budgeted_pass():
 
 def test_prewarm_marker_is_scope_only_never_a_client_input():
     """If a client could set this, it would be a free DoS on our slowest endpoint."""
-    from app.routes.feed import get_feed
+    from fastapi import Request
+
+    from app.routes.feed import _is_feed_prewarm, get_feed
 
     params = inspect.signature(get_feed).parameters
     assert FEED_PREWARM_SCOPE_KEY not in params
     assert "prewarm" not in " ".join(params).lower()
 
-    source = inspect.getsource(get_feed)
-    # The marker is read from the ASGI scope, never from headers or query params.
-    assert f'request.scope.get(FEED_PREWARM_SCOPE_KEY)' in source or (
-        "FEED_PREWARM_SCOPE_KEY" in source and "request.scope" in source
-    )
-    assert f'headers.get("{FEED_PREWARM_SCOPE_KEY}")' not in source
+    assert "_prewarm_rebuild = _is_feed_prewarm(request)" in inspect.getsource(get_feed)
+    # The handler and its response wrapper use the same scope-only check.
+    key = FEED_PREWARM_SCOPE_KEY.encode()
+    scope = {
+        "type": "http",
+        "headers": [(key, b"1")],
+        "query_string": key + b"=1",
+    }
+    assert not _is_feed_prewarm(Request(scope))
+    assert _is_feed_prewarm(Request({**scope, FEED_PREWARM_SCOPE_KEY: True}))
 
 
 def test_prewarm_skips_the_cache_read_so_it_actually_rebuilds():
