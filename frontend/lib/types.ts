@@ -3742,3 +3742,24 @@ export interface SettledBatchResult<T> {
   items: T[];
   failedIds: number[];
 }
+
+export type OutgoingShareSurface = "card" | "page" | "game" | "my_stuff" | "menu";
+
+export type OutgoingShareContentType =
+  | "event"
+  | "futures"
+  | "grid"
+  | "collection"
+  | "game"
+  | "scorecard"
+  | "my_odds"
+  | "challenge";
+
+export interface OutgoingShareLinkInput {
+  path: string;
+  surface: OutgoingShareSurface;
+  contentType: OutgoingShareContentType;
+  itemId: string | number;
+  params?: Record<string, string | number | null | undefined>;
+  hash?: string | null;
+}

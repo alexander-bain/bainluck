@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { BarChart3 } from "lucide-react";
-import { buildDiscoverShareUrl, buildLadderShareText, formatShareProbability } from "@/lib/share";
+import { buildLadderShareText, buildOutgoingShareUrl, formatShareProbability } from "@/lib/share";
 import type { LadderKind } from "@/lib/share";
 import { marketEventKey, eventPath } from "@/lib/eventKey";
 import { printsAPercent } from "@/lib/discover/leaderOrder";
@@ -232,13 +232,13 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
           <h3 className="text-[15px] font-semibold leading-snug text-text-primary group-hover:text-accent-brand transition-colors">{data.name}</h3>
         </Link>
         {data.winner?.trim() && <p className="mt-3 text-lg font-semibold text-text-primary" data-testid="futures-assigned-result">{result}</p>}
-        <ActionBar liked={liked} setLiked={setLiked} shareUrl={buildDiscoverShareUrl(detailHref, "futures", data.id)}
+        <ActionBar liked={liked} setLiked={setLiked} shareUrl={buildOutgoingShareUrl({ path: detailHref, surface: "card", contentType: "futures", itemId: data.id })}
           shareTitle={data.name} shareText={`${data.name} — ${data.winner?.trim() ? `resolved: ${result}` : "resolved"} on Bain Luck.`}
           contentType="futures" itemId={data.id} onShare={onShare} pin={pin} priceObservedAt={null} priceStatus={data.status} />
       </article>
     );
   }
-  const shareUrl = buildDiscoverShareUrl(detailHref, "futures", data.id);
+  const shareUrl = buildOutgoingShareUrl({ path: detailHref, surface: "card", contentType: "futures", itemId: data.id });
   const leaderProbability = prob != null ? formatShareProbability(prob) : null;
   const shareText = leader && leaderProbability
     ? `${leader.name} is at ${leaderProbability} in ${data.name} on Bain Luck.`

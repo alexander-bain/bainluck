@@ -12,7 +12,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { buildDiscoverShareUrl } from "@/lib/share";
+import { buildOutgoingShareUrl } from "@/lib/share";
 import { eventPath } from "@/lib/eventKey";
 import type { FeedConceptData } from "@/lib/types";
 import { conceptHeadlineBout } from "@/lib/eventConceptDisplay";
@@ -269,7 +269,7 @@ export function ConceptCard({
         <ActionBar
           liked={liked}
           setLiked={setLiked}
-          shareUrl={buildDiscoverShareUrl(href, "grid", data.name)}
+          shareUrl={buildOutgoingShareUrl({ path: href, surface: "card", contentType: "grid", itemId: data.name })}
           shareTitle={data.name}
           shareText={shareText}
           contentType="grid"

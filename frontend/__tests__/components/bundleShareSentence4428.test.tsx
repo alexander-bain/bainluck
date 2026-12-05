@@ -128,9 +128,11 @@ describe("#4428 — the 2028 bundle's share", () => {
     const url = new URL(bar.shareUrl);
     expect(url.pathname).toBe("/discover");
     expect(url.pathname).not.toMatch(/^\/futures\//);
-    // Keyed on the FOLD, so a bundle share is attributable to the bundle.
+    expect(url.searchParams.get("utm_source")).toBe("share");
+    expect(url.searchParams.get("utm_medium")).toBe("web");
+    expect(url.searchParams.get("utm_campaign")).toBe("card");
+    expect(url.searchParams.get("content_type")).toBe("futures");
     expect(url.searchParams.get("item_id")).toBe("story:us_2028_election");
-    expect(url.searchParams.get("utm_medium")).toBe("discover");
   });
 
   it("the share is titled with the group's question, not the theme chip", () => {
