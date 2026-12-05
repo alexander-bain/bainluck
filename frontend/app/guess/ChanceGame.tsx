@@ -968,6 +968,19 @@ export function useIsDesktopGuess(): boolean {
   );
 }
 
+function replaceGroupShareAddress(group: string, day: string): void {
+  if (typeof window === "undefined") return;
+  const { pathname, search, hash } = new URL(buildOutgoingShareUrl({
+    path: "/guess",
+    surface: "game",
+    contentType: "game",
+    itemId: day,
+    params: { group, day },
+    hash: window.location.hash,
+  }));
+  window.history.replaceState(null, "", `${pathname}${search}${hash}`);
+}
+
 export default function ChanceGame({
   pack,
   initialGroupCode = null,
@@ -1270,13 +1283,7 @@ export default function ChanceGame({
         setPendingJoinBoard(visit.needsAddTap);
         if (!initialGroupCode && local.groupCode) {
           setGroupCode(local.groupCode);
-          if (typeof window !== "undefined") {
-            window.history.replaceState(
-              null,
-              "",
-              `/guess?group=${encodeURIComponent(local.groupCode)}&day=${encodeURIComponent(pack.id)}${window.location.hash}`,
-            );
-          }
+          replaceGroupShareAddress(local.groupCode, pack.id);
           void loadBoard(local.groupCode);
         }
       } else {
@@ -1826,13 +1833,7 @@ export default function ChanceGame({
     if (!code) {
       code = generateGroupCode();
       setGroupCode(code);
-      if (typeof window !== "undefined") {
-        window.history.replaceState(
-          null,
-          "",
-          `/guess?group=${encodeURIComponent(code)}&day=${encodeURIComponent(pack.id)}${window.location.hash}`,
-        );
-      }
+      replaceGroupShareAddress(code, pack.id);
     }
     const key = `${code}:${game.here.map((p) => p.name).join(",")}`;
     if (autoSubmittedRef.current === key) return;

@@ -130,28 +130,23 @@ export function resolveWebFunnelCampaign(override?: string | null): FunnelCampai
     return parseFunnelCampaign(override);
   }
   if (typeof window === "undefined") return "none";
-  try {
-    const params = new URLSearchParams(window.location.search || "");
-    const rawC = params.get("c");
-    if (rawC !== null) {
-      const parsed = parseFunnelCampaign(rawC);
-      if (parsed !== "none") {
-        window.sessionStorage?.setItem(SESSION_CAMPAIGN_KEY, parsed);
-      } else {
+  const params = new URLSearchParams(window.location.search || "");
+  const explicitCampaign = params.get("c");
+  const campaign = parseFunnelCampaign(explicitCampaign ?? params.get("utm_campaign"));
+  if (explicitCampaign !== null || campaign !== "none") {
+    try {
+      if (campaign === "none") {
         window.sessionStorage?.removeItem(SESSION_CAMPAIGN_KEY);
+      } else {
+        window.sessionStorage?.setItem(SESSION_CAMPAIGN_KEY, campaign);
       }
-      return parsed;
+    } catch {
+      // A URL campaign still counts when the browser restricts session storage.
     }
-    const rawUtm = params.get("utm_campaign");
-    if (rawUtm !== null) {
-      const parsed = parseFunnelCampaign(rawUtm);
-      if (parsed !== "none") {
-        window.sessionStorage?.setItem(SESSION_CAMPAIGN_KEY, parsed);
-        return parsed;
-      }
-      // Unknown utm_campaign values (e.g. utm_campaign=game on #14802) leave the
-      // session's existing campaign intact and fall back to what is stored.
-    }
+    return campaign;
+  }
+  // Unknown utm_campaign values, such as game, fall back to the stored campaign.
+  try {
     return parseFunnelCampaign(window.sessionStorage?.getItem(SESSION_CAMPAIGN_KEY));
   } catch {
     return "none";
