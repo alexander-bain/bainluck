@@ -1111,9 +1111,8 @@ def feed_response_cache_key(
     shape keeps its legacy key so both apps can keep using the warmed copy
     during a rolling release.
 
-    ``opening_seating`` (#5105, default ``False``): see
-    ``FEED_OPENING_SEATING_KEY_MARKER``. ``False`` hashes exactly what this
-    function always hashed.
+    ``opening_seating`` (#5105) adds ``FEED_OPENING_SEATING_KEY_MARKER`` to
+    the request shape when enabled.
     """
     parts = (
         f"feed:anon:{sport or 'all'}:{limit}:{offset}:"

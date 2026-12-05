@@ -947,7 +947,7 @@ def test_prewarm_marker_is_scope_only_never_a_client_input():
     """If a client could set this, it would be a free DoS on our slowest endpoint."""
     from fastapi import Request
 
-    from app.routes.feed import _is_feed_prewarm, get_feed
+    from app.routes.feed import _is_feed_prewarm, _public_feed_response, get_feed
 
     params = inspect.signature(get_feed).parameters
     assert FEED_PREWARM_SCOPE_KEY not in params
@@ -955,6 +955,7 @@ def test_prewarm_marker_is_scope_only_never_a_client_input():
 
     assert "_prewarm_rebuild = _is_feed_prewarm(request)" in inspect.getsource(get_feed)
     # The handler and its response wrapper use the same scope-only check.
+    assert "if _is_feed_prewarm(request):" in inspect.getsource(_public_feed_response)
     key = FEED_PREWARM_SCOPE_KEY.encode()
     scope = {
         "type": "http",
