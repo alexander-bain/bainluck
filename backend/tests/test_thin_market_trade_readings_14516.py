@@ -1,16 +1,17 @@
 """The reported December 2027 comb must keep real moves and drop midpoint swings."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
-from app.routes import futures
+from app.routes import feed, futures
 from app.tasks import generic_market_history_fill
-from app.utils import futures_market_snapshot, futures_price_screen
+from app.utils import futures_market_snapshot, futures_price_screen, request_cache
 from app.tasks.polymarket_token_topup import OUTCOME_TOKEN_METADATA_KEY
 from app.utils.futures_dated_trades import (
     EXECUTIONS,
@@ -98,7 +99,7 @@ def _stub_polymarket_bank(monkeypatch, market, points, *, built_at, trade_ids=(1
 
     async def read_banks(db, market_ids, *, now):
         assert market_ids == [market.id]
-        return {market.id: payload}
+        return {market.id: payload}, set()
 
     monkeypatch.setattr(
         futures_price_screen, "_read_durable_histories", read_banks
@@ -142,7 +143,7 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age)
             ),
         ],
         source="polymarket",
-        name="Taylor Swift pregnant?",
+        name="Will Juniper Vale release an album?",
     )
     market.market_type = "field"
     market.mutually_exclusive = False
@@ -155,9 +156,11 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age)
     _stub_polymarket_bank(
         monkeypatch, market, [trade, quote, future], built_at=observed, trade_ids=(1, 2)
     )
-    trades = await futures_price_screen.load_thin_midpoint_trades(
+    trade_read = await futures_price_screen.load_thin_midpoint_trades(
         None, [market], now=observed
     )
+    assert trade_read.unavailable_market_ids == set()
+    trades = trade_read.points
     assert trades == {1: trade, 2: None}
     withheld = await futures_price_screen.withheld_price_outcome_ids_for_markets(
         None, [market], thin_midpoint_trades=trades
@@ -199,6 +202,56 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age)
     assert native_quotes[1].probability == 0.23
     assert native_quotes[1].observed_at == executed
     assert native_quotes[2].probability is None
+
+
+@pytest.mark.asyncio
+async def test_only_served_trade_backed_cards_request_a_due_fill(monkeypatch):
+    from app.tasks import fill_generic_market_history
+
+    monkeypatch.setattr(generic_market_history_fill, "datetime", futures.datetime)
+    stamp = futures.datetime.now(timezone.utc)
+    recent = stamp.isoformat()
+    old = (stamp - timedelta(hours=4)).isoformat()
+    tasks = []
+    monkeypatch.setattr(
+        request_cache, "schedule_background",
+        lambda work: tasks.append(asyncio.create_task(work)),
+    )
+    redis = Mock()
+    redis.set.return_value = True
+    monkeypatch.setattr(futures, "_request_path_redis", lambda: redis)
+    take_one = Mock(return_value=1)
+    monkeypatch.setattr(generic_market_history_fill, "_take_one", take_one)
+    cached_bank = Mock(return_value=None)
+    monkeypatch.setattr(generic_market_history_fill, "read_cached_history", cached_bank)
+    sent = Mock()
+    monkeypatch.setattr(fill_generic_market_history, "apply_async", sent)
+
+    payload = {
+        "items": [
+            {"type": "futures", "data": {"id": market_id}}
+            for market_id in (101, 102, 103)
+        ],
+        "_trade_refresh_candidates": {
+            "101": ("polymarket", "yes-101", old),
+            "102": ("polymarket", "yes-102", recent),
+            "104": ("kalshi", "yes-104", old),
+        },
+    }
+    assert feed._finish_trade_backed_feed(payload, refresh=True) == {
+        "items": payload["items"],
+    }
+    await asyncio.gather(*tasks)
+    cached_bank.assert_called_once_with(101, redis)
+    take_one.assert_called_once()
+    sent.assert_called_once_with(kwargs={"market_ids": [101]}, queue="background")
+
+    # This cached page can still carry the old attempt even after the fill ends.
+    cached_bank.return_value = {"attempted_at": recent}
+    feed._finish_trade_backed_feed(payload, refresh=True)
+    await asyncio.gather(*tasks)
+    redis.set.assert_called_once()  # The new receipt suppresses another claim.
+    sent.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -506,7 +559,7 @@ async def test_both_chart_routes_keep_real_moves_and_share_the_boards_current_pr
             ),
         ],
         source="polymarket",
-        name="Taylor Swift pregnant by...?",
+        name="Will Juniper Vale release an album by December?",
     )
     market.market_type = "field"
     market.mutually_exclusive = False

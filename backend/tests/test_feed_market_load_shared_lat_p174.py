@@ -60,6 +60,46 @@ from app.dependencies.auth import get_optional_user
 from app.services.database import get_db, get_db_rw
 from app.utils import futures_market_snapshot as fms
 
+
+@pytest.mark.asyncio
+async def test_a_failed_saved_trade_read_is_retried_instead_of_shared(
+    two_principal_client, market_load_counter, monkeypatch
+):
+    from app.routes import futures
+    from app.utils import futures_price_screen
+    from app.utils.futures_dated_trades import TRADE_OUTCOMES
+
+    counts, markets = market_load_counter
+    market = markets[0]
+    outcome = market.outcomes[0]
+    market.market_metadata[TRADE_OUTCOMES] = {str(outcome.id): outcome.external_id}
+    reads = AsyncMock(side_effect=[TimeoutError("saved trade read"), {}])
+    monkeypatch.setattr(futures_price_screen, "read_snapshots", reads)
+    monkeypatch.setattr(futures, "request_served_trade_refreshes", MagicMock())
+
+    async def get_feed(principal):
+        result = await two_principal_client.get(
+            "/api/feed?limit=5", headers={"X-Session-Id": principal}
+        )
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    partial = await get_feed("trade-read-principal-a")
+    assert partial["build_quality"] == "degraded"
+    assert partial["degraded_reason"] == "saved_trade_read_failed"
+    assert counts["selects"] == 1
+
+    recovered = await get_feed("trade-read-principal-b")
+    assert recovered.get("build_quality", "complete") == "complete"
+    assert reads.await_count == 2
+    assert counts["selects"] == 2
+
+    shared = await get_feed("trade-read-principal-c")
+    assert shared.get("build_quality", "complete") == "complete"
+    assert reads.await_count == 2
+    assert counts["selects"] == 2
+
+
 # --------------------------------------------------------------------------
 # harness
 # --------------------------------------------------------------------------

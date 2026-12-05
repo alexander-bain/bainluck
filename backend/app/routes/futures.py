@@ -5461,7 +5461,10 @@ async def _trade_supported_market_prices(
     db: AsyncSession, market: FuturesMarket
 ) -> tuple[set[int], dict[int, VenuePoint | None]]:
     """Screen the board and carry any replacement trades to its readers."""
-    trades = await load_thin_midpoint_trades(db, [market], now=datetime.now(timezone.utc))
+    result = await load_thin_midpoint_trades(db, [market], now=datetime.now(timezone.utc))
+    if result.unavailable_market_ids:
+        raise HTTPException(status_code=503, detail="Probabilities are temporarily unavailable.")
+    trades = result.points
     if not trades:
         return await _withheld_price_outcome_ids(db, market), trades
     withheld = await _withheld_price_outcome_ids(
@@ -8395,6 +8398,54 @@ def _plan_and_dispatch_generic_history_fill(
         logger.warning("generic venue history: dispatch failed for market %s: %s",
                        market.id, str(exc)[:200])
         return "dispatch_failed"
+
+
+_pending_served_trade_refreshes: set[int] = set()
+
+
+def request_served_trade_refreshes(
+    candidates: dict[int, Sequence[str | None]],
+) -> None:
+    """Ask for the usual bounded background fill for trade-backed cards."""
+    from app.tasks.generic_market_history_fill import (
+        REFRESH_AFTER_SECONDS,
+        read_cached_history,
+    )
+    from app.utils.generic_market_history import payload_age_seconds
+    from app.utils.request_cache import schedule_background
+
+    now = datetime.now(timezone.utc)
+    due = {}
+    for market_id, (source, contract, attempted_at) in candidates.items():
+        if market_id in _pending_served_trade_refreshes:
+            continue
+        age = payload_age_seconds({"attempted_at": attempted_at}, now=now)
+        if age is None or age > REFRESH_AFTER_SECONDS:
+            due[market_id] = (source, contract)
+    if not due:
+        return
+
+    def dispatch() -> None:
+        client = _request_path_redis()
+        for market_id, (source, contract) in due.items():
+            # The card can still be cached after a fill has just finished.
+            # Consult its newest attempt, including the worker's empty receipt.
+            cached = read_cached_history(market_id, client)
+            _plan_and_dispatch_generic_history_fill(
+                SimpleNamespace(id=market_id, source=source, status="open"),
+                [SimpleNamespace(external_id=contract)],
+                cached,
+                chart_is_thin=True,
+            )
+
+    async def run() -> None:
+        try:
+            await asyncio.to_thread(dispatch)
+        finally:
+            _pending_served_trade_refreshes.difference_update(due)
+
+    _pending_served_trade_refreshes.update(due)
+    schedule_background(run())
 
 
 async def _consider_generic_history_fill(

@@ -5,6 +5,7 @@ can apply the same price rules without loading the API router.
 """
 
 import logging
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional, Sequence
 
@@ -38,6 +39,7 @@ from app.utils.generic_market_history import (
     TRADE_EXECUTION_TIER,
     VenuePoint,
     durable_identity,
+    payload_attempted_at,
     validate_payload,
 )
 from app.utils.kalshi_empty_book import KALSHI_BOOKMAKER
@@ -495,10 +497,10 @@ async def _newest_venue_trade_rows(
 
 async def _read_durable_histories(
     db: AsyncSession, market_ids: list[int], *, now: datetime
-) -> dict[int, dict]:
+) -> tuple[dict[int, dict], set[int]]:
     """Read retained trade evidence for marked boards with one bounded query."""
     if not market_ids:
-        return {}
+        return {}, set()
     identities = {durable_identity(market_id): market_id for market_id in market_ids}
     try:
         nested = await db.begin_nested()
@@ -515,21 +517,36 @@ async def _read_durable_histories(
             await nested.rollback()
     except Exception:
         logger.warning("could not read the candidate boards' venue history", exc_info=True)
-        return {}
+        return {}, set(market_ids)
     return {
         identities[identity]: read.envelope.payload
         for identity, read in reads.items()
         if read.ok and read.envelope is not None
+    }, {
+        identities[identity]
+        for identity, read in reads.items()
+        if not read.ok and not read.missing
     }
+
+
+@dataclass
+class ThinMidpointTrades:
+    points: dict[int, VenuePoint | None] = field(default_factory=dict)
+    unavailable_market_ids: set[int] = field(default_factory=set)
+    # Market id -> venue, an eligible contract, and the last saved attempt.
+    refresh_candidates: dict[str, tuple[str, str, str | None]] = field(
+        default_factory=dict
+    )
 
 
 async def load_thin_midpoint_trades(
     db: AsyncSession, markets: Sequence[FuturesMarket], *, now: datetime | None = None,
-) -> dict[int, VenuePoint | None]:
+) -> ThinMidpointTrades:
     """Read the latest dated execution for each open, trade-backed outcome.
 
     A candidate with no verified execution has a null value so every surface
-    can withhold it. A book capture's last-price field has no execution time.
+    can withhold it. A failed bank read identifies the affected markets so
+    callers can refuse an incomplete result. Book captures lack execution time.
     """
     candidates: dict[int, tuple[FuturesMarket, list[FuturesOutcome]]] = {}
     for market in markets:
@@ -562,14 +579,23 @@ async def load_thin_midpoint_trades(
             candidates[market.id] = (market, outcomes)
 
     if not candidates:
-        return {}
+        return ThinMidpointTrades()
     now = now or datetime.now(timezone.utc)
-    banks = await _read_durable_histories(db, list(candidates), now=now)
-    selected: dict[int, VenuePoint | None] = {}
+    banks, unavailable = await _read_durable_histories(db, list(candidates), now=now)
+    result = ThinMidpointTrades(unavailable_market_ids=unavailable)
     for market_id, (market, outcomes) in candidates.items():
-        series, _refusals = validate_payload(banks.get(market_id), market, outcomes)
+        if market_id in unavailable:
+            continue
+        bank = banks.get(market_id)
+        attempted_at = payload_attempted_at(bank)
+        result.refresh_candidates[str(market_id)] = (
+            market.source,
+            outcomes[0].external_id,
+            attempted_at.isoformat() if attempted_at else None,
+        )
+        series, _refusals = validate_payload(bank, market, outcomes)
         for outcome in outcomes:
-            selected[outcome.id] = next(
+            result.points[outcome.id] = next(
                 (
                     point for point in reversed(series.get(outcome.id, ()))
                     if point.tier == TRADE_EXECUTION_TIER
@@ -578,7 +604,7 @@ async def load_thin_midpoint_trades(
                 ),
                 None,
             )
-    return selected
+    return result
 
 
 def _closest_trade_by_outcome(candidates: list, rows: list) -> dict:
