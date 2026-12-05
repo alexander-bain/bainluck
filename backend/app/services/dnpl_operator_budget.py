@@ -1,5 +1,7 @@
 """Explicit operator network budgets; never live producer or SQL lock budgets."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from app.services.dnpl_authority import AuthorityStore
@@ -41,3 +43,67 @@ class OperatorAuthorityStore(AuthorityStore):
 
     async def read_for_producer(self):
         return await AuthorityStore(self.sessions).read_for_producer()
+
+
+@asynccontextmanager
+async def open_operator_clients(
+    db_url: str,
+    redis_url: str,
+    budgets: OperatorBudgets,
+    *,
+    timeout_floor_s: float = 1.0,
+    read_only: bool = False,
+):
+    """Open a bounded, warmed single-connection Postgres pool and Redis client.
+
+    Uses a single pooled connection (`pool_size=1, max_overflow=0`) plus a read-only
+    `SELECT 1` warm-up so connection handshake latency happens once up front and
+    connection-level `statement_timeout` tracks `budgets.io_ms` instead of cancelling
+    `BEGIN;` at 150 ms. Guarded `AuthorityStore` CAS writes retain their `SET LOCAL`
+    100 ms limits.
+    """
+    from redis.asyncio import Redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+    import sqlalchemy.ext.asyncio as sa
+
+    url = make_url(db_url)
+    if url.get_backend_name() not in ("postgres", "postgresql"):
+        raise ValueError("PostgreSQL required")
+    server_settings = {
+        "statement_timeout": str(budgets.io_ms),
+        "lock_timeout": "150",
+    }
+    if read_only:
+        server_settings = {"default_transaction_read_only": "on", **server_settings}
+    connect_timeout_s = max(timeout_floor_s, budgets.io_s)
+    engine = sa.create_async_engine(
+        url.set(drivername="postgresql+asyncpg"),
+        pool_size=1,
+        max_overflow=0,
+        connect_args={
+            "timeout": connect_timeout_s,
+            "server_settings": server_settings,
+        },
+    )
+    client = None
+    try:
+        async with asyncio.timeout(connect_timeout_s):
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+        client = Redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_timeout=budgets.io_s,
+            socket_connect_timeout=budgets.io_s,
+            retry=Retry(NoBackoff(), 0),
+        )
+        yield engine, client
+    finally:
+        try:
+            if client is not None:
+                await client.aclose()
+        finally:
+            await engine.dispose()
