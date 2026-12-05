@@ -19,12 +19,14 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
     typealias AddRequestHandler = @Sendable (UNNotificationRequest) async throws -> Void
     typealias CancelRequestsHandler = @Sendable ([String]) -> Void
     typealias AuthorizationStatusHandler = @Sendable () async -> UNAuthorizationStatus
+    typealias DailyGameEnabledProvider = @Sendable () -> Bool
 
     private let defaults: UserDefaults
     private let lock = NSLock()
     private let addRequestHandler: AddRequestHandler
     private let cancelRequestsHandler: CancelRequestsHandler
     private let authorizationStatusHandler: AuthorizationStatusHandler
+    private let dailyGameEnabledProvider: DailyGameEnabledProvider
 
     init(
         defaults: UserDefaults = .standard,
@@ -36,12 +38,16 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
         },
         authorizationStatusHandler: @escaping AuthorizationStatusHandler = {
             await NotificationManager.shared.notificationAuthorizationStatus()
+        },
+        dailyGameEnabledProvider: @escaping DailyGameEnabledProvider = {
+            ReleaseSurfaces.dailyGameEnabled
         }
     ) {
         self.defaults = defaults
         self.addRequestHandler = addRequestHandler
         self.cancelRequestsHandler = cancelRequestsHandler
         self.authorizationStatusHandler = authorizationStatusHandler
+        self.dailyGameEnabledProvider = dailyGameEnabledProvider
     }
 
     var isEnabled: Bool {
@@ -114,6 +120,10 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
         now: Date = Date(),
         calendar: Calendar = .current
     ) async -> Bool {
+        guard dailyGameEnabledProvider() else {
+            cancelRequestsHandler([Self.notificationIdentifier])
+            return false
+        }
         guard isEnabled else {
             cancelRequestsHandler([Self.notificationIdentifier])
             return false
