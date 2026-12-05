@@ -7,6 +7,8 @@ struct DailyGameGroupBoardCard12619: View {
     let groupCode: String
     let day: String?
     let currentPlayerNickname: String?
+    let addScoreTitle: String?
+    let onAddScore: (() -> Void)?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -14,12 +16,16 @@ struct DailyGameGroupBoardCard12619: View {
         vm: DailyGameGroupBoardViewModel12619,
         groupCode: String,
         day: String? = nil,
-        currentPlayerNickname: String? = nil
+        currentPlayerNickname: String? = nil,
+        addScoreTitle: String? = nil,
+        onAddScore: (() -> Void)? = nil
     ) {
         self.vm = vm
         self.groupCode = groupCode
         self.day = day
         self.currentPlayerNickname = currentPlayerNickname
+        self.addScoreTitle = addScoreTitle
+        self.onAddScore = onAddScore
     }
 
     var body: some View {
@@ -36,6 +42,16 @@ struct DailyGameGroupBoardCard12619: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DS.danger)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let onAddScore, let addScoreTitle {
+                Button(addScoreTitle) {
+                    onAddScore()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DS.blueReadable)
+                .disabled(vm.isSubmitting)
+                .accessibilityIdentifier("dailyGame12619.groupBoard.addScore")
             }
         }
         .padding(14)
@@ -83,7 +99,7 @@ struct DailyGameGroupBoardCard12619: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(rows) { row in
-                        standingRow(row)
+                        standingRow(row, showCrown: rows.count >= 2 && row.isLeader)
                     }
                 }
             }
@@ -91,13 +107,16 @@ struct DailyGameGroupBoardCard12619: View {
     }
 
     @ViewBuilder
-    private func standingRow(_ row: DailyGameGroupBoardLogic12619.RankedRow) -> some View {
+    private func standingRow(
+        _ row: DailyGameGroupBoardLogic12619.RankedRow,
+        showCrown: Bool
+    ) -> some View {
         let isSelf = currentPlayerNickname.map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 == row.entry.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         } ?? false
         let nameText = isSelf ? "\(row.entry.nickname) (You)" : row.entry.nickname
-        let pointsText = "\(row.entry.points) pts"
+        let pointsText = "\(row.entry.points) points"
 
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 4) {
@@ -105,7 +124,7 @@ struct DailyGameGroupBoardCard12619: View {
                     Text("\(row.rank).")
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
-                    if row.isLeader {
+                    if showCrown {
                         Image(systemName: "crown.fill")
                             .font(.subheadline)
                             .foregroundStyle(DS.amber)
@@ -125,7 +144,7 @@ struct DailyGameGroupBoardCard12619: View {
                 Text("\(row.rank).")
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(DS.textSecondaryReadable)
-                if row.isLeader {
+                if showCrown {
                     Image(systemName: "crown.fill")
                         .font(.caption)
                         .foregroundStyle(DS.amber)

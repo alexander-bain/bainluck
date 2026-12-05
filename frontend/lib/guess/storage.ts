@@ -25,6 +25,7 @@ export interface SavedGame {
 const SLOT = "bainluck_guess_v1";
 const SLOT_PREFIX = `${SLOT}:`;
 const PLAYER_NAME_SLOT = "bainluck_guess_player_name_v1";
+const BET_CHECK_SLOT = "bainluck_guess_bet_check_v1";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
 
 export const GUESS_STORAGE_CHANGED_EVENT = "bainluck:guess:storage-changed";
@@ -80,6 +81,23 @@ export function loadLastPlayerName(): string {
     return trimmed && trimmed.toLowerCase() !== "you" ? trimmed : "";
   } catch {
     return "";
+  }
+}
+
+export function hasAnsweredBetCheck(): boolean {
+  try {
+    const raw = window.localStorage.getItem(BET_CHECK_SLOT);
+    return raw === "yes" || raw === "no";
+  } catch {
+    return false;
+  }
+}
+
+export function saveBetCheckAnswer(answer: "yes" | "no"): void {
+  try {
+    window.localStorage.setItem(BET_CHECK_SLOT, answer);
+  } catch {
+    // Storage is a convenience. A phone that refuses it still plays.
   }
 }
 

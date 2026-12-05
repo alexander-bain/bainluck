@@ -152,7 +152,7 @@ async def test_batch4_four_preview_sets_build_with_plain_speech_headlines_and_pa
         assert fi["data"]["image_url"] == defn["rule"]["card_image_url"]
         if slug == "machinery-big-championships-2027":
             card_rows = res.machinery_card["rows"]
-            assert len(card_rows) == 3
+            assert len(card_rows) == 5
             assert (card_rows[0].get("art") or {}).get("url") == (
                 "https://a.espncdn.com/i/headshots/college-football/players/full/5079720.png"
             )
@@ -179,7 +179,7 @@ async def test_championships_barcelona_row_3_keeps_all_three_row_pictures() -> N
     db = {"events": [], "markets": markets, "paired_sets": {}, "market_histories": {}}
     res = await produce_container_machinery(db, defn, now=NOW)
     card_rows = res.machinery_card["rows"]
-    assert [r["market_id"] for r in card_rows] == [57792807, 66031970, 70732924]
+    assert [r["market_id"] for r in card_rows] == [57792807, 66031970, 70732924, 20569230, 52755659]
     assert (card_rows[2].get("art") or {}).get("url") == (
         "https://a.espncdn.com/i/teamlogos/soccer/500/83.png"
     )
@@ -198,7 +198,7 @@ async def test_benchmark_strip_drops_partial_row_art_instead_of_leaving_empty_sl
     db = {"events": [], "markets": markets, "paired_sets": {}, "market_histories": {}}
     res = await produce_container_machinery(db, defn, now=NOW)
     card_rows = res.machinery_card["rows"]
-    assert len(card_rows) == 3
+    assert len(card_rows) == 5
     assert str((card_rows[0].get("art") or {}).get("url") or "").strip()
     assert str((card_rows[1].get("art") or {}).get("url") or "").strip()
     assert (card_rows[2].get("art") or {}).get("url") is None

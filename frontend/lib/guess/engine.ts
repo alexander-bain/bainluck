@@ -29,7 +29,7 @@ export const FOUR_WAY_POINTS = 15;
 /** A duo guess packs two percents into one number: `first * DUO_BASE + second`. */
 export const DUO_BASE = 101;
 
-export const COIN_NAME = "The Coin";
+export const COIN_NAME = "Pure Luck";
 export const TOGETHER_NAME = "Together";
 
 /** A card counts for at most this many seconds of a player's time, so a phone left on the table is not a slow player. */
