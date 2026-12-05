@@ -118,8 +118,9 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
         var id: Int { entry.entryId }
     }
 
-    /// Ranks group entries by points (descending), total elapsed seconds (ascending), and nickname.
-    /// Tied top scores share rank `1` (`isLeader == true`).
+    /// Ranks group entries by points (descending), total elapsed seconds (ascending), and nickname
+    /// (matching the server/website board order). Equal points AND total elapsed seconds share a place;
+    /// rows tied on top points alone still break on time.
     static func rankedRows(from entries: [DailyGameGroupBoardEntry12619]) -> [RankedRow] {
         guard !entries.isEmpty else { return [] }
         let sorted = entries.sorted { lhs, rhs in
