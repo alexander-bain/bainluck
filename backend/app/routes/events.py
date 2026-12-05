@@ -32270,6 +32270,118 @@ def _strip_related_futures_american_odds(payload: Any) -> Any:
     return payload
 
 
+_RELATED_FUTURES_INFLIGHT: dict[int, Any] = {}
+
+
+class _RelatedFuturesBuildAbandoned(Exception):
+    """The leader request for a cold related-futures build was cancelled before finishing."""
+
+
+async def _fallback_or_503_related_futures(event_id: int, *, reason: str) -> dict:
+    """Serve any stored mirror on timeout/DB-cancel and schedule one background refresh (#14811)."""
+    from app.utils import related_futures_cache as rfc
+
+    _serve_stale_and_refresh(
+        f"related_futures:{event_id}", lambda: _rebuild_related_futures(event_id)
+    )
+    fallback = await asyncio.to_thread(rfc.read_stored_fallback, event_id)
+    if fallback is not None:
+        logger.warning(
+            "related-futures build %s — serving stored copy and refreshing behind",
+            reason,
+        )
+        return _strip_related_futures_american_odds(fallback)
+    logger.warning(
+        "related-futures build %s with no stored copy — returning 503 and refreshing behind",
+        reason,
+    )
+    raise HTTPException(
+        status_code=503,
+        detail="Related futures temporarily unavailable",
+    )
+
+
+async def _coalesced_related_futures_build(
+    event_id: int,
+    db: AsyncSession,
+    *,
+    budget_seconds: float | None = None,
+) -> dict:
+    """Run at most one in-process cold build per `event_id`, bounded inside Heroku's 30 s limit (#14811)."""
+    from app.utils import related_futures_cache as rfc
+    from app.utils.db_cancellation import is_query_canceled
+
+    budget = rfc.INLINE_BUILD_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+    while True:
+        shared = _RELATED_FUTURES_INFLIGHT.get(event_id)
+        if shared is not None:
+            try:
+                async with asyncio.timeout(budget):
+                    return await asyncio.shield(shared)
+            except TimeoutError:
+                return await _fallback_or_503_related_futures(
+                    event_id, reason="waiter_timeout"
+                )
+            except _RelatedFuturesBuildAbandoned:
+                continue
+
+        shared = asyncio.get_running_loop().create_future()
+        # Nobody may be waiting; mark any unread exception observed so shutdown/tests never warn.
+        shared.add_done_callback(lambda f: f.cancelled() or f.exception())
+        _RELATED_FUTURES_INFLIGHT[event_id] = shared
+        try:
+            async with asyncio.timeout(budget):
+                response, source_status, market_ids, cacheable = (
+                    await _build_related_futures(event_id, db)
+                )
+                _strip_related_futures_american_odds(response)
+                if not cacheable:
+                    # An `empty` exit. NOT published, and that is carried across from the
+                    # pre-LAT-P136 behaviour rather than newly decided: the old dict was
+                    # written only at the bottom of the build, so the four early exits have
+                    # never been cached. Publishing them now would make an event whose
+                    # futures have not been ingested yet answer "no futures" for a TTL after
+                    # they appear — a content change smuggled inside a latency change.
+                    result = response
+                else:
+                    published = await _publish_related_futures(
+                        event_id, source_status, response, market_ids, db
+                    )
+                    result = _strip_related_futures_american_odds(published)
+        except Exception as exc:
+            if isinstance(exc, TimeoutError) or is_query_canceled(exc):
+                reason = "timeout" if isinstance(exc, TimeoutError) else "db_canceled"
+                try:
+                    fallback = await _fallback_or_503_related_futures(
+                        event_id, reason=reason
+                    )
+                except Exception as fb_exc:
+                    if not shared.done():
+                        shared.set_exception(fb_exc)
+                    raise
+                except BaseException:
+                    if not shared.done():
+                        shared.set_exception(_RelatedFuturesBuildAbandoned())
+                    raise
+                if not shared.done():
+                    shared.set_result(fallback)
+                return fallback
+            if not shared.done():
+                shared.set_exception(exc)
+            raise
+        except BaseException:
+            if not shared.done():
+                shared.set_exception(_RelatedFuturesBuildAbandoned())
+            raise
+        finally:
+            if _RELATED_FUTURES_INFLIGHT.get(event_id) is shared:
+                del _RELATED_FUTURES_INFLIGHT[event_id]
+
+        if not shared.done():
+            shared.set_result(result)
+        return result
+
+
 @router.get("/{event_id}/related-futures")
 async def get_related_futures(
     event_id: int,
@@ -32348,22 +32460,7 @@ async def get_related_futures(
         # No running loop to refresh behind us — fall through and build, rather
         # than serve stale with nothing coming to replace it.
 
-    response, source_status, market_ids, cacheable = await _build_related_futures(
-        event_id, db
-    )
-    _strip_related_futures_american_odds(response)
-    if not cacheable:
-        # An `empty` exit. NOT published, and that is carried across from the
-        # pre-LAT-P136 behaviour rather than newly decided: the old dict was
-        # written only at the bottom of the build, so the four early exits have
-        # never been cached. Publishing them now would make an event whose
-        # futures have not been ingested yet answer "no futures" for a TTL after
-        # they appear — a content change smuggled inside a latency change.
-        return response
-    published = await _publish_related_futures(
-        event_id, source_status, response, market_ids, db
-    )
-    return _strip_related_futures_american_odds(published)
+    return await _coalesced_related_futures_build(event_id, db)
 
 
 def _read_related_futures_memo(event_id: int):

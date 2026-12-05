@@ -171,6 +171,11 @@ STALE_SERVE_CEILING_SCHEDULED = 600
 #: `scheduled` payload is built (#13573).
 SOURCE_COMMENCE_TIME_FIELD = "source_commence_time"
 
+#: Hard ceiling on an inline cold `/related-futures` build before serving a stored
+#: copy (if available) or failing fast with 503 instead of hitting Heroku's 30s H12
+#: cutoff (#14811). Kept below both the 30s router limit and web's 20s timeout.
+INLINE_BUILD_BUDGET_SECONDS = 15.0
+
 #: Explicit content/contract version stamped into `/related-futures` cache
 #: entries (#13573). Bump whenever `_build_related_futures` changes what a
 #: reader sees (shape, filtering, withholding, scoring); unrelated deploys leave
@@ -563,6 +568,29 @@ def read(event_id: int, rc=None) -> tuple[dict[str, Any] | None, str]:
         )
         return None, "stale_too_old"
     return with_availability(mirror, AVAILABILITY_STALE_OK), "stale_ok"
+
+
+def read_stored_fallback(event_id: int, rc=None) -> dict[str, Any] | None:
+    """Return any stored payload for `event_id` marked `stale_ok` (#14811).
+
+    Consulted ONLY when an inline cold build hits `INLINE_BUILD_BUDGET_SECONDS` or
+    Postgres statement cancellation (SQLSTATE 57014). Normal builds continue to
+    obey `read()`'s `stale_too_old` and `stale_build` refusals; when the DB
+    cannot answer in time, serving the stored 24 h mirror (paired with a
+    background refresh) avoids a 30 s H12 timeout. Never raises.
+    """
+    client = rc if rc is not None else get_client()
+    if client is None:
+        return None
+    keys = keys_for(event_id)
+    for key in (keys.stale, keys.primary):
+        try:
+            payload = read_slot(client, key)
+        except Exception:
+            continue
+        if isinstance(payload, dict):
+            return with_availability(payload, AVAILABILITY_STALE_OK)
+    return None
 
 
 def write(event_id: int, enveloped: dict[str, Any], rc=None) -> bool:
