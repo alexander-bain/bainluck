@@ -93,6 +93,8 @@ func futuresDetailShareMessage(_ market: FuturesMarketDetail?) -> String {
     if VerifiedTitlePresentation.shareOmitsQuote(market) {
         return formatMarketShareFallback656A(market.name)
     }
+    let names = market.outcomes.map(\.name)
+    let isBinary = isBinaryYesNoOutcomes656A(names)
     let leader = futuresDetailHeroOutcome(market)
     if market.status == "resolved" {
         if let leader, SettledResultDisplay698.isUnknown(leader, in: market) {
@@ -108,12 +110,11 @@ func futuresDetailShareMessage(_ market: FuturesMarketDetail?) -> String {
         return buildMarketShareSentence656A(
             name: market.name,
             resolved: true,
-            winner: winner?.name
+            winner: winner?.name,
+            isBinaryYesNo: isBinary
         )
     }
 
-    let names = market.outcomes.map(\.name)
-    let isBinary = isBinaryYesNoOutcomes656A(names)
     let targetOutcome: FuturesOutcome? = {
         if isBinary {
             return market.outcomes.first {

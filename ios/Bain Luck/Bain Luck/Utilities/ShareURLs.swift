@@ -96,9 +96,10 @@ nonisolated func formatOpenSharePercentText656A(_ rawText: String?) -> String? {
     guard compact.hasSuffix("%") else { return nil }
     let numberPart = String(compact.dropLast())
     guard let value = Double(numberPart), value.isFinite else { return nil }
-    if value <= 0 { return belowOnePercent }
-    if value >= 100 { return ">99%" }
-    return "\(Int(value.rounded()))%"
+    let rounded = Int(value.rounded())
+    if rounded <= 0 { return belowOnePercent }
+    if rounded >= 100 { return ">99%" }
+    return "\(rounded)%"
 }
 
 /// Truncates a share sentence cleanly at word boundaries to `maxLength`.
@@ -118,8 +119,8 @@ nonisolated func truncateShareSentence656A(_ text: String, maxLength: Int = 180)
 ///
 /// Mirrors `buildGameShareSentence` in `frontend/lib/share.ts`:
 /// - Finished game (with winner or draw): `"<Away> at <Home>: <Winner> won."` / `"<Away> at <Home>: draw."`
-/// - Open 2-way game: `"<Away> <A>% chance, <Home> <H>%."`
-/// - Open 3-way game: `"<First> <P1>% chance, <Second> <P2>%, draw <Draw>%."`
+/// - Open 2-way game: `"<Home> <H>% chance, <Away> <A>%."`
+/// - Open 3-way game: `"<Home> <H>% chance, <Away> <A>%, draw <Draw>%."`
 /// - Unpriced / stopped / withheld half-pair: `"<Away> vs <Home> on Bain Luck."`
 func eventShareMessage(
     away: String,
@@ -147,9 +148,9 @@ func eventShareMessage(
     let awayText = formatOpenSharePercent656A(awayPercent) ?? "\(awayPercent)%"
     let homeText = formatOpenSharePercent656A(homePercent) ?? "\(homePercent)%"
     if let drawText = formatOpenSharePercent656A(drawPercent) {
-        return "\(away) \(awayText) chance, \(home) \(homeText), draw \(drawText)."
+        return "\(home) \(homeText) chance, \(away) \(awayText), draw \(drawText)."
     }
-    return "\(away) \(awayText) chance, \(home) \(homeText)."
+    return "\(home) \(homeText) chance, \(away) \(awayText)."
 }
 
 /// Builds the Decision 656: A share sentence for a game card (`FeedEventData`), using the
@@ -342,6 +343,15 @@ nonisolated func buildMarketShareSentence656A(
     if resolved {
         if let trimmedWinner = winner?.trimmingCharacters(in: .whitespacesAndNewlines),
            !trimmedWinner.isEmpty {
+            let lowerWinner = trimmedWinner.lowercased()
+            if isBinaryYesNo || lowerWinner == "yes" || lowerWinner == "no" {
+                if lowerWinner == "yes" {
+                    return "\(shareTitlePrefix656A(name))Happened."
+                }
+                if lowerWinner == "no" {
+                    return "\(shareTitlePrefix656A(name))Did not happen."
+                }
+            }
             return "\(shareTitlePrefix656A(name))\(trimmedWinner) won."
         }
         return formatMarketShareFallback656A(name)
@@ -365,6 +375,8 @@ func futuresShareMessage(
     renderedLeaderPercent: Int? = nil
 ) -> String {
     let outcomes = data.topOutcomes ?? []
+    let names = outcomes.map(\.name)
+    let isBinaryYesNo = isBinaryYesNoOutcomes656A(names)
     let isResolved = (data.resolved == true) || (data.status == "resolved")
     if isResolved {
         let winnerName: String? = {
@@ -378,12 +390,11 @@ func futuresShareMessage(
         return buildMarketShareSentence656A(
             name: data.name,
             resolved: true,
-            winner: winnerName
+            winner: winnerName,
+            isBinaryYesNo: isBinaryYesNo
         )
     }
 
-    let names = outcomes.map(\.name)
-    let isBinaryYesNo = isBinaryYesNoOutcomes656A(names)
     let cardPercents = discoverFuturesCardPercents(outcomes)
     if isBinaryYesNo,
        let yesIndex = outcomes.firstIndex(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "yes" }) {
@@ -413,7 +424,7 @@ func futuresShareMessage(
 
 /// Builds the Decision 656: A / Call 159 share sentence for a tournament feed card.
 func tournamentShareMessage(for tournament: FeedTournamentData) -> String {
-    if tournament.marqueeWhathit == true || EventState.isFinished(tournament.scheduleStatus) {
+    if tournament.marqueeWhathit == true {
         if let champion = tournament.golfers?.first {
             return buildMarketShareSentence656A(
                 name: tournament.name,
@@ -459,6 +470,22 @@ nonisolated struct BundleShareMember656A: Equatable, Sendable {
     let name: String
     let leaderLabel: String?
     let percentText: String?
+    let isResolved: Bool
+    let probability: Double?
+
+    init(
+        name: String,
+        leaderLabel: String? = nil,
+        percentText: String? = nil,
+        isResolved: Bool = false,
+        probability: Double? = nil
+    ) {
+        self.name = name
+        self.leaderLabel = leaderLabel
+        self.percentText = percentText
+        self.isResolved = isResolved
+        self.probability = probability
+    }
 }
 
 private nonisolated func looksLikeQuestionTitle656A(_ text: String) -> Bool {
@@ -466,6 +493,21 @@ private nonisolated func looksLikeQuestionTitle656A(_ text: String) -> Bool {
     if lower.hasSuffix("?") { return true }
     let prefixes = ["will ", "who ", "which ", "what ", "when ", "where ", "how ", "is ", "are ", "does ", "do ", "can ", "could ", "should ", "would "]
     return prefixes.contains { lower.hasPrefix($0) }
+}
+
+private nonisolated func bundleMemberSortPercent656A(
+    _ member: BundleShareMember656A,
+    safePercent: String
+) -> Double {
+    if let p = member.probability, p.isFinite, p >= 0 {
+        return p * 100
+    }
+    if safePercent == belowOnePercent { return 0.5 }
+    if safePercent == ">99%" { return 99.5 }
+    if safePercent.hasSuffix("%"), let parsed = Double(safePercent.dropLast()), parsed.isFinite {
+        return parsed
+    }
+    return 0
 }
 
 private nonisolated func pickBundleComparisonLeader656A(
@@ -477,15 +519,17 @@ private nonisolated func pickBundleComparisonLeader656A(
         .filter { !$0.isEmpty }
         .joined(separator: " ")
         .lowercased()
+    var best: (leaderName: String, percentText: String, sortPercent: Double)?
     for member in members {
+        guard !member.isResolved else { continue }
         guard let safePercent = formatOpenSharePercentText656A(member.percentText) else { continue }
         let rawLeader = (member.leaderLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawLeader.isEmpty else { continue }
         let lowerLeader = rawLeader.lowercased()
+        let pickedName: String?
         if lowerLeader != "yes" && lowerLeader != "no" {
-            return (rawLeader, safePercent)
-        }
-        if lowerLeader == "yes" {
+            pickedName = rawLeader
+        } else if lowerLeader == "yes" {
             let candidateRowName = member.name
                 .components(separatedBy: .whitespacesAndNewlines)
                 .filter { !$0.isEmpty }
@@ -494,11 +538,20 @@ private nonisolated func pickBundleComparisonLeader656A(
                candidateRowName.count <= 48,
                candidateRowName.lowercased() != normalizedTitle,
                !looksLikeQuestionTitle656A(candidateRowName) {
-                return (candidateRowName, safePercent)
+                pickedName = candidateRowName
+            } else {
+                pickedName = nil
             }
+        } else {
+            pickedName = nil
+        }
+        guard let pickedName else { continue }
+        let score = bundleMemberSortPercent656A(member, safePercent: safePercent)
+        if best == nil || score > best!.sortPercent {
+            best = (pickedName, safePercent, score)
         }
     }
-    return nil
+    return best.map { ($0.leaderName, $0.percentText) }
 }
 
 /// Decision 656: A bundle / set sentence:
@@ -574,6 +627,7 @@ func bundleShareMessage(
 ) -> String {
     let members: [BundleShareMember656A] = items.compactMap { item in
         guard let f = item.futures else { return nil }
+        let isMemberResolved = (f.resolved == true) || (f.status == "resolved")
         let percents = discoverFuturesCardPercents(f.topOutcomes ?? [])
         let leader = f.topOutcomes?.first
         let pctText = leader.flatMap {
@@ -582,7 +636,9 @@ func bundleShareMessage(
         return BundleShareMember656A(
             name: f.shortLabel ?? f.name,
             leaderLabel: leader?.name,
-            percentText: pctText
+            percentText: pctText,
+            isResolved: isMemberResolved,
+            probability: leader?.probability
         )
     }
     return buildCollectionPageShareSentence656A(

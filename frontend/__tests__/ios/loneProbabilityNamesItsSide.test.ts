@@ -136,9 +136,9 @@ describe("the sentence that leaves the app", () => {
     expect(body(SHARE_URLS, "func eventShareMessage(")).toContain(
       "guard let awayPercent, let homePercent else",
     );
-    // Every `%` in the emitted sentence is preceded by an interpolated name.
+    // Every `%` in the emitted sentence is preceded by an interpolated name (home side first).
     expect(drawnText(SHARE_URLS, "func eventShareMessage(")).toContain(
-      "\\(away) \\(awayText) chance, \\(home) \\(homeText).",
+      "\\(home) \\(homeText) chance, \\(away) \\(awayText).",
     );
   });
 });

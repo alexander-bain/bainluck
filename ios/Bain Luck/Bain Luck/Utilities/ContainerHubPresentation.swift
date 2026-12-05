@@ -105,11 +105,14 @@ nonisolated struct ContainerHubPresentation: Sendable {
                 leaderProb = nil
                 leaderRendered = nil
             }
+            let isMemberResolved = (feed.resolved == true) || (feed.status == "resolved") || (search.status == "resolved")
             let pctText = formatOpenShareProbability656A(leaderProb, renderedPercent: leaderRendered)
             return BundleShareMember656A(
                 name: rowName,
                 leaderLabel: leaderName,
-                percentText: pctText
+                percentText: pctText,
+                isResolved: isMemberResolved,
+                probability: leaderProb
             )
         }
         return buildCollectionPageShareSentence656A(

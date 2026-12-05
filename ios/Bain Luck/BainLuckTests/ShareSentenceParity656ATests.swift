@@ -29,19 +29,22 @@ final class ShareSentenceParity656ATests: XCTestCase {
         XCTAssertNil(formatOpenShareProbability656A(Double.nan))
         XCTAssertEqual(formatOpenSharePercent656A(0), "<1%")
         XCTAssertEqual(formatOpenSharePercent656A(100), ">99%")
+        XCTAssertEqual(formatOpenSharePercentText656A("0.4%"), "<1%")
+        XCTAssertEqual(formatOpenSharePercentText656A("99.6%"), ">99%")
         XCTAssertNil(formatOpenSharePercentText656A("  "))
     }
 
     // MARK: - Games
 
-    func testGameSentencesCoverTwoWayThreeWayFinishedAndFallbacks() {
+    @MainActor
+    func testGameSentencesCoverTwoWayThreeWayFinishedAndFallbacks() async throws {
         XCTAssertEqual(
             eventShareMessage(away: "Duke", home: "UNC", awayPercent: 61, homePercent: 39),
-            "Duke 61% chance, UNC 39%."
+            "UNC 39% chance, Duke 61%."
         )
         XCTAssertEqual(
             eventShareMessage(away: "Arsenal", home: "Chelsea", awayPercent: 48, homePercent: 27, drawPercent: 25),
-            "Arsenal 48% chance, Chelsea 27%, draw 25%."
+            "Chelsea 27% chance, Arsenal 48%, draw 25%."
         )
         XCTAssertEqual(
             eventShareMessage(away: "Duke", home: "UNC", awayPercent: nil, homePercent: nil, isFinished: true, winnerName: "Duke"),
@@ -59,6 +62,106 @@ final class ShareSentenceParity656ATests: XCTestCase {
             eventShareMessage(away: "Duke", home: "UNC", awayPercent: nil, homePercent: nil),
             "Duke vs UNC on Bain Luck."
         )
+
+        // Game card orders home first; game page preserves headline row order (away first when away leads in headline rows).
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let feedGameJson = """
+        {
+            "id": 7001,
+            "sport": "basketball_nba",
+            "home_team": "Boston Celtics",
+            "away_team": "New York Knicks",
+            "status": "scheduled",
+            "current_odds": { "home_probability": 0.38, "away_probability": 0.62 }
+        }
+        """
+        let feedGame = try decoder.decode(FeedEventData.self, from: Data(feedGameJson.utf8))
+        XCTAssertEqual(eventShareMessage(for: feedGame), "Celtics 38% chance, Knicks 62%.")
+
+        let pageGameJson = """
+        {
+            "id": 7001,
+            "sport": "basketball_nba",
+            "home_team": "Boston Celtics",
+            "away_team": "New York Knicks",
+            "status": "scheduled",
+            "hero_probability": 0.38,
+            "hero_probability_away": 0.62,
+            "current_odds": { "home_probability": 0.38, "away_probability": 0.62 }
+        }
+        """
+        let pageGame = try decoder.decode(EventDetail.self, from: Data(pageGameJson.utf8))
+        let headline = await EventDetailView.resolvedHeadlineModel(for: pageGame)
+        let firstSide = headline.rows.first(where: { $0.role != .draw })?.shortName
+        XCTAssertEqual(firstSide, "Knicks", "NBA away-first / favorite headline puts Knicks before Celtics")
+        XCTAssertEqual(
+            eventPageShareMessage(for: pageGame, headlineModel: headline),
+            "Knicks 62% chance, Celtics 38%."
+        )
+    }
+
+    // MARK: - Tournaments
+
+    func testTournamentWonRequiresMarqueeWhathit() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        let finishedWithoutWhathitJson = """
+        {
+            "key": "masters_2026",
+            "name": "The Masters",
+            "schedule_status": "finished",
+            "marquee_whathit": false,
+            "golfers": [
+                { "name": "Scottie Scheffler", "probability": 0.44, "rank": 1 }
+            ]
+        }
+        """
+        let finishedNotWhathit = try decoder.decode(FeedTournamentData.self, from: Data(finishedWithoutWhathitJson.utf8))
+        let notWhathitSentence = tournamentShareMessage(for: finishedNotWhathit)
+        XCTAssertFalse(notWhathitSentence.contains("won."))
+        XCTAssertEqual(notWhathitSentence, "The Masters: Scottie Scheffler, 44% chance.")
+
+        let finishedUnpricedJson = """
+        {
+            "key": "masters_2026",
+            "name": "The Masters",
+            "schedule_status": "finished",
+            "marquee_whathit": false,
+            "golfers": [
+                { "name": "Scottie Scheffler", "probability": 0.0, "rank": 1 }
+            ]
+        }
+        """
+        let finishedUnpriced = try decoder.decode(FeedTournamentData.self, from: Data(finishedUnpricedJson.utf8))
+        XCTAssertEqual(tournamentShareMessage(for: finishedUnpriced), "The Masters on Bain Luck.")
+
+        let finishedEmptyGolfersJson = """
+        {
+            "key": "masters_2026",
+            "name": "The Masters",
+            "schedule_status": "finished",
+            "marquee_whathit": false,
+            "golfers": []
+        }
+        """
+        let finishedEmptyGolfers = try decoder.decode(FeedTournamentData.self, from: Data(finishedEmptyGolfersJson.utf8))
+        XCTAssertEqual(tournamentShareMessage(for: finishedEmptyGolfers), "The Masters on Bain Luck.")
+
+        let whathitJson = """
+        {
+            "key": "masters_2026",
+            "name": "The Masters",
+            "schedule_status": "finished",
+            "marquee_whathit": true,
+            "golfers": [
+                { "name": "Scottie Scheffler", "probability": 0.99, "rank": 1 }
+            ]
+        }
+        """
+        let whathit = try decoder.decode(FeedTournamentData.self, from: Data(whathitJson.utf8))
+        XCTAssertEqual(tournamentShareMessage(for: whathit), "The Masters: Scottie Scheffler won.")
     }
 
     // MARK: - Markets (binary Yes/No, multi-outcome, settled)
@@ -123,6 +226,65 @@ final class ShareSentenceParity656ATests: XCTestCase {
             winner: "Nikola Jokic"
         )
         XCTAssertEqual(settledQuestion, "Who will win NBA MVP? Nikola Jokic won.")
+
+        // Call 162 settled binary Yes/No markets (feed card + market page)
+        let yesSettledCardJson = """
+        {
+            "id": 9004,
+            "name": "Will the Fed cut rates in June?",
+            "resolved": true,
+            "winner": "Yes",
+            "top_outcomes": [
+                { "id": 1, "name": "Yes", "probability": 1.0 },
+                { "id": 2, "name": "No", "probability": 0.0 }
+            ]
+        }
+        """
+        let yesCard = try decoder.decode(FeedFuturesData.self, from: Data(yesSettledCardJson.utf8))
+        XCTAssertEqual(futuresShareMessage(for: yesCard), "Will the Fed cut rates in June? Happened.")
+
+        let noSettledCardJson = """
+        {
+            "id": 9005,
+            "name": "Will the Fed cut rates in June?",
+            "resolved": true,
+            "winner": "No",
+            "top_outcomes": [
+                { "id": 1, "name": "Yes", "probability": 0.0 },
+                { "id": 2, "name": "No", "probability": 1.0 }
+            ]
+        }
+        """
+        let noCard = try decoder.decode(FeedFuturesData.self, from: Data(noSettledCardJson.utf8))
+        XCTAssertEqual(futuresShareMessage(for: noCard), "Will the Fed cut rates in June? Did not happen.")
+
+        let yesSettledDetailJson = """
+        {
+            "id": 9004,
+            "name": "Will the Fed cut rates in June?",
+            "status": "resolved",
+            "outcomes": [
+                { "id": 1, "name": "Yes", "probability": 1.0, "is_winner": true, "resolution_source": "settlement_sync" },
+                { "id": 2, "name": "No", "probability": 0.0, "is_winner": false, "resolution_source": "settlement_sync" }
+            ]
+        }
+        """
+        let yesDetail = try decoder.decode(FuturesMarketDetail.self, from: Data(yesSettledDetailJson.utf8))
+        XCTAssertEqual(futuresDetailShareMessage(yesDetail), "Will the Fed cut rates in June? Happened.")
+
+        let noSettledDetailJson = """
+        {
+            "id": 9005,
+            "name": "Will the Fed cut rates in June?",
+            "status": "resolved",
+            "outcomes": [
+                { "id": 1, "name": "Yes", "probability": 0.0, "is_winner": false, "resolution_source": "settlement_sync" },
+                { "id": 2, "name": "No", "probability": 1.0, "is_winner": true, "resolution_source": "settlement_sync" }
+            ]
+        }
+        """
+        let noDetail = try decoder.decode(FuturesMarketDetail.self, from: Data(noSettledDetailJson.utf8))
+        XCTAssertEqual(futuresDetailShareMessage(noDetail), "Will the Fed cut rates in June? Did not happen.")
     }
 
     // MARK: - Sets / Collections / Themes & Decoding
@@ -139,7 +301,32 @@ final class ShareSentenceParity656ATests: XCTestCase {
                 isPairedComparison: false,
                 members: questionMembers
             ),
-            "When will X launch? Nov 2026, 18% chance."
+            "When will X launch? Jan 2027, 32% chance."
+        )
+
+        // Settled first member is never sent as a chance; picks open leader instead (or fallback if none open)
+        let settledFirstMembers = [
+            BundleShareMember656A(name: "Jan 2026", leaderLabel: "Yes", percentText: "99%", isResolved: true),
+            BundleShareMember656A(name: "Nov 2026", leaderLabel: "Yes", percentText: "18%"),
+            BundleShareMember656A(name: "Jan 2027", leaderLabel: "Yes", percentText: "32%")
+        ]
+        XCTAssertEqual(
+            buildCollectionPageShareSentence656A(
+                title: "When will X launch?",
+                isTheme: false,
+                isPairedComparison: false,
+                members: settledFirstMembers
+            ),
+            "When will X launch? Jan 2027, 32% chance."
+        )
+        XCTAssertEqual(
+            buildCollectionPageShareSentence656A(
+                title: "When will X launch?",
+                isTheme: false,
+                isPairedComparison: false,
+                members: [BundleShareMember656A(name: "Jan 2026", leaderLabel: "Yes", percentText: "99%", isResolved: true)]
+            ),
+            "When will X launch?"
         )
 
         // With non-question single-row label + shortName (Call 159 single comparison)

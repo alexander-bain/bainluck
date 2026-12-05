@@ -220,7 +220,7 @@ final class LoneProbabilityNamesItsSideTests: XCTestCase {
     func testShareMessageNamesBothSidesBesideTheirOwnNumbers() {
         XCTAssertEqual(
             eventShareMessage(away: "Elena Rybakina", home: "Qinwen Zheng", awayPercent: 72, homePercent: 28),
-            "Elena Rybakina 72% chance, Qinwen Zheng 28%."
+            "Qinwen Zheng 28% chance, Elena Rybakina 72%."
         )
     }
 
@@ -241,7 +241,7 @@ final class LoneProbabilityNamesItsSideTests: XCTestCase {
                 awayPercent: duel[0], homePercent: duel[1]
             )
             XCTAssertTrue(
-                message.contains("\(row.away) \(row.expected)% chance,"),
+                message.contains(", \(row.away) \(row.expected)%."),
                 "share message must attribute \(row.expected)% to \(row.away): \(message)"
             )
             XCTAssertFalse(
