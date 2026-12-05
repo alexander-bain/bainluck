@@ -28,6 +28,7 @@ struct DailyGameView12619: View {
     @State private var draftBoardName: String = ""
     @State private var boardNamePromptPurpose: BoardNamePromptPurpose?
     @State private var pendingShareItem: DailyGameShareItem12619?
+    @State private var queuedShareItemAfterNameSheet: DailyGameShareItem12619?
     @State private var isPreparingChallenge = false
 
     private enum BoardNamePromptPurpose: String, Identifiable {
@@ -158,7 +159,15 @@ struct DailyGameView12619: View {
                 keptGroupCodeState = incoming
             }
         }
-        .sheet(item: $boardNamePromptPurpose) { purpose in
+        .sheet(
+            item: $boardNamePromptPurpose,
+            onDismiss: {
+                if let queued = queuedShareItemAfterNameSheet {
+                    queuedShareItemAfterNameSheet = nil
+                    pendingShareItem = queued
+                }
+            }
+        ) { purpose in
             boardNameSheet(purpose: purpose)
                 .presentationDetents([.medium])
         }
@@ -1266,6 +1275,7 @@ struct DailyGameView12619: View {
 
     @MainActor
     private func runChallengeSend(usingName rawName: String) async {
+        guard !vm.isPracticeReplay else { return }
         guard !isPreparingChallenge else { return }
         guard let pack = vm.pack else { return }
         isPreparingChallenge = true
@@ -1291,7 +1301,6 @@ struct DailyGameView12619: View {
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
         syncWinnerCrownFromLoadedBoard()
-        boardNamePromptPurpose = nil
 
         let shareText = DailyGameCopy12619.challengeShareText(
             score: vm.totalPoints,
@@ -1301,11 +1310,18 @@ struct DailyGameView12619: View {
             groupCode: result.groupCode
         )
         vm.recordChallengeInviteSent()
-        pendingShareItem = DailyGameShareItem12619(text: shareText)
+        let shareItem = DailyGameShareItem12619(text: shareText)
+        if boardNamePromptPurpose != nil {
+            queuedShareItemAfterNameSheet = shareItem
+            boardNamePromptPurpose = nil
+        } else {
+            pendingShareItem = shareItem
+        }
     }
 
     @MainActor
     private func runAddScore(usingName rawName: String, groupCode targetGroupCode: String) async {
+        guard !vm.isPracticeReplay else { return }
         guard let pack = vm.pack else { return }
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)

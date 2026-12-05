@@ -127,13 +127,14 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             submissionError = "That group link looks invalid."
             return (false, false)
         }
-        guard let cleanedName = store.saveBoardName(boardName) else {
+        guard let cleanedName = DailyGameChallengeLink639A.cleanNickname(boardName) else {
             lastSubmitWasNameRefusal = true
             submissionError = "Please enter a name for the board."
             return (false, true)
         }
         store.saveKeptGroupCode(groupCode)
         if store.hasSubmitted(groupCode: groupCode, dayPT: dayPT) {
+            store.saveBoardName(cleanedName)
             submissionError = nil
             return (true, false)
         }
@@ -147,8 +148,12 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             )
         )
         if ok {
+            store.saveBoardName(cleanedName)
             store.recordSubmitted(groupCode: groupCode, dayPT: dayPT)
             return (true, false)
+        }
+        if !lastSubmitWasNameRefusal {
+            store.saveBoardName(cleanedName)
         }
         return (false, lastSubmitWasNameRefusal)
     }

@@ -502,9 +502,23 @@ enum DailyGameScoring12619 {
                 }
                 return 0
             }
-            let cap = maxGuess(card)
-            let candidateZero = 0
-            return pointsFor(card, guess: candidateZero) == 0 ? candidateZero : cap
+            switch card.kind {
+            case .duo:
+                let firstAnswer = card.parts.indices.contains(0) ? (card.parts[0].answer ?? card.parts[0].percent ?? 0) : 0
+                let secondAnswer = card.parts.indices.contains(1) ? (card.parts[1].answer ?? card.parts[1].percent ?? 0) : 0
+                let farFirst = firstAnswer > 50 ? 0 : 100
+                let farSecond = secondAnswer > 50 ? 0 : 100
+                return farFirst * duoBase + farSecond
+            case .chance:
+                let target = card.answer ?? 0
+                return target > 50 ? 0 : 100
+            case .count:
+                let cap = maxGuess(card)
+                let target = card.answer ?? 0
+                return target * 2 > cap ? 0 : cap
+            case .side, .versus, .four, .leader:
+                return 0
+            }
         }
     }
 }
