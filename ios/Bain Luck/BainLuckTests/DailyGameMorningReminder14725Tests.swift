@@ -65,11 +65,13 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
 
         var added: [UNNotificationRequest] = []
         var canceled: [[String]] = []
+        let addRequestExpectation = "enabled with switch off must cancel pending reminder (#14782)"
         let reminder = DailyGameMorningReminder14725(
             defaults: defaults,
             addRequestHandler: { req in added.append(req) },
             cancelRequestsHandler: { ids in canceled.append(ids) },
-            authorizationStatusHandler: { .authorized }
+            authorizationStatusHandler: { .authorized },
+            dailyGameEnabledProvider: { true }
         )
 
         let scheduledOff = await reminder.sync(playedToday: false)
@@ -84,6 +86,20 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
         XCTAssertEqual(added[0].content.title, "Today's 15 cards are ready")
         XCTAssertEqual(added[0].content.body, "Keep your 3-day streak going.")
         XCTAssertEqual(added[0].content.userInfo["route"] as? String, DailyGameMorningReminder14725.routeKey)
+
+        var addedWhileSwitchOff: [UNNotificationRequest] = []
+        var canceledWhileSwitchOff: [[String]] = []
+        let disabledGameReminder = DailyGameMorningReminder14725(
+            defaults: defaults,
+            addRequestHandler: { req in addedWhileSwitchOff.append(req) },
+            cancelRequestsHandler: { ids in canceledWhileSwitchOff.append(ids) },
+            authorizationStatusHandler: { .authorized },
+            dailyGameEnabledProvider: { false }
+        )
+        let scheduledWhenSwitchOff = await disabledGameReminder.sync(playedToday: false)
+        XCTAssertFalse(scheduledWhenSwitchOff, addRequestExpectation)
+        XCTAssertTrue(addedWhileSwitchOff.isEmpty)
+        XCTAssertEqual(canceledWhileSwitchOff.last, [DailyGameMorningReminder14725.notificationIdentifier])
     }
 
     func testNotificationDestinationRoutesDailyGamePayload() {
@@ -114,7 +130,8 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
             defaults: defaults,
             addRequestHandler: { req in added.append(req) },
             cancelRequestsHandler: { _ in },
-            authorizationStatusHandler: { .authorized }
+            authorizationStatusHandler: { .authorized },
+            dailyGameEnabledProvider: { true }
         )
 
         XCTAssertFalse(reminder.isEnabled)
@@ -163,17 +180,15 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
         offCoord.usesSidebarQuickLinks = false
         offCoord.dailyGameEnabledForTabRouting = false
         offCoord.selectedTab = .feed
+        offCoord.pendingRoute = .predictionStats
 
         NotificationManager.routeDestinationOnIOS(
             .dailyGame,
             navCoordinator: offCoord,
             closePresentations: { $0() }
         )
-        for _ in 0..<40 where offCoord.pendingRoute == nil {
-            try await Task.sleep(for: .milliseconds(25))
-        }
         XCTAssertEqual(offCoord.selectedTab, .discover)
-        XCTAssertEqual(offCoord.pendingRoute, .dailyChallenge)
+        XCTAssertNil(offCoord.pendingRoute)
     }
     #endif
 }

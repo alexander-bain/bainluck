@@ -405,7 +405,8 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                     navCoordinator?.pendingRoute = nil
                     return
                 }
-                navCoordinator?.navigate(to: .dailyChallenge, tab: .discover)
+                navCoordinator?.selectedTab = .discover
+                navCoordinator?.pendingRoute = nil
             }
         case .url(let url):
             if performHandoff(url) { return }
