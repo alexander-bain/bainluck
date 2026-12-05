@@ -156,6 +156,60 @@ def build_gate(target: dict, included: list) -> tuple[bool, str]:
     return build_verdict(by_id.get(rel["id"], {}).get("attributes", {}))
 
 
+def default_call148_record_path() -> str:
+    return os.environ.get("NATIVE_CALL148_RECORD_PATH") or os.path.expanduser(
+        "~/.bainluck/call148-build-record.json"
+    )
+
+
+def call148_game_gate(
+    build_version: str | None, record_path: str | None = None
+) -> tuple[bool, str]:
+    """Call 148 fail-closed gate: App Store review builds MUST be recorded locally
+    with daily_game_enabled=False and internal_only=False. Missing, unreadable,
+    or unrecorded builds are treated as daily-game-on (GAP)."""
+    if not build_version:
+        return False, "no attached build version to check against Call 148 record"
+    path = record_path or default_call148_record_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except OSError:
+        return False, (
+            f"Call 148 record missing or unreadable at {path} "
+            f"(treating build {build_version} as daily game on)"
+        )
+    except ValueError as exc:
+        return False, (
+            f"Call 148 record at {path} is corrupt ({exc}) "
+            f"(treating build {build_version} as daily game on)"
+        )
+    if not isinstance(data, dict) or not isinstance(data.get("builds"), dict):
+        return False, (
+            f"Call 148 record at {path} has invalid structure "
+            f"(treating build {build_version} as daily game on)"
+        )
+    entry = data["builds"].get(str(build_version))
+    if not isinstance(entry, dict):
+        return False, (
+            f"build {build_version} has no entry in Call 148 record "
+            f"(treating as daily game on)"
+        )
+    game_enabled = entry.get("daily_game_enabled")
+    internal_only = entry.get("internal_only")
+    if game_enabled is not False:
+        return False, (
+            f"build {build_version} recorded daily_game_enabled={game_enabled!r} "
+            "— Call 148 blocks App Store review"
+        )
+    if internal_only is not False:
+        return False, (
+            f"build {build_version} was uploaded --internal-only "
+            "— Call 148 blocks App Store review"
+        )
+    return True, f"build {build_version} recorded daily_game_enabled=False, internal_only=False"
+
+
 def text_verdict(attrs: dict) -> tuple[bool, str]:
     desc = (attrs.get("description") or "").strip()
     kw = (attrs.get("keywords") or "").strip()
@@ -309,6 +363,18 @@ def main() -> None:
     verdict("version record", vstate in EDITABLE_STATES, f"{vstring} is {vstate}")
 
     verdict("submittable build", *build_gate(target, versions.get("included", [])))
+    attached_rel = target.get("relationships", {}).get("build", {}).get("data") or {}
+    attached_id = attached_rel.get("id")
+    attached_attrs = next(
+        (
+            row.get("attributes", {})
+            for row in versions.get("included", [])
+            if row.get("type") == "builds" and row.get("id") == attached_id
+        ),
+        {},
+    )
+    attached_version = attached_attrs.get("version")
+    verdict("Call 148 daily game off", *call148_game_gate(str(attached_version) if attached_version is not None else None))
 
     locs = get(
         f"/appStoreVersions/{vid}/appStoreVersionLocalizations", bearer, soft=True
@@ -537,6 +603,28 @@ def self_check() -> None:
     # Apple. Assert the mechanism, not the arrival: reaching this line already
     # proves it did not run.
     check("loaded under a non-__main__ name", builds.__name__ != "__main__", True)
+
+    # --- Call 148 fail-closed submission gate --------------------------------
+    import tempfile
+
+    check("call148 missing version", call148_game_gate(None, "/no/such/path.json")[0], False)
+    with tempfile.TemporaryDirectory() as td:
+        rec = os.path.join(td, "call148.json")
+        check("call148 missing record fails closed", call148_game_gate("6000", rec)[0], False)
+        with open(rec, "w", encoding="utf-8") as fh:
+            fh.write("{not-json")
+        check("call148 corrupt record fails closed", call148_game_gate("6000", rec)[0], False)
+        with open(rec, "w", encoding="utf-8") as fh:
+            json.dump({"builds": {"5999": {"daily_game_enabled": True, "internal_only": True}}}, fh)
+        check("call148 unrecorded build fails closed", call148_game_gate("6000", rec)[0], False)
+        check("call148 game on rejected", call148_game_gate("5999", rec)[0], False)
+        with open(rec, "w", encoding="utf-8") as fh:
+            json.dump({"builds": {
+                "6001": {"daily_game_enabled": False, "internal_only": True},
+                "6002": {"daily_game_enabled": False, "internal_only": False},
+            }}, fh)
+        check("call148 internal_only rejected for submission", call148_game_gate("6001", rec)[0], False)
+        check("call148 explicit off and non-internal passes", call148_game_gate("6002", rec)[0], True)
 
     if failures:
         print("SELF-CHECK FAILED")
