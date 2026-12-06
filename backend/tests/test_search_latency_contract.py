@@ -1363,7 +1363,8 @@ class TestTheRealPostgresRailExists:
 
     def test_every_gate_step_still_fails_on_a_silent_skip(self):
         """`pytest` exits 0 when every test skips. Each gate step must detect that
-        itself; otherwise a dropped service container reads as a pass."""
+        itself (either inline or via run-pg-junit-gate.sh); otherwise a dropped
+        service container reads as a pass."""
         steps = self._job().get("steps") or []
         gate_steps = [
             s for s in steps
@@ -1372,8 +1373,18 @@ class TestTheRealPostgresRailExists:
         assert len(gate_steps) >= 2, (
             f"expected both real-Postgres gate steps, found {len(gate_steps)}"
         )
+        import pathlib
+
+        gate_script_path = pathlib.Path(__file__).resolve().parents[2] / ".github" / "scripts" / "run-pg-junit-gate.sh"
+        gate_script_checks_skip = (
+            gate_script_path.is_file()
+            and "skipped" in gate_script_path.read_text(encoding="utf-8")
+            and "SKIPPED" in gate_script_path.read_text(encoding="utf-8")
+        )
         for step in gate_steps:
-            assert "skipped" in step["run"], (
+            run = step["run"]
+            uses_gate_script = "run-pg-junit-gate.sh" in run and gate_script_checks_skip
+            assert "skipped" in run or uses_gate_script, (
                 f"step {step.get('name')!r} does not fail on an all-skipped run"
             )
 
