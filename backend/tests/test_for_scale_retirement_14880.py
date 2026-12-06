@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from app.utils import roundup_containers as rc_mod
+from app.utils import yardstick_pair as yp_mod
 from app.utils.roundup_containers import (
     evaluate_roundup_producer,
     reset_roundup_cache_for_tests,
@@ -23,6 +24,19 @@ from app.utils.yardstick_pair import (
 )
 
 NOW_DEC_5 = datetime(2026, 12, 5, 17, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch):
+    """Pin process clock for calendar-safe yardstick tests (#12252/#14091)."""
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW_DEC_5 if tz is not None else NOW_DEC_5.replace(tzinfo=None)
+
+    monkeypatch.setattr(rc_mod.time, "time", lambda: NOW_DEC_5.timestamp())
+    monkeypatch.setattr(yp_mod, "datetime", _FrozenDateTime)
 
 
 def _open_market(
