@@ -236,4 +236,12 @@ enum DailyGameCopy12619 {
     static func boardNameConfirmCTA(forChallenge: Bool) -> String {
         forChallenge ? challengeShareCTA : boardAddMyScoreCTA
     }
+
+    // MARK: - Decision 640: A (Crown Home Screen Icon Offer)
+    static let crownOfferTitle = "Top of the board."
+    static let crownOfferBody = "Wear the crown on your Home Screen."
+    static let crownOfferButton = "Wear the crown"
+    static let crownOfferAppliedNote = "Wearing the crown."
+    static let crownOfferFootnote = "Change it any time in Preferences."
+    static let crownOfferError = "Couldn't switch the app icon right now."
 }

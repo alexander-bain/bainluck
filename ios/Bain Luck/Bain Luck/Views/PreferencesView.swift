@@ -128,7 +128,7 @@ struct PreferencesView: View {
     init(appIconSwitcherForTest: AppIconSwitcher423A) {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel())
         _appIconSwitcher = State(initialValue: appIconSwitcherForTest)
-        _selectedAppIconChoice = State(initialValue: appIconSwitcherForTest.activeChoice)
+        _selectedAppIconOption = State(initialValue: AppIconListOption640A.from(alternateIconName: appIconSwitcherForTest.currentIconName()))
         self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
     #endif
@@ -163,7 +163,7 @@ struct PreferencesView: View {
     @State private var devSourcesOverlayEnabled = false
     #if os(iOS)
     @State private var appIconSwitcher = AppIconSwitcher423A.live
-    @State private var selectedAppIconChoice = AppIconSwitcher423A.live.activeChoice
+    @State private var selectedAppIconOption = AppIconListOption640A.from(alternateIconName: AppIconSwitcher423A.live.currentIconName())
     #endif
 
     var body: some View {
@@ -349,13 +349,13 @@ struct PreferencesView: View {
                 groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
                 devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
                 #if os(iOS)
-                selectedAppIconChoice = appIconSwitcher.activeChoice
+                selectedAppIconOption = AppIconListOption640A.from(alternateIconName: appIconSwitcher.currentIconName())
                 #endif
             }
             .onChange(of: scenePhase) { _, phase in
                 #if os(iOS)
                 if phase == .active {
-                    selectedAppIconChoice = appIconSwitcher.activeChoice
+                    selectedAppIconOption = AppIconListOption640A.from(alternateIconName: appIconSwitcher.currentIconName())
                 }
                 #endif
             }
@@ -1170,15 +1170,18 @@ struct PreferencesView: View {
 
     private var appIconRow: some View {
         NavigationLink {
-            AppIconPickerView423A(switcher: appIconSwitcher) { choice in
-                selectedAppIconChoice = choice
-            }
+            AppIconPickerView423A(
+                switcher: appIconSwitcher,
+                onSelectOption: { option in
+                    selectedAppIconOption = option
+                }
+            )
         } label: {
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            AppIconPreviewBadge423A(choice: selectedAppIconChoice, size: 36)
+                            AppIconPreviewBadge423A(option: selectedAppIconOption, size: 36)
                             Spacer(minLength: 8)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 12, weight: .semibold))
@@ -1191,7 +1194,7 @@ struct PreferencesView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text(selectedAppIconChoice.displayName)
+                            Text(selectedAppIconOption.displayName)
                                 .font(.caption2)
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1199,14 +1202,14 @@ struct PreferencesView: View {
                     }
                 } else {
                     HStack(spacing: 12) {
-                        AppIconPreviewBadge423A(choice: selectedAppIconChoice, size: 32)
+                        AppIconPreviewBadge423A(option: selectedAppIconOption, size: 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("App icon")
                                 .font(.subheadline)
                                 .fontWeight(.medium)
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text(selectedAppIconChoice.displayName)
+                            Text(selectedAppIconOption.displayName)
                                 .font(.caption2)
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1231,7 +1234,7 @@ struct PreferencesView: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("App icon")
-        .accessibilityValue(selectedAppIconChoice.displayName)
+        .accessibilityValue(selectedAppIconOption.displayName)
         .accessibilityHint("Choose an app icon")
         .accessibilityIdentifier("preferences.appIconRow")
     }

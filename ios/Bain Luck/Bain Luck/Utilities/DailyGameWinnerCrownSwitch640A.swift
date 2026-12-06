@@ -3,14 +3,17 @@ import Foundation
 import UIKit
 #endif
 
-/// `640: A` — Metadata & bundle-asset check for the daily-group-winner crown Home Screen icon.
+/// `640: A` — Metadata, offer eligibility, and persistent unlock for the daily-group-winner
+/// crown Home Screen icon (`"AppIconCrownWinner"`).
 ///
-/// Built ahead of the owner's final crown artwork drop so the group-board winner flow can switch
-/// to `"AppIconCrownWinner"` automatically once `AppIconCrownWinner.appiconset` is added to the
-/// asset catalog and `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`, while staying a safe no-op
-/// until the drawing arrives.
+/// The app never calls `setAlternateIconName` silently — iOS shows a system alert on every
+/// icon switch, so a silent switch or silent restore would surprise players. Instead, topping a
+/// two-or-more-player group board unlocks the crown permanently in the player's Preferences list
+/// and shows an explicit opt-in offer card on the finished screen when crown artwork is bundled.
 nonisolated enum DailyGameWinnerCrownIcon640A {
     static let alternateIconName = "AppIconCrownWinner"
+    static let displayName = "Crown"
+    static let previewAssetName = "AppIconPreviewCrownWinner"
 
     /// Returns `true` only when `CFBundleIcons -> CFBundleAlternateIcons` declares `alternateIconName`.
     static func isArtworkInstalled(
@@ -24,24 +27,93 @@ nonisolated enum DailyGameWinnerCrownIcon640A {
     }
 }
 
-/// Switches the Home Screen icon to `"AppIconCrownWinner"` when the player wins their daily group
-/// and restores their prior Settings choice (`Original` / `Winter` / `New Year's Eve`) afterward.
+/// Option displayed in `Preferences -> App icon` (`AppIconChoice423A` choices plus the earned crown).
+nonisolated enum AppIconListOption640A: Hashable, Identifiable, Sendable {
+    case standard(AppIconChoice423A)
+    case crown
+
+    var id: String {
+        switch self {
+        case .standard(let choice):
+            return choice.id
+        case .crown:
+            return "crown"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .standard(let choice):
+            return choice.displayName
+        case .crown:
+            return DailyGameWinnerCrownIcon640A.displayName
+        }
+    }
+
+    var alternateIconName: String? {
+        switch self {
+        case .standard(let choice):
+            return choice.alternateIconName
+        case .crown:
+            return DailyGameWinnerCrownIcon640A.alternateIconName
+        }
+    }
+
+    var previewAssetName: String {
+        switch self {
+        case .standard(let choice):
+            return choice.previewAssetName
+        case .crown:
+            return DailyGameWinnerCrownIcon640A.previewAssetName
+        }
+    }
+
+    static func from(alternateIconName: String?) -> AppIconListOption640A {
+        if alternateIconName == DailyGameWinnerCrownIcon640A.alternateIconName {
+            return .crown
+        }
+        return .standard(AppIconChoice423A.from(alternateIconName: alternateIconName))
+    }
+
+    /// Returns standard icon choices plus `.crown` whenever the player has earned it (and the
+    /// bundle supports alternate crown artwork) or is currently wearing it.
+    static func availableOptions(
+        crownUnlocked: Bool,
+        activeAlternateIconName: String?
+    ) -> [AppIconListOption640A] {
+        var options = AppIconChoice423A.allCases.map(Self.standard)
+        if crownUnlocked || activeAlternateIconName == DailyGameWinnerCrownIcon640A.alternateIconName {
+            options.append(.crown)
+        }
+        return options
+    }
+}
+
+/// Manages persistent crown unlock state and user-tapped application of `"AppIconCrownWinner"`.
 @MainActor
 final class DailyGameWinnerCrownSwitch640A {
-    enum SyncOutcome: Equatable, Sendable {
+    enum StandingOutcome: Equatable, Sendable {
         case unsupportedPlatform
         case artworkNotInstalled
-        case appliedCrown(dayPT: String)
-        case alreadyCrowned(dayPT: String)
-        case restoredIcon(String?)
+        case eligibleForOffer(dayPT: String)
+        case alreadyWearingCrown(dayPT: String)
         case noChange
     }
 
+    enum ApplyOutcome: Equatable, Sendable {
+        case unsupportedPlatform
+        case artworkNotInstalled
+        case appliedCrown
+        case alreadyWearingCrown
+    }
+
     private enum StorageKey {
-        static let crownActive = "dailyGame640A.winnerCrown.active"
-        static let crownedDayPT = "dailyGame640A.winnerCrown.dayPT"
-        static let hasRestoreTarget = "dailyGame640A.winnerCrown.hasRestoreTarget"
-        static let restoreIconName = "dailyGame640A.winnerCrown.restoreIconName"
+        static let crownEarned = "dailyGame640A.winnerCrown.earned"
+        static let earnedDayPT = "dailyGame640A.winnerCrown.earnedDayPT"
+        // Legacy keys from before 640: A became a user-tapped offer; read for continuity so
+        // players who previously earned the crown stay unlocked.
+        static let legacyCrownActive = "dailyGame640A.winnerCrown.active"
+        static let legacyCrownedDayPT = "dailyGame640A.winnerCrown.dayPT"
     }
 
     static let shared: DailyGameWinnerCrownSwitch640A = {
@@ -84,70 +156,71 @@ final class DailyGameWinnerCrownSwitch640A {
         self.setIconName = setIconName
     }
 
-    /// Synchronizes the Home Screen icon with today's group standing.
-    ///
-    /// - When `isDayGroupWinner == true` and crown artwork is bundled, snapshots the reader's
-    ///   current non-crown icon choice and applies `"AppIconCrownWinner"`.
-    /// - When `isDayGroupWinner == false` and the crown is currently active, restores the saved
-    ///   Settings choice without clobbering any manual change made in Settings.
+    var isCrownEarned: Bool {
+        defaults.bool(forKey: StorageKey.crownEarned)
+            || defaults.bool(forKey: StorageKey.legacyCrownActive)
+    }
+
+    var earnedDayPT: String? {
+        guard isCrownEarned else { return nil }
+        return defaults.string(forKey: StorageKey.earnedDayPT)
+            ?? defaults.string(forKey: StorageKey.legacyCrownedDayPT)
+    }
+
+    var canApplyCrown: Bool {
+        supportsAlternateIcons() && isArtworkInstalled()
+    }
+
+    var isWearingCrown: Bool {
+        currentIconName() == DailyGameWinnerCrownIcon640A.alternateIconName
+    }
+
+    /// Records today's group-board standing without silently switching or restoring the icon.
+    /// Once earned on a 2+ player board, the crown remains unlocked in `Preferences -> App icon`.
     @discardableResult
-    func syncForGroupStanding(
+    func recordGroupStanding(
         dayPT: String,
         isDayGroupWinner: Bool
-    ) async throws -> SyncOutcome {
+    ) -> StandingOutcome {
+        guard isDayGroupWinner else {
+            return .noChange
+        }
+
+        defaults.set(true, forKey: StorageKey.crownEarned)
+        defaults.set(dayPT, forKey: StorageKey.earnedDayPT)
+
         guard supportsAlternateIcons() else {
             return .unsupportedPlatform
         }
         guard isArtworkInstalled() else {
             return .artworkNotInstalled
         }
-
-        let current = currentIconName()
-        let crownName = DailyGameWinnerCrownIcon640A.alternateIconName
-
-        if isDayGroupWinner {
-            if current == crownName {
-                defaults.set(true, forKey: StorageKey.crownActive)
-                defaults.set(dayPT, forKey: StorageKey.crownedDayPT)
-                return .alreadyCrowned(dayPT: dayPT)
-            }
-
-            let priorIconName = current
-            try await setIconName(crownName)
-
-            defaults.set(true, forKey: StorageKey.crownActive)
-            defaults.set(dayPT, forKey: StorageKey.crownedDayPT)
-            defaults.set(true, forKey: StorageKey.hasRestoreTarget)
-            if let priorIconName {
-                defaults.set(priorIconName, forKey: StorageKey.restoreIconName)
-            } else {
-                defaults.removeObject(forKey: StorageKey.restoreIconName)
-            }
-            return .appliedCrown(dayPT: dayPT)
+        if isWearingCrown {
+            return .alreadyWearingCrown(dayPT: dayPT)
         }
-
-        guard current == crownName else {
-            clearCrownState()
-            return .noChange
-        }
-
-        let restoreTarget = defaults.bool(forKey: StorageKey.hasRestoreTarget)
-            ? defaults.string(forKey: StorageKey.restoreIconName)
-            : nil
-        try await setIconName(restoreTarget)
-        clearCrownState()
-        return .restoredIcon(restoreTarget)
+        return .eligibleForOffer(dayPT: dayPT)
     }
 
-    var crownedDayPT: String? {
-        guard defaults.bool(forKey: StorageKey.crownActive) else { return nil }
-        return defaults.string(forKey: StorageKey.crownedDayPT)
+    func shouldOfferCrown(isCurrentDayGroupWinner: Bool) -> Bool {
+        isCurrentDayGroupWinner && canApplyCrown && !isWearingCrown
     }
 
-    private func clearCrownState() {
-        defaults.removeObject(forKey: StorageKey.crownActive)
-        defaults.removeObject(forKey: StorageKey.crownedDayPT)
-        defaults.removeObject(forKey: StorageKey.hasRestoreTarget)
-        defaults.removeObject(forKey: StorageKey.restoreIconName)
+    /// Explicitly switches the Home Screen icon to `"AppIconCrownWinner"` when tapped by the user.
+    @discardableResult
+    func applyCrownIcon() async throws -> ApplyOutcome {
+        guard supportsAlternateIcons() else {
+            return .unsupportedPlatform
+        }
+        guard isArtworkInstalled() else {
+            return .artworkNotInstalled
+        }
+        if isWearingCrown {
+            defaults.set(true, forKey: StorageKey.crownEarned)
+            return .alreadyWearingCrown
+        }
+
+        try await setIconName(DailyGameWinnerCrownIcon640A.alternateIconName)
+        defaults.set(true, forKey: StorageKey.crownEarned)
+        return .appliedCrown
     }
 }
