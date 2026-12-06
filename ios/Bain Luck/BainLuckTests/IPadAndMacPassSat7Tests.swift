@@ -900,7 +900,7 @@ final class IPadAndMacPassSat7Tests: XCTestCase {
         let pixels = Data(bytes: try XCTUnwrap(bitmap.data), count: bytesPerRow * cg.height)
 
         let traits = UITraitCollection(userInterfaceStyle: .light)
-        let fill = UIColor(DS.textPrimary).resolvedColor(with: traits).cgColor
+        let fill = UIColor(Color.black).resolvedColor(with: traits).cgColor
         let fillComponents = try XCTUnwrap(
             fill.converted(to: colorSpace, intent: .defaultIntent, options: nil)?.components
         )
@@ -923,6 +923,7 @@ final class IPadAndMacPassSat7Tests: XCTestCase {
                 }
             }
         }
+        print("IPadAndMacPassSat7Tests Continue with Apple measured width: \(widestFillRun) pt")
         XCTAssertGreaterThanOrEqual(widestFillRun, 440, "Continue with Apple must render at about 492 pt wide")
         XCTAssertLessThanOrEqual(
             widestFillRun,
