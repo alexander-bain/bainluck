@@ -213,7 +213,7 @@ CENSUS_REPLAY_PER_DAY_AT_CAP_1 = CENSUS_REPLAY_PER_DAY[1]
 #: Largest celery prefork pool (``--concurrency``) in ``backend/Procfile``. A
 #: task-side signature can land on any child and each child holds its own
 #: throttle table, so a novel task error costs ``cap x children`` per day.
-MAX_WORKER_POOL_CHILDREN = 4
+MAX_WORKER_POOL_CHILDREN = 3
 
 #: Children in the pool that runs the watchdog beat (``worker-background``).
 WATCHDOG_POOL_CHILDREN = 2

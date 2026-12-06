@@ -856,7 +856,7 @@ class TestThePolicyIsNotFrozenAtImport:
             "the process carried the previous cycle across the reset — the "
             "import-frozen verdict, restored"
         )
-        assert after["shortfall_per_day"] == 8.26
+        assert after["shortfall_per_day"] == 7.26
         assert after["fits"] is False
 
     def test_the_enforced_cap_follows_the_boundary(self, monkeypatch):
@@ -1101,18 +1101,18 @@ class TestTheDisplayedCeilingIsTheEnforcedCeiling:
 
             assert sb.cycle_length_days(march) == 31
             assert sb.cycle_length_days(february) == 28
-            assert sb.discard_ceiling_per_day(march) == 5_859
-            assert sb.discard_ceiling_per_day(february) == 5_292
+            assert sb.discard_ceiling_per_day(march) == 5_766
+            assert sb.discard_ceiling_per_day(february) == 5_208
 
             # The band R4 found, named as an interval rather than as two numbers.
             in_march = sb.discard_ceiling_reading(5_500, 86_400.0, march)
-            assert in_march["ceiling_per_day"] == 5_859
+            assert in_march["ceiling_per_day"] == 5_766
             assert in_march["over_ceiling"] is False
 
             # And the same rate IS a breach inside a 28-day cycle — because the
             # ceiling genuinely is lower then, not because a constant went stale.
             in_february = sb.discard_ceiling_reading(5_500, 86_400.0, february)
-            assert in_february["ceiling_per_day"] == 5_292
+            assert in_february["ceiling_per_day"] == 5_208
             assert in_february["over_ceiling"] is True
         finally:
             monkeypatch.delenv("SENTRY_QUOTA_EVENTS_PER_MONTH", raising=False)

@@ -31,8 +31,14 @@ REALTIME_DYNO_QUOTA_MB = 1024
 #: modules (measured locally, 214 tasks registered), rounded up for the Linux
 #: runtime and the Sentry/Celery boot that a bare import does not do.
 PARENT_RESERVE_MB = 150
-#: Live slots the fix must not give away to make the arithmetic work.
-REALTIME_LIVE_SLOTS = 4
+#: Live slots on the Standard-2X (1,024 MB) dyno (#9047 -> #14798): at 4
+#: children, `150 + 4 * 195.3 = 931 MB` left only 93 MB of in-flight headroom
+#: while `poll_live_prediction_markets` adds ~294 MB in-flight; 3 children
+#: (`736 MB`) leaves 288 MB of in-flight headroom without dropping below 3.
+REALTIME_LIVE_SLOTS = 3
+#: Minimum in-flight headroom (MB) needed below quota so a single
+#: `poll_live_prediction_markets` pass (~294 MB peak) does not trip R14.
+MIN_IN_FLIGHT_HEADROOM_MB = 250
 
 
 def _realtime() -> dict:
@@ -53,8 +59,18 @@ def test_the_children_and_parent_fit_the_quota():
 
 def test_the_fit_is_not_bought_by_dropping_live_slots():
     assert _realtime()["concurrency"] >= REALTIME_LIVE_SLOTS, (
-        "worker-realtime lost live slots; the memory fit (#9047) was made at "
-        f"{REALTIME_LIVE_SLOTS} children and a smaller pool slows every live task."
+        "worker-realtime lost live slots; the memory fit (#14798) was tuned at "
+        f"{REALTIME_LIVE_SLOTS} children so peak in-flight headroom fits 1024 MB."
+    )
+
+
+def test_in_flight_headroom_covers_live_poll_spike():
+    spec = _realtime()
+    ceiling_mb = PARENT_RESERVE_MB + spec["concurrency"] * spec["max_memory_kb"] / 1024
+    headroom_mb = REALTIME_DYNO_QUOTA_MB - ceiling_mb
+    assert headroom_mb >= MIN_IN_FLIGHT_HEADROOM_MB, (
+        f"worker-realtime leaves only {headroom_mb:.0f} MB in-flight headroom "
+        f"(need >= {MIN_IN_FLIGHT_HEADROOM_MB} MB for poll_live_prediction_markets)"
     )
 
 
