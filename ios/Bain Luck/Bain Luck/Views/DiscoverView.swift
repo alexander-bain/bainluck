@@ -3145,7 +3145,7 @@ struct DiscoverView: View {
             vm.setPriceDeliveryActive(shouldDeliverLivePrices)
         }
         .task {
-            if vm.items.isEmpty {
+            if vm.items.isEmpty && !showOnboarding {
                 // 🔴 ARM THE FELT-NUMBER RAIL HERE, on tab activation with an
                 // empty screen — NOT when the first card renders (CERT-782). Two
                 // things depend on it: this load's cold/warm label is claimed now
@@ -3179,6 +3179,18 @@ struct DiscoverView: View {
                 if let r = try? await APIClient.shared.fetchResolutions() {
                     resolutions = r.resolutions
                 }
+            }
+        }
+        .onChange(of: showOnboarding) { _, presented in
+            guard !presented, vm.items.isEmpty else { return }
+            ScreenTimingSession.armScreen(surface: ScreenTimingSurface.discover)
+            let model = vm
+            Task {
+                #if DEBUG
+                await Self.loadForInitialAppearanceObservingRestoredDeck(model)
+                #else
+                await Self.loadForInitialAppearance(model)
+                #endif
             }
         }
         .onDisappear {

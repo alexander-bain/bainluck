@@ -493,6 +493,7 @@ final class DiscoverViewModel: ObservableObject {
     private let makePriceEventHandle: (@MainActor (Int) throws -> LiveStreamHandle)?
     private let priceTickInterval: TimeInterval
     private let liveRefreshInterval: TimeInterval
+    private let marketStreamDebounce: TimeInterval
     private let monitorNetworkPath: Bool
     private var visiblePriceCards: [String: [FeedItem]] = [:]
     private var priceDeliveryActive = false
@@ -507,6 +508,7 @@ final class DiscoverViewModel: ObservableObject {
     private var priceFences: [String: DiscoverPriceRefresh.MarketFence] = [:]
     private var marketPriceStreams: [MarketStreamSubscription] = []
     private var marketPriceIDs: [Int] = []
+    private var marketStreamReconcileTask: Task<Void, Never>?
     private var eventPriceStreams: [Int: LiveStreamController] = [:]
     private var lastPriceRefreshFailed = false
     private var networkPathSatisfied = true
@@ -617,6 +619,7 @@ final class DiscoverViewModel: ObservableObject {
             priceTickTask?.cancel(); priceTickTask = nil
             priceRequestPending = false
             stopNetworkPathMonitor()
+            marketStreamReconcileTask?.cancel(); marketStreamReconcileTask = nil
             marketPriceStreams.forEach { $0.stop() }; marketPriceStreams = []; marketPriceIDs = []
             eventPriceStreams.values.forEach { $0.stop() }; eventPriceStreams = [:]
             // #10090: no socket vouches for any preview now.
@@ -656,26 +659,84 @@ final class DiscoverViewModel: ObservableObject {
     }
 
     @MainActor
-    private func reconcilePriceSubscriptions() {
-        guard priceDeliveryActive, priceClient != nil else { return }
-        let visible = visiblePriceLeaves
-        let markets = Array(Set(visible.compactMap { item -> Int? in
+    private func visibleOpenMarketIDs(from leaves: [FeedItem]? = nil) -> [Int] {
+        let source = leaves ?? visiblePriceLeaves
+        return Array(Set(source.compactMap { item -> Int? in
             guard let market = item.futures, !DiscoverPriceRefresh.marketIsResolved(market) else { return nil }
             return market.id
         })).sorted()
-        if markets != marketPriceIDs {
-            marketPriceStreams.forEach { $0.stop() }; marketPriceStreams = []
-            marketPriceIDs = markets
-            // #10090: a market out of view drops its preview with its stream.
-            let held = Set(markets)
-            dropMarketPreviews(marketPreviewStates.keys.filter { !held.contains($0) })
-            for start in stride(from: 0, to: markets.count, by: 50) {
-                let subscription = MarketStreamSubscription(makeHandle: makePriceMarketHandle,
-                    onInvalidate: { [weak self] _ in self?.requestPriceRefresh() },
-                    onPreview: { [weak self] frame in self?.receiveMarketPreview(frame) },
-                    onPreviewReset: { [weak self] ids in self?.dropMarketPreviews(ids) })
-                marketPriceStreams.append(subscription)
-                subscription.start(ids: Array(markets[start..<min(start + 50, markets.count)]))
+    }
+
+    /// Expands the active visible market set up to `MAX_MARKETS` (50) using other
+    /// open futures markets already in the loaded deck so scrolling across cards
+    /// keeps the same SSE connection open rather than reopening on every card.
+    @MainActor
+    private func desiredMarketStreamIDs(for visibleMarkets: [Int]) -> [Int] {
+        guard !visibleMarkets.isEmpty else { return [] }
+        var combined = Set(visibleMarkets)
+        if combined.count < 50 {
+            for item in DiscoverPriceRefresh.leaves(items) {
+                guard let market = item.futures, !DiscoverPriceRefresh.marketIsResolved(market) else { continue }
+                combined.insert(market.id)
+                if combined.count >= 50 { break }
+            }
+        }
+        return Array(combined).sorted()
+    }
+
+    @MainActor
+    private func applyMarketStreamIDs(_ markets: [Int], visibleSet: Set<Int>) {
+        marketStreamReconcileTask?.cancel()
+        marketStreamReconcileTask = nil
+        dropMarketPreviews(marketPreviewStates.keys.filter { !visibleSet.contains($0) })
+        guard markets != marketPriceIDs else { return }
+        marketPriceStreams.forEach { $0.stop() }; marketPriceStreams = []
+        marketPriceIDs = markets
+        for start in stride(from: 0, to: markets.count, by: 50) {
+            let subscription = MarketStreamSubscription(makeHandle: makePriceMarketHandle,
+                onInvalidate: { [weak self] _ in self?.requestPriceRefresh() },
+                onPreview: { [weak self] frame in self?.receiveMarketPreview(frame) },
+                onPreviewReset: { [weak self] ids in self?.dropMarketPreviews(ids) })
+            marketPriceStreams.append(subscription)
+            subscription.start(ids: Array(markets[start..<min(start + 50, markets.count)]))
+        }
+    }
+
+    @MainActor
+    private func reconcilePriceSubscriptions() {
+        guard priceDeliveryActive, priceClient != nil else { return }
+        let visible = visiblePriceLeaves
+        let visibleMarkets = visibleOpenMarketIDs(from: visible)
+        let visibleSet = Set(visibleMarkets)
+        // #10090: a market out of view drops its preview immediately even when the
+        // surrounding deck keeps the shared SSE stream open across scroll steps.
+        dropMarketPreviews(marketPreviewStates.keys.filter { !visibleSet.contains($0) })
+
+        if visibleMarkets.isEmpty {
+            applyMarketStreamIDs([], visibleSet: visibleSet)
+        } else if marketPriceIDs.isEmpty || marketStreamDebounce <= 0 {
+            if marketPriceIDs.isEmpty || !visibleSet.isSubset(of: Set(marketPriceIDs)) {
+                applyMarketStreamIDs(desiredMarketStreamIDs(for: visibleMarkets), visibleSet: visibleSet)
+            }
+        } else if visibleSet.isSubset(of: Set(marketPriceIDs)) {
+            marketStreamReconcileTask?.cancel()
+            marketStreamReconcileTask = nil
+        } else {
+            let generation = priceDeliveryGeneration
+            let debounce = marketStreamDebounce
+            marketStreamReconcileTask?.cancel()
+            marketStreamReconcileTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(debounce * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.priceDeliveryActive,
+                      generation == self.priceDeliveryGeneration else { return }
+                self.marketStreamReconcileTask = nil
+                let currentVisible = self.visibleOpenMarketIDs()
+                let currentSet = Set(currentVisible)
+                guard !currentSet.isSubset(of: Set(self.marketPriceIDs)) else { return }
+                self.applyMarketStreamIDs(
+                    self.desiredMarketStreamIDs(for: currentVisible),
+                    visibleSet: currentSet
+                )
             }
         }
         let events = Set(visible.compactMap { item -> Int? in
@@ -911,6 +972,7 @@ final class DiscoverViewModel: ObservableObject {
         autoRecoveryDelays: [TimeInterval] = [2, 5, 10],
         priceTickInterval: TimeInterval = 5,
         liveRefreshInterval: TimeInterval = DiscoverViewModel.liveRefreshInterval,
+        marketStreamDebounce: TimeInterval = 1.5,
         monitorNetworkPath: Bool = true
     ) {
         self.client = client
@@ -926,6 +988,7 @@ final class DiscoverViewModel: ObservableObject {
         self.autoRecoveryDelays = autoRecoveryDelays
         self.priceTickInterval = priceTickInterval
         self.liveRefreshInterval = liveRefreshInterval
+        self.marketStreamDebounce = marketStreamDebounce
         self.monitorNetworkPath = monitorNetworkPath
     }
 
@@ -1079,6 +1142,7 @@ final class DiscoverViewModel: ObservableObject {
         // throws `DeadlineExceededError` from `fetchWithinDeadline` instead of
         // starting a new unbounded request.
         var admittedFirstAttempt = false
+        var lastRateLimitCooldown: TimeInterval = 0
         while true {
             do {
                 // One REAL cancellable deadline for the whole initial load (L2-206
@@ -1359,7 +1423,15 @@ final class DiscoverViewModel: ObservableObject {
                 // a request that itself burned the budget yields no further attempt.
                 let remaining = deadline.timeIntervalSinceNow
                 guard Self.isRetryable(error), remaining > 0 else { break }
-                try? await Task.sleep(for: .seconds(min(retryBackoff, remaining)))
+                let waitSeconds: TimeInterval
+                if let rateLimitSeconds = FuturesPriceReadCooldown.seconds(for: error) {
+                    lastRateLimitCooldown = max(lastRateLimitCooldown, rateLimitSeconds)
+                    guard rateLimitSeconds <= remaining else { break }
+                    waitSeconds = rateLimitSeconds
+                } else {
+                    waitSeconds = min(retryBackoff, remaining)
+                }
+                try? await Task.sleep(for: .seconds(waitSeconds))
                 guard generation == loadGeneration else { return .superseded }
             }
         }
@@ -1384,8 +1456,10 @@ final class DiscoverViewModel: ObservableObject {
                 outcome: .revalidateFailedNoCache,
                 networkMs: Self.elapsedMs(since: netStart), itemCount: 0))
             // The honest error is drawn — and it is no longer the end of the road
-            // (#3180). Keep trying quietly behind it.
-            if !isRecoveryAttempt { scheduleColdStartRecovery(after: generation) }
+            // (#3180). Keep trying quietly behind it, honoring any server Retry-After.
+            if !isRecoveryAttempt {
+                scheduleColdStartRecovery(after: generation, minimumFirstDelay: lastRateLimitCooldown)
+            }
         }
         // Both branches above set `error` and neither published, so this terminal
         // is honest in the reader's direction already — it is the caller-facing
@@ -1405,7 +1479,7 @@ final class DiscoverViewModel: ObservableObject {
     ///     rebind cancels it, and a load it did not itself start ends it;
     ///   • at most one ladder exists at a time.
     @MainActor
-    private func scheduleColdStartRecovery(after generation: Int) {
+    private func scheduleColdStartRecovery(after generation: Int, minimumFirstDelay: TimeInterval = 0) {
         guard !autoRecoveryDelays.isEmpty else { return }
         // Only the empty-screen terminal recovers. Anything on screen — including a
         // last-good seed behind the "showing recent" banner — is the reader's content.
@@ -1422,8 +1496,9 @@ final class DiscoverViewModel: ObservableObject {
             // recovery load's own generation so the next rung can still tell "my
             // attempt" from "somebody else's load".
             var owned = generation
-            for delay in delays {
-                try? await Task.sleep(for: .seconds(delay))
+            for (idx, delay) in delays.enumerated() {
+                let effectiveDelay = idx == 0 ? max(delay, minimumFirstDelay) : delay
+                try? await Task.sleep(for: .seconds(effectiveDelay))
                 guard !Task.isCancelled, let self else { return }
                 // Superseded while we waited — the newer load owns the screen.
                 guard owned == self.loadGeneration else { break }
