@@ -82,7 +82,8 @@ function Board({
                   <td className="py-1.5 pl-2 text-right">
                     {said[row.seat]}%
                     <br />
-                    off by {row.last}
+                    {/* Kept on one line: at phone width "off by 25" broke after "by". */}
+                    <span className="whitespace-nowrap">off by {row.last}</span>
                   </td>
                 )}
                 <td className="py-1.5 pl-2 text-right">{row.average === null ? "none" : oneDecimal(row.average)}</td>
