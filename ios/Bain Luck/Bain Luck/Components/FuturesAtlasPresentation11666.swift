@@ -465,7 +465,10 @@ enum FuturesAtlasPresentation11666 {
             let isSettled = FuturesPriceReconciliation.isSettled(market)
             let rankById: [Int: Int] = {
                 guard !isSettled, let lockedOutcomeOrder, !lockedOutcomeOrder.isEmpty else { return [:] }
-                return Dictionary(uniqueKeysWithValues: lockedOutcomeOrder.enumerated().map { ($0.element, $0.offset) })
+                return Dictionary(
+                    lockedOutcomeOrder.enumerated().map { ($0.element, $0.offset) },
+                    uniquingKeysWith: { first, _ in first }
+                )
             }()
             if rankById.isEmpty {
                 orderedOutcomes = naturallyOrdered
@@ -1764,7 +1767,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ShareLink(
-                        item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                        item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                         subject: Text(marketName),
                         message: Text(shareMessage)
                     ) {
@@ -1797,7 +1800,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                     Spacer(minLength: 4)
 
                     ShareLink(
-                        item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                        item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                         subject: Text(marketName),
                         message: Text(shareMessage)
                     ) {

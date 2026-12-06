@@ -1,0 +1,480 @@
+{
+  "day": "2025-04-15",
+  "edition_code": "q079",
+  "frozen_at": "2025-04-15T13:00:00+00:00",
+  "is_today": true,
+  "pack": {
+    "asOf": "Tue Apr 15, 6:00 AM PT",
+    "cards": [
+      {
+        "answer": 22,
+        "context": "Synthetic forecast outlook.",
+        "emoji": "🌌",
+        "extras": [
+          "❄️",
+          "🧭"
+        ],
+        "flavor": "side",
+        "follow_targets": [
+          {
+            "market_id": 990001,
+            "short": "Harbor aurora",
+            "topic": "Odd stuff"
+          }
+        ],
+        "id": "e1",
+        "kind": "side",
+        "ours": false,
+        "prompt": "Green aurora spotted over synthetic Harbor Station",
+        "short": "Harbor aurora",
+        "topic": "Odd stuff"
+      },
+      {
+        "context": "Made-up viewing window comparison.",
+        "emoji": "☄️",
+        "flavor": "versus",
+        "follow_targets": [
+          {
+            "market_id": 990004,
+            "short": "Comet",
+            "topic": "Sports"
+          },
+          {
+            "market_id": 990005,
+            "short": "Probe",
+            "topic": "Sports"
+          }
+        ],
+        "id": "e2",
+        "kind": "versus",
+        "options": [
+          {
+            "emoji": "🔭",
+            "label": "Bright comet visible",
+            "percent": 68,
+            "short": "Comet"
+          },
+          {
+            "emoji": "🌊",
+            "label": "Deep probe hits floor",
+            "percent": 29,
+            "short": "Probe"
+          }
+        ],
+        "ours": true,
+        "prompt": "Which happens first in the synthetic slate?",
+        "short": "Comet vs Probe",
+        "topic": "Sports"
+      },
+      {
+        "answer": 74,
+        "context": "Synthetic municipal schedule.",
+        "emoji": "🏛️",
+        "extras": [
+          "🖼️",
+          "🎟️"
+        ],
+        "flavor": "side",
+        "follow_targets": [
+          {
+            "market_id": 990002,
+            "short": "Tunnel line",
+            "topic": "Stars"
+          }
+        ],
+        "id": "e3",
+        "kind": "side",
+        "ours": false,
+        "prompt": "North tunnel line opens ahead of schedule",
+        "short": "Tunnel line",
+        "topic": "Stars"
+      },
+      {
+        "context": "Synthetic engineering comparison.",
+        "emoji": "⛴️",
+        "flavor": "versus",
+        "follow_targets": [
+          {
+            "market_id": 990006,
+            "short": "Sail",
+            "topic": "Odd stuff"
+          },
+          {
+            "market_id": 990007,
+            "short": "Coating",
+            "topic": "Odd stuff"
+          }
+        ],
+        "id": "e4",
+        "kind": "versus",
+        "options": [
+          {
+            "emoji": "⚡",
+            "label": "Solar sail test deploys",
+            "percent": 35,
+            "short": "Sail"
+          },
+          {
+            "emoji": "🎨",
+            "label": "Bridge repaint wraps",
+            "percent": 61,
+            "short": "Coating"
+          }
+        ],
+        "ours": true,
+        "prompt": "Which synthetic milestone arrives sooner?",
+        "short": "Sail vs Coating",
+        "topic": "Odd stuff"
+      },
+      {
+        "answer": 36,
+        "context": "Synthetic venue schedule.",
+        "emoji": "🎭",
+        "extras": [
+          "🎻",
+          "✨"
+        ],
+        "flavor": "side",
+        "follow_targets": [
+          {
+            "market_id": 990003,
+            "short": "Art annex",
+            "topic": "Stars"
+          }
+        ],
+        "id": "e5",
+        "kind": "side",
+        "ours": false,
+        "prompt": "Civic art annex opens in October",
+        "short": "Art annex",
+        "topic": "Stars"
+      },
+      {
+        "answer": 22,
+        "context": "Made-up wind notes.",
+        "emoji": "⛵",
+        "extras": [
+          "💨",
+          "🏁"
+        ],
+        "flavor": "four",
+        "follow_targets": [
+          {
+            "market_id": 990008,
+            "short": "Regatta speed",
+            "topic": "Sports"
+          }
+        ],
+        "id": "m1",
+        "kind": "four",
+        "options": [
+          22,
+          34,
+          53,
+          67
+        ],
+        "ours": false,
+        "prompt": "Chance synthetic coastal regatta finishes under four hours",
+        "short": "Regatta speed",
+        "topic": "Sports"
+      },
+      {
+        "answer": 41,
+        "context": "Made-up sensor log.",
+        "emoji": "🌋",
+        "extras": [
+          "🛰️",
+          "🪨"
+        ],
+        "flavor": "four",
+        "follow_targets": [
+          {
+            "market_id": 990009,
+            "short": "Quiet basin",
+            "topic": "Odd stuff"
+          }
+        ],
+        "id": "m2",
+        "kind": "four",
+        "options": [
+          23,
+          41,
+          58,
+          73
+        ],
+        "ours": false,
+        "prompt": "Synthetic basin stays quiet all week",
+        "short": "Quiet basin",
+        "topic": "Odd stuff"
+      },
+      {
+        "context": "Made-up catalog order totals.",
+        "emoji": "📚",
+        "flavor": "leader",
+        "follow_targets": [
+          {
+            "market_id": 990012,
+            "short": "Fiction imprint",
+            "topic": "Stars"
+          }
+        ],
+        "id": "m3",
+        "independent": false,
+        "kind": "leader",
+        "options": [
+          {
+            "emoji": "🪵",
+            "label": "Cedar Editions",
+            "percent": 11,
+            "short": "Cedar"
+          },
+          {
+            "emoji": "🌲",
+            "label": "Pine House",
+            "percent": 28,
+            "short": "Pine"
+          },
+          {
+            "emoji": "🌳",
+            "label": "Oak Press",
+            "percent": 44,
+            "short": "Oak"
+          },
+          {
+            "emoji": "🍃",
+            "label": "Birch Books",
+            "percent": 17,
+            "short": "Birch"
+          }
+        ],
+        "ours": false,
+        "prompt": "Lead synthetic fiction imprint for autumn",
+        "short": "Fiction imprint",
+        "topic": "Stars"
+      },
+      {
+        "answer": 62,
+        "context": "Made-up bench trials.",
+        "emoji": "🧪",
+        "extras": [
+          "🔬",
+          "⚗️"
+        ],
+        "flavor": "four",
+        "follow_targets": [
+          {
+            "market_id": 990010,
+            "short": "Cell test",
+            "topic": "Odd stuff"
+          }
+        ],
+        "id": "m4",
+        "kind": "four",
+        "options": [
+          37,
+          50,
+          62,
+          74
+        ],
+        "ours": false,
+        "prompt": "Pilot battery hits cycle benchmark",
+        "short": "Cell test",
+        "topic": "Odd stuff"
+      },
+      {
+        "answer": 83,
+        "context": "Made-up mountain report.",
+        "emoji": "⛷️",
+        "extras": [
+          "🏔️",
+          "🌨️"
+        ],
+        "flavor": "four",
+        "follow_targets": [
+          {
+            "market_id": 990011,
+            "short": "Alpine bowl",
+            "topic": "Sports"
+          }
+        ],
+        "id": "m5",
+        "kind": "four",
+        "options": [
+          26,
+          45,
+          62,
+          83
+        ],
+        "ours": false,
+        "prompt": "Alpine bowl opens next weekend",
+        "short": "Alpine bowl",
+        "topic": "Sports"
+      },
+      {
+        "answer": 72,
+        "context": "Synthetic daily card.",
+        "emoji": "🏹",
+        "extras": [
+          "🎯",
+          "🥇"
+        ],
+        "flavor": "straight",
+        "follow_targets": [
+          {
+            "market_id": 990013,
+            "short": "Seed lead",
+            "topic": "Sports"
+          }
+        ],
+        "id": "h1",
+        "kind": "chance",
+        "ours": false,
+        "prompt": "Top seed holds overall cup lead",
+        "roastHigh": "{g}%? {n} {is} far past {w}% — missed by {d}.",
+        "roastLow": "{n} {was} too cautious at {g}% against {w}%.",
+        "short": "Seed lead",
+        "topic": "Sports"
+      },
+      {
+        "answer": 28,
+        "context": "Synthetic daily card.",
+        "emoji": "🚲",
+        "extras": [
+          "🛣️",
+          "🌱"
+        ],
+        "flavor": "straight",
+        "follow_targets": [
+          {
+            "market_id": 990014,
+            "short": "Bike trips",
+            "topic": "Odd stuff"
+          }
+        ],
+        "id": "h2",
+        "kind": "chance",
+        "ours": false,
+        "prompt": "Bike-share trips pass synthetic monthly mark",
+        "roastHigh": "{n} {has} jumped to {g}% against {w}% (off by {d}).",
+        "roastLow": "{n} stay{s} low at {g}% while {w}% leads.",
+        "short": "Bike trips",
+        "topic": "Odd stuff"
+      },
+      {
+        "answer": 67,
+        "context": "Synthetic daily card.",
+        "emoji": "🎻",
+        "extras": [
+          "🎼",
+          "🏛️"
+        ],
+        "flavor": "straight",
+        "follow_targets": [
+          {
+            "market_id": 990015,
+            "short": "Premiere sellout",
+            "topic": "Stars"
+          }
+        ],
+        "id": "h3",
+        "kind": "chance",
+        "ours": false,
+        "prompt": "Symphony hall sells out synthetic premiere",
+        "roastHigh": "{g}%?! {n} {has} gone all in ({d} high).",
+        "roastLow": "{g}% is barely trying — {n} {is} way under {w}%.",
+        "short": "Premiere sellout",
+        "topic": "Stars"
+      },
+      {
+        "answer": 78,
+        "context": "Synthetic daily card.",
+        "emoji": "🏄",
+        "extras": [
+          "🌊",
+          "☀️"
+        ],
+        "flavor": "straight",
+        "follow_targets": [
+          {
+            "market_id": 990016,
+            "short": "Coast swell",
+            "topic": "Sports"
+          }
+        ],
+        "id": "h4",
+        "kind": "chance",
+        "ours": false,
+        "prompt": "Synthetic swell reaches peak marker",
+        "roastHigh": "{n} {is} riding {g}% above {w}%.",
+        "roastLow": "{n} {was} {d} short at {g}%.",
+        "short": "Coast swell",
+        "topic": "Sports"
+      },
+      {
+        "answer": 24,
+        "context": "Synthetic daily card.",
+        "emoji": "🪁",
+        "extras": [
+          "🌬️",
+          "🏖️"
+        ],
+        "flavor": "straight",
+        "follow_targets": [
+          {
+            "market_id": 990017,
+            "short": "Kite breeze",
+            "topic": "Stars"
+          }
+        ],
+        "id": "h5",
+        "kind": "chance",
+        "ours": false,
+        "prompt": "Festival afternoon holds steady breeze",
+        "roastHigh": "{n} aim{s} at {g}% over {w}%.",
+        "roastLow": "{n} {has} picked {g}% when the world says {w}%.",
+        "short": "Kite breeze",
+        "topic": "Stars"
+      }
+    ],
+    "code": "q079",
+    "coinTaps": [
+      0,
+      0,
+      0,
+      0,
+      1,
+      3,
+      2,
+      3,
+      3,
+      3,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "id": "2025-04-15",
+    "perRound": 5,
+    "steps": [
+      {
+        "how": "Above or below 50%? Which is more likely? One tap each.",
+        "name": "Easy"
+      },
+      {
+        "how": "Pick one of four.",
+        "name": "Medium"
+      },
+      {
+        "how": "Slide to the number. Closest wins.",
+        "name": "Hard"
+      }
+    ],
+    "topics": [
+      "Odd stuff",
+      "Sports",
+      "Stars"
+    ]
+  },
+  "today_day": "2025-04-15"
+}

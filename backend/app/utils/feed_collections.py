@@ -258,35 +258,101 @@ async def feed_collections_cache_fingerprint(
         if now < _fingerprint_retry_after:
             return await _fallback_lkg_fingerprint(now)
 
+    async def _rollback_bounded() -> None:
+        rollback = getattr(db, "rollback", None)
+        if not callable(rollback):
+            return
+        try:
+            res = rollback()
+            if inspect.isawaitable(res):
+                await asyncio.wait_for(res, timeout=1.0)
+        except Exception:
+            logger.debug("Fingerprint rollback failed", exc_info=True)
+
     async def _query_db() -> Optional[str]:
         if timeout_s <= 0:
             return None
+        savepoint_cleaned = False
         try:
             if _is_postgres_async_session(db):
-                timeout_ms = max(1, int(timeout_s * 1000))
-                async def _pg_run():
-                    async with db.begin_nested():
-                        prev_res = await db.execute(
-                            text("SELECT current_setting('statement_timeout')")
-                        )
-                        prev_timeout = prev_res.scalar() if prev_res is not None else None
-                        await db.execute(
-                            text("SELECT set_config('statement_timeout', :val, true)"),
-                            {"val": f"{timeout_ms}ms"},
-                        )
-                        raw = (
-                            await db.execute(
-                                text(_FINGERPRINT_SQL),
-                                {"slug_pattern": container_discovery.DISCOVERABLE_SLUG_PATTERN},
-                            )
-                        ).scalar()
-                        await db.execute(
-                            text("SELECT set_config('statement_timeout', :val, true)"),
-                            {"val": str(prev_timeout) if prev_timeout is not None else "0"},
-                        )
-                        return raw
+                from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError, PendingRollbackError
 
-                raw = await asyncio.wait_for(_pg_run(), timeout=timeout_s + 0.25)
+                timeout_ms = max(1, int(timeout_s * 1000))
+                # #14819: give Python's wait_for real headroom (at least +1.0s over the
+                # PG statement_timeout) across SAVEPOINT + SET LOCAL + query + restore
+                # so Postgres cancels slow statements cleanly inside the savepoint
+                # instead of cancelling asyncpg mid-flight and invalidating the session.
+                py_wait_s = timeout_s + max(1.0, timeout_s)
+
+                async def _pg_run():
+                    nonlocal savepoint_cleaned
+                    inner_exc: BaseException | None = None
+                    try:
+                        async with db.begin_nested():
+                            try:
+                                prev_res = await db.execute(
+                                    text("SELECT current_setting('statement_timeout')")
+                                )
+                                prev_timeout = (
+                                    prev_res.scalar() if prev_res is not None else None
+                                )
+                                await db.execute(
+                                    text(
+                                        "SELECT set_config('statement_timeout', :val, true)"
+                                    ),
+                                    {"val": f"{timeout_ms}ms"},
+                                )
+                                raw = (
+                                    await db.execute(
+                                        text(_FINGERPRINT_SQL),
+                                        {
+                                            "slug_pattern": container_discovery.DISCOVERABLE_SLUG_PATTERN
+                                        },
+                                    )
+                                ).scalar()
+                                await db.execute(
+                                    text(
+                                        "SELECT set_config('statement_timeout', :val, true)"
+                                    ),
+                                    {
+                                        "val": (
+                                            str(prev_timeout)
+                                            if prev_timeout is not None
+                                            else "0"
+                                        )
+                                    },
+                                )
+                                return raw
+                            except BaseException as exc:
+                                inner_exc = exc
+                                raise
+                    except BaseException as outer_exc:
+                        # If ROLLBACK TO SAVEPOINT completed cleanly without raising
+                        # PendingRollbackError/transport failure/cancellation and the
+                        # session remains active, keep the outer transaction + rows intact
+                        # (#10003 TestFeedCacheFingerprint10003). Any other failure falls
+                        # through to the bounded outer rollback below.
+                        if (
+                            inner_exc is not None
+                            and outer_exc is inner_exc
+                            and not isinstance(
+                                outer_exc,
+                                (
+                                    asyncio.CancelledError,
+                                    TimeoutError,
+                                    OSError,
+                                    InterfaceError,
+                                    OperationalError,
+                                    DisconnectionError,
+                                    PendingRollbackError,
+                                ),
+                            )
+                            and getattr(db, "is_active", True) is True
+                        ):
+                            savepoint_cleaned = True
+                        raise
+
+                raw = await asyncio.wait_for(_pg_run(), timeout=py_wait_s)
             else:
                 async def _generic_run():
                     begin_nested = getattr(db, "begin_nested", None)
@@ -314,11 +380,11 @@ async def feed_collections_cache_fingerprint(
         except asyncio.CancelledError:
             raise
         except Exception:
-            if isinstance(db, AsyncSession) and not db.is_active:
-                try:
-                    await db.rollback()
-                except Exception:
-                    logger.debug("Fingerprint rollback failed", exc_info=True)
+            if not savepoint_cleaned:
+                # #14819: AsyncSession.is_active stays True when wait_for cancels
+                # _pg_run() mid-statement and leaves PendingRollbackError behind, so
+                # always clear any non-savepoint-recovered failure boundedly.
+                await _rollback_bounded()
             logger.warning(
                 "Discover collection fingerprint read failed; preserving cache",
                 exc_info=True,

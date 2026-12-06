@@ -559,3 +559,126 @@ def test_absent_prewarm_labels_reader_copy_exists_failure_does_not_mark_absent(
     monkeypatch.setattr("app.routes.containers.containers_read_enabled", lambda: True)
     monkeypatch.setattr("app.utils.container_machinery.container_machinery_enabled", lambda: True)
     assert pcp._absent_prewarm_labels(_ReaderCopyErrRedis()) == set()
+
+
+def test_prewarm_live_feed_shapes_enrolled_in_task_verdict() -> None:
+    """prewarm_live_feed_shapes must be enrolled in ENFORCED_TASKS (#14183)."""
+    from app.utils.task_verdict import ENFORCED_TASKS
+
+    assert "prewarm_live_feed_shapes" in ENFORCED_TASKS
+
+
+@pytest.mark.asyncio
+async def test_prewarm_live_feed_shapes_task_result_verdicts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wrapper converts complete, idle, partial/wall-capped, zero-publish, and disabled runs truthfully (#14183)."""
+    from app.utils.task_verdict import COMPLETE, FAILED, PARTIAL, UNKNOWN, verdict_for
+
+    # 1. All targeted shapes published cleanly -> COMPLETE (green).
+    async def _all_ok(report_out=None):
+        if report_out is not None:
+            report_out.update(
+                {
+                    "shapes": {"discover": {"outcome": "ok"}, "sports": {"outcome": "ok"}},
+                    "budget_left_s": 8.4,
+                    "live_labels": ["discover", "sports"],
+                    "absent_labels": [],
+                }
+            )
+        return 2
+
+    monkeypatch.setattr(pcp, "_prewarm_live_feed_shapes", _all_ok)
+    res_ok = await pcp._prewarm_live_feed_shapes_task_result()
+    v_ok = verdict_for("prewarm_live_feed_shapes", res_ok)
+    assert v_ok.verdict == COMPLETE
+    assert v_ok.is_green is True
+    assert res_ok["shapes_published"] == 2
+    assert res_ok["shapes_targeted"] == 2
+
+    # 2. Idle beat with no live shapes -> COMPLETE (healthy steady state).
+    async def _idle(report_out=None):
+        if report_out is not None:
+            report_out.update({"shapes": {}, "budget_left_s": 20.0})
+        return "no_live_shapes"
+
+    monkeypatch.setattr(pcp, "_prewarm_live_feed_shapes", _idle)
+    res_idle = await pcp._prewarm_live_feed_shapes_task_result()
+    v_idle = verdict_for("prewarm_live_feed_shapes", res_idle)
+    assert v_idle.verdict == COMPLETE
+    assert v_idle.is_green is True
+    assert res_idle["reason"] == "no_live_shapes"
+
+    # 3. Wall-capped run with partial publish -> PARTIAL (authoritative, NOT_GREEN).
+    async def _partial(report_out=None):
+        if report_out is not None:
+            report_out.update(
+                {
+                    "shapes": {"discover": {"outcome": "ok"}, "sports": {"outcome": "timeout"}},
+                    "pass_wall_capped": True,
+                    "budget_left_s": 0.0,
+                    "live_labels": ["discover", "sports"],
+                    "absent_labels": [],
+                }
+            )
+        return 1
+
+    monkeypatch.setattr(pcp, "_prewarm_live_feed_shapes", _partial)
+    res_partial = await pcp._prewarm_live_feed_shapes_task_result()
+    v_partial = verdict_for("prewarm_live_feed_shapes", res_partial)
+    assert v_partial.verdict == PARTIAL
+    assert v_partial.authoritative is True
+    assert v_partial.blocks_success is True
+    assert res_partial["reason"] == "pass_wall_cap"
+
+    # 4. Targets selected, zero published -> FAILED (authoritative, NOT_GREEN).
+    async def _failed(report_out=None):
+        if report_out is not None:
+            report_out.update(
+                {
+                    "shapes": {"discover": {"outcome": "timeout"}},
+                    "pass_wall_capped": True,
+                    "budget_left_s": 0.0,
+                    "live_labels": ["discover"],
+                    "absent_labels": [],
+                }
+            )
+        return 0
+
+    monkeypatch.setattr(pcp, "_prewarm_live_feed_shapes", _failed)
+    res_failed = await pcp._prewarm_live_feed_shapes_task_result()
+    v_failed = verdict_for("prewarm_live_feed_shapes", res_failed)
+    assert v_failed.verdict == FAILED
+    assert v_failed.authoritative is True
+    assert v_failed.blocks_success is True
+
+    # 5. Kill switch disabled -> UNKNOWN authoritative (blocks_success=True).
+    async def _disabled(report_out=None):
+        return "disabled"
+
+    monkeypatch.setattr(pcp, "_prewarm_live_feed_shapes", _disabled)
+    res_disabled = await pcp._prewarm_live_feed_shapes_task_result()
+    v_disabled = verdict_for("prewarm_live_feed_shapes", res_disabled)
+    assert v_disabled.verdict == UNKNOWN
+    assert v_disabled.authoritative is True
+    assert v_disabled.blocks_success is True
+    assert res_disabled["terminal"] == "skipped"
+
+
+def test_celery_prewarm_live_feed_shapes_dispatches_verdict_wrapper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Celery task passes the dict verdict wrapper through _tracked_run (#14183)."""
+    from app import tasks
+
+    seen: list[str] = []
+
+    def _fake_tracked_run(name, coro):
+        seen.append(name)
+        coro.close()
+        return {"terminal": "complete", "reason": "no_live_shapes"}
+
+    monkeypatch.setattr(tasks, "_tracked_run", _fake_tracked_run)
+    out = tasks.prewarm_live_feed_shapes()
+    assert seen == ["prewarm_live_feed_shapes"]
+    assert out == {"terminal": "complete", "reason": "no_live_shapes"}

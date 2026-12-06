@@ -68,7 +68,8 @@ struct ContainerHubView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     ShareLink(
                         item: shareURL,
-                        subject: Text(effectiveShareTitle)
+                        subject: Text(effectiveShareTitle),
+                        message: Text(effectiveShareSentence)
                     ) {
                         Image(systemName: "square.and.arrow.up")
                             .font(.system(size: 14))
@@ -91,7 +92,7 @@ struct ContainerHubView: View {
     }
 
     static func shareLinkURL(slug: String) -> URL {
-        URL(string: collectionShareURL(slug)) ?? bainLuckFallbackURL
+        URL(string: collectionShareURL(slug, surface: .page)) ?? bainLuckFallbackURL
     }
 
     private var shareURL: URL {
@@ -99,13 +100,25 @@ struct ContainerHubView: View {
     }
 
     private var effectiveShareTitle: String {
-        if case .loaded(let presentation) = vm.state,
-           let title = presentation.title?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !title.isEmpty {
-            return title
+        if case .loaded(let presentation) = vm.state {
+            if let short = presentation.response.container?.shortName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !short.isEmpty {
+                return short
+            }
+            if let title = presentation.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty {
+                return title
+            }
         }
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Bain Luck" : trimmed
+    }
+
+    private var effectiveShareSentence: String {
+        if case .loaded(let presentation) = vm.state {
+            return presentation.shareSentence
+        }
+        return formatMarketShareFallback656A(effectiveShareTitle)
     }
 
     private func recordShareOpened() {

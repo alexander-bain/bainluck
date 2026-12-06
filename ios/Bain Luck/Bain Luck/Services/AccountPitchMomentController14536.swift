@@ -30,7 +30,7 @@ struct AccountPitchMoment14536: Identifiable, Equatable, Sendable {
             }
             return "Followed — added to My Stuff"
         case .firstFinishedGame:
-            return "Game finished — saved on this iPhone"
+            return "Game finished. Saved on this iPhone"
         case .tenthSwipe:
             return "10 swipes in — Discover learns what you like"
         }

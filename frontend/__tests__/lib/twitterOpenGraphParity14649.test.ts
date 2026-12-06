@@ -162,7 +162,7 @@ describe("openGraph / twitter metadata parity (#14649)", () => {
     expect(ogSource).toContain("renderGuessShareCard");
     expect(cardSource).toContain("BRAND_CLEAR_MARK_DATA_URI");
     expect(cardSource).not.toContain("BRAND_DRAWING_DATA_URI");
-    expect(cardSource).toContain("Guess the Chance");
+    expect(cardSource).toContain("Oddly Fun");
     expect(cardSource).toContain("No betting.");
     expect(cardSource).toContain("?%");
     expect(cardSource).toContain("Can you beat it?");

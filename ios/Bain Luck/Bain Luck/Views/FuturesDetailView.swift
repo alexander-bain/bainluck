@@ -89,23 +89,53 @@ nonisolated func futuresDetailHeroOutcome(_ market: FuturesMarketDetail) -> Futu
 /// verified share names the question and carries no number — "X at N%" would
 /// land on a page printing something else. Source-mode sharing is unchanged.
 func futuresDetailShareMessage(_ market: FuturesMarketDetail?) -> String {
-    guard let market else { return "Check this out on Bain Luck" }
+    guard let market else { return "Check this out on Bain Luck." }
     if VerifiedTitlePresentation.shareOmitsQuote(market) {
-        return "\(market.name) on Bain Luck"
+        return formatMarketShareFallback656A(market.name)
     }
-    // The hero's own choice, so a share never quotes a leg the page does not lead with (#8892).
+    let names = market.outcomes.map(\.name)
+    let isBinary = isBinaryYesNoOutcomes656A(names)
     let leader = futuresDetailHeroOutcome(market)
-    // #698: a settled leg whose result is unknown is not quoted as a live chance.
-    if let leader, let prob = leader.probability, !SettledResultDisplay698.isUnknown(leader, in: market) {
-        // The sentence quotes the same integer the hero and the leader row
-        // print. Rounding it here again is how a share read "60%" off a page
-        // that said 59% — and the share is the copy that leaves the app.
-        let percent = futuresDetailRenderedPercents(market.outcomes)[leader.id]
-            ?? renderedPercent(prob)
-            ?? Int((prob * 100).rounded())
-        return "\(leader.name) at \(percent)% — \(market.name) on Bain Luck"
+    if market.status == "resolved" {
+        if let leader, SettledResultDisplay698.isUnknown(leader, in: market) {
+            return formatMarketShareFallback656A(market.name)
+        }
+        let winner = market.outcomes.first { outcome in
+            OutcomeVerdict.verdict(
+                isWinner: outcome.isWinner,
+                resolutionSource: outcome.resolutionSource,
+                marketResolved: true
+            ) == .won && !SettledResultDisplay698.isUnknown(outcome, in: market)
+        }
+        return buildMarketShareSentence656A(
+            name: market.name,
+            resolved: true,
+            winner: winner?.name,
+            isBinaryYesNo: isBinary
+        )
     }
-    return "\(market.name) on Bain Luck"
+
+    let targetOutcome: FuturesOutcome? = {
+        if isBinary {
+            return market.outcomes.first {
+                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "yes"
+            } ?? leader
+        }
+        return leader
+    }()
+    if let targetOutcome,
+       let prob = targetOutcome.probability,
+       !SettledResultDisplay698.isUnknown(targetOutcome, in: market) {
+        let rendered = futuresDetailRenderedPercents(market.outcomes)[targetOutcome.id]
+        let pctText = formatOpenShareProbability656A(prob, renderedPercent: rendered)
+        return buildMarketShareSentence656A(
+            name: market.name,
+            leaderName: targetOutcome.name,
+            percentText: pctText,
+            isBinaryYesNo: isBinary
+        )
+    }
+    return formatMarketShareFallback656A(market.name)
 }
 
 // MARK: - View
@@ -317,7 +347,7 @@ struct FuturesDetailView: View {
             ToolbarItem(placement: .confirmationAction) {
                 HStack(spacing: 4) {
                     ShareLink(
-                        item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                        item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                         subject: Text(viewModel.market?.name ?? "Bain Luck"),
                         message: Text(shareMessage)
                     ) {
@@ -492,7 +522,7 @@ struct FuturesDetailView: View {
 
             // Share button
             ShareLink(
-                item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                 subject: Text(market.name),
                 message: Text(shareMessage)
             ) {

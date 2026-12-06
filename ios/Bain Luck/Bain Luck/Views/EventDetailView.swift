@@ -136,7 +136,10 @@ struct EventDetailView: View {
     init(eventId: Int, viewModel: EventDetailViewModel? = nil, displayAsOf: Date? = nil) {
         self.eventId = eventId
         self.displayAsOf = displayAsOf
-        _ownedVM = StateObject(wrappedValue: viewModel ?? EventDetailViewModel(eventId: eventId))
+        if let viewModel, let displayAsOf {
+            viewModel.displayAsOf = displayAsOf
+        }
+        _ownedVM = StateObject(wrappedValue: viewModel ?? EventDetailViewModel(eventId: eventId, displayAsOf: displayAsOf))
     }
 
     /// The instant the page's freshness readers compare against: the injected
@@ -344,8 +347,25 @@ struct EventDetailView: View {
     }
     #endif
 
+    private var eventShareIconLabel: some View {
+        // #11177 — Pin's 44 pt tap target (`#10880` / `5d3931e735`):
+        // `.plain` escapes the toolbar's 36 pt cap so the control is
+        // 44×44, and `.primary` keeps Share's toolbar ink instead of
+        // accent blue.
+        Image(systemName: "square.and.arrow.up")
+            .font(.system(size: 14))
+            .foregroundStyle(.primary)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
     private var shareURL: URL {
-        URL(string: eventShareURL(eventId)) ?? bainLuckFallbackURL
+        URL(string: eventShareURL(eventId, surface: .page)) ?? bainLuckFallbackURL
+    }
+
+    private var shareMessage: String? {
+        guard let event = vm.event else { return nil }
+        return eventPageShareMessage(for: event, headlineModel: Self.resolvedHeadlineModel(for: event))
     }
 
     /// #4974 — every page load the reader starts: appearance, pull to refresh
@@ -410,16 +430,20 @@ struct EventDetailView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         HStack(spacing: 4) {
-                            ShareLink(item: shareURL) {
-                                // #11177 — Pin's 44 pt tap target (`#10880` / `5d3931e735`):
-                                // `.plain` escapes the toolbar's 36 pt cap so the control is
-                                // 44×44, and `.primary` keeps Share's toolbar ink instead of
-                                // accent blue.
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
+                            Group {
+                                if let shareMessage {
+                                    ShareLink(
+                                        item: shareURL,
+                                        subject: Text(vm.event.map { "\($0.awayTeam) vs \($0.homeTeam)" } ?? "Bain Luck"),
+                                        message: Text(shareMessage)
+                                    ) {
+                                        eventShareIconLabel
+                                    }
+                                } else {
+                                    ShareLink(item: shareURL) {
+                                        eventShareIconLabel
+                                    }
+                                }
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Share")

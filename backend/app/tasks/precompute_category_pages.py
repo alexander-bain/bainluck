@@ -3909,7 +3909,7 @@ async def _prewarm_live_standing_roundups(rc, *, deadline_s: float = 15.0) -> di
     }
 
 
-async def _prewarm_live_feed_shapes():
+async def _prewarm_live_feed_shapes(report_out: dict[str, Any] | None = None):
     """Republish live shapes (#2236) and rebuild any shape that has GONE (LAT-P112).
 
     The narrow half of the warm rail. Where `_prewarm_discover_feed_responses`
@@ -4019,7 +4019,6 @@ async def _prewarm_live_feed_shapes():
     import time as _time
     from datetime import datetime, timezone
 
-    from app.routes.title_feed_projection import warm_registered_futures_projections
     from app.tasks.redis_state import get_redis_client
     from app.utils.feed_cache import (
         FEED_LIVE_REPUBLISH_BUDGET_S,
@@ -4194,6 +4193,8 @@ async def _prewarm_live_feed_shapes():
     outer_timeout_s = max(1.0, pass_wall_cap_s - (_time.monotonic() - pass_started))
     pass_wall_capped = False
     try:
+        from app.routes.title_feed_projection import warm_registered_futures_projections
+
         gather_fut = asyncio.gather(
             *(_republish(label, shape) for label, shape in targets),
             _run_machinery_live(),
@@ -4304,6 +4305,8 @@ async def _prewarm_live_feed_shapes():
         report["standing"] = standing_live_result
     if pass_wall_capped:
         report["pass_wall_capped"] = True
+    if report_out is not None:
+        report_out.update(report)
     try:
         rc.setex(
             FEED_LIVE_PREWARM_STATUS_KEY,
@@ -4323,6 +4326,54 @@ async def _prewarm_live_feed_shapes():
         # still be legible, and it is, in the status payload).
         return "no_live_shapes"
     return sum(1 for s in shapes.values() if s.get("outcome") == "ok")
+
+
+async def _prewarm_live_feed_shapes_task_result() -> dict[str, Any]:
+    """Run live-feed republish and return a contract-bearing verdict dict (#14183)."""
+    report_out: dict[str, Any] = {}
+    raw = await _prewarm_live_feed_shapes(report_out=report_out)
+    if isinstance(raw, dict):
+        return raw
+    if raw == "disabled":
+        return {
+            "terminal": "skipped",
+            "reason": "disabled",
+            "shapes_published": 0,
+            "shapes_targeted": 0,
+        }
+    if raw == "no_live_shapes":
+        return {
+            "terminal": "complete",
+            "reason": "no_live_shapes",
+            "shapes_published": 0,
+            "shapes_targeted": 0,
+            "pass_wall_capped": False,
+            "budget_left_s": report_out.get("budget_left_s"),
+        }
+    shapes = report_out.get("shapes") or {}
+    total_targets = len(shapes)
+    published = int(raw) if isinstance(raw, (int, float)) else 0
+    pass_wall_capped = bool(report_out.get("pass_wall_capped"))
+    if total_targets == 0:
+        terminal, reason = "complete", "no_live_shapes"
+    elif published == total_targets and not pass_wall_capped:
+        terminal, reason = "complete", "all_shapes_published"
+    elif published > 0:
+        terminal = "partial"
+        reason = "pass_wall_cap" if pass_wall_capped else "partial_shapes_published"
+    else:
+        terminal = "failed"
+        reason = "pass_wall_cap_zero_published" if pass_wall_capped else "zero_shapes_published"
+    return {
+        "terminal": terminal,
+        "reason": reason,
+        "shapes_published": published,
+        "shapes_targeted": total_targets,
+        "pass_wall_capped": pass_wall_capped,
+        "budget_left_s": report_out.get("budget_left_s"),
+        "live_labels": report_out.get("live_labels", []),
+        "absent_labels": report_out.get("absent_labels", []),
+    }
 
 
 async def _warm_season_answers(rc, slug: str, grid: dict, session) -> dict:

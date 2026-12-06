@@ -300,10 +300,13 @@ struct NativeEventDiscoverCard: View {
     }
 
     private var shareURL: URL {
-        URL(string: eventShareURL(event.id, style: .nativeCard)) ?? bainLuckFallbackURL
+        URL(string: eventShareURL(event.id, surface: .card)) ?? bainLuckFallbackURL
     }
 
     private var shareMessage: String {
+        if isDone {
+            return eventShareMessage(for: event)
+        }
         // #4306 — the same `duelPercents` call the card body makes, so the
         // sentence a reader shares carries the two integers they were looking
         // at. Rounding here independently would print a share that disagrees
@@ -318,14 +321,11 @@ struct NativeEventDiscoverCard: View {
         // complement may be quoted. On a draw-priced sport the away percent is
         // withheld, which makes this half a duel — and `eventShareMessage`
         // already answers that with the bare fixture and no numbers ("no price
-        // is not a price"). Deliberately NOT a new one-sided sentence form: the
-        // share's stated job is to mirror a card a reader can check it against,
-        // and "Boca 68%" with no second number reads, out of context in someone
-        // else's chat, as the pair it is not.
+        // is not a price").
         let awayPercent = DrawPricedWinner.sportPricesADraw(event.sport) ? nil : duel[0]
         return eventShareMessage(
-            away: event.awayTeam,
-            home: event.homeTeam,
+            away: cardSides.away,
+            home: cardSides.home,
             awayPercent: awayPercent,
             homePercent: duel[1]
         )

@@ -1,10 +1,10 @@
 import Foundation
 import UserNotifications
 
-/// Piece 8 (#14562 / #14725): on-device daily reminder for listed labelers.
+/// Piece 8 (#14562 / #14725): daily reminder for listed labelers at 9:15 AM Pacific Time.
 ///
 /// Schedules a single non-repeating local notification (`com.bainluck.labeler.dailyReminder`)
-/// at 9:15 AM local time only when:
+/// at 9:15 AM PT (`America/Los_Angeles`, after the 7:15 AM PT set capture) only when:
 ///  1. A user is signed in (`userId != nil`),
 ///  2. The server listed that account as `labeler`, `admin`, or `owner` (`isListedLabeler`),
 ///  3. That user opted in on this device (`isEnabled(for:)`), and
@@ -19,6 +19,15 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
     nonisolated static let kindKey = "labeler_daily_reminder"
     nonisolated static let morningHour = 9
     nonisolated static let morningMinute = 15
+    nonisolated static let toggleSubtitle = "One reminder at 9:15 AM PT that opens Today's Labeling."
+    nonisolated static var pacificTimeZone: TimeZone {
+        TimeZone(identifier: "America/Los_Angeles") ?? TimeZone(secondsFromGMT: -8 * 3600)!
+    }
+    nonisolated static var pacificCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = pacificTimeZone
+        return cal
+    }
     private static let enabledDefaultsPrefix = "bl_14562_labeler_daily_reminder_enabled_"
 
     typealias AddRequestHandler = @Sendable (UNNotificationRequest) async throws -> Void
@@ -71,27 +80,31 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
         )
     }
 
-    /// Schedules 9:15 AM local time today when before 9:15 AM with remaining cards;
-    /// otherwise schedules tomorrow at 9:15 AM.
+    /// Schedules 9:15 AM PT today when before 9:15 AM PT with remaining cards;
+    /// otherwise schedules tomorrow at 9:15 AM PT.
     nonisolated static func nextFireDateComponents(
         now: Date,
         hasRemainingToday: Bool,
-        calendar: Calendar = .current
+        calendar: Calendar = LabelerDailyReminder14562.pacificCalendar
     ) -> DateComponents {
-        let startOfToday = calendar.startOfDay(for: now)
-        var todayFire = calendar.dateComponents([.year, .month, .day], from: startOfToday)
+        var ptCal = calendar
+        ptCal.timeZone = Self.pacificTimeZone
+        let startOfToday = ptCal.startOfDay(for: now)
+        var todayFire = ptCal.dateComponents([.year, .month, .day], from: startOfToday)
+        todayFire.timeZone = Self.pacificTimeZone
         todayFire.hour = morningHour
         todayFire.minute = morningMinute
         todayFire.second = 0
 
         let targetDay: Date
-        if hasRemainingToday, let fireToday = calendar.date(from: todayFire), now < fireToday {
+        if hasRemainingToday, let fireToday = ptCal.date(from: todayFire), now < fireToday {
             targetDay = startOfToday
         } else {
-            targetDay = calendar.date(byAdding: .day, value: 1, to: startOfToday) ?? startOfToday
+            targetDay = ptCal.date(byAdding: .day, value: 1, to: startOfToday) ?? startOfToday
         }
 
-        var result = calendar.dateComponents([.year, .month, .day], from: targetDay)
+        var result = ptCal.dateComponents([.year, .month, .day], from: targetDay)
+        result.timeZone = Self.pacificTimeZone
         result.hour = morningHour
         result.minute = morningMinute
         result.second = 0
@@ -104,7 +117,7 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
         isListedLabeler: Bool,
         remainingCount: Int,
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = LabelerDailyReminder14562.pacificCalendar
     ) async -> Bool {
         guard let userId, isListedLabeler, isEnabled(for: userId) else {
             cancelAll()
@@ -155,7 +168,7 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
         remainingCount: Int,
         reminder: LabelerDailyReminder14562 = .shared,
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = LabelerDailyReminder14562.pacificCalendar
     ) async -> Bool {
         // Unlisted / unresolved at scene activation must never cancel an existing 9:15 AM
         // reminder before `AuthManager.refreshAccessLevel` finishes resolving access (`#14769`).

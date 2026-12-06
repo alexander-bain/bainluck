@@ -1359,12 +1359,24 @@ struct MyStuffView: View {
                 }
             }
             Divider()
+            let shareURLString = eventShareURL(event.id, surface: .myStuff)
             Button {
-                copyToClipboard(eventShareURL(event.id))
+                AnalyticsService.trackShareOpened(
+                    contentType: OutgoingShareContentType14758.event.rawValue,
+                    itemId: String(event.id),
+                    method: "clipboard",
+                    itemName: eventShareDisplayTitle14758(event),
+                    sourceSection: OutgoingShareSurface14758.myStuff.rawValue
+                )
+                copyToClipboard(shareURLString)
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            ShareLink(item: URL(string: eventShareURL(event.id)) ?? bainLuckFallbackURL) {
+            ShareLink(
+                item: URL(string: shareURLString) ?? bainLuckFallbackURL,
+                subject: Text(eventShareSubject(for: event)),
+                message: Text(eventShareMessage(for: event))
+            ) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
             #if os(macOS)
@@ -1384,12 +1396,24 @@ struct MyStuffView: View {
                 }
             }
             Divider()
+            let shareURLString = futuresShareURL(futures.id, surface: .myStuff)
             Button {
-                copyToClipboard(futuresShareURL(futures.id))
+                AnalyticsService.trackShareOpened(
+                    contentType: OutgoingShareContentType14758.futures.rawValue,
+                    itemId: String(futures.id),
+                    method: "clipboard",
+                    itemName: futures.name,
+                    sourceSection: OutgoingShareSurface14758.myStuff.rawValue
+                )
+                copyToClipboard(shareURLString)
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            ShareLink(item: URL(string: futuresShareURL(futures.id)) ?? bainLuckFallbackURL) {
+            ShareLink(
+                item: URL(string: shareURLString) ?? bainLuckFallbackURL,
+                subject: Text(futures.name),
+                message: Text(futuresShareMessage(for: futures))
+            ) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
         }

@@ -223,6 +223,29 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
     expect(window.sessionStorage.getItem("bl_617a_campaign")).toBeNull();
   });
 
+  it.each([
+    "?c=family&utm_campaign=friends",
+    "?utm_campaign=family",
+  ])("counts %s when session storage rejects the write", async (query) => {
+    window.history.replaceState({}, "", `/guess${query}`);
+    const session = window.sessionStorage;
+    const setItem = Storage.prototype.setItem;
+    const restricted = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage, key: string, value: string,
+    ) {
+      if (this === session) throw new DOMException("Storage is restricted", "SecurityError");
+      setItem.call(this, key, value);
+    });
+    try {
+      expect(recordFunnelStep("G", "arrived")).toBe(true);
+      await flushFunnelCounts();
+      const [, init] = (global.fetch as jest.Mock).mock.calls[0];
+      expect(JSON.parse(String(init.body)).campaign).toBe("family");
+    } finally {
+      restricted.mockRestore();
+    }
+  });
+
   it("leaves a stored session campaign intact on an unknown utm_campaign while c= still overrides/clears", async () => {
     const fetchMock = global.fetch as jest.Mock;
 

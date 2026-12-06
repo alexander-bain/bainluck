@@ -370,6 +370,22 @@ struct SearchView: View {
         DispatchQueue.main.async { isSearchFocused = true }
     }
 
+    /// #14827: collapsed family rows drawn inline (headline + first 3 members = 4 max),
+    /// shared identically between `searchResults` and Mac `keyboardRoutes`.
+    nonisolated static func displayedFamilyEntries14827(
+        for family: SearchFuturesFamily
+    ) -> [(market: SearchFuturesMarket, isHeadline: Bool)] {
+        let all: [(market: SearchFuturesMarket, isHeadline: Bool)] =
+            [(family.headline, true)] + family.members.map { ($0, false) }
+        return Array(all.prefix(4))
+    }
+
+    nonisolated static func displayedFamilyMarkets14827(
+        for family: SearchFuturesFamily
+    ) -> [SearchFuturesMarket] {
+        displayedFamilyEntries14827(for: family).map(\.market)
+    }
+
     #if os(macOS)
     /// #10878 / #4940 — every result row the arrow keys can stop on, in the
     /// order `searchResults` draws them, each destination once. It reads the
@@ -394,7 +410,7 @@ struct SearchView: View {
             (results.teams ?? []).compactMap { $0.slug }.map { Route.teamDetail(slug: $0) },
             results.results.map { Route.eventDetail(id: $0.id) },
             families.flatMap { family -> [Route] in
-                [Route.futuresDetail(id: family.headline.id)] + family.members.map { Route.futuresDetail(id: $0.id) }
+                Self.displayedFamilyMarkets14827(for: family).map { Route.futuresDetail(id: $0.id) }
             },
             concepts.compactMap { $0.marketId }.map { Route.futuresDetail(id: $0) },
             flatFutures.map { Route.futuresDetail(id: $0.id) },
@@ -1367,7 +1383,7 @@ struct SearchView: View {
             ForEach(families) { family in
                 let allMembers: [(market: SearchFuturesMarket, isHeadline: Bool)] =
                     [(family.headline, true)] + family.members.map { ($0, false) }
-                let cardMembers = Array(allMembers.prefix(4))
+                let cardMembers = Self.displayedFamilyEntries14827(for: family)
                 let carriedCount = allMembers.count
                 let hasMoreMembers = carriedCount > cardMembers.count
 
@@ -1380,6 +1396,8 @@ struct SearchView: View {
                         ) {
                             searchFamilyRow(item.market, prominent: item.isHeadline)
                         }
+                        .macKeyboardRow(.futuresDetail(id: item.market.id), in: keyboardSelection)
+                        .macResultMenu(.futuresDetail(id: item.market.id))
                     }
 
                     if hasMoreMembers {
@@ -2061,6 +2079,7 @@ private struct MacSearchResultMenu: ViewModifier {
                     switch action {
                     case .copyLink(let link):
                         Button {
+                            MacSearchResultAction10878.trackCopyLink(for: route)
                             copyToClipboard(link)
                         } label: {
                             Label(action.title, systemImage: action.systemImage)

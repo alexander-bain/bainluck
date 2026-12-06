@@ -3050,8 +3050,12 @@ def enrich_discover_llm_metadata(self, limit: int = 100):
     SoftTimeLimitExceeded (an overrun is recorded as a failure and frees the
     worker slot) under a 660s hard limit that gives the LLM batch room to finish.
     """
-    from app.tasks.enrich_markets import enrich_discover_llm_metadata as _enrich
-    return _tracked_run("enrich_discover_llm", _enrich(limit))
+    from app.tasks.enrich_markets import _enrich_discover_llm_metadata_task_result as _enrich
+    from app.utils.task_verdict import raise_if_failed_verdict
+
+    result = _tracked_run("enrich_discover_llm", _enrich(limit))
+    raise_if_failed_verdict("enrich_discover_llm", result)
+    return result
 
 
 @celery_app.task(bind=True, name="app.tasks.enrich_cu_v2_profiles", soft_time_limit=600, time_limit=660)
@@ -7665,6 +7669,45 @@ def _prewarm_calibration_examples_best_effort() -> dict | None:
         return None
 
 
+@celery_app.task(bind=True, soft_time_limit=150, time_limit=180, name="app.tasks.prewarm_calibration_examples")
+def prewarm_calibration_examples_task(self):
+    """Standalone warmer for `/api/calibration/examples` buckets in Redis (#11527).
+
+    Decoupled from `precompute_calibration_main` so curve-point examples stay
+    warm even when the heavy main recompute is killed or rescheduled.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.routes.calibration import prewarm_calibration_examples
+    from app.tasks.base import _get_task_engine
+    from app.utils.single_flight import single_flight
+
+    async def _run():
+        engine = _get_task_engine()
+        session_maker = async_sessionmaker(
+            engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+        try:
+            summary = await prewarm_calibration_examples(
+                db_factory=session_maker,
+                skip_warm=True,
+                budget_seconds=120.0,
+            )
+            return {
+                "terminal": "partial" if summary.get("budget_exhausted") else "complete",
+                **summary,
+            }
+        finally:
+            await engine.dispose()
+
+    with single_flight("app.tasks.prewarm_calibration_examples", ttl_seconds=180) as lease:
+        if not lease.acquired:
+            return lease.skipped_result()
+        return _tracked_run("prewarm_calibration_examples", _run())
+
+
 # Queue 272 (#1459): the canonical compute is a single frozen-semantics CTE whose
 # wall time on the production population VARIES widely with concurrent DB load —
 # measured 605.8s at a quiet moment (18:24 UTC) but 910s under a 399-deep
@@ -8504,9 +8547,9 @@ _LIVE_PREWARM_SOFT_LIMIT_S = 24
 )
 def prewarm_live_feed_shapes(self):
     """Republish live-containing feed shapes inside the #2216 60s ceiling (#2236)."""
-    from app.tasks.precompute_category_pages import _prewarm_live_feed_shapes
+    from app.tasks.precompute_category_pages import _prewarm_live_feed_shapes_task_result
 
-    return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes())
+    return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes_task_result())
 
 
 @celery_app.task(bind=True, soft_time_limit=60, time_limit=90, name="app.tasks.refresh_open_commentary")
@@ -11286,6 +11329,16 @@ celery_app.conf.beat_schedule = {
         # cadence-derived constant moved with it.
         "schedule": crontab(minute=15, hour=10),
         "options": {"queue": "heavy"},
+    },
+    "prewarm-calibration-examples": {
+        # #11527 / #14836: keep /api/calibration/examples buckets warm in 50h
+        # Redis on `background` independently of `precompute_calibration_main`.
+        # Scheduled at :03 (zero other `background` beats fire at :03, 3m after
+        # :00 bursts drain, clear of both the :15-:37 calibration rebuild and
+        # the :38-:58 heavy-sync window).
+        "task": "app.tasks.prewarm_calibration_examples",
+        "schedule": crontab(minute=3),
+        "options": {"queue": "background", "expires": 1800},
     },
     "calibration-beat-gauge-sampler": {
         # CAL-P084 (#2007): capture each beat's fixed gauge set before the

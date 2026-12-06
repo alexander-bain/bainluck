@@ -1,4 +1,4 @@
-"""Explicit invocation of the reviewed recovery runner; never a startup hook.
+"""Explicit attended invocation of the recovery runner (`dnpl_auto_rebind` handles startup primary-change rebinds separately).
 
 An operation owner supplies a bounded plan after separately qualifying P-EXCL,
 deployed source/migrations, storage cutover and provider assumptions. This CLI
@@ -232,38 +232,16 @@ async def execute_plan(
 
 
 async def configured_plan(plan, *, budgets=OperatorBudgets(), **kwargs):
-    from redis.asyncio import Redis
-    from redis.backoff import NoBackoff
-    from redis.retry import Retry
-    from sqlalchemy.engine import make_url
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from sqlalchemy.pool import NullPool
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from app.services.dnpl_operator_budget import open_operator_clients
 
     # Targets are explicit. Application credential defaults are never consulted.
-    url = make_url(os.environ["DNPL_COMMAND_DATABASE_URL"])
-    if url.get_backend_name() not in ("postgres", "postgresql"):
-        raise ValueError("PostgreSQL required")
-    redis_url = os.environ["DNPL_COMMAND_REDIS_URL"]
-    engine = create_async_engine(
-        url.set(drivername="postgresql+asyncpg"),
-        poolclass=NullPool,
-        connect_args={
-            "timeout": max(1.0, budgets.io_s),
-            "server_settings": {
-                "statement_timeout": "150",
-                "lock_timeout": "150",
-            },
-        },
-    )
-    client = None
-    try:
-        client = Redis.from_url(
-            redis_url,
-            decode_responses=True,
-            socket_timeout=budgets.io_s,
-            socket_connect_timeout=budgets.io_s,
-            retry=Retry(NoBackoff(), 0),
-        )
+    raw_db_url = os.environ["DNPL_COMMAND_DATABASE_URL"]
+    raw_redis_url = os.environ["DNPL_COMMAND_REDIS_URL"]
+    async with open_operator_clients(raw_db_url, raw_redis_url, budgets) as (
+        engine,
+        client,
+    ):
         controller = ActivationController(
             OperatorAuthorityStore(
                 async_sessionmaker(engine, expire_on_commit=False), budgets
@@ -272,12 +250,6 @@ async def configured_plan(plan, *, budgets=OperatorBudgets(), **kwargs):
             command_budget_s=budgets.io_s,
         )
         return await execute_plan(plan, controller, budgets=budgets, **kwargs)
-    finally:
-        try:
-            if client is not None:
-                await client.aclose()
-        finally:
-            await engine.dispose()
 
 
 def main(argv=None) -> int:

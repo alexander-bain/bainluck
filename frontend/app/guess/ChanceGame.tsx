@@ -317,7 +317,7 @@ function Header({ pack, right }: { pack: GamePack; right: string }) {
     <header className="mb-1 flex items-center justify-between">
       <div className="flex items-center gap-2">
         <BainLuckMark size={26} />
-        <span className="whitespace-nowrap text-sm font-black text-text-primary">Guess the Chance</span>
+        <span className="whitespace-nowrap text-sm font-black text-text-primary">Oddly Fun</span>
       </div>
       <span className="min-w-0 text-right text-xs font-bold text-text-secondary" data-testid="progress">
         {right || `as of ${pack.asOf}`}
@@ -522,7 +522,7 @@ function SharePanel({
     try {
       await navigator.share({
         url: shareUrl,
-        text: shareText ?? "Play today's Guess the Chance.",
+        text: shareText ?? "Play today's Oddly Fun.",
       });
       setSent(true);
       onShared?.("native_share");
@@ -968,6 +968,19 @@ export function useIsDesktopGuess(): boolean {
   );
 }
 
+function replaceGroupShareAddress(group: string, day: string): void {
+  if (typeof window === "undefined") return;
+  const { pathname, search, hash } = new URL(buildOutgoingShareUrl({
+    path: "/guess",
+    surface: "game",
+    contentType: "game",
+    itemId: day,
+    params: { group, day },
+    hash: window.location.hash,
+  }));
+  window.history.replaceState(null, "", `${pathname}${search}${hash}`);
+}
+
 export default function ChanceGame({
   pack,
   initialGroupCode = null,
@@ -1270,13 +1283,7 @@ export default function ChanceGame({
         setPendingJoinBoard(visit.needsAddTap);
         if (!initialGroupCode && local.groupCode) {
           setGroupCode(local.groupCode);
-          if (typeof window !== "undefined") {
-            window.history.replaceState(
-              null,
-              "",
-              `/guess?group=${encodeURIComponent(local.groupCode)}&day=${encodeURIComponent(pack.id)}${window.location.hash}`,
-            );
-          }
+          replaceGroupShareAddress(local.groupCode, pack.id);
           void loadBoard(local.groupCode);
         }
       } else {
@@ -1826,13 +1833,7 @@ export default function ChanceGame({
     if (!code) {
       code = generateGroupCode();
       setGroupCode(code);
-      if (typeof window !== "undefined") {
-        window.history.replaceState(
-          null,
-          "",
-          `/guess?group=${encodeURIComponent(code)}&day=${encodeURIComponent(pack.id)}${window.location.hash}`,
-        );
-      }
+      replaceGroupShareAddress(code, pack.id);
     }
     const key = `${code}:${game.here.map((p) => p.name).join(",")}`;
     if (autoSubmittedRef.current === key) return;
@@ -1957,7 +1958,7 @@ export default function ChanceGame({
             <div className="mb-2 inline-flex items-center justify-center text-5xl">
               <BainLuckMark size={44} />
             </div>
-            <h1 className="text-3xl font-black text-text-primary lg:text-4xl">Guess the Chance</h1>
+            <h1 className="text-3xl font-black text-text-primary lg:text-4xl">Oddly Fun</h1>
             <p className="mt-1 text-base text-text-secondary">
               {total} cards in {pack.steps.length} steps. Guess what the world thinks will happen.
             </p>
@@ -2258,7 +2259,7 @@ export default function ChanceGame({
     if (game.index === 0 && betCheckStage !== "hidden") {
       return (
         <div className="px-1 pb-4">
-          <div className="mx-auto max-w-md space-y-2">
+          <div className="mx-auto max-w-md space-y-3">
             {boardError && (
               <BoardErrorBanner
                 message={boardError}
@@ -2269,18 +2270,18 @@ export default function ChanceGame({
               />
             )}
             <Board rows={rows} />
-            <section className={`${PANEL} mt-2 space-y-4`} data-testid="bet-check-gate">
+            <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-5 space-y-4 shadow-sm" data-testid="bet-check-gate">
               {betCheckStage === "ask" ? (
                 <>
-                  <h2 className="text-lg font-black leading-snug text-text-primary">
+                  <h2 className="text-xl font-black leading-snug text-text-primary">
                     Quick one before you start: can you bet on anything here?
                   </h2>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <button
                       type="button"
                       onClick={() => handleBetCheck("yes")}
                       data-testid="bet-check-yes"
-                      className="min-h-[52px] rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary active:scale-95"
+                      className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
                     >
                       Yes
                     </button>
@@ -2288,7 +2289,7 @@ export default function ChanceGame({
                       type="button"
                       onClick={() => handleBetCheck("no")}
                       data-testid="bet-check-no"
-                      className="min-h-[52px] rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary active:scale-95"
+                      className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
                     >
                       No
                     </button>
@@ -2296,7 +2297,7 @@ export default function ChanceGame({
                 </>
               ) : (
                 <>
-                  <p className="text-lg font-black leading-snug text-text-primary" data-testid="bet-check-reply">
+                  <p className="text-xl font-black leading-snug text-text-primary" data-testid="bet-check-reply">
                     {betCheckAnswer === "yes"
                       ? "Nope. Nothing to bet, nothing to buy."
                       : "Right. Nothing to bet, nothing to buy."}
@@ -2311,6 +2312,25 @@ export default function ChanceGame({
                   </button>
                 </>
               )}
+            </section>
+            <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-4 space-y-2.5" data-testid="bet-check-steps">
+              <div className="flex items-center justify-between text-sm font-bold text-text-primary">
+                <span>Up next</span>
+                <span className="font-semibold text-text-secondary">{total} cards</span>
+              </div>
+              <ol className="space-y-2">
+                {pack.steps.map((info, i) => (
+                  <li key={info.name} className="flex items-start gap-2.5">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-text-primary text-xs font-black text-text-inverse">
+                      {i + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 text-sm leading-snug">
+                      <span className="font-black text-text-primary">{info.name}:</span>{" "}
+                      <span className="text-text-secondary">{info.how}</span>
+                    </span>
+                  </li>
+                ))}
+              </ol>
             </section>
           </div>
         </div>
@@ -2586,7 +2606,7 @@ export default function ChanceGame({
               <SharePanel
                 message={stepMessage}
                 shareUrl={url}
-                shareText={`Play ${info.name} on Guess the Chance.`}
+                shareText={`Play ${info.name} on Oddly Fun.`}
                 canShare={canShare}
                 testId="step-share-panel"
                 onShared={(method) => {
@@ -2852,8 +2872,8 @@ export default function ChanceGame({
             shareUrl={url}
             shareText={
               winners.length === 1
-                ? `${winners[0]} scored ${final[0].points} on Guess the Chance.`
-                : "Play today's Guess the Chance."
+                ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
+                : "Play today's Oddly Fun."
             }
             canShare={canShare}
             testId="share-panel"
