@@ -13,6 +13,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
 from redis.asyncio import Redis
+import sqlalchemy as sa
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -42,6 +43,17 @@ pytestmark = [
         not DB_URL, reason="requires disposable SEARCH_TEST_DATABASE_URL"
     ),
 ]
+
+
+_REBIND_EVENTS_TABLE = sa.table(
+    "dnpl_auto_rebind_events",
+    sa.column("bound_at"),
+    sa.column("old_incarnation"),
+    sa.column("new_incarnation"),
+    sa.column("redis_run_id"),
+    sa.column("redis_master_replid"),
+    sa.column("outcome"),
+)
 
 
 @pytest.fixture
@@ -536,12 +548,14 @@ async def test_policy_mismatch_rewind_corrupt_admission_and_flap_ceilings(dnpl_r
                 {"r": "e" * 40, "m": "f" * 40},
             )
             await session.execute(
-                text(
-                    "INSERT INTO dnpl_auto_rebind_events "
-                    "(bound_at, old_incarnation, new_incarnation, redis_run_id, redis_master_replid, outcome) "
-                    "VALUES (clock_timestamp() - INTERVAL '60 seconds', 2, 3, :r, :m, 'ready')"
-                ),
-                {"r": "e" * 40, "m": "f" * 40},
+                sa.insert(_REBIND_EVENTS_TABLE).values(
+                    bound_at=sa.func.clock_timestamp() - sa.text("INTERVAL '60 seconds'"),
+                    old_incarnation=2,
+                    new_incarnation=3,
+                    redis_run_id="e" * 40,
+                    redis_master_replid="f" * 40,
+                    outcome="ready",
+                )
             )
     r_cd = await maybe_auto_rebind_on_startup(
         store=dnpl_rig.store,
@@ -552,15 +566,28 @@ async def test_policy_mismatch_rewind_corrupt_admission_and_flap_ceilings(dnpl_r
 
     async with dnpl_rig.maker() as session:
         async with session.begin():
-            await session.execute(text("DELETE FROM dnpl_auto_rebind_events"))
+            await session.execute(sa.delete(_REBIND_EVENTS_TABLE))
             await session.execute(
-                text(
-                    "INSERT INTO dnpl_auto_rebind_events "
-                    "(bound_at, old_incarnation, new_incarnation, redis_run_id, redis_master_replid, outcome) VALUES "
-                    "(clock_timestamp() - INTERVAL '40 minutes', 1, 2, :r, :m, 'ready'), "
-                    "(clock_timestamp() - INTERVAL '20 minutes', 2, 3, :r, :m, 'ready')"
-                ),
-                {"r": "e" * 40, "m": "f" * 40},
+                sa.insert(_REBIND_EVENTS_TABLE).values(
+                    [
+                        {
+                            "bound_at": sa.func.clock_timestamp() - sa.text("INTERVAL '40 minutes'"),
+                            "old_incarnation": 1,
+                            "new_incarnation": 2,
+                            "redis_run_id": "e" * 40,
+                            "redis_master_replid": "f" * 40,
+                            "outcome": "ready",
+                        },
+                        {
+                            "bound_at": sa.func.clock_timestamp() - sa.text("INTERVAL '20 minutes'"),
+                            "old_incarnation": 2,
+                            "new_incarnation": 3,
+                            "redis_run_id": "e" * 40,
+                            "redis_master_replid": "f" * 40,
+                            "outcome": "ready",
+                        },
+                    ]
+                )
             )
     r_hr = await maybe_auto_rebind_on_startup(
         store=dnpl_rig.store,
@@ -571,17 +598,21 @@ async def test_policy_mismatch_rewind_corrupt_admission_and_flap_ceilings(dnpl_r
 
     async with dnpl_rig.maker() as session:
         async with session.begin():
-            await session.execute(text("DELETE FROM dnpl_auto_rebind_events"))
+            await session.execute(sa.delete(_REBIND_EVENTS_TABLE))
             await session.execute(
-                text(
-                    "INSERT INTO dnpl_auto_rebind_events "
-                    "(bound_at, old_incarnation, new_incarnation, redis_run_id, redis_master_replid, outcome) VALUES "
-                    "(clock_timestamp() - INTERVAL '10 hours', 1, 2, :r, :m, 'ready'), "
-                    "(clock_timestamp() - INTERVAL '8 hours', 2, 3, :r, :m, 'ready'), "
-                    "(clock_timestamp() - INTERVAL '6 hours', 3, 4, :r, :m, 'ready'), "
-                    "(clock_timestamp() - INTERVAL '4 hours', 4, 5, :r, :m, 'ready')"
-                ),
-                {"r": "e" * 40, "m": "f" * 40},
+                sa.insert(_REBIND_EVENTS_TABLE).values(
+                    [
+                        {
+                            "bound_at": sa.func.clock_timestamp() - sa.text(f"INTERVAL '{hours} hours'"),
+                            "old_incarnation": idx + 1,
+                            "new_incarnation": idx + 2,
+                            "redis_run_id": "e" * 40,
+                            "redis_master_replid": "f" * 40,
+                            "outcome": "ready",
+                        }
+                        for idx, hours in enumerate((10, 8, 6, 4))
+                    ]
+                )
             )
     r_day = await maybe_auto_rebind_on_startup(
         store=dnpl_rig.store,
