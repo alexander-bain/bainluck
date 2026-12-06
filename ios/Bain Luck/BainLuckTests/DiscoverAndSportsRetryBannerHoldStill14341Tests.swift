@@ -466,6 +466,7 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
         for (size, tag) in [
             (DynamicTypeSize.large, "default"),
             (DynamicTypeSize.xxxLarge, "xxxl"),
+            (DynamicTypeSize.accessibility5, "ax5"),
         ] {
             let suite = "SportsRetryHoldStill14341.\(UUID())"
             let defaults = UserDefaults(suiteName: suite)!
@@ -515,9 +516,10 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
                 topY(containing: "Today", in: obs0),
                 "Missing Today pill at frame 0 [\(tag)] in \(obs0.map(\.text))"
             )
+            let visibleAnchor = size.isAccessibilitySize ? "Live Now" : "Celtics"
             let gameY0 = try XCTUnwrap(
-                topY(containing: "Celtics", in: obs0),
-                "Missing Celtics game at frame 0 [\(tag)] in \(obs0.map(\.text))"
+                topY(containing: visibleAnchor, in: obs0),
+                "Missing \(visibleAnchor) anchor at frame 0 [\(tag)] in \(obs0.map(\.text))"
             )
 
             // Frame 1: refresh fails -> bottom retry banner appears.
@@ -546,14 +548,18 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
                 t1Text.localizedCaseInsensitiveContains("Retry"),
                 "Bottom Retry button missing on Sports [\(tag)]: \(t1Text)"
             )
+            XCTAssertFalse(
+                t1Text.contains("...") || t1Text.contains("…"),
+                "Sports retry banner text truncated with ellipsis [\(tag)]: \(t1Text)"
+            )
 
             let dayY1 = try XCTUnwrap(
                 topY(containing: "Today", in: obs1),
                 "Missing Today pill at frame 1 [\(tag)]"
             )
             let gameY1 = try XCTUnwrap(
-                topY(containing: "Celtics", in: obs1),
-                "Missing Celtics game at frame 1 [\(tag)]"
+                topY(containing: visibleAnchor, in: obs1),
+                "Missing \(visibleAnchor) anchor at frame 1 [\(tag)]"
             )
             XCTAssertLessThanOrEqual(
                 abs(dayY1 - dayY0),
