@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import { trackGuessStartDoorTap, trackGuessStartMoreWaysOpen } from "@/lib/guess/analytics";
 import { hasPlayedTodayGame } from "@/lib/guess/storage";
 
 const PRIMARY =
@@ -24,6 +25,7 @@ const ROW =
   "block rounded-3xl border-2 border-surface-border bg-surface-card p-4 transition-transform active:scale-95";
 
 interface Way {
+  door: "rodeo" | "showdown" | "together";
   href: string;
   title: string;
   line: string;
@@ -32,18 +34,21 @@ interface Way {
 
 const MORE_WAYS: Way[] = [
   {
+    door: "rodeo",
     href: "/guess/rodeo",
     title: "Keep going: the Rodeo",
     line: "Sliders, one after another. Stay within 20 of the world and the run goes on. It keeps your handicap.",
     testId: "start-way-rodeo",
   },
   {
+    door: "showdown",
     href: "/guess/showdown",
     title: "Play it with someone: Showdown",
     line: "Ten sliders, one phone, no clock. The lowest average miss wins.",
     testId: "start-way-showdown",
   },
   {
+    door: "together",
     href: "/guess",
     title: "Today's game, together",
     line: "The same cards as everyone else today. Add each name when the game asks who is playing.",
@@ -78,7 +83,12 @@ export default function StartPage() {
           </p>
         </div>
 
-        <Link href="/guess" className={PRIMARY} data-testid="start-today">
+        <Link
+          href="/guess"
+          className={PRIMARY}
+          onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
+          data-testid="start-today"
+        >
           {playedToday ? "See today's game" : "Play today's game"}
         </Link>
         <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
@@ -87,7 +97,13 @@ export default function StartPage() {
           <div className="space-y-3" data-testid="start-more-ways">
             <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">More ways to play</h2>
             {MORE_WAYS.map((way) => (
-              <Link key={way.testId} href={way.href} className={ROW} data-testid={way.testId}>
+              <Link
+                key={way.testId}
+                href={way.href}
+                className={ROW}
+                onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: playedToday })}
+                data-testid={way.testId}
+              >
                 <span className="block text-lg font-black text-text-primary">{way.title}</span>
                 <span className="mt-1 block text-base text-text-secondary">{way.line}</span>
               </Link>
@@ -95,7 +111,15 @@ export default function StartPage() {
           </div>
         ) : (
           <p className="text-center">
-            <button type="button" className={QUIET} onClick={() => setOpened(true)} data-testid="start-open-more">
+            <button
+              type="button"
+              className={QUIET}
+              onClick={() => {
+                setOpened(true);
+                trackGuessStartMoreWaysOpen({ played_today: playedToday });
+              }}
+              data-testid="start-open-more"
+            >
               Other ways to play
             </button>
           </p>

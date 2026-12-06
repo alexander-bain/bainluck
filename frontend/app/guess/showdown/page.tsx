@@ -15,9 +15,11 @@ import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { dealOrder, oneDecimal, type RodeoCard } from "@/lib/guess/rodeo";
 import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
 import {
+  averageMiss,
   luckPool,
   MAX_NAME_LENGTH,
   MAX_PLAYERS,
@@ -132,6 +134,7 @@ export default function ShowdownPage() {
     setGuesses(names.map(() => PURE_LUCK_GUESS));
     setHistory([winChances(fresh, SHOWDOWN_CARDS, POOL)]);
     setPhase("guess");
+    trackGuessShowdownStart({ player_count: typed.length });
     if (typeof window !== "undefined") window.scrollTo(0, 0);
   }, [typed]);
 
@@ -152,10 +155,15 @@ export default function ShowdownPage() {
       setGuesses(guesses.map(() => PURE_LUCK_GUESS));
       setPhase("guess");
     } else {
+      const luckSeat = seats.find((s) => s.isLuck);
+      const luckAvg = luckSeat ? averageMiss(luckSeat.misses) : null;
+      const bestAvg = Math.min(...seats.map((s) => averageMiss(s.misses) ?? Infinity));
+      const pureLuckWon = luckAvg !== null && Math.abs(luckAvg - bestAvg) < 1e-9;
+      trackGuessShowdownFinish({ player_count: players, pure_luck_won: pureLuckWon });
       setPhase("final");
     }
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [guesses, index]);
+  }, [guesses, index, players, seats]);
 
   const chances = history[history.length - 1] ?? [];
   const before = history.length > 1 ? history[history.length - 2] : null;
