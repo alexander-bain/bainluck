@@ -496,11 +496,29 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
 
         await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
         XCTAssertEqual(vm.state, .loaded(boardV1))
+        XCTAssertNotNil(vm.lastRefreshedAt)
+        XCTAssertNil(vm.refreshError)
 
         shouldFail = true
         await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
         XCTAssertEqual(vm.state, .loaded(boardV1), "Failed refresh must keep last loaded board instead of showing error")
         XCTAssertEqual(seenStatesDuringLoad.last, .loaded(boardV1), "Reload must not flash .loading while previous board is shown")
+        XCTAssertEqual(vm.refreshError, "Could not refresh the board right now.")
+
+        shouldFail = false
+        await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
+        XCTAssertNil(vm.refreshError)
+        XCTAssertNotNil(vm.lastRefreshedAt)
+
+        let gameViewSource = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Bain Luck/Views/DailyGameView12619.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(gameViewSource.contains(".refreshable {"))
+        XCTAssertTrue(gameViewSource.contains("await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)"))
     }
 
     func testStepTimesSubmissionParityAndPiece6bChallengeGroupLifecycle() async throws {

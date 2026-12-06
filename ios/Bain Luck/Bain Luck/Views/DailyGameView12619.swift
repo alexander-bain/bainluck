@@ -152,6 +152,13 @@ struct DailyGameView12619: View {
                             finishedSection(pack: pack)
                         }
                     }
+                    .refreshable {
+                        if let activeGroupCode = activeGroupBoardCode {
+                            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+                        } else {
+                            await vm.reloadIfPacificDayChanged()
+                        }
+                    }
                 }
             }
         }
@@ -1258,6 +1265,19 @@ struct DailyGameView12619: View {
                         backTomorrowOptionButtons
                     }
                 }
+
+                if let chosen = vm.backTomorrowChoice {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(DS.blueReadable)
+                        Text(DailyGameCopy12619.backTomorrowConfirmation(for: chosen))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityIdentifier("dailyGame12619.backTomorrow.confirmation")
+                }
             }
         }
         .padding(14)
@@ -1276,7 +1296,7 @@ struct DailyGameView12619: View {
         ForEach(DailyGameBackTomorrowChoice12619.allCases) { choice in
             let isSelected = vm.backTomorrowChoice == choice
             Button {
-                vm.selectBackTomorrow(choice)
+                vm.selectBackTomorrow(choice, isSignedIn: isSignedIn)
             } label: {
                 Text(DailyGameCopy12619.backTomorrowChoiceLabel(choice))
                     .font(.subheadline.weight(.semibold))

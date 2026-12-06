@@ -2005,4 +2005,32 @@ actor APIClient {
             throw APIError.decodingError(underlying: error)
         }
     }
+
+    private nonisolated struct ReturnForecastActivityBody14893: Encodable, Sendable {
+        let dayPt: String
+        let stage: String
+        let selfForecast: String
+    }
+
+    private nonisolated struct ReturnForecastActivityResponse14893: Decodable, Sendable {
+        let predictedPct: Int?
+    }
+
+    /// Sends signed-in `"Back tomorrow?"` `self_forecast` selection matching
+    /// `frontend/lib/guess/returnForecast.ts` (`POST /api/guess/return-forecast/activity`).
+    func recordGuessReturnForecastSelection(dayPT: String, selfForecast: String) async throws -> Int? {
+        let body = ReturnForecastActivityBody14893(
+            dayPt: dayPT,
+            stage: "signal_update",
+            selfForecast: selfForecast
+        )
+        let response: ReturnForecastActivityResponse14893 = try await postEncodable(
+            "/api/guess/return-forecast/activity",
+            body: body
+        )
+        if let pct = response.predictedPct, (0...100).contains(pct) {
+            return pct
+        }
+        return nil
+    }
 }

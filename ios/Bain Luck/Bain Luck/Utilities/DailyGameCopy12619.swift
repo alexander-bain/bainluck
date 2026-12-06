@@ -183,6 +183,17 @@ enum DailyGameCopy12619 {
         }
     }
 
+    static func backTomorrowConfirmation(for choice: DailyGameBackTomorrowChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Saved. See you tomorrow."
+        case .maybe:
+            return "Saved. We'll be here if you stop by."
+        case .no:
+            return "Saved. Thanks for playing today."
+        }
+    }
+
     static func returnForecastText(percent: Int) -> String {
         "Chance you're back tomorrow: \(percent)%"
     }
