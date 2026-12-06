@@ -923,6 +923,7 @@ struct DailyGameView12619: View {
     private func roastLine(for card: DailyGameCard12619, guess: Int?) -> String? {
         DailyGameRoast14803.renderLine(
             for: card,
+            cardIndex: vm.currentIndex,
             guess: guess,
             playerName: savedBoardNameState ?? groupStore.boardName ?? playerName
         )
