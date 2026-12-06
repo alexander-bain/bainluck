@@ -1,4 +1,8 @@
-"""Plan a link correction for one resolved Polymarket MLB Player Props board."""
+"""Plan a link correction for one resolved Polymarket MLB Player Props board.
+
+Running this command reads the production database. Each run requires the
+owner's own authorization (Decision 419: A).
+"""
 
 import argparse
 import asyncio

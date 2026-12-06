@@ -30,6 +30,20 @@ BASE = {
 }
 
 
+@pytest.fixture(autouse=True)
+def freeze_fixture_clock(monkeypatch):
+    now = (FIRST_PITCH + timedelta(days=2)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.replace(tzinfo=None) if tz is None else now.astimezone(tz)
+
+    monkeypatch.setattr(repair, "datetime", FrozenDateTime)
+
+
 def _game(**changes):
     return SimpleNamespace(
         **{
