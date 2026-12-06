@@ -143,7 +143,9 @@ final class FirstRunChecklistCoordinatorVM364A: ObservableObject {
         self.discoverLoader = discoverLoader ?? {
             try await APIClient.shared.fetchFeed(limit: 40, cacheTTL: 60).items
         }
-        self.sportsLoader = sportsLoader
+        self.sportsLoader = sportsLoader ?? (discoverLoader == nil ? {
+            try await APIClient.shared.fetchFeed(limit: 40, mode: "sports", cacheTTL: 60).items
+        } : nil)
     }
 
     func loadIfNeeded(force: Bool = false) async {
@@ -154,22 +156,22 @@ final class FirstRunChecklistCoordinatorVM364A: ObservableObject {
         isLoading = content.discoverSets.isEmpty
         loadFailed = false
 
-        let discFetch = discoverLoader
-        let sportsFetch = sportsLoader
-        async let discTask: Result<[FeedItem], Error> = {
-            do { return .success(try await discFetch()) }
-            catch { return .failure(error) }
-        }()
+        let discResult: Result<[FeedItem], Error>
+        do {
+            discResult = .success(try await discoverLoader())
+        } catch {
+            discResult = .failure(error)
+        }
         let sportsResult: Result<[FeedItem], Error>?
-        if let sportsFetch {
-            sportsResult = await {
-                do { return .success(try await sportsFetch()) }
-                catch { return .failure(error) }
-            }()
+        if let sportsLoader {
+            do {
+                sportsResult = .success(try await sportsLoader())
+            } catch {
+                sportsResult = .failure(error)
+            }
         } else {
             sportsResult = nil
         }
-        let discResult = await discTask
 
         var succeeded = false
         var combined: [FeedItem] = []

@@ -324,22 +324,21 @@ actor APIClient {
     }
 
     nonisolated static let defaultRateLimitRetryDelay: TimeInterval = 1.0
-    nonisolated static let maxQuietRateLimitRetryDelay: TimeInterval = 60.0
+    nonisolated static let maxQuietRateLimitRetryDelay: TimeInterval = 10.0
 
-    /// Computes how long a refused read (`HTTP 429`) should wait before one quiet retry.
-    /// Honors `Retry-After` (delta-seconds or RFC 7231 HTTP-date) first, then the server's
-    /// JSON `retry_after` field, falling back to `defaultRateLimitRetryDelay` and capping at
-    /// `maxQuietRateLimitRetryDelay`.
+    /// Computes how long a refused read (`HTTP 429`) should wait before one quiet retry,
+    /// or `nil` when the server asks for longer than `maxQuietRateLimitRetryDelay` (10s),
+    /// returning the refusal straight to the screen instead of holding a spinner.
     nonisolated static func rateLimitRetryDelay(
         response: HTTPURLResponse,
         bodyData: Data,
         now: Date = Date()
-    ) -> TimeInterval {
+    ) -> TimeInterval? {
         if let header = response.value(forHTTPHeaderField: "Retry-After")?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !header.isEmpty {
             if let seconds = Double(header), seconds.isFinite, seconds >= 0 {
-                return min(maxQuietRateLimitRetryDelay, max(0.1, seconds))
+                return seconds <= maxQuietRateLimitRetryDelay ? max(0.1, seconds) : nil
             }
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -349,7 +348,7 @@ actor APIClient {
             if let date = formatter.date(from: header), formatter.string(from: date) == header {
                 let delta = date.timeIntervalSince(now)
                 if delta.isFinite, delta >= 0 {
-                    return min(maxQuietRateLimitRetryDelay, max(0.1, delta))
+                    return delta <= maxQuietRateLimitRetryDelay ? max(0.1, delta) : nil
                 }
             }
         }
@@ -367,7 +366,7 @@ actor APIClient {
                 return nil
             }()
             if let seconds = numeric, seconds.isFinite, seconds > 0 {
-                return min(maxQuietRateLimitRetryDelay, max(0.1, seconds))
+                return seconds <= maxQuietRateLimitRetryDelay ? max(0.1, seconds) : nil
             }
         }
 
@@ -382,7 +381,9 @@ actor APIClient {
             return initial
         }
 
-        let delay = Self.rateLimitRetryDelay(response: http, bodyData: initial.0)
+        guard let delay = Self.rateLimitRetryDelay(response: http, bodyData: initial.0) else {
+            return initial
+        }
         do {
             try await rateLimitSleep(delay)
             try Task.checkCancellation()

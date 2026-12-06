@@ -838,7 +838,10 @@ final class DiscoverViewModel: ObservableObject {
 
     @MainActor
     private func receiveMarketPreview(_ frame: DiscoverMarketPreviewFrame) {
-        guard marketPriceIDs.contains(frame.marketId) else { return }
+        // Ignore previews for markets subscribed on the shared deck stream but currently off screen:
+        // keeps `seq` gating aligned with `visiblePriceLeaves` until the card scrolls into view.
+        let visibleMarketIDs = Set(visibleOpenMarketIDs())
+        guard visibleMarketIDs.contains(frame.marketId), marketPriceIDs.contains(frame.marketId) else { return }
         let next = DiscoverMarketPreview.apply(marketPreviewStates, frame, receivedAt: previewNow())
         guard next != marketPreviewStates else { return }
         marketPreviewStates = next

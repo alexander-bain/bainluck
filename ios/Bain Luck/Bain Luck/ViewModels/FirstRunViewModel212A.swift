@@ -104,7 +104,9 @@ final class FirstRunViewModel212A: ObservableObject {
         self.discoverFeedLoader = feedLoader ?? {
             try await APIClient.shared.fetchFeed(limit: 40, cacheTTL: 60).items
         }
-        self.sportsFeedLoader = sportsFeedLoader
+        self.sportsFeedLoader = sportsFeedLoader ?? (feedLoader == nil ? {
+            try await APIClient.shared.fetchFeed(limit: 20, mode: "sports", cacheTTL: 60).items
+        } : nil)
         if let customSuggestions = searchSuggestionsLoader {
             self.searchSuggestionsLoader = customSuggestions
         } else if feedLoader != nil {
@@ -169,22 +171,19 @@ final class FirstRunViewModel212A: ObservableObject {
         pairsLoadFailed = false
 
         let combined: [FeedItem]
-        let searchSugs: [SearchSuggestionEntry212A]
         if let prefetchedItems, !prefetchedItems.isEmpty {
             combined = prefetchedItems
-            searchSugs = []
         } else {
-            async let discTask: [FeedItem] = (try? await discoverFeedLoader()) ?? []
-            async let sportsTask: [FeedItem] = {
-                guard let sportsLoader = sportsFeedLoader else { return [] }
-                return (try? await sportsLoader()) ?? []
-            }()
-            async let sugTask: [SearchSuggestionEntry212A] = (try? await searchSuggestionsLoader?()) ?? []
-
-            let (discItems, sportsItems, fetchedSugs) = await (discTask, sportsTask, sugTask)
-            combined = discItems + sportsItems
-            searchSugs = fetchedSugs
+            let discItems = (try? await discoverFeedLoader()) ?? []
+            let resolvedSports: [FeedItem]
+            if let sportsLoader = sportsFeedLoader {
+                resolvedSports = (try? await sportsLoader()) ?? []
+            } else {
+                resolvedSports = []
+            }
+            combined = discItems + resolvedSports
         }
+        let searchSugs: [SearchSuggestionEntry212A] = (try? await searchSuggestionsLoader?()) ?? []
         let builtPairs = FirstRunPair212A.buildPairs(
             from: combined,
             arrivedHeadline: initialArrivedHeadline
@@ -217,31 +216,36 @@ final class FirstRunViewModel212A: ObservableObject {
     private func validateSingleExampleCandidate(_ candidate: FirstRunExamplePrompt212A) async -> Bool {
         let trimmed = candidate.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else { return false }
+
+        func hitCity() async -> Bool {
+            guard let loc = try? await searchLocationTeams(trimmed) else { return false }
+            return !Self.prioritizedCityTeams(loc, query: trimmed).isEmpty
+        }
+        func hitTeam() async -> Bool {
+            guard let teams = try? await searchTeamsByName(trimmed) else { return false }
+            return !FirstRunSuggestion212A.fromTeamSearchResults(teams).isEmpty
+        }
+        func hitGlobal() async -> Bool {
+            guard let global = try? await searchGlobal(trimmed) else { return false }
+            return !FirstRunSuggestion212A.fromEventSearchResponse(global, query: trimmed).isEmpty
+        }
+
+        // Check in preferred order per kind (short-circuiting on first hit) while falling through all three
+        // endpoints when earlier ones miss, matching `fetchTypeaheadSuggestions(query:)`'s accept/reject set
+        // identically without firing 3 concurrent requests per candidate.
         switch candidate.kind {
         case .city:
-            if let loc = try? await searchLocationTeams(trimmed),
-               !Self.prioritizedCityTeams(loc, query: trimmed).isEmpty {
-                return true
-            }
-            if let teams = try? await searchTeamsByName(trimmed), !teams.isEmpty {
-                return true
-            }
-            return false
+            if await hitCity() { return true }
+            if await hitTeam() { return true }
+            return await hitGlobal()
         case .school:
-            if let teams = try? await searchTeamsByName(trimmed), !teams.isEmpty {
-                return true
-            }
-            if let global = try? await searchGlobal(trimmed),
-               !FirstRunSuggestion212A.fromEventSearchResponse(global, query: trimmed).isEmpty {
-                return true
-            }
-            return false
+            if await hitTeam() { return true }
+            if await hitGlobal() { return true }
+            return await hitCity()
         case .subject:
-            if let global = try? await searchGlobal(trimmed),
-               !FirstRunSuggestion212A.fromEventSearchResponse(global, query: trimmed).isEmpty {
-                return true
-            }
-            return false
+            if await hitGlobal() { return true }
+            if await hitTeam() { return true }
+            return await hitCity()
         }
     }
 

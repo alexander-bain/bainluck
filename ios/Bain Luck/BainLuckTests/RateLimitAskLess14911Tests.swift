@@ -29,6 +29,14 @@ final class RateLimitAskLess14911Tests: XCTestCase {
                 handlers.removeAll()
             }
         }
+
+        @MainActor
+        func emit(event: String, payload: String) {
+            let list = lock.withLock { handlers[event] ?? [] }
+            for handler in list {
+                handler(payload)
+            }
+        }
     }
 
     private nonisolated final class CountingDiscoverClient: DiscoverFeedProviding, DiscoverPriceCardsProviding, @unchecked Sendable {
@@ -204,6 +212,77 @@ final class RateLimitAskLess14911Tests: XCTestCase {
         vm.setPriceDeliveryActive(false)
     }
 
+    func testOffScreenSubscribedMarketPreviewIsIgnoredWhileVisibleMarketApplies() async throws {
+        let cards = try (1...4).map { try futuresItem(id: $0) }
+        let feedObj: [String: Any] = [
+            "items": try cards.map { card -> Any in
+                let id = card.futures!.id
+                return [
+                    "type": "futures",
+                    "score": 90,
+                    "data": [
+                        "id": id,
+                        "name": "Synthetic Market \(id)",
+                        "question": "Will team \(id) win the championship?",
+                        "category": "Sports",
+                        "status": "open",
+                        "probability_revision": 1,
+                        "outcome_observed_at": ["\(id * 10)": "2026-10-01T00:00:00Z"],
+                        "top_outcomes": [
+                            ["id": id * 10, "name": "Yes", "probability": 0.55, "price_observed_at": "2026-10-01T00:00:00Z"],
+                            ["id": id * 10 + 1, "name": "No", "probability": 0.45, "price_observed_at": "2026-10-01T00:00:00Z"],
+                        ],
+                    ],
+                ]
+            },
+            "total": 4,
+            "limit": 50,
+            "offset": 0,
+            "has_more": false,
+            "edition": "ed-preview-scope-14914",
+        ]
+        let feed = try decodeJSON(FeedResponse.self, object: feedObj)
+        let client = CountingDiscoverClient(feed: feed)
+
+        var handles: [CountingMarketHandle] = []
+        let vm = DiscoverViewModel(
+            client: client,
+            priceClient: client,
+            makePriceMarketHandle: { _ in
+                let handle = CountingMarketHandle()
+                handles.append(handle)
+                return handle
+            },
+            lastGood: EmptyLastGood(),
+            telemetry: nil,
+            marketStreamDebounce: 1.5,
+            monitorNetworkPath: false
+        )
+        _ = await vm.load()
+
+        // Only card 0 (marketId 1) is visible, while stream subscribes all deck markets [1, 2, 3, 4].
+        vm.setPriceCardsVisible(owner: cards[0].id, cards: [cards[0]], visible: true)
+        vm.setPriceDeliveryActive(true)
+        let handle = try XCTUnwrap(handles.first)
+
+        // Frame for off-screen-yet-subscribed market 3 is ignored until market 3 scrolls into view.
+        handle.emit(
+            event: "market_preview",
+            payload: #"{"type":"market_preview","preview":true,"market_id":3,"source":"kalshi","seq":1,"ttl_ms":5000,"outcomes":[{"outcome_id":30,"p":0.72,"observed_at":"2026-10-01T00:05:00Z"}]}"#
+        )
+        XCTAssertNil(vm.cardPreviews.markets[3])
+
+        // Frame for visible market 1 applies cleanly.
+        handle.emit(
+            event: "market_preview",
+            payload: #"{"type":"market_preview","preview":true,"market_id":1,"source":"kalshi","seq":2,"ttl_ms":5000,"outcomes":[{"outcome_id":10,"p":0.64,"observed_at":"2026-10-01T00:05:00Z"}]}"#
+        )
+        XCTAssertNotNil(vm.cardPreviews.markets[1])
+        XCTAssertEqual(vm.cardPreviews.markets[1]?.legs["10"]?.p ?? -1, 0.64, accuracy: 0.001)
+
+        vm.setPriceDeliveryActive(false)
+    }
+
     // MARK: - 2. First run shares one feed read and caps example validation concurrency
 
     func testFirstRunReadsFeedOnceAndChecksExamplesInBoundedBatches() async throws {
@@ -308,6 +387,109 @@ final class RateLimitAskLess14911Tests: XCTestCase {
         XCTAssertEqual(feedReads, 1)
         XCTAssertLessThanOrEqual(peakConcurrentSearches, 2)
         XCTAssertLessThanOrEqual(totalSearchCalls, 8)
+    }
+
+    func testFirstRunKeepsSearchSuggestionsOnPrefetchedPathAndMatchesMasterCandidateSet() async throws {
+        let suite = "RateLimitAskLess14911.Parity.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let emptySearch = try decoder.decode(
+            SearchResponse.self,
+            from: Data(#"{"query":"","teams":[],"event_concepts":[],"results":[],"futures":[]}"#.utf8)
+        )
+        let matchingGlobalSearch = try decoder.decode(
+            SearchResponse.self,
+            from: Data(#"""
+            {
+              "query": "pine",
+              "teams": [
+                {
+                  "id": 9001,
+                  "name": "Pine City Blazers",
+                  "sport_key": "basketball_nba",
+                  "slug": "pine-city-blazers"
+                }
+              ],
+              "event_concepts": [],
+              "results": [],
+              "futures": []
+            }
+            """#.utf8)
+        )
+        let harbTeam = try decoder.decode(
+            [TeamSearchResult].self,
+            from: Data(#"[{"id":501,"name":"Harbor Hawks","location":"Harbor","sport_key":"basketball_nba","logo_url":null,"abbreviation":"HHK","sports":[]}]"#.utf8)
+        )
+        let oakTeam = try decoder.decode(
+            [TeamSearchResult].self,
+            from: Data(#"[{"id":502,"name":"Oak State Bears","location":"Oakville","sport_key":"basketball_ncaab","logo_url":null,"abbreviation":"OSB","sports":[]}]"#.utf8)
+        )
+        let sampleFeedItems: [FeedItem] = try [
+            decodeJSON(FeedItem.self, object: [
+                "type": "event",
+                "score": 95,
+                "data": [
+                    "id": 7001,
+                    "sport": "basketball_nba",
+                    "sport_name": "Basketball",
+                    "home_team": "Harbor Hawks",
+                    "away_team": "River Owls",
+                    "commence_time": "2026-10-10T20:00:00Z",
+                    "status": "scheduled",
+                ],
+            ]),
+        ]
+
+        var searchSuggestionsCalls = 0
+        let vm = FirstRunViewModel212A(
+            initialStep: 3,
+            defaults: defaults,
+            debounceNs: 0,
+            validateServedExamplesOnLoad: true,
+            feedLoader: { sampleFeedItems },
+            searchSuggestionsLoader: {
+                searchSuggestionsCalls += 1
+                return [
+                    SearchSuggestionEntry212A(query: "pine", label: "Pine City", type: "event", eventId: 9001, marketId: nil)
+                ]
+            },
+            searchLocationTeams: { query in
+                query.lowercased() == "harbor" ? harbTeam : []
+            },
+            searchTeamsByName: { query in
+                query.lowercased() == "oak state" ? oakTeam : []
+            },
+            searchGlobal: { query in
+                query.lowercased() == "pine" ? matchingGlobalSearch : emptySearch
+            }
+        )
+
+        await vm.loadLivePairsIfNeeded(prefetchedItems: sampleFeedItems)
+        XCTAssertEqual(searchSuggestionsCalls, 1, "Prefetched path must keep calling searchSuggestionsLoader")
+
+        // Prove validateServedExamples accepts & rejects identically to fetchTypeaheadSuggestions,
+        // including when a .subject candidate matches via team name or falls through without matching anywhere.
+        let candidates: [FirstRunExamplePrompt212A] = [
+            FirstRunExamplePrompt212A(id: "c1", kind: .city, query: "Harbor", displayText: "Harbor"),
+            FirstRunExamplePrompt212A(id: "c2", kind: .subject, query: "Oak State", displayText: "Oak State"),
+            FirstRunExamplePrompt212A(id: "c3", kind: .subject, query: "pine", displayText: "Pine City"),
+            FirstRunExamplePrompt212A(id: "c4", kind: .city, query: "Nowhere", displayText: "Nowhere"),
+            FirstRunExamplePrompt212A(id: "c5", kind: .school, query: "Ghost College", displayText: "Ghost College"),
+        ]
+
+        let validated = await vm.validateServedExamples(candidates)
+        var legacyMasterKept: [FirstRunExamplePrompt212A] = []
+        for candidate in candidates {
+            let found = await vm.fetchTypeaheadSuggestions(query: candidate.query)
+            if !found.isEmpty {
+                legacyMasterKept.append(candidate)
+            }
+        }
+        XCTAssertEqual(validated.map(\.query), legacyMasterKept.map(\.query))
+        XCTAssertEqual(validated.map(\.query), ["Harbor", "Oak State", "pine"])
     }
 
     // MARK: - 3. Device registers once per launch and respects failure cooldown

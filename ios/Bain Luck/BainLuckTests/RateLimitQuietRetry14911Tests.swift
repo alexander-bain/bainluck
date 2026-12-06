@@ -213,7 +213,7 @@ final class RateLimitQuietRetry14911Tests: XCTestCase {
             httpVersion: "HTTP/1.1",
             headerFields: ["Retry-After": headerValue]
         )!
-        let parsedDelay = APIClient.rateLimitRetryDelay(response: http, bodyData: Data(), now: now)
+        let parsedDelay = try XCTUnwrap(APIClient.rateLimitRetryDelay(response: http, bodyData: Data(), now: now))
         XCTAssertEqual(parsedDelay, 7.0, accuracy: 0.01)
 
         // End-to-end transport test using a live future HTTP-date header.
@@ -381,15 +381,59 @@ final class RateLimitQuietRetry14911Tests: XCTestCase {
         XCTAssertEqual(recorder.delays, [10.0])
     }
 
-    func testRetryAfterDelayCapsExcessiveHeaderAt60Seconds() {
+    func testRetryAfterExceeding10SecondsSkipsSleepAndReturns429StraightBack() async throws {
         let url = URL(string: "https://api.bainluck.com/api/feed")!
-        let http = HTTPURLResponse(
+        let tooLongHeader = HTTPURLResponse(
             url: url,
             statusCode: 429,
             httpVersion: "HTTP/1.1",
             headerFields: ["Retry-After": "99999"]
         )!
-        let delay = APIClient.rateLimitRetryDelay(response: http, bodyData: Data())
-        XCTAssertEqual(delay, 60.0)
+        XCTAssertNil(APIClient.rateLimitRetryDelay(response: tooLongHeader, bodyData: Data()))
+
+        let borderlineOverHeader = HTTPURLResponse(
+            url: url,
+            statusCode: 429,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Retry-After": "11"]
+        )!
+        XCTAssertNil(APIClient.rateLimitRetryDelay(response: borderlineOverHeader, bodyData: Data()))
+
+        let tenSecHeader = HTTPURLResponse(
+            url: url,
+            statusCode: 429,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Retry-After": "10"]
+        )!
+        XCTAssertEqual(APIClient.rateLimitRetryDelay(response: tenSecHeader, bodyData: Data()), 10.0)
+
+        let recorder = SleepRecorder()
+        RateLimitStubURLProtocol.enqueue(path: "/api/teams/harbor-hawks", specs: [
+            .init(
+                statusCode: 429,
+                headers: ["Retry-After": "45"],
+                body: Data(#"{"detail":"Rate limit exceeded","retry_after":45}"#.utf8)
+            ),
+            .init(
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Self.syntheticTeamPageData
+            ),
+        ])
+
+        let client = makeClient(sleepRecorder: recorder)
+        do {
+            _ = try await client.fetchTeamPage(slug: "harbor-hawks")
+            XCTFail("Expected >10s 429 to return straight back without quiet retry")
+        } catch let error as APIError {
+            guard case .httpError(let code, _) = error else {
+                XCTFail("Unexpected error: \(error)")
+                return
+            }
+            XCTAssertEqual(code, 429)
+        }
+
+        XCTAssertEqual(RateLimitStubURLProtocol.requestCount(forPath: "/api/teams/harbor-hawks"), 1)
+        XCTAssertTrue(recorder.delays.isEmpty)
     }
 }
