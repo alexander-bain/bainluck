@@ -619,13 +619,30 @@ def _extract_frontend_cross_tier_refs(src: str) -> set[str]:
     return refs
 
 
+def iter_frontend_cross_tier_refs(root: Path) -> list[tuple[str, set[str]]]:
+    """Return `(relative_test_path, extracted_cross_tier_refs)` pairs for `frontend/__tests__/`."""
+    tests_root = root / "frontend" / "__tests__"
+    if not tests_root.is_dir():
+        return []
+    fe_root = root / "frontend"
+    pairs: list[tuple[str, set[str]]] = []
+    for path in sorted(tests_root.rglob("*")):
+        if not path.is_file() or path.suffix not in {".ts", ".tsx", ".js", ".jsx"}:
+            continue
+        name = path.name
+        if ".test." not in name and ".spec." not in name:
+            continue
+        src = path.read_text(encoding="utf-8", errors="ignore")
+        refs = _extract_frontend_cross_tier_refs(src)
+        if refs:
+            pairs.append((path.relative_to(fe_root).as_posix(), refs))
+    return pairs
+
+
 def select_frontend_path_readers(root: Path, changed: list[str]) -> list[str]:
     """Return frontend Jest test files under `frontend/__tests__/` reading changed `backend/` or `ios/` paths."""
     targets = [p.strip() for p in changed if p.strip().startswith(("backend/", "ios/"))]
     if not targets:
-        return []
-    tests_root = root / "frontend" / "__tests__"
-    if not tests_root.is_dir():
         return []
 
     dir_cache: dict[str, bool] = {}
@@ -637,17 +654,7 @@ def select_frontend_path_readers(root: Path, changed: list[str]) -> list[str]:
         return dir_cache[clean]
 
     matched: list[str] = []
-    fe_root = root / "frontend"
-    for path in sorted(tests_root.rglob("*")):
-        if not path.is_file() or path.suffix not in {".ts", ".tsx", ".js", ".jsx"}:
-            continue
-        name = path.name
-        if ".test." not in name and ".spec." not in name:
-            continue
-        src = path.read_text(encoding="utf-8", errors="ignore")
-        refs = _extract_frontend_cross_tier_refs(src)
-        if not refs:
-            continue
+    for test_rel, refs in iter_frontend_cross_tier_refs(root):
         hit = False
         for changed_path in targets:
             for ref in refs:
@@ -661,7 +668,7 @@ def select_frontend_path_readers(root: Path, changed: list[str]) -> list[str]:
             if hit:
                 break
         if hit:
-            matched.append(path.relative_to(fe_root).as_posix())
+            matched.append(test_rel)
     return matched
 
 

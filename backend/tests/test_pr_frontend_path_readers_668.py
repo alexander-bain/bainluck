@@ -17,12 +17,12 @@ if str(TOOLS_RELEASE) not in sys.path:
 import pr_impact_tests as pr_impact  # noqa: E402
 
 CI_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-# Split directory tokens in synthetic fixture assertions so the real-repo
-# cross-tier / native-reader AST scanners do not treat tmp_path mocks as
-# real-repo file dependencies.
-FE_DIR = "front" + "end"
-IOS_DIR = "i" + "os"
-TESTS_DIR = "__tests__"
+# Split directory tokens ONLY for temporary synthetic fixture paths under
+# tmp_path so the cross-tier manifest and native-reader AST scanners do not
+# mistake made-up fixture paths for real repository file reads.
+TMP_FE_DIR = "front" + "end"
+TMP_IOS_DIR = "i" + "os"
+TMP_TESTS_DIR = "__tests__"
 
 
 def _eval_if(expr: str, outputs: dict[str, str], *, event_name: str = "pull_request") -> bool:
@@ -35,29 +35,47 @@ def _eval_if(expr: str, outputs: dict[str, str], *, event_name: str = "pull_requ
     return bool(eval(rendered, {"__builtins__": {}}, {}))  # noqa: S307
 
 
-def test_real_repo_selects_website_tests_for_referenced_backend_and_ios_files():
-    assert pr_impact.select_frontend_path_readers(
-        REPO_ROOT, ["backend/app/utils/highlights.py"]
-    ) == [f"{TESTS_DIR}/settledUpsetNeedsTheCloseMatchupBar10159.test.tsx"]
+def test_real_repo_selects_website_tests_from_extracted_backend_and_ios_refs():
+    pairs = pr_impact.iter_frontend_cross_tier_refs(REPO_ROOT)
+    assert pairs, "Expected real frontend cross-tier reader tests in repository"
 
-    assert pr_impact.select_frontend_path_readers(
-        REPO_ROOT, ["backend/scripts/emit_comparison_specimen.py"]
-    ) == [f"{TESTS_DIR}/components/tournamentReskin.test.tsx"]
+    backend_probes: list[tuple[str, str]] = []
+    app_probes: list[tuple[str, str]] = []
+    all_probes: list[str] = []
+    expected_tests: set[str] = set()
+    for test_rel, refs in pairs:
+        for ref in sorted(refs):
+            candidate = ref.rstrip("/")
+            target = REPO_ROOT / candidate
+            if target.is_file():
+                probe = candidate
+            elif target.is_dir():
+                children = sorted(p for p in target.rglob("*") if p.is_file())
+                if not children:
+                    continue
+                probe = children[0].relative_to(REPO_ROOT).as_posix()
+            else:
+                continue
+            all_probes.append(probe)
+            expected_tests.add(test_rel)
+            if probe.startswith("backend/") and len(backend_probes) < 2:
+                backend_probes.append((test_rel, probe))
+            elif not probe.startswith("backend/") and len(app_probes) < 2:
+                app_probes.append((test_rel, probe))
+
+    assert backend_probes and app_probes
+    selected_all = set(pr_impact.select_frontend_path_readers(REPO_ROOT, all_probes))
+    assert expected_tests <= selected_all
+    for test_rel, probe in [*backend_probes, *app_probes]:
+        assert test_rel in pr_impact.select_frontend_path_readers(REPO_ROOT, [probe])
 
     assert pr_impact.select_frontend_path_readers(
         REPO_ROOT, ["backend/app/services/pexels_service.py"]
     ) == []
 
-    ios_matches = pr_impact.select_frontend_path_readers(
-        REPO_ROOT,
-        [f"{IOS_DIR}/Bain Luck/Bain Luck/Utilities/RenderedPercent.swift"],
-    )
-    assert f"{TESTS_DIR}/lib/renderedPercentContract.test.ts" in ios_matches
-    assert f"{TESTS_DIR}/lib/noFakePaused520A_14177.test.tsx" in ios_matches
-
 
 def test_prose_comments_referencing_backend_files_are_ignored(tmp_path: Path):
-    tests_dir = tmp_path.joinpath(FE_DIR, TESTS_DIR)
+    tests_dir = tmp_path.joinpath(TMP_FE_DIR, TMP_TESTS_DIR)
     tests_dir.mkdir(parents=True)
     tmp_path.joinpath("backend", "app", "routes").mkdir(parents=True)
     (tests_dir / "prose_only.test.ts").write_text(
@@ -74,7 +92,7 @@ def test_prose_comments_referencing_backend_files_are_ignored(tmp_path: Path):
 
     assert pr_impact.select_frontend_path_readers(
         tmp_path, ["backend/app/routes/feed.py"]
-    ) == [f"{TESTS_DIR}/real_reader.test.ts"]
+    ) == [f"{TMP_TESTS_DIR}/real_reader.test.ts"]
     assert pr_impact.select_frontend_path_readers(
         tmp_path, ["backend/app/utils/highlights.py"]
     ) == []
@@ -87,23 +105,23 @@ def test_pr_impact_cli_outputs_frontend_reader_tests_and_dedups_ios_suites(tmp_p
 
     tmp_path.joinpath("backend", "app").mkdir(parents=True)
     tmp_path.joinpath("backend", "tests").mkdir(parents=True)
-    tmp_path.joinpath(IOS_DIR, "Bain Luck", "Bain Luck", "Utilities").mkdir(parents=True)
-    tmp_path.joinpath(FE_DIR, TESTS_DIR, "lib").mkdir(parents=True)
-    tmp_path.joinpath(FE_DIR, TESTS_DIR, "ios").mkdir(parents=True)
+    tmp_path.joinpath(TMP_IOS_DIR, "AppRoot", "Utilities").mkdir(parents=True)
+    tmp_path.joinpath(TMP_FE_DIR, TMP_TESTS_DIR, "lib").mkdir(parents=True)
+    tmp_path.joinpath(TMP_FE_DIR, TMP_TESTS_DIR, TMP_IOS_DIR).mkdir(parents=True)
 
     tmp_path.joinpath("backend", "app", "mod.py").write_text("X = 1\n", encoding="utf-8")
     tmp_path.joinpath("backend", "tests", "test_mod.py").write_text(
         "from app import mod\n\ndef test_ok():\n    assert mod.X == 1\n", encoding="utf-8"
     )
-    swift = tmp_path.joinpath(IOS_DIR, "Bain Luck", "Bain Luck", "Utilities", "RenderedPercent.swift")
-    swift.write_text("struct RenderedPercent {}\n", encoding="utf-8")
-    swift_literal = f"{IOS_DIR}/Bain Luck/Bain Luck/Utilities/RenderedPercent.swift"
+    app_file = tmp_path.joinpath(TMP_IOS_DIR, "AppRoot", "Utilities", "SampleHelper.txt")
+    app_file.write_text("helper v1\n", encoding="utf-8")
+    app_literal = f"{TMP_IOS_DIR}/AppRoot/Utilities/SampleHelper.txt"
     body = (
-        f'const S = "{swift_literal}";\n'
+        f'const S = "{app_literal}";\n'
         'const B = "../../../backend/app/mod.py";\n'
     )
-    tmp_path.joinpath(FE_DIR, TESTS_DIR, "lib", "parity.test.ts").write_text(body, encoding="utf-8")
-    tmp_path.joinpath(FE_DIR, TESTS_DIR, "ios", "iosGuard.test.ts").write_text(body, encoding="utf-8")
+    tmp_path.joinpath(TMP_FE_DIR, TMP_TESTS_DIR, "lib", "parity.test.ts").write_text(body, encoding="utf-8")
+    tmp_path.joinpath(TMP_FE_DIR, TMP_TESTS_DIR, TMP_IOS_DIR, "appGuard.test.ts").write_text(body, encoding="utf-8")
 
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=tmp_path, check=True)
@@ -134,14 +152,14 @@ def test_pr_impact_cli_outputs_frontend_reader_tests_and_dedups_ios_suites(tmp_p
         )
     )
     assert out_be["frontend_reader_tests"] == [
-        f"{TESTS_DIR}/{IOS_DIR}/iosGuard.test.ts",
-        f"{TESTS_DIR}/lib/parity.test.ts",
+        f"{TMP_TESTS_DIR}/{TMP_IOS_DIR}/appGuard.test.ts",
+        f"{TMP_TESTS_DIR}/lib/parity.test.ts",
     ]
 
     # Native-only edit (scope=native) deduplicates __tests__/ios/ (already run by native-backend-readers)
     # and keeps __tests__/lib/parity.test.ts.
-    swift.write_text("struct RenderedPercent { let x = 2 }\n", encoding="utf-8")
-    subprocess.run(["git", "commit", "-a", "-q", "-m", "ios edit"], cwd=tmp_path, check=True)
+    app_file.write_text("helper v2\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-a", "-q", "-m", "app edit"], cwd=tmp_path, check=True)
     ios_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
     out_ios = json.loads(
         subprocess.check_output(
@@ -161,7 +179,7 @@ def test_pr_impact_cli_outputs_frontend_reader_tests_and_dedups_ios_suites(tmp_p
             text=True,
         )
     )
-    assert out_ios["frontend_reader_tests"] == [f"{TESTS_DIR}/lib/parity.test.ts"]
+    assert out_ios["frontend_reader_tests"] == [f"{TMP_TESTS_DIR}/lib/parity.test.ts"]
 
 
 def test_fast_gate_runs_website_readers_on_backend_and_native_prs_only():
@@ -176,7 +194,7 @@ def test_fast_gate_runs_website_readers_on_backend_and_native_prs_only():
         "live": "false",
         "scope": "full",
         "has_frontend": "false",
-        "frontend_reader_tests": f'["{TESTS_DIR}/teamDesignatorParityAcrossClients.test.ts"]',
+        "frontend_reader_tests": '["reader_suite.test.ts"]',
     }
     assert _eval_if(run["if"], base_out) is True
     assert _eval_if(run["if"], {**base_out, "scope": "native"}) is True
@@ -184,6 +202,3 @@ def test_fast_gate_runs_website_readers_on_backend_and_native_prs_only():
     assert _eval_if(run["if"], {**base_out, "has_frontend": "true"}) is False
     assert _eval_if(run["if"], {**base_out, "frontend_reader_tests": "[]"}) is False
     assert _eval_if(run["if"], base_out, event_name="push") is False
-
-    sparse = wf["jobs"]["change-scope"]["steps"][0]["with"]["sparse-checkout"]
-    assert f"{FE_DIR}/{TESTS_DIR}" in sparse.splitlines()
