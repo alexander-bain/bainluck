@@ -8,19 +8,24 @@ import argparse
 import asyncio
 import json
 import re
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import httpx
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Event, FuturesMarket, Sport
-from app.services.espn_api import ESPNAPIService, ESPNEvent, get_espn_service
-from app.services.polymarket_api import PolymarketAPIService
-from app.tasks.base import get_task_session
-from app.utils.matchup_sides import bare_matchup_sides
-from app.utils.mlb_reschedule_ghosts import local_date
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.models import Event, FuturesMarket, Sport  # noqa: E402
+from app.services.espn_api import ESPNAPIService, ESPNEvent, get_espn_service  # noqa: E402
+from app.services.polymarket_api import PolymarketAPIService  # noqa: E402
+from app.tasks.base import get_task_session  # noqa: E402
+from app.utils.agent_origin import tagged  # noqa: E402
+from app.utils.matchup_sides import bare_matchup_sides  # noqa: E402
+from app.utils.mlb_reschedule_ghosts import local_date  # noqa: E402
 
 SPORT = "baseball_mlb"
 _PROPS_SLUG = re.compile(r"(mlb-[a-z0-9-]+)-player-props")
@@ -237,7 +242,8 @@ async def plan_link(
     board = await _read_board(db, market_id)
     props = await polymarket.get_event_by_id(board.venue_id) or {}
     slug = _game_slug(board.venue_id, props)
-    response = await polymarket.gamma_client.get(f"/events/slug/{slug}")
+    path = f"/events/slug/{slug}"
+    response = await polymarket.gamma_client.get(path, headers=tagged(path))
     response.raise_for_status()
     venue = venue_fixture(board.venue_id, props, response.json())
     if abs(board.event_start - venue.start) <= _LINK_CONFLICT:
