@@ -92,7 +92,7 @@ jobs:
     - name: "Frontend-only, live-path, or bounded PR candidate \u2014 the full shard is deferred"
       if: needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true'
       working-directory: .
-      run: echo "full shard ${{ matrix.shard }} deferred (scope=${{ needs.change-scope.outputs.scope }}, pr_mode=${{ needs.change-scope.outputs.pr_mode }}, live=${{ needs.change-scope.outputs.live }}); fast-gate verified impacted tests."
+      run: echo "full shard ${{ matrix.shard }} deferred (scope=${{ needs.change-scope.outputs.scope }}, pr_mode=${{ needs.change-scope.outputs.pr_mode }}, pr_shards=${{ needs.change-scope.outputs.pr_shards }}, live=${{ needs.change-scope.outputs.live }}); fast-gate/active shards verified impacted tests."
     - uses: actions/checkout@v6
       if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
       with:
@@ -158,7 +158,7 @@ jobs:
       if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
       run: |
         set -o pipefail
-        python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4
+        python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4 --plan "$RUNNER_TEMP/shard-timings/pr-shard-plan.json"
   shard-completeness:
     needs:
     - change-scope
