@@ -49,7 +49,7 @@ final class FirstRunViewModel212A: ObservableObject {
 
     private let initialArrivedHeadline: String?
     private let discoverFeedLoader: FeedLoader
-    private let sportsFeedLoader: FeedLoader
+    private let sportsFeedLoader: FeedLoader?
     private let searchSuggestionsLoader: SearchSuggestionsLoader?
     private let searchLocationTeams: TeamSearchLoader
     private let searchTeamsByName: TeamSearchLoader
@@ -102,11 +102,9 @@ final class FirstRunViewModel212A: ObservableObject {
         self.shouldValidateServedExamples = validateServedExamplesOnLoad
             ?? (feedLoader == nil || searchLocationTeams != nil || searchTeamsByName != nil || searchGlobal != nil)
         self.discoverFeedLoader = feedLoader ?? {
-            try await APIClient.shared.fetchFeed(limit: 40, cacheTTL: 0).items
+            try await APIClient.shared.fetchFeed(limit: 40, cacheTTL: 60).items
         }
-        self.sportsFeedLoader = sportsFeedLoader ?? {
-            try await APIClient.shared.fetchFeed(limit: 20, mode: "sports", cacheTTL: 0).items
-        }
+        self.sportsFeedLoader = sportsFeedLoader
         if let customSuggestions = searchSuggestionsLoader {
             self.searchSuggestionsLoader = customSuggestions
         } else if feedLoader != nil {
@@ -160,7 +158,7 @@ final class FirstRunViewModel212A: ObservableObject {
 
     // MARK: - Live Feed & Served Examples Load
 
-    func loadLivePairsIfNeeded(forceReload: Bool = false) async {
+    func loadLivePairsIfNeeded(forceReload: Bool = false, prefetchedItems: [FeedItem]? = nil) async {
         if !forceReload {
             guard !didStartInteraction else { return }
             if !pairs.isEmpty && !servedExamples.isEmpty { return }
@@ -170,12 +168,23 @@ final class FirstRunViewModel212A: ObservableObject {
         isLoadingPairs = pairs.isEmpty
         pairsLoadFailed = false
 
-        async let discTask: [FeedItem] = (try? await discoverFeedLoader()) ?? []
-        async let sportsTask: [FeedItem] = (try? await sportsFeedLoader()) ?? []
-        async let sugTask: [SearchSuggestionEntry212A] = (try? await searchSuggestionsLoader?()) ?? []
+        let combined: [FeedItem]
+        let searchSugs: [SearchSuggestionEntry212A]
+        if let prefetchedItems, !prefetchedItems.isEmpty {
+            combined = prefetchedItems
+            searchSugs = []
+        } else {
+            async let discTask: [FeedItem] = (try? await discoverFeedLoader()) ?? []
+            async let sportsTask: [FeedItem] = {
+                guard let sportsLoader = sportsFeedLoader else { return [] }
+                return (try? await sportsLoader()) ?? []
+            }()
+            async let sugTask: [SearchSuggestionEntry212A] = (try? await searchSuggestionsLoader?()) ?? []
 
-        let (discItems, sportsItems, searchSugs) = await (discTask, sportsTask, sugTask)
-        let combined = discItems + sportsItems
+            let (discItems, sportsItems, fetchedSugs) = await (discTask, sportsTask, sugTask)
+            combined = discItems + sportsItems
+            searchSugs = fetchedSugs
+        }
         let builtPairs = FirstRunPair212A.buildPairs(
             from: combined,
             arrivedHeadline: initialArrivedHeadline
@@ -205,33 +214,70 @@ final class FirstRunViewModel212A: ObservableObject {
         }
     }
 
-    /// Dynamically checks each candidate against the real follow-search endpoints
-    /// and keeps only topics that resolve at least one followable item within timeout.
+    private func validateSingleExampleCandidate(_ candidate: FirstRunExamplePrompt212A) async -> Bool {
+        let trimmed = candidate.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return false }
+        switch candidate.kind {
+        case .city:
+            if let loc = try? await searchLocationTeams(trimmed),
+               !Self.prioritizedCityTeams(loc, query: trimmed).isEmpty {
+                return true
+            }
+            if let teams = try? await searchTeamsByName(trimmed), !teams.isEmpty {
+                return true
+            }
+            return false
+        case .school:
+            if let teams = try? await searchTeamsByName(trimmed), !teams.isEmpty {
+                return true
+            }
+            if let global = try? await searchGlobal(trimmed),
+               !FirstRunSuggestion212A.fromEventSearchResponse(global, query: trimmed).isEmpty {
+                return true
+            }
+            return false
+        case .subject:
+            if let global = try? await searchGlobal(trimmed),
+               !FirstRunSuggestion212A.fromEventSearchResponse(global, query: trimmed).isEmpty {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Dynamically checks each candidate in small batches of 2 against its matching
+    /// search endpoint so first-run warm-up never bursts the anonymous rate limit.
     func validateServedExamples(
         _ candidates: [FirstRunExamplePrompt212A],
         timeoutNs: UInt64? = nil
     ) async -> [FirstRunExamplePrompt212A] {
         guard !candidates.isEmpty else { return [] }
         let effectiveTimeout = timeoutNs ?? exampleValidationTimeoutNs
-        let kept = await withTaskGroup(of: (Int, FirstRunExamplePrompt212A?).self) { group in
-            for (idx, candidate) in candidates.enumerated() {
-                group.addTask { [weak self] in
-                    guard let self else { return (idx, nil) }
-                    let found = (try? await self.raceWithTimeout(nanoseconds: effectiveTimeout) {
-                        await self.fetchTypeaheadSuggestions(query: candidate.query)
-                    }) ?? []
-                    return (idx, found.isEmpty ? nil : candidate)
+        var accepted: [FirstRunExamplePrompt212A] = []
+        let batchSize = 2
+        for start in stride(from: 0, to: candidates.count, by: batchSize) {
+            let slice = Array(candidates[start..<min(start + batchSize, candidates.count)])
+            let batchAccepted = await withTaskGroup(of: (Int, FirstRunExamplePrompt212A?).self) { group in
+                for (offset, candidate) in slice.enumerated() {
+                    group.addTask { [weak self] in
+                        guard let self else { return (offset, nil) }
+                        let valid = (try? await self.raceWithTimeout(nanoseconds: effectiveTimeout) {
+                            await self.validateSingleExampleCandidate(candidate)
+                        }) ?? false
+                        return (offset, valid ? candidate : nil)
+                    }
                 }
-            }
-            var accepted: [(Int, FirstRunExamplePrompt212A)] = []
-            for await (idx, candidate) in group {
-                if let candidate {
-                    accepted.append((idx, candidate))
+                var rows: [(Int, FirstRunExamplePrompt212A)] = []
+                for await (offset, candidate) in group {
+                    if let candidate {
+                        rows.append((offset, candidate))
+                    }
                 }
+                return rows.sorted { $0.0 < $1.0 }.map(\.1)
             }
-            return accepted.sorted { $0.0 < $1.0 }.map(\.1)
+            accepted.append(contentsOf: batchAccepted)
         }
-        return kept
+        return accepted
     }
 
     // MARK: - Step 2A..2C Card Toggle & Next
