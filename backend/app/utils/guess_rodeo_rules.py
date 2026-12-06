@@ -58,6 +58,8 @@ _TOPIC_MAP: dict[str, str] = {
 _PERCENT_OR_DECIMAL_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b|\d+\.\d+)", re.I)
 _DASH_JOINER_RE = re.compile(r"[—–]")
 _LEADING_NOT_COLON_RE = re.compile(r"^\s*not\s*:", re.I)
+# Intentionally conservative: also drops real titles carrying a colon (e.g. "Avatar: Fire and Ash wins...")
+# so no `Name: label` card can reach players (#14931).
 _COLON_LABEL_RE = re.compile(r"^[^:]{1,60}:\s+\S")
 _SENTENCE_SPLIT_RE = re.compile(
     r"(?<!\bU\.S)(?<!\bU\.K)(?<!\bD\.C)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)"

@@ -62,10 +62,10 @@ from app.utils.discover_llm_view import (
     _V2_BREADTH_TO_AUDIENCE_SCOPE,
     clean_profile_string_list as _clean_string_list,
     coerce_v2_rating as _coerce_v2_rating,
-    get_cu_v2_profile as _get_cu_v2_profile,
-    get_discover_llm_metadata as _get_discover_llm_metadata,
-    get_discover_llm_view as _get_discover_llm_view,
-    v2_profile_as_v1_shape as _v2_profile_as_v1_shape,
+    get_cu_v2_profile,
+    get_discover_llm_metadata,
+    get_discover_llm_view,
+    v2_profile_as_v1_shape,
 )
 
 logger = logging.getLogger(__name__)
@@ -221,6 +221,34 @@ def _discover_llm_feature_tokens(metadata: dict[str, Any] | None) -> list[str]:
             if normalized:
                 tokens.append(f"llm_axis:{normalized}")
     return tokens[:20]
+
+
+def _get_discover_llm_metadata(
+    market_metadata: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Adapter wrapper delegating to ``app.utils.discover_llm_view.get_discover_llm_metadata``."""
+    return get_discover_llm_metadata(market_metadata)
+
+
+def _get_cu_v2_profile(
+    market_metadata: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Adapter wrapper delegating to ``app.utils.discover_llm_view.get_cu_v2_profile``."""
+    return get_cu_v2_profile(market_metadata)
+
+
+def _v2_profile_as_v1_shape(profile: dict[str, Any]) -> dict[str, Any]:
+    """Adapter wrapper delegating to ``app.utils.discover_llm_view.v2_profile_as_v1_shape``."""
+    return v2_profile_as_v1_shape(profile)
+
+
+def _get_discover_llm_view(
+    market_metadata: dict[str, Any] | None,
+    *,
+    outcome_names: Iterable[str | None] = (),
+) -> dict[str, Any] | None:
+    """Adapter wrapper delegating to ``app.utils.discover_llm_view.get_discover_llm_view``."""
+    return get_discover_llm_view(market_metadata, outcome_names=outcome_names)
 
 
 def _cu_v2_profile_owns_key(

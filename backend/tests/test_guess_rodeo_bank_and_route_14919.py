@@ -298,7 +298,8 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
         sync_db.expire_all()
         assert sync_db.get(GuessRodeoCard, existing_cards[0].id).prompt == "Custom vetted Sports wording"
 
-        # New market 7 whose LLM output violates statement_faults (leading Not:) is NEVER stored.
+        # New market 7 whose LLM output violates statement_faults (leading Not:) is stored
+        # inactive with rejected_faults so it costs 1 LLM call across 2 runs (never retried forever).
         _seed_market(
             sync_db,
             market_id=7,
@@ -311,11 +312,77 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
         summary_bad = await refresh_guess_rodeo_cards_bank(
             db, now_utc=now, client=bad_client, max_per_topic=2
         )
+        assert summary_bad["llm_calls"] == 1
         assert summary_bad["llm_rejected"] == 1
         assert summary_bad["cards_written_new"] == 0
-        assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 7)) is None
+        rej_row = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 7))
+        assert rej_row is not None
+        assert rej_row.active is False
+        assert "leading_not_colon" in rej_row.tags.get("rejected_faults", [])
 
-        # Without LLM client, new cards are skipped cleanly (never template-synthesized) while retired active cards still deactivate.
+        # Second run skips market 7 with ZERO LLM calls.
+        summary_bad_again = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now + timedelta(hours=2), client=bad_client, max_per_topic=2
+        )
+        assert summary_bad_again["llm_calls"] == 0
+        assert summary_bad_again["llm_rejected"] == 0
+
+        # New market 8 whose LLM call raises an exception does NOT persist an inactive row
+        # and retries cleanly on the next run.
+        _seed_market(
+            sync_db,
+            market_id=8,
+            name="Will SpaceX land Starship on orbit?",
+            probability=0.52,
+            metadata=_profile("tech"),
+            last_updated=now,
+        )
+
+        class _FlakyCompletions:
+            def __init__(self):
+                self.attempt = 0
+
+            def create(self, **_kwargs):
+                self.attempt += 1
+                if self.attempt == 1:
+                    raise RuntimeError("transient timeout")
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=json.dumps(
+                                    {"prompt": "SpaceX lands Starship on orbit", "sub": "Spaceflight"}
+                                )
+                            )
+                        )
+                    ],
+                    usage=SimpleNamespace(prompt_tokens=60, completion_tokens=15),
+                )
+
+        flaky_cli = SimpleNamespace(chat=SimpleNamespace(completions=_FlakyCompletions()))
+        summary_err = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=flaky_cli, max_per_topic=2
+        )
+        assert summary_err["llm_errors"] == 1
+        assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 8)) is None
+
+        summary_retry = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now + timedelta(hours=2), client=flaky_cli, max_per_topic=2
+        )
+        assert summary_retry["llm_calls"] == 1
+        assert summary_retry["cards_written_new"] == 1
+        retry_row = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 8))
+        assert retry_row is not None and retry_row.active is True
+
+        # Remove market 7/8 noise for the no-client check by seeding a clean market 9.
+        _seed_market(
+            sync_db,
+            market_id=9,
+            name="Will Mars rover sample return launch?",
+            probability=0.33,
+            metadata=_profile("world"),
+            last_updated=now,
+        )
         m1 = sync_db.get(FuturesMarket, 1)
         m1.status = "resolved"
         sync_db.commit()
@@ -325,7 +392,7 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
         assert summary_no_cli["cards_deactivated"] == 1
         assert summary_no_cli["cards_written_new"] == 0
         assert summary_no_cli["reason"] == "llm_client_unavailable"
-        assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 7)) is None
+        assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 9)) is None
     finally:
         sync_db.close()
 

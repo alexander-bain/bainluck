@@ -251,7 +251,9 @@ async def refresh_guess_rodeo_cards_bank(
         tags = _card_tags_from_profile(profile)
 
         if existing is not None:
-            if statement_faults(existing.prompt, existing.sub):
+            if (existing.tags or {}).get("rejected_faults") or statement_faults(
+                existing.prompt, existing.sub
+            ):
                 continue
             if by_topic[topic] >= max_per_topic:
                 continue
@@ -359,6 +361,23 @@ async def refresh_guess_rodeo_cards_bank(
             faults = statement_faults(card_prompt, card_sub)
             if faults:
                 llm_rejected += 1
+                # Persist rejected wording as inactive with its fault codes so future runs skip
+                # retrying the same failing market forever while leaving API errors retryable.
+                db.add(
+                    GuessRodeoCard(
+                        market_id=cand["market_id"],
+                        outcome_id=cand["outcome_id"],
+                        prompt=(card_prompt or "<empty>")[:120],
+                        sub=card_sub[:200],
+                        topic=topic,
+                        tags={**cand["tags"], "rejected_faults": faults},
+                        active=False,
+                        version=1,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                await db.commit()
                 logger.debug(
                     "Rejected Rodeo card market=%s outcome=%s faults=%s prompt=%r",
                     cand["market_id"],
