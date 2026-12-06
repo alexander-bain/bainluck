@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 
 import { API_URL } from "../api";
-import { cleanDailyNickname } from "./api";
+import { cleanDailyNickname, isValidGroupCode } from "./api";
 import { fullPoints } from "./engine";
 import type { GamePack, PackCard } from "./types";
+
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const DEFAULT_GUESS_TITLE = "Guess the Chance";
 export const PLAIN_GUESS_DESCRIPTION =
@@ -403,11 +405,31 @@ export function buildGuessShareImageUrl(input: {
   return `/guess/share-image?${params.toString()}`;
 }
 
+export function buildGuessSharePageUrl(input: {
+  rawGroup?: string | string[] | null;
+  rawDay?: string | string[] | null;
+}): string {
+  const cleanGroup = firstParam(input.rawGroup)?.trim() ?? "";
+  const validGroup = isValidGroupCode(cleanGroup) ? cleanGroup : null;
+  const cleanDay = firstParam(input.rawDay)?.trim() ?? "";
+  const validDay = ISO_DAY_RE.test(cleanDay) ? cleanDay : null;
+  const params = new URLSearchParams();
+  if (validGroup) {
+    params.set("group", validGroup);
+  }
+  if (validDay) {
+    params.set("day", validDay);
+  }
+  const qs = params.toString();
+  return qs ? `/guess?${qs}` : "/guess";
+}
+
 export function buildGuessShareMetadata(input: {
   pack: GamePack | null;
   rawName?: string | string[] | null;
   rawScore?: string | string[] | null;
   rawDay?: string | string[] | null;
+  rawGroup?: string | string[] | null;
 }): Metadata {
   const picked = input.pack ? pickPreviewSubjects(input.pack.cards) : null;
 
@@ -438,16 +460,17 @@ export function buildGuessShareMetadata(input: {
     }
   }
 
+  const pageUrl = buildGuessSharePageUrl({ rawGroup: input.rawGroup, rawDay: input.rawDay });
   const imageUrl = buildGuessShareImageUrl({ challenge, rawDay: input.rawDay });
 
   return {
     description: shareDescription,
-    alternates: { canonical: "/guess" },
+    alternates: { canonical: pageUrl },
     robots: { index: false, follow: false },
     openGraph: {
       title: shareTitle,
       description: shareDescription,
-      url: "/guess",
+      url: pageUrl,
       images: [
         {
           url: imageUrl,

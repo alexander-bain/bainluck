@@ -13,6 +13,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
+import { loadPendingGroup, savePendingGroup } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 import ChanceGame, { useIsDesktopGuess } from "./ChanceGame";
@@ -62,11 +63,27 @@ export default function GuessPage() {
     try {
       const resp = await fetchTodayPack(rawDay);
       const isToday = resp.is_today !== false;
+      if (validGroup) {
+        savePendingGroup(resp.pack.id, validGroup);
+      }
+      const restoredGroup = !rawGroup ? loadPendingGroup(resp.pack.id) : null;
+      const effectiveGroup = validGroup ?? restoredGroup;
+      if (restoredGroup && typeof window !== "undefined" && window.history?.replaceState) {
+        try {
+          window.history.replaceState(
+            null,
+            "",
+            `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
+          );
+        } catch {
+          // Restricted history environments still receive `initialGroupCode` cleanly.
+        }
+      }
       const earlierNotice =
         !isToday ? `You are viewing ${formatDayLabel(resp.day)}'s cards and board.` : null;
       setEdition({
         pack: resp.pack,
-        initialGroupCode: validGroup,
+        initialGroupCode: effectiveGroup,
         isLegacyPack: false,
         isToday,
         initialGroupError: groupErr,
