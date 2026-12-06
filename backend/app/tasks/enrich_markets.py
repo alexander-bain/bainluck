@@ -1287,8 +1287,8 @@ async def _discover_served_market_ids(session, now: datetime) -> list[int]:
         logger.warning("Discover LLM served-priority lookup failed; falling back to backlog order: %s", exc)
         try:
             await session.rollback()
-        except Exception:
-            pass
+        except Exception as rollback_exc:
+            logger.debug("Rollback after Discover LLM priority lookup failure ignored: %s", rollback_exc)
         return []
 
     ranked = sorted(items or (), key=lambda item: item.get("score") or 0, reverse=True)
