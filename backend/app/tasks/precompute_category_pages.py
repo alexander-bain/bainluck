@@ -4019,7 +4019,6 @@ async def _prewarm_live_feed_shapes(report_out: dict[str, Any] | None = None):
     import time as _time
     from datetime import datetime, timezone
 
-    from app.routes.title_feed_projection import warm_registered_futures_projections
     from app.tasks.redis_state import get_redis_client
     from app.utils.feed_cache import (
         FEED_LIVE_REPUBLISH_BUDGET_S,
@@ -4194,6 +4193,8 @@ async def _prewarm_live_feed_shapes(report_out: dict[str, Any] | None = None):
     outer_timeout_s = max(1.0, pass_wall_cap_s - (_time.monotonic() - pass_started))
     pass_wall_capped = False
     try:
+        from app.routes.title_feed_projection import warm_registered_futures_projections
+
         gather_fut = asyncio.gather(
             *(_republish(label, shape) for label, shape in targets),
             _run_machinery_live(),
