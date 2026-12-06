@@ -297,8 +297,8 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
         }
 
         let pickerVariants: [(name: String, dynamicType: DynamicTypeSize, uiSize: UIContentSizeCategory, height: CGFloat)] = [
-            ("crown-picker-unlocked-390-light", .large, .large, 560),
-            ("crown-picker-unlocked-390-ax5-light", .accessibility5, .accessibilityExtraExtraExtraLarge, 920),
+            ("crown-picker-unlocked-390-light", .large, .large, 640),
+            ("crown-picker-unlocked-390-ax5-light", .accessibility5, .accessibilityExtraExtraExtraLarge, 1250),
         ]
 
         for v in pickerVariants {
