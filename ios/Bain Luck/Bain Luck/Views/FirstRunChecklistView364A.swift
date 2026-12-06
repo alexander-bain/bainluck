@@ -1148,6 +1148,49 @@ struct FirstRunFollowStepView364A: View {
                         }
                         .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+
+                        if vm.searchPartiallyFailed {
+                            Group {
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text("Couldn't load all results.")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DS.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Button("Try again") {
+                                            Task { await vm.performTypeahead(query: vm.searchQuery) }
+                                        }
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DS.blueReadable)
+                                        .frame(minHeight: 44, alignment: .leading)
+                                        .buttonStyle(.plain)
+                                    }
+                                } else {
+                                    HStack(spacing: 12) {
+                                        Text("Couldn't load all results.")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DS.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 8)
+                                        Button("Try again") {
+                                            Task { await vm.performTypeahead(query: vm.searchQuery) }
+                                        }
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DS.blueReadable)
+                                        .frame(minHeight: 44)
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+                            .accessibilityIdentifier("checklist364A.follow.partialFailedState")
+                            .noteReviewPromptTrouble12304()
+                        }
                     }
                 }
                 .padding(16)
