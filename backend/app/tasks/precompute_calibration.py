@@ -1150,7 +1150,7 @@ REPRESENTATIVE_TIE_AUTHORITY = "canonical-outcome-id/v1"
 CALIBRATION_CORRECTIONS = [
     {
         "date": "2026-07-09",
-        "title": "Polymarket hockey sign-flip",
+        "title": "Hockey player props: over and under probabilities were swapped, now re-scored",
         "rows": 36207,
         "description": "Player-threshold props stored the OVER probability against "
                        "the Under/No side (gotcha #17). Re-graded the affected prediction-market half "
@@ -1172,7 +1172,7 @@ CALIBRATION_CORRECTIONS = [
     },
     {
         "date": "2026-07-09",
-        "title": "Polymarket no-bid placeholder exclusion",
+        "title": "Never-traded outcomes parked near 50% are no longer scored",
         "rows": None,  # live count in payload.poly_placeholder_filter.excluded
         "description": "Illiquid poly props stamped a no-signal ~0.50 midpoint "
                        "(Gamma synthetic probabilities, gotcha #19). #151's census proved "
@@ -1264,7 +1264,7 @@ CALIBRATION_CORRECTIONS = [
     },
     {
         "date": "2026-07-13",
-        "title": "Kalshi player-prop threshold exclusion — corrected discriminator (Queue #186)",
+        "title": "Player-prop probabilities: corrected which entries to drop",
         "rows": None,  # live count in payload.kalshi_prop_threshold_filter.excluded
         "description": "Player-prop 'Player: N+' OVER markets (points/"
                        "assists/goals/total-bases/hits/HR/strikeouts/rebounds/"
