@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -23,6 +25,7 @@ from app.models.models import (
     Team,
 )
 from app.services.database import get_db
+from app.services.llm_request import MemoryBudgetLedger, set_ledger
 from app.utils import guess_rodeo_bank as bank_mod
 from app.utils.guess_rodeo_bank import (
     RodeoBankUnavailableError,
@@ -40,12 +43,17 @@ def _compile_jsonb_sqlite(_type, compiler, **_kw):  # pragma: no cover - DDL shi
 class _SyncAsyncSession:
     def __init__(self, session):
         self._session = session
+        self.commits = 0
 
     def add(self, instance):
         self._session.add(instance)
 
+    def in_transaction(self):
+        return self._session.in_transaction()
+
     async def commit(self):
         self._session.commit()
+        self.commits += 1
 
     async def rollback(self):
         self._session.rollback()
@@ -78,6 +86,14 @@ def _make_session():
     return _SyncAsyncSession(sync_db), sync_db
 
 
+@pytest.fixture(autouse=True)
+def _budget_ledger():
+    ledger = MemoryBudgetLedger()
+    set_ledger(ledger)
+    yield ledger
+    set_ledger(None)
+
+
 def _profile(topic: str, *, scope: str = "broad", junk: list[str] | None = None) -> dict:
     return {
         "discover_llm": {
@@ -103,6 +119,7 @@ def _seed_market(
     status: str = "open",
     sport_cat: str | None = None,
     outcome_name: str = "Yes",
+    no_probability: float | None = None,
     last_updated: datetime,
     volume: float = 1000.0,
 ) -> FuturesOutcome:
@@ -126,113 +143,189 @@ def _seed_market(
     )
     sync_db.add(market)
     sync_db.add(outcome)
+    if no_probability is not None:
+        sync_db.add(
+            FuturesOutcome(
+                id=market_id * 10 + 2,
+                market_id=market_id,
+                external_id=f"out-{market_id}-no",
+                name="No",
+                current_probability=no_probability,
+                last_updated=last_updated,
+            )
+        )
     sync_db.commit()
     return outcome
 
 
+class _FakeCompletions:
+    def __init__(self, responder, db):
+        self._responder = responder
+        self._db = db
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        # Prove no DB transaction was held open across the LLM call.
+        assert self._db.commits >= 1
+        assert not self._db._session.in_transaction()
+        assert not self._db._session.new
+        assert not self._db._session.dirty
+        user_msg = kwargs["messages"][-1]["content"]
+        self.calls.append({"messages": kwargs["messages"], "user": user_msg})
+        payload = self._responder(user_msg)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
+            usage=SimpleNamespace(prompt_tokens=80, completion_tokens=20),
+        )
+
+
+def _fake_client(responder, db):
+    return SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions(responder, db)))
+
+
 @pytest.mark.asyncio
-async def test_refresh_task_filters_stores_write_once_words_and_deactivates_retired():
+async def test_yes_no_picks_yes_side_even_below_50_and_never_flips_to_no():
     now = datetime(2026, 12, 6, 22, 0, 0, tzinfo=timezone.utc)
     db, sync_db = _make_session()
-
     try:
-        # Eligible open markets (1 per topic here)
+        # Yes is 22% (valid 5..95), No is 78% -> MUST deal Yes (22%), never No (78%).
         _seed_market(
             sync_db,
             market_id=1,
-            name="Will Arsenal win the Premier League title?",
-            probability=0.42,
-            metadata=_profile("sports"),
-            last_updated=now - timedelta(hours=1),
-            volume=9000,
+            name="Will Apple release a foldable phone in 2027?",
+            probability=0.22,
+            no_probability=0.78,
+            metadata=_profile("tech"),
+            last_updated=now - timedelta(minutes=15),
         )
+        # Yes is 3% (outside 5..95), No is 97% (or even 90%) -> skipped, never flipped to No.
         _seed_market(
             sync_db,
             market_id=2,
-            name="Will Dune win Best Picture?",
-            probability=0.31,
-            metadata=_profile("entertainment"),
-            last_updated=now - timedelta(hours=1),
-            volume=8000,
-        )
-        # Ineligible: out of 5..95 band (4% and 96%), junk flag, niche scope, crypto, venue name
-        _seed_market(
-            sync_db,
-            market_id=3,
-            name="Will an underdog shock the league?",
-            probability=0.04,
+            name="Will a dark horse win the title?",
+            probability=0.03,
+            no_probability=0.88,
             metadata=_profile("sports"),
-            last_updated=now,
+            last_updated=now - timedelta(minutes=15),
         )
-        _seed_market(
-            sync_db,
-            market_id=4,
-            name="Will the heavy favorite advance?",
-            probability=0.96,
-            metadata=_profile("sports"),
-            last_updated=now,
+
+        client = _fake_client(
+            lambda msg: {
+                "prompt": "Apple releases a foldable phone in 2027",
+                "sub": "2027 hardware announcements",
+            },
+            db,
         )
-        _seed_market(
-            sync_db,
-            market_id=5,
-            name="Will local school board pass measure?",
-            probability=0.55,
-            metadata=_profile("politics", scope="local"),
-            last_updated=now,
+        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=client)
+        assert summary["cards_written_new"] == 1
+        assert summary["llm_calls"] == 1
+        stored = sync_db.scalars(select(GuessRodeoCard)).all()
+        assert len(stored) == 1
+        assert stored[0].market_id == 1
+        assert stored[0].outcome_id == 11  # Yes outcome, NOT No (12)
+        assert stored[0].topic == "Space and tech"
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
+    now = datetime(2026, 12, 6, 22, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        # 4 Sports markets with highest volume, plus 2 Screen and music markets.
+        for idx in range(1, 5):
+            _seed_market(
+                sync_db,
+                market_id=idx,
+                name=f"Sports market {idx} question?",
+                probability=0.40,
+                metadata=_profile("sports"),
+                last_updated=now,
+                volume=10_000 - idx,
+            )
+        for idx in (5, 6):
+            _seed_market(
+                sync_db,
+                market_id=idx,
+                name=f"Film award {idx} question?",
+                probability=0.35,
+                metadata=_profile("entertainment"),
+                last_updated=now,
+                volume=100 - idx,
+            )
+
+        valid_client = _fake_client(
+            lambda msg: {
+                "prompt": f"Story {msg.split('Market: ')[1].splitlines()[0].rstrip('?')} settles",
+                "sub": "Season outlook",
+            },
+            db,
         )
-        _seed_market(
-            sync_db,
-            market_id=6,
-            name="Will junk ladder hit bucket?",
-            probability=0.50,
-            metadata=_profile("economics", junk=["ladder"]),
-            last_updated=now,
+        summary_cap = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=valid_client,
+            max_per_topic=2,
+            max_new_cards=2,
         )
+        assert summary_cap["cards_written_new"] == 2
+        assert summary_cap["by_topic"]["Sports"] == 1
+        assert summary_cap["by_topic"]["Screen and music"] == 1
+
+        summary = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=valid_client,
+            max_per_topic=2,
+            max_new_cards=10,
+        )
+        assert summary["cards_active"] == 4
+        assert summary["by_topic"]["Sports"] == 2
+        assert summary["by_topic"]["Screen and music"] == 2
+        assert summary["terminal"] == "complete"
+        assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == COMPLETE
+
+        # Calling again with all 4 already active performs ZERO LLM calls and preserves wording.
+        existing_cards = sync_db.scalars(select(GuessRodeoCard).order_by(GuessRodeoCard.id)).all()
+        existing_cards[0].prompt = "Custom vetted Sports wording"
+        sync_db.commit()
+        client_spy = _fake_client(lambda _m: {"prompt": "Should not run", "sub": ""}, db)
+        summary_noop = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now + timedelta(minutes=5), client=client_spy, max_per_topic=2
+        )
+        assert summary_noop["llm_calls"] == 0
+        sync_db.expire_all()
+        assert sync_db.get(GuessRodeoCard, existing_cards[0].id).prompt == "Custom vetted Sports wording"
+
+        # New market 7 whose LLM output violates statement_faults (leading Not:) is NEVER stored.
         _seed_market(
             sync_db,
             market_id=7,
-            name="Will Bitcoin pass milestone?",
-            probability=0.50,
-            metadata=_profile("crypto"),
-            sport_cat="crypto",
+            name="Will NASA delay launch?",
+            probability=0.45,
+            metadata=_profile("tech"),
             last_updated=now,
         )
-        _seed_market(
-            sync_db,
-            market_id=8,
-            name="Will Kalshi trader win the vote?",
-            probability=0.50,
-            metadata=_profile("politics"),
-            last_updated=now,
+        bad_client = _fake_client(lambda _m: {"prompt": "Not: NASA delays launch", "sub": ""}, db)
+        summary_bad = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=bad_client, max_per_topic=2
         )
+        assert summary_bad["llm_rejected"] == 1
+        assert summary_bad["cards_written_new"] == 0
+        assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 7)) is None
 
-        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now)
-        assert summary["terminal"] == "complete"
-        assert summary["cards_active"] == 2
-        assert summary["cards_upserted"] == 2
-        assert summary["by_topic"]["Sports"] == 1
-        assert summary["by_topic"]["Screen and music"] == 1
-
-        stored = sync_db.scalars(select(GuessRodeoCard).order_by(GuessRodeoCard.market_id)).all()
-        assert [row.market_id for row in stored] == [1, 2]
-        assert stored[0].prompt == "Arsenal win the Premier League title"
-        assert stored[0].topic == "Sports"
-        assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == COMPLETE
-
-        # Mutate stored prompt slightly (write-once wording) and close market 2; prompt on market 1 stays intact and market 2 deactivates.
-        stored[0].prompt = "Arsenal wins Premier League crown"
-        m2 = sync_db.get(FuturesMarket, 2)
-        m2.status = "resolved"
+        # Without LLM client, new cards are skipped cleanly (never template-synthesized) while retired active cards still deactivate.
+        m1 = sync_db.get(FuturesMarket, 1)
+        m1.status = "resolved"
         sync_db.commit()
-
-        summary2 = await refresh_guess_rodeo_cards_bank(db, now_utc=now + timedelta(minutes=5))
-        assert summary2["cards_active"] == 1
-        assert summary2["cards_deactivated"] == 1
-        sync_db.expire_all()
-        refreshed_rows = sync_db.scalars(select(GuessRodeoCard).order_by(GuessRodeoCard.market_id)).all()
-        assert refreshed_rows[0].active is True
-        assert refreshed_rows[0].prompt == "Arsenal wins Premier League crown"
-        assert refreshed_rows[1].active is False
+        summary_no_cli = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=None, max_per_topic=2
+        )
+        assert summary_no_cli["cards_deactivated"] == 1
+        assert summary_no_cli["cards_written_new"] == 0
+        assert summary_no_cli["reason"] == "llm_client_unavailable"
+        assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 7)) is None
     finally:
         sync_db.close()
 
@@ -255,6 +348,7 @@ async def test_route_reads_fresh_live_probability_enforces_band_and_503s_when_em
             market_id=11,
             name="Will NASA launch the Artemis crew mission?",
             probability=0.40,
+            no_probability=0.60,
             metadata=_profile("tech"),
             last_updated=now - timedelta(minutes=10),
             volume=5000,
@@ -264,19 +358,31 @@ async def test_route_reads_fresh_live_probability_enforces_band_and_503s_when_em
             market_id=12,
             name="Will the Fed cut rates next meeting?",
             probability=0.62,
+            no_probability=0.38,
             metadata=_profile("economics"),
             last_updated=now - timedelta(minutes=10),
             volume=4000,
         )
-        await refresh_guess_rodeo_cards_bank(db, now_utc=now)
 
-        # Ensure the GET route never invokes the bank builder.
+        client = _fake_client(
+            lambda msg: {
+                "prompt": (
+                    "NASA launches the Artemis crew mission"
+                    if "Artemis" in msg
+                    else "The Federal Reserve cuts rates at the next meeting"
+                ),
+                "sub": "Spaceflight" if "Artemis" in msg else "Macro outlook",
+            },
+            db,
+        )
+        await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=client)
+
         def _forbid_builder(*_a, **_kw):  # pragma: no cover - assertion guard
             raise AssertionError("GET /api/guess/rodeo/cards must never run builder")
 
         monkeypatch.setattr(bank_mod, "refresh_guess_rodeo_cards_bank", _forbid_builder)
 
-        # Move out1's live probability AFTER the bank ran; out2 moves outside 5..95 (0.97 -> 97%).
+        # Move out1 live probability AFTER task ran; out2 moves out of 5..95 (0.97 -> 97%).
         out1.current_probability = 0.73
         out2.current_probability = 0.97
         sync_db.commit()
@@ -286,8 +392,8 @@ async def test_route_reads_fresh_live_probability_enforces_band_and_503s_when_em
 
         app.dependency_overrides[get_db] = _override_get_db
         try:
-            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                resp = await client.get("/api/guess/rodeo/cards")
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+                resp = await http.get("/api/guess/rodeo/cards")
                 assert resp.status_code == 200
                 assert "max-age=60" in resp.headers.get("cache-control", "")
                 body = resp.json()
@@ -297,22 +403,23 @@ async def test_route_reads_fresh_live_probability_enforces_band_and_503s_when_em
                 assert body["count"] == 1
                 assert body["cards"][0]["market_id"] == 11
                 assert body["cards"][0]["answer"] == 73
+                assert body["cards"][0]["prompt"] == "NASA launches the Artemis crew mission"
                 assert body["cards"][0]["topic"] == "Space and tech"
 
-                # Settle the last remaining card -> must return 503 with no-store, NEVER empty 200.
+                # Close remaining market -> must return 503 with no-store, NEVER empty 200.
                 m1 = sync_db.get(FuturesMarket, 11)
                 m1.status = "resolved"
                 sync_db.commit()
-                resp_empty = await client.get("/api/guess/rodeo/cards")
+                resp_empty = await http.get("/api/guess/rodeo/cards")
                 assert resp_empty.status_code == 503
                 assert resp_empty.headers.get("cache-control") == "no-store"
 
-                # DB operational error must also return 503 with no-store.
+                # DB operational error -> 503 with no-store.
                 async def _boom(*_a, **_kw):
                     raise OperationalError("SELECT 1", {}, Exception("db down"))
 
                 monkeypatch.setattr("app.routes.guess.load_served_rodeo_cards", _boom)
-                resp_err = await client.get("/api/guess/rodeo/cards")
+                resp_err = await http.get("/api/guess/rodeo/cards")
                 assert resp_err.status_code == 503
                 assert resp_err.headers.get("cache-control") == "no-store"
         finally:

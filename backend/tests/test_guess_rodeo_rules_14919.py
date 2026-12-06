@@ -6,11 +6,12 @@ import ast
 from pathlib import Path
 
 from app.utils.guess_rodeo_rules import (
+    RODEO_MAX_NEW_CARDS_PER_RUN,
     RODEO_MAX_PERCENT,
+    RODEO_MAX_PER_TOPIC,
     RODEO_MIN_PERCENT,
     RODEO_STATEMENT_MAX_CHARS,
     RODEO_TOPICS,
-    build_rodeo_statement,
     is_dealable,
     rodeo_topic,
     statement_faults,
@@ -32,14 +33,36 @@ def test_guess_rodeo_rules_is_pure_no_db_network_or_llm_imports():
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.append(node.module)
     joined = "\n".join(imported)
-    for forbidden in ("sqlalchemy", "httpx", "aiohttp", "urllib", "requests", "openai", "anthropic", "app.models", "app.services"):
+    for forbidden in (
+        "sqlalchemy",
+        "httpx",
+        "aiohttp",
+        "urllib",
+        "requests",
+        "openai",
+        "anthropic",
+        "app.models",
+        "app.services",
+    ):
         assert forbidden not in joined
 
 
-def test_is_dealable_bounds_in_both_directions():
+def test_rodeo_constants_match_design():
     assert RODEO_MIN_PERCENT == 5
     assert RODEO_MAX_PERCENT == 95
+    assert RODEO_MAX_PER_TOPIC == 50
+    assert RODEO_MAX_NEW_CARDS_PER_RUN == 40
+    assert set(RODEO_TOPICS) == {
+        "Sports",
+        "Screen and music",
+        "Space and tech",
+        "World and money",
+    }
+
+
+def test_is_dealable_bounds_in_both_directions():
     assert is_dealable(5) is True
+    assert is_dealable(22) is True
     assert is_dealable(50) is True
     assert is_dealable(95) is True
     assert is_dealable(50.0) is True
@@ -57,12 +80,6 @@ def test_is_dealable_bounds_in_both_directions():
 
 
 def test_rodeo_topic_maps_eligible_profiles_and_drops_junk_or_niche():
-    assert set(RODEO_TOPICS) == {
-        "Sports",
-        "Screen and music",
-        "Space and tech",
-        "World and money",
-    }
     assert rodeo_topic({"topic": "sports", "audience_scope": "broad", "junk_flags": []}) == "Sports"
     assert rodeo_topic({"topic": "entertainment", "audience_scope": "mainstream", "junk_flags": []}) == "Screen and music"
     assert rodeo_topic({"topic": "culture", "audience_scope": "broad", "junk_flags": []}) == "Screen and music"
@@ -71,7 +88,6 @@ def test_rodeo_topic_maps_eligible_profiles_and_drops_junk_or_niche():
     assert rodeo_topic({"topic": "economics", "audience_scope": "broad", "junk_flags": []}) == "World and money"
     assert rodeo_topic({"topic": "geopolitics", "audience_scope": "broad", "junk_flags": []}) == "World and money"
 
-    # Rejects junk flags, niche/local/specialist scopes, local geography, low breadth, and ineligible topics.
     assert rodeo_topic({"topic": "sports", "audience_scope": "broad", "junk_flags": ["ladder"]}) is None
     assert rodeo_topic({"topic": "sports", "audience_scope": "niche", "junk_flags": []}) is None
     assert rodeo_topic({"topic": "politics", "audience_scope": "local", "junk_flags": []}) is None
@@ -83,10 +99,20 @@ def test_rodeo_topic_maps_eligible_profiles_and_drops_junk_or_niche():
     assert rodeo_topic(None) is None
 
 
-def test_statement_faults_enforces_statement_length_digits_venues_and_copy_bans():
+def test_statement_faults_pins_three_bad_shapes_and_three_good_ones():
+    # Three good shapes (natural plain statements)
+    assert statement_faults("Apple releases a foldable phone in 2027", "Hardware announcements") == []
+    assert statement_faults("The Kansas City Chiefs win the Super Bowl", "NFL playoffs") == []
     assert statement_faults("Taylor Swift wins Album of the Year", "Grammy Awards") == []
     assert statement_faults("U.S. inflation finishes the year above target", "Macro outlook") == []
 
+    # Three bad shapes pinned from #14931 review
+    assert "dash_joiner" in statement_faults("Chiefs — Super Bowl winner")
+    assert "dash_joiner" in statement_faults("Chiefs – Super Bowl winner")
+    assert "leading_not_colon" in statement_faults("Not: Apple releases a foldable phone in 2027")
+    assert "colon_label" in statement_faults("Boston Celtics: 2026 NBA Champion")
+
+    # Core structural & copy-ban checks
     assert "empty_prompt" in statement_faults("")
     assert "prompt_too_long" in statement_faults("x" * (RODEO_STATEMENT_MAX_CHARS + 1))
     assert "question_mark" in statement_faults("Will Taylor Swift win?")
@@ -103,12 +129,5 @@ def test_statement_faults_enforces_statement_length_digits_venues_and_copy_bans(
     assert "copy-blend" in statement_faults("World view blends sources")
     assert "copy-coming-soon" in statement_faults("Next race coming soon")
 
-    # Allowed ordinary compounds stay clean ("record book" exempted per copyBans).
-    assert statement_faults("Ohtani breaks the single-season record book", "MLB awards") == []
-
-
-def test_build_rodeo_statement_converts_binary_questions_to_clean_statements():
-    prompt, sub = build_rodeo_statement("Will Apple release a foldable phone in 2027?", "Yes")
-    assert statement_faults(prompt, sub) == []
-    assert "?" not in prompt
-    assert not prompt.startswith("Will ")
+    # Exempt ordinary compound ("record book") stays clean.
+    assert statement_faults("Ohtani breaks the single season record book", "MLB awards") == []

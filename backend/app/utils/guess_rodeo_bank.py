@@ -1,16 +1,20 @@
 """Stage 2 Rodeo bank maintenance and live-serve query logic (#14919, 671: A).
 
 Separates:
-1. ``refresh_guess_rodeo_cards_bank`` — background-only task that builds/retires
-   rows in ``guess_rodeo_cards`` from open Discover-profiled markets, storing
-   only statement words, topic, tags, and market/outcome links (never prices).
+1. ``refresh_guess_rodeo_cards_bank`` — background-only task that retires stale or
+   settled cards and writes new cards (max 40 per run, one small LLM call per new
+   card with the DB transaction closed before each call, up to 50 active cards per
+   topic). No template fallback is ever written.
 2. ``load_served_rodeo_cards`` — read-only route loader that joins active
    ``guess_rodeo_cards`` rows with open ``futures_markets`` / ``futures_outcomes``
-   to compute fresh live percentages (`5..95`) at serve time.
+   to compute fresh live percentages (``5..95``) at serve time.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -18,19 +22,24 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, FuturesOutcome, GuessRodeoCard
-from app.tasks.enrich_markets import _get_discover_llm_view
+from app.services.llm_request import complete_chat_detailed
+from app.utils.discover_llm_view import get_discover_llm_view
 from app.utils.guess_daily import MAX_OUTCOME_AGE, site_rendered_percent
 from app.utils.guess_rodeo_rules import (
+    RODEO_MAX_NEW_CARDS_PER_RUN,
     RODEO_MAX_PERCENT,
+    RODEO_MAX_PER_TOPIC,
     RODEO_MIN_LIVE_CARDS,
     RODEO_MIN_PERCENT,
     RODEO_MIN_PER_TOPIC,
+    RODEO_STATEMENT_MAX_CHARS,
     RODEO_TOPICS,
-    build_rodeo_statement,
     is_dealable,
     rodeo_topic,
     statement_faults,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class RodeoBankUnavailableError(RuntimeError):
@@ -71,6 +80,35 @@ def _fresh_outcome_percent(
     return int(pct)
 
 
+def _select_market_outcome(
+    outcomes: list[FuturesOutcome],
+    *,
+    now: datetime,
+) -> Optional[FuturesOutcome]:
+    """Pick the dealable outcome for one market without inverting Yes/No cards.
+
+    Binary Yes/No markets MUST always deal their ``"Yes"`` statement (even when
+    below 50%) so players do not learn to slide right; if ``"Yes"`` is missing,
+    stale, or outside ``5..95``, return ``None`` rather than flipping to ``"No"``.
+    Multi-outcome markets select the highest-probability fresh dealable leader.
+    """
+    if not outcomes:
+        return None
+    by_lower_name = {
+        str(out.name or "").strip().lower(): out for out in outcomes
+    }
+    if "yes" in by_lower_name and "no" in by_lower_name:
+        yes_out = by_lower_name["yes"]
+        if _fresh_outcome_percent(yes_out, now=now) is None:
+            return None
+        return yes_out
+
+    for out in outcomes:
+        if _fresh_outcome_percent(out, now=now) is not None:
+            return out
+    return None
+
+
 def _card_tags_from_profile(profile: dict[str, Any]) -> dict[str, Any]:
     tags: dict[str, Any] = {}
     for key in ("subtopic", "archetype", "audience_scope"):
@@ -85,14 +123,60 @@ def _card_tags_from_profile(profile: dict[str, Any]) -> dict[str, Any]:
     return tags
 
 
+def _parse_writer_json(text: str) -> tuple[str, str]:
+    cleaned = (text or "").strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", cleaned, flags=re.S)
+        if not match:
+            raise
+        data = json.loads(match.group(0))
+    if not isinstance(data, dict):
+        raise ValueError("Rodeo card writer must return a JSON object")
+    prompt = re.sub(r"\s+", " ", str(data.get("prompt") or "").strip())
+    sub = re.sub(r"\s+", " ", str(data.get("sub") or "").strip())
+    return prompt, sub
+
+
+def _build_writer_prompt(
+    *,
+    market_name: str,
+    outcome_name: str,
+    topic: str,
+    tags: dict[str, Any],
+) -> str:
+    context = tags.get("subtopic") or topic
+    return (
+        "Write one short, plain, grammatical English sentence stating the event that "
+        "happens if this prediction market resolves for the named outcome, plus a short "
+        "2-to-5-word context line.\n"
+        "Rules:\n"
+        "- Return compact JSON with exact keys `prompt` and `sub`.\n"
+        f"- `prompt` MUST be one grammatical sentence, <= {RODEO_STATEMENT_MAX_CHARS} chars, "
+        "present or near-future tense (e.g. 'Apple releases a foldable phone in 2027', "
+        "'The Kansas City Chiefs win the Super Bowl').\n"
+        "- No question marks, no percentages or decimals, no em/en dashes, no leading "
+        "'Not:', no 'Name: label' colons, and no prediction-market/betting venue or "
+        "jargon words.\n"
+        f"Topic: {topic} ({context})\n"
+        f"Market: {market_name}\n"
+        f"Outcome: {outcome_name}\n"
+    )
+
+
 async def refresh_guess_rodeo_cards_bank(
     db: AsyncSession,
     *,
     now_utc: Optional[datetime] = None,
-    max_cards: int = 200,
-    market_scan_limit: int = 1200,
+    client: Any = None,
+    max_per_topic: int = RODEO_MAX_PER_TOPIC,
+    max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
+    market_scan_limit: int = 1500,
 ) -> dict[str, Any]:
-    """Background task helper to populate ``guess_rodeo_cards`` and deactivate retired cards."""
+    """Maintain ``guess_rodeo_cards`` and write up to ``max_new_cards`` via small LLM calls."""
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
 
     markets = (
@@ -131,88 +215,77 @@ async def refresh_guess_rodeo_cards_bank(
         for out in all_outcomes:
             outcomes_by_market.setdefault(int(out.market_id), []).append(out)
 
-    candidates: list[dict[str, Any]] = []
-    seen_groups: set[str] = set()
+    existing_rows = (await db.scalars(select(GuessRodeoCard))).all()
+    existing_by_pair: dict[tuple[int, int], GuessRodeoCard] = {
+        (int(row.market_id), int(row.outcome_id)): row for row in existing_rows
+    }
+
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
+    keep_pairs: set[tuple[int, int]] = set()
+    seen_groups: set[str] = set()
+    upserted = 0
+    new_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
 
     for market in markets:
-        if len(candidates) >= max_cards:
-            break
         outcomes = outcomes_by_market.get(int(market.id), [])
         if not outcomes:
             continue
         outcome_names = [out.name for out in outcomes]
-        profile = _get_discover_llm_view(
+        profile = get_discover_llm_view(
             market.market_metadata, outcome_names=outcome_names
         )
         topic = rodeo_topic(profile)
         if topic is None or profile is None:
             continue
 
-        group_key = (market.group_id or "").strip()
-        if group_key:
-            if group_key in seen_groups:
-                continue
-
-        chosen: Optional[tuple[FuturesOutcome, str, str]] = None
-        for outcome in outcomes:
-            if _fresh_outcome_percent(outcome, now=now) is None:
-                continue
-            prompt, sub = build_rodeo_statement(market.name, outcome.name)
-            if statement_faults(prompt, sub):
-                continue
-            chosen = (outcome, prompt, sub)
-            break
-
-        if chosen is None:
+        selected = _select_market_outcome(outcomes, now=now)
+        if selected is None:
             continue
-        outcome, prompt, sub = chosen
-        if group_key:
-            seen_groups.add(group_key)
 
-        by_topic[topic] += 1
-        candidates.append(
-            {
-                "market_id": int(market.id),
-                "outcome_id": int(outcome.id),
-                "prompt": prompt,
-                "sub": sub,
-                "topic": topic,
-                "tags": _card_tags_from_profile(profile),
-                "active": True,
-                "version": 1,
-                "updated_at": now,
-            }
-        )
+        group_key = (market.group_id or "").strip()
+        if group_key and group_key in seen_groups:
+            continue
 
-    keep_pairs = {(c["market_id"], c["outcome_id"]) for c in candidates}
-    existing_rows = (
-        await db.scalars(select(GuessRodeoCard))
-    ).all()
-    existing_by_pair: dict[tuple[int, int], GuessRodeoCard] = {
-        (int(row.market_id), int(row.outcome_id)): row for row in existing_rows
-    }
-
-    upserted = 0
-    for cand in candidates:
-        pair = (cand["market_id"], cand["outcome_id"])
+        pair = (int(market.id), int(selected.id))
         existing = existing_by_pair.get(pair)
-        if existing is None:
-            db.add(GuessRodeoCard(**cand, created_at=now))
-            upserted += 1
-        else:
-            changed = (
+        tags = _card_tags_from_profile(profile)
+
+        if existing is not None:
+            if statement_faults(existing.prompt, existing.sub):
+                continue
+            if by_topic[topic] >= max_per_topic:
+                continue
+            if group_key:
+                seen_groups.add(group_key)
+            keep_pairs.add(pair)
+            by_topic[topic] += 1
+            if (
                 not existing.active
-                or existing.topic != cand["topic"]
-                or existing.tags != cand["tags"]
-            )
-            if changed:
-                # Wordings stay write-once so vetted cards do not drift under active play.
-                existing.topic = cand["topic"]
-                existing.tags = cand["tags"]
+                or existing.topic != topic
+                or existing.tags != tags
+            ):
+                # Statement wording stays write-once; only active/topic/tags sync.
+                existing.topic = topic
+                existing.tags = tags
                 existing.active = True
                 existing.updated_at = now
                 upserted += 1
+            continue
+
+        if by_topic[topic] + len(new_by_topic[topic]) >= max_per_topic:
+            continue
+        if group_key:
+            seen_groups.add(group_key)
+        new_by_topic[topic].append(
+            {
+                "market_id": int(market.id),
+                "outcome_id": int(selected.id),
+                "market_name": str(market.name or ""),
+                "outcome_name": str(selected.name or ""),
+                "topic": topic,
+                "tags": tags,
+            }
+        )
 
     deactivated = 0
     for pair, row in existing_by_pair.items():
@@ -221,14 +294,124 @@ async def refresh_guess_rodeo_cards_bank(
             row.updated_at = now
             deactivated += 1
 
+    # Close the read/maintenance transaction BEFORE calling any LLM.
     await db.commit()
 
+    # Round-robin across the 4 topics so a bounded 40-card batch advances every topic.
+    new_queue: list[dict[str, Any]] = []
+    topic_cursors = {t: 0 for t in RODEO_TOPICS}
+    while len(new_queue) < max_new_cards:
+        progressed = False
+        for topic in RODEO_TOPICS:
+            idx = topic_cursors[topic]
+            bucket = new_by_topic[topic]
+            if idx < len(bucket) and (by_topic[topic] < max_per_topic):
+                new_queue.append(bucket[idx])
+                topic_cursors[topic] = idx + 1
+                progressed = True
+                if len(new_queue) >= max_new_cards:
+                    break
+        if not progressed:
+            break
+
+    cards_written_new = 0
+    llm_calls = 0
+    llm_rejected = 0
+    llm_errors = 0
+
+    if client is not None and new_queue:
+        for cand in new_queue:
+            topic = cand["topic"]
+            if by_topic[topic] >= max_per_topic:
+                continue
+            llm_calls += 1
+            prompt_text = _build_writer_prompt(
+                market_name=cand["market_name"],
+                outcome_name=cand["outcome_name"],
+                topic=topic,
+                tags=cand["tags"],
+            )
+            try:
+                result = complete_chat_detailed(
+                    "guess_rodeo_writer",
+                    client,
+                    max_output_tokens=160,
+                    temperature=0.1,
+                    messages=[{"role": "user", "content": prompt_text}],
+                    response_format={"type": "json_object"},
+                )
+                content = result.response.choices[0].message.content or "{}"
+                card_prompt, card_sub = _parse_writer_json(content)
+            except Exception as exc:
+                llm_errors += 1
+                logger.warning(
+                    "Rodeo card writer failed for market=%s outcome=%s: %s",
+                    cand["market_id"],
+                    cand["outcome_id"],
+                    exc,
+                )
+                try:
+                    await db.rollback()
+                except Exception as rb_exc:
+                    logger.debug("Rollback after Rodeo card writer error: %s", rb_exc)
+                continue
+
+            faults = statement_faults(card_prompt, card_sub)
+            if faults:
+                llm_rejected += 1
+                logger.debug(
+                    "Rejected Rodeo card market=%s outcome=%s faults=%s prompt=%r",
+                    cand["market_id"],
+                    cand["outcome_id"],
+                    faults,
+                    card_prompt,
+                )
+                continue
+
+            db.add(
+                GuessRodeoCard(
+                    market_id=cand["market_id"],
+                    outcome_id=cand["outcome_id"],
+                    prompt=card_prompt,
+                    sub=card_sub,
+                    topic=topic,
+                    tags=cand["tags"],
+                    active=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await db.commit()
+            by_topic[topic] += 1
+            cards_written_new += 1
+            upserted += 1
+
+    cards_active = sum(by_topic.values())
+    if new_queue and client is None:
+        terminal = "failed" if cards_active == 0 else "partial"
+        reason = "llm_client_unavailable"
+    elif llm_calls > 0 and cards_written_new == 0 and llm_errors > 0:
+        terminal = "failed"
+        reason = "writer_failed"
+    elif llm_errors > 0:
+        terminal = "partial"
+        reason = f"llm_errors:{llm_errors}/{llm_calls}"
+    else:
+        terminal = "complete"
+        reason = "ok"
+
     return {
-        "terminal": "complete",
+        "terminal": terminal,
+        "reason": reason,
         "markets_scanned": len(markets),
-        "cards_active": len(candidates),
+        "cards_active": cards_active,
         "cards_upserted": upserted,
+        "cards_written_new": cards_written_new,
         "cards_deactivated": deactivated,
+        "llm_calls": llm_calls,
+        "llm_rejected": llm_rejected,
+        "llm_errors": llm_errors,
         "by_topic": by_topic,
     }
 

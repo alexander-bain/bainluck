@@ -16,6 +16,8 @@ RODEO_MAX_PERCENT = 95
 RODEO_STATEMENT_MAX_CHARS = 90
 RODEO_MIN_LIVE_CARDS = 60
 RODEO_MIN_PER_TOPIC = 10
+RODEO_MAX_PER_TOPIC = 50
+RODEO_MAX_NEW_CARDS_PER_RUN = 40
 
 RODEO_TOPICS: tuple[str, ...] = (
     "Sports",
@@ -54,6 +56,9 @@ _TOPIC_MAP: dict[str, str] = {
 }
 
 _PERCENT_OR_DECIMAL_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b|\d+\.\d+)", re.I)
+_DASH_JOINER_RE = re.compile(r"[—–]")
+_LEADING_NOT_COLON_RE = re.compile(r"^\s*not\s*:", re.I)
+_COLON_LABEL_RE = re.compile(r"^[^:]{1,60}:\s+\S")
 _SENTENCE_SPLIT_RE = re.compile(
     r"(?<!\bU\.S)(?<!\bU\.K)(?<!\bD\.C)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)"
     r"[.!]\s+[A-Za-z0-9\"'(]"
@@ -215,6 +220,17 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
     if _PERCENT_OR_DECIMAL_RE.search(combined):
         faults.append("percent_or_decimal")
 
+    if _DASH_JOINER_RE.search(combined):
+        faults.append("dash_joiner")
+
+    if _LEADING_NOT_COLON_RE.match(prompt_clean) or (
+        sub_clean and _LEADING_NOT_COLON_RE.match(sub_clean)
+    ):
+        faults.append("leading_not_colon")
+
+    if _COLON_LABEL_RE.match(prompt_clean):
+        faults.append("colon_label")
+
     for rule_id, pattern in _VENUE_PATTERNS:
         if pattern.search(combined):
             faults.append(rule_id)
@@ -224,39 +240,3 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
             faults.append(rule_id)
 
     return faults
-
-
-def build_rodeo_statement(
-    market_name: str, outcome_name: str
-) -> tuple[str, str]:
-    """Derive a candidate ``(prompt, sub)`` statement pair from market and outcome names."""
-    market_clean = re.sub(r"\s+", " ", (market_name or "").strip()).rstrip("?")
-    outcome_clean = re.sub(r"\s+", " ", (outcome_name or "").strip()).rstrip("?")
-
-    if outcome_clean.lower() in {"yes", "no"}:
-        if outcome_clean.lower() == "yes":
-            # Turn a leading auxiliary question like "Will X happen" into a plain statement.
-            prompt = re.sub(r"^(?:Will|Is|Are|Does|Do|Can)\s+", "", market_clean, flags=re.I)
-            if prompt and prompt[0].islower():
-                prompt = prompt[0].upper() + prompt[1:]
-        else:
-            prompt = f"Not: {market_clean}"
-        return prompt, ""
-
-    if not market_clean:
-        return outcome_clean, ""
-    if not outcome_clean or outcome_clean.lower() == market_clean.lower():
-        return market_clean, ""
-
-    lower_market = market_clean.lower()
-    if any(
-        token in lower_market
-        for token in ("champion", "championship", "winner", "win ", "mvp", "award", "nominee")
-    ):
-        prompt = f"{outcome_clean}: {market_clean}"
-    else:
-        prompt = f"{outcome_clean} — {market_clean}"
-
-    if len(prompt) <= RODEO_STATEMENT_MAX_CHARS:
-        return prompt, ""
-    return outcome_clean, market_clean
