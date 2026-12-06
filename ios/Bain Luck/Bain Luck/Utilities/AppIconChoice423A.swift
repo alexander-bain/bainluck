@@ -10,6 +10,7 @@ nonisolated enum AppIconChoice423A: String, CaseIterable, Identifiable, Sendable
     case original
     case winter
     case newYearsEve
+    case happy
 
     var id: String { rawValue }
 
@@ -19,6 +20,7 @@ nonisolated enum AppIconChoice423A: String, CaseIterable, Identifiable, Sendable
         case .original: return "Original"
         case .winter: return "Winter"
         case .newYearsEve: return "New Year's Eve"
+        case .happy: return "Happy"
         }
     }
 
@@ -29,6 +31,7 @@ nonisolated enum AppIconChoice423A: String, CaseIterable, Identifiable, Sendable
         case .original: return nil
         case .winter: return "AppIconWinter"
         case .newYearsEve: return "AppIconNewYearsEve"
+        case .happy: return "AppIconHappy"
         }
     }
 
@@ -38,6 +41,7 @@ nonisolated enum AppIconChoice423A: String, CaseIterable, Identifiable, Sendable
         case .original: return "AppIconPreviewOriginal"
         case .winter: return "AppIconPreviewWinter"
         case .newYearsEve: return "AppIconPreviewNewYearsEve"
+        case .happy: return "AppIconPreviewHappy"
         }
     }
 

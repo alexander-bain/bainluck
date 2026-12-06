@@ -21,9 +21,18 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
     func testBundleDefaultsKeep423AListIntactAndRecordStandingWithoutSilentSwitchBeforeArtworkArrives() {
         XCTAssertEqual(
             AppIconChoice423A.alternateIconNames,
-            ["AppIconWinter", "AppIconNewYearsEve"]
+            ["AppIconWinter", "AppIconNewYearsEve", "AppIconHappy"]
         )
-        XCTAssertFalse(DailyGameWinnerCrownIcon640A.isArtworkInstalled())
+        XCTAssertTrue(DailyGameWinnerCrownIcon640A.isArtworkInstalled())
+        XCTAssertFalse(
+            DailyGameWinnerCrownIcon640A.isArtworkInstalled(bundleInfo: [
+                "CFBundleIcons": [
+                    "CFBundleAlternateIcons": [
+                        "AppIconWinter": [:],
+                    ]
+                ]
+            ])
+        )
 
         XCTAssertTrue(
             DailyGameWinnerCrownIcon640A.isArtworkInstalled(bundleInfo: [
@@ -43,7 +52,7 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
         let crownSwitch = DailyGameWinnerCrownSwitch640A(
             defaults: defaults,
             supportsAlternateIcons: { true },
-            isArtworkInstalled: { DailyGameWinnerCrownIcon640A.isArtworkInstalled() },
+            isArtworkInstalled: { false },
             currentIconName: { nil },
             setIconName: { calls.append($0) }
         )
@@ -152,11 +161,10 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
             setIconName: { _ in }
         )
 
-        // Unearned & inactive: list has only the 423: A options.
-        XCTAssertEqual(
-            AppIconListOption640A.availableOptions(crownUnlocked: false, activeAlternateIconName: nil),
-            AppIconChoice423A.allCases.map(AppIconListOption640A.standard)
-        )
+        // Unearned & inactive: list has only the 423: A options (Original, Winter, New Year's Eve, Happy).
+        let lockedOptions = AppIconListOption640A.availableOptions(crownUnlocked: false, activeAlternateIconName: nil)
+        XCTAssertEqual(lockedOptions, AppIconChoice423A.allCases.map(AppIconListOption640A.standard))
+        XCTAssertEqual(lockedOptions.count, 4)
 
         // Earned once -> stays in the player's list even after switching back to Original.
         _ = crownStore.recordGroupStanding(dayPT: "2026-12-04", isDayGroupWinner: true)
@@ -164,6 +172,7 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
             crownUnlocked: crownStore.isCrownEarned && crownStore.canApplyCrown,
             activeAlternateIconName: switcher.currentIconName()
         )
+        XCTAssertEqual(optionsWhileWearing.count, 5)
         XCTAssertTrue(optionsWhileWearing.contains(.crown))
 
         XCTAssertEqual(AppIconListOption640A.from(alternateIconName: current), .crown)
