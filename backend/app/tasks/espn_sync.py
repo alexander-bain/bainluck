@@ -7619,6 +7619,10 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         write_tags as write_twin_tags,
     )
     from app.utils.tennis_twin_pairs import TwinTag
+    from app.utils.tennis_player_identity import (
+        anchored_tennis_players,
+        bind_tennis_match_players,
+    )
     import asyncio as _asyncio
 
     stats: dict = {
@@ -8115,6 +8119,23 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                     event.commence_time, event.commence_time_source = carried[event.id]
                     stats["start_carried_from_ghost"] += 1
                 competition = by_id[comp_id]
+                if (
+                    getattr(event, "home_team_id", None) is None
+                    or getattr(event, "away_team_id", None) is None
+                ):
+                    players = anchored_tennis_players(ours, competition)
+                    if players is not None:
+                        event_id = event.id
+                        try:
+                            async with _step_savepoint(session):
+                                linked = await bind_tennis_match_players(
+                                    session, event_id, comp_id, players
+                                )
+                            if linked:
+                                stats["player_links_written"] = stats.get("player_links_written", 0) + 1
+                        except Exception as exc:
+                            stats["player_link_errors"] = stats.get("player_link_errors", 0) + 1
+                            logger.warning("Tennis player link refused for event %s: %s", event_id, exc)
 
                 # REPORTED BEFORE IT IS REPAIRED. The contradiction is counted
                 # against the state we found, so the needle measures the defect
