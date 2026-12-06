@@ -270,37 +270,66 @@ describe("#14893 — website group link persistence, canonical/OG URL, and signe
     host.parentNode?.removeChild?.(host);
   });
 
-  it("(b) carries valid group and day in canonical and openGraph.url, and stays bare when missing or invalid", async () => {
+  it("(b) carries valid group, day, n, s, and #14758 share tags in canonical and openGraph.url, and drops invalid or extra params", async () => {
     expect(buildGuessSharePageUrl({ rawGroup: "grpfriend1", rawDay: "2026-12-05" })).toBe(
       "/guess?group=grpfriend1&day=2026-12-05",
     );
-    expect(buildGuessSharePageUrl({ rawGroup: "BAD!", rawDay: "not-a-day" })).toBe("/guess");
+    expect(
+      buildGuessSharePageUrl({
+        rawGroup: "BAD!",
+        rawDay: "not-a-day",
+        rawName: "Kalshi",
+        rawScore: "99999",
+        maxScore: 250,
+        rawUtmSource: "bad space",
+        rawUtmMedium: "<script>",
+        rawUtmCampaign: "bad tag",
+        rawContentType: "bogus",
+        rawItemId: "<script>",
+      }),
+    ).toBe("/guess");
 
+    const expectedFullUrl =
+      "/guess?group=grpfriend1&day=2026-12-05&n=Maya&s=165&utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-05";
     const meta = buildGuessShareMetadata({
       pack: DAILY_PACK,
       rawName: "Maya",
-      rawScore: "243",
+      rawScore: "165",
       rawDay: "2026-12-05",
       rawGroup: "grpfriend1",
+      rawUtmSource: "share",
+      rawUtmMedium: "web",
+      rawUtmCampaign: "game",
+      rawContentType: "game",
+      rawItemId: "2026-12-05",
     });
-    expect(meta.alternates).toEqual({ canonical: "/guess?group=grpfriend1&day=2026-12-05" });
-    expect(meta.openGraph?.url).toBe("/guess?group=grpfriend1&day=2026-12-05");
+    expect(meta.alternates).toEqual({ canonical: expectedFullUrl });
+    expect(meta.openGraph?.url).toBe(expectedFullUrl);
 
     const bareMeta = buildGuessShareMetadata({ pack: DAILY_PACK });
     expect(bareMeta.alternates).toEqual({ canonical: "/guess" });
     expect(bareMeta.openGraph?.url).toBe("/guess");
 
+    // Preview read via Next page generateMetadata (fails on master, which returns bare "/guess").
+    const expectedNativeUrl =
+      "/guess?group=grpfriend1&day=2026-12-05&n=Maya&s=165&utm_source=share&utm_medium=native&utm_campaign=game&content_type=game&item_id=2026-12-05";
     global.fetch = jest.fn(async () => jsonResp(200, { pack: DAILY_PACK })) as unknown as typeof fetch;
     const generated = await generateMetadata({
       searchParams: Promise.resolve({
         group: "grpfriend1",
         day: "2026-12-05",
         n: "Maya",
-        s: "243",
-      }),
+        s: "165",
+        utm_source: "share",
+        utm_medium: "native",
+        utm_campaign: "game",
+        content_type: "game",
+        item_id: "2026-12-05",
+        extra: "drop-me",
+      } as Record<string, string>),
     });
-    expect(generated.alternates).toEqual({ canonical: "/guess?group=grpfriend1&day=2026-12-05" });
-    expect(generated.openGraph?.url).toBe("/guess?group=grpfriend1&day=2026-12-05");
+    expect(generated.alternates).toEqual({ canonical: expectedNativeUrl });
+    expect(generated.openGraph?.url).toBe(expectedNativeUrl);
   });
 
   it("(a) persists arriving group per day, preserves it in Play nav tabs, and restores it on bare /guess before card 1", async () => {

@@ -6,6 +6,18 @@ import { fullPoints } from "./engine";
 import type { GamePack, PackCard } from "./types";
 
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UTM_TAG_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const ITEM_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const OUTGOING_SHARE_CONTENT_TYPES = new Set([
+  "event",
+  "futures",
+  "grid",
+  "collection",
+  "game",
+  "scorecard",
+  "my_odds",
+  "challenge",
+]);
 
 export const DEFAULT_GUESS_TITLE = "Guess the Chance";
 export const PLAIN_GUESS_DESCRIPTION =
@@ -405,21 +417,53 @@ export function buildGuessShareImageUrl(input: {
   return `/guess/share-image?${params.toString()}`;
 }
 
+function cleanTagParam(raw: string | string[] | null | undefined, pattern: RegExp): string | null {
+  const val = firstParam(raw);
+  return val && pattern.test(val) ? val : null;
+}
+
 export function buildGuessSharePageUrl(input: {
   rawGroup?: string | string[] | null;
   rawDay?: string | string[] | null;
+  challenge?: ChallengeMetaParams;
+  rawName?: string | string[] | null;
+  rawScore?: string | string[] | null;
+  maxScore?: number;
+  rawUtmSource?: string | string[] | null;
+  rawUtmMedium?: string | string[] | null;
+  rawUtmCampaign?: string | string[] | null;
+  rawContentType?: string | string[] | null;
+  rawItemId?: string | string[] | null;
 }): string {
   const cleanGroup = firstParam(input.rawGroup)?.trim() ?? "";
   const validGroup = isValidGroupCode(cleanGroup) ? cleanGroup : null;
   const cleanDay = firstParam(input.rawDay)?.trim() ?? "";
   const validDay = ISO_DAY_RE.test(cleanDay) ? cleanDay : null;
+  const challenge =
+    input.challenge ??
+    parseChallengeParams(
+      input.rawName,
+      input.rawScore,
+      typeof input.maxScore === "number" ? input.maxScore : -1,
+    );
+  const utmSource = cleanTagParam(input.rawUtmSource, UTM_TAG_RE);
+  const utmMedium = cleanTagParam(input.rawUtmMedium, UTM_TAG_RE);
+  const utmCampaign = cleanTagParam(input.rawUtmCampaign, UTM_TAG_RE);
+  const rawContentType = firstParam(input.rawContentType);
+  const contentType =
+    rawContentType && OUTGOING_SHARE_CONTENT_TYPES.has(rawContentType) ? rawContentType : null;
+  const itemId = cleanTagParam(input.rawItemId, ITEM_ID_RE);
+
   const params = new URLSearchParams();
-  if (validGroup) {
-    params.set("group", validGroup);
-  }
-  if (validDay) {
-    params.set("day", validDay);
-  }
+  if (validGroup) params.set("group", validGroup);
+  if (validDay) params.set("day", validDay);
+  if (challenge.name !== null) params.set("n", challenge.name);
+  if (challenge.score !== null) params.set("s", String(challenge.score));
+  if (utmSource) params.set("utm_source", utmSource);
+  if (utmMedium) params.set("utm_medium", utmMedium);
+  if (utmCampaign) params.set("utm_campaign", utmCampaign);
+  if (contentType) params.set("content_type", contentType);
+  if (itemId) params.set("item_id", itemId);
   const qs = params.toString();
   return qs ? `/guess?${qs}` : "/guess";
 }
@@ -430,8 +474,18 @@ export function buildGuessShareMetadata(input: {
   rawScore?: string | string[] | null;
   rawDay?: string | string[] | null;
   rawGroup?: string | string[] | null;
+  rawUtmSource?: string | string[] | null;
+  rawUtmMedium?: string | string[] | null;
+  rawUtmCampaign?: string | string[] | null;
+  rawContentType?: string | string[] | null;
+  rawItemId?: string | string[] | null;
 }): Metadata {
   const picked = input.pack ? pickPreviewSubjects(input.pack.cards) : null;
+  const validatedChallenge = parseChallengeParams(
+    input.rawName,
+    input.rawScore,
+    input.pack ? maxPackScore(input.pack) : -1,
+  );
 
   let shareTitle = DEFAULT_GUESS_TITLE;
   let shareDescription = PLAIN_GUESS_DESCRIPTION;
@@ -441,11 +495,7 @@ export function buildGuessShareMetadata(input: {
     const [a, b, c] = picked.subjects;
     const nMore = picked.remaining;
     const subjectList = `${a}, ${b}, ${c} and ${nMore} more`;
-    challenge = parseChallengeParams(
-      input.rawName,
-      input.rawScore,
-      maxPackScore(input.pack),
-    );
+    challenge = validatedChallenge;
 
     if (challenge.score !== null && challenge.name !== null) {
       shareTitle = `${challenge.name} scored ${challenge.score}. Can you beat it?`;
@@ -460,7 +510,16 @@ export function buildGuessShareMetadata(input: {
     }
   }
 
-  const pageUrl = buildGuessSharePageUrl({ rawGroup: input.rawGroup, rawDay: input.rawDay });
+  const pageUrl = buildGuessSharePageUrl({
+    rawGroup: input.rawGroup,
+    rawDay: input.rawDay,
+    challenge: validatedChallenge,
+    rawUtmSource: input.rawUtmSource,
+    rawUtmMedium: input.rawUtmMedium,
+    rawUtmCampaign: input.rawUtmCampaign,
+    rawContentType: input.rawContentType,
+    rawItemId: input.rawItemId,
+  });
   const imageUrl = buildGuessShareImageUrl({ challenge, rawDay: input.rawDay });
 
   return {
