@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -11,10 +12,18 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOLS_RELEASE = REPO_ROOT / "tools" / "release"
-if str(TOOLS_RELEASE) not in sys.path:
-    sys.path.insert(0, str(TOOLS_RELEASE))
+SELECTOR_PATH = TOOLS_RELEASE / "pr_impact_tests.py"
 
-import pr_impact_tests as pr_impact  # noqa: E402
+
+def _load_pr_impact():
+    spec = importlib.util.spec_from_file_location("pr_impact_tests_under_test", SELECTOR_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+pr_impact = _load_pr_impact()
 
 CI_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 # Split directory tokens ONLY for temporary synthetic fixture paths under
