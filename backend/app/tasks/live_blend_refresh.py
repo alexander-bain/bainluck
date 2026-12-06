@@ -4439,6 +4439,7 @@ class LiveBlendRefresher:
         staged, stored_wall = (
             self._receipt_call(receipts.take_staged) if receipts is not None else None
         ) or ({}, None)
+        self._retry_unbound_preview()
         self._roll_preview_receipt()
         self._wake_book_refused(now)
         retry = set(self._lock_retry)
@@ -4973,9 +4974,22 @@ class LiveBlendRefresher:
                     # order; waiting stamps cannot hold every fresh sibling
                     # behind their row locks. No population-sized fanout.
                     event_ids = iter(ordered)
+                    initial_events = [
+                        next(event_ids)
+                        for _ in range(min(FRESH_STAMP_WORKERS, len(ordered)))
+                    ]
+                    initial_to_start = len(initial_events)
+                    initial_started = asyncio.Event()
 
                     async def fresh_worker(initial_event_id):
+                        nonlocal initial_to_start
+                        initial_to_start -= 1
+                        if initial_to_start == 0:
+                            initial_started.set()
                         await stamp_event(initial_event_id)
+                        # A fast stamp must let the other initial IDs start
+                        # before it takes another from the ordered tail.
+                        await initial_started.wait()
                         for event_id in event_ids:
                             # Another stamp/publication may have waited since
                             # preparation. Read current quotes and their actual
@@ -4983,13 +4997,6 @@ class LiveBlendRefresher:
                             # Cost: one joined read per queued fresh event.
                             await stamp_event(event_id, read_current=True)
 
-                    # Claim every initial ID before scheduling any worker:
-                    # even a worker completing without yielding cannot consume
-                    # a sibling's initial prepared slot. No population fanout.
-                    initial_events = [
-                        next(event_ids)
-                        for _ in range(min(FRESH_STAMP_WORKERS, len(ordered)))
-                    ]
                     workers = {
                         asyncio.create_task(fresh_worker(event_id))
                         for event_id in initial_events
@@ -5373,6 +5380,7 @@ class LiveBlendRefresher:
             if self.receipts is not None:
                 # #10090: a quiet flush still closes a finished minute.
                 self._receipt_call(self.receipts.roll)
+            self._retry_unbound_preview()
             self._roll_preview_receipt()
             return self.stats
         return await self.refresh(
@@ -10543,19 +10551,33 @@ class LiveBlendRefresher:
             self._preview_unbound_skips = 0
             self._preview_unbound_logged_at = now
 
-    async def _skip_unbound_preview(self, preview) -> bool:
-        """Retry the startup claim at most every 30s while the authority is unbound."""
+    def _retry_unbound_preview(self) -> None:
+        """Let the worker's maintenance task own retries after the startup claim."""
+        retry_at = self._preview_bind_retry_at
+        if retry_at is None or self._preview_maintenance_closed:
+            return
+        now = _mono()
+        task = self._preview_maintenance_task
+        if now < retry_at or (task is not None and not task.done()):
+            return
+
+        from app.utils.blend_preview import registry
+
+        preview = registry()
+        if (getattr(preview, "authority", False) is not None
+                or _is_preview_authority_stopped(preview)):
+            return
+        self._preview_bind_retry_at = now + PREVIEW_AUTHORITY_BIND_RETRY_S
+        self._preview_maintenance_task = asyncio.create_task(
+            self.claim_preview_display(budget_s=PREVIEW_ADMISSION_READ_BUDGET_S),
+            name=f"preview-authority-bind-{self.source}",
+        )
+
+    def _skip_unbound_preview(self, preview) -> bool:
         if getattr(preview, "authority", False) is None and not _is_preview_authority_stopped(preview):
-            now = _mono()
-            if self._preview_bind_retry_at is not None and now < self._preview_bind_retry_at:
-                self._note_unbound_preview(now)
-                return True
-            self._preview_bind_retry_at = now + PREVIEW_AUTHORITY_BIND_RETRY_S
-            await self.claim_preview_display(budget_s=PREVIEW_ADMISSION_READ_BUDGET_S)
-            if preview.authority is None and not _is_preview_authority_stopped(preview):
-                return True
-        if self._preview_bind_retry_at is not None or self._preview_unbound_logged_at is not None:
-            self._preview_bind_retry_at = None
+            self._note_unbound_preview(_mono())
+            return True
+        if self._preview_unbound_logged_at is not None:
             self._preview_unbound_logged_at = None
             self._preview_unbound_skips = 0
         return False
@@ -10568,7 +10590,7 @@ class LiveBlendRefresher:
         worker has not previewed yet, instead of an old process's first frame
         in its final drain fencing the replacement for life. A no-op unless
         this arm previews, and when this process already holds an epoch.
-        An unbound worker retries on its first flush, then on the bind cadence.
+        Flushes schedule a retry after the bind interval if still unbound.
         """
         if not self.preview:
             return None
@@ -10579,6 +10601,8 @@ class LiveBlendRefresher:
         if _is_preview_authority_stopped(preview):
             self._note_preview_authority_stopped("claim", preview)
             return None
+        if getattr(preview, "authority", False) is None:
+            self._preview_bind_retry_at = _mono() + PREVIEW_AUTHORITY_BIND_RETRY_S
         try:
             async with asyncio.timeout(budget_s):
                 if preview.claim_lock is None:
@@ -11090,7 +11114,7 @@ class LiveBlendRefresher:
         if _is_preview_authority_stopped(preview):
             self._note_preview_authority_stopped("admission", preview)
             return None
-        if await self._skip_unbound_preview(preview):
+        if self._skip_unbound_preview(preview):
             return None
         self._start_preview_maintenance()
         try:
@@ -11197,7 +11221,7 @@ class LiveBlendRefresher:
         from app.utils.blend_preview import registry
 
         preview = registry()
-        if await self._skip_unbound_preview(preview):
+        if self._skip_unbound_preview(preview):
             return []
         idle = [item for item in items if item.get("ledger_op") in ("retire_idle", "retire_policy")]
         if not idle and len(items) > PREVIEW_PUBLISH_CHUNK:
@@ -11315,7 +11339,7 @@ class LiveBlendRefresher:
         from app.utils.blend_preview import registry
 
         preview = registry()
-        if await self._skip_unbound_preview(preview):
+        if self._skip_unbound_preview(preview):
             return
         if prepare_frames is None and len(frames) > PREVIEW_PUBLISH_CHUNK:
             # #10090: a big batch (a capacity pass, a settlement sweep) takes the

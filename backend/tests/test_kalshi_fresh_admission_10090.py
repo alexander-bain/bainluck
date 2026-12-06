@@ -336,8 +336,10 @@ async def test_debt_rides_the_door_one_event_at_a_time_while_the_call_lives_on(
 
 
 async def test_cancelling_a_call_with_debt_in_flight_leaves_every_unstamped_event_owed(
-    monkeypatch,
+    monkeypatch, one_event_per_stamp,
 ):
+    # _held_reads parks singleton reads. Pin that shape so a batched read
+    # cannot commit these events before the test cancels the call.
     x = refresher_rig(monkeypatch, count=4, block=True, blocked=(1,))
     holds = _held_reads(x, 2, 3)
     running = asyncio.create_task(x.r.refresh([1], flush_started=1000))

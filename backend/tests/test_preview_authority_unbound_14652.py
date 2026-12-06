@@ -1,5 +1,6 @@
 """An unbound DNPL worker keeps preview work off the flush path."""
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import logging
@@ -18,6 +19,7 @@ from tests.test_blend_preview_ledger_tsp1_10090 import redis_kwargs  # noqa: F40
 from tests.test_dnpl_authority_registry_10090 import proposal, read_wire
 from tests.test_dnpl_redis_authority_10090 import initial, rig  # noqa: F401
 from tests.test_preview_authority_stopped_backoff_14652 import _make_registry
+from tests.test_single_event_commit_10090 import rig as refresher_rig
 
 
 LOGGER = live_blend_refresh.__name__
@@ -44,8 +46,12 @@ async def test_unbound_preview_flushes_skip_redis_and_throttle_logs(
     monkeypatch.setattr(worker, "_client", client)
     caplog.set_level(logging.INFO, logger=LOGGER)
 
+    assert await worker.claim_preview_display() is None
     for index in range(1_000):
         now[0] = 100.0 + index / 10
+        await worker.refresh_pending()
+        if index and index % 300 == 0:
+            await worker._preview_maintenance_task
         assert await worker._preview_admission_read() is None
         assert await worker._prepare_ledger_previews([{"ledger_op": "settle"}]) == []
         await worker._publish_previews([], prepare_frames=prepare)
@@ -110,17 +116,20 @@ async def test_preparing_worker_binds_and_publishes_on_the_next_retry(monkeypatc
 
     assert await worker.claim_preview_display() is None
     assert await worker._preview_admission_read() is None
-    assert samples == [100.0, 100.0]
+    assert samples == [100.0]
 
     control[0] = ready
     clock[0] = 129.9
+    await worker.refresh_pending()
     assert await worker._preview_admission_read() is None
     assert reg.authority is None
 
     clock[0] = 130.0
+    await worker.refresh_pending()
+    await worker._preview_maintenance_task
     ticket = await worker._preview_admission_read()
     assert ticket is not None
-    assert samples == [100.0, 100.0, 130.0]
+    assert samples == [100.0, 130.0]
     assert reg.authority == ready
     async with client.pubsub() as listener:
         await listener.subscribe(event_channel(42))
@@ -134,5 +143,34 @@ async def test_preparing_worker_binds_and_publishes_on_the_next_retry(monkeypatc
     assert receipt.authority == ready
     assert worker.preview_stats["published"] == 1
     clock[0] = 160.0
+    await worker.refresh_pending()
     assert await worker._preview_admission_read() is not None
-    assert samples == [100.0, 100.0, 130.0]
+    assert samples == [100.0, 130.0]
+
+
+@pytest.mark.asyncio
+async def test_slow_preview_bind_retry_does_not_hold_normal_publication(monkeypatch):
+    x = refresher_rig(monkeypatch)
+    reg = AuthorityLedgerRegistry(sources=SOURCES)
+    clock = [100.0]
+    started = asyncio.Event()
+
+    monkeypatch.setattr(blend_preview, "registry", lambda: reg)
+    monkeypatch.setattr(live_blend_refresh, "_mono", lambda: clock[0])
+    monkeypatch.setattr(x.r, "_client", Mock(side_effect=ConnectionError))
+    assert await x.r.claim_preview_display() is None
+
+    async def slow_claim(*, budget_s):
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(x.r, "claim_preview_display", slow_claim)
+    clock[0] = 130.0
+    try:
+        await asyncio.wait_for(x.r.refresh([1, 2, 3]), timeout=2)
+        assert started.is_set()
+        assert x.published == [1, 2, 3]
+        assert not x.r._preview_maintenance_task.done()
+    finally:
+        await x.r._close_preview_maintenance()
+    assert x.r._preview_maintenance_task.cancelled()
