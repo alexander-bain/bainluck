@@ -285,8 +285,12 @@ final class FuturesDetailSumsTo100_8097Tests: XCTestCase {
         )
 
         XCTAssertTrue(
-            source.contains("futuresDetailRenderedPercents(market.outcomes)[leader.id]"),
+            source.contains("futuresDetailRenderedPercents(market.outcomes)[targetOutcome.id]"),
             "the share sentence must quote the same integer the page prints"
+        )
+        XCTAssertTrue(
+            source.contains("formatOpenShareProbability656A(prob, renderedPercent: rendered)"),
+            "the share sentence formatter must receive the market's renderedPercent decision"
         )
 
         // The decision is taken over the SERVED field. `sortedOutcomes` is the
