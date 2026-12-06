@@ -945,10 +945,35 @@ struct DailyGameView12619: View {
     }
 
     private func roastLine(for card: DailyGameCard12619, guess: Int?) -> String? {
-        DailyGameRoast14803.renderLine(
+        let localName = savedBoardNameState ?? groupStore.boardName ?? playerName
+        if case .loaded(let board) = groupBoardVM.state, !board.entries.isEmpty {
+            let localClean = DailyGameChallengeLink639A.cleanNickname(localName) ?? "You"
+            var players: [DailyGameRoastPlayer14803] = board.entries.compactMap { entry in
+                guard !entry.answers.isEmpty else { return nil }
+                return DailyGameRoastPlayer14803(name: entry.nickname, guesses: entry.answers)
+            }
+            if let guess,
+               !players.contains(where: { $0.name.caseInsensitiveCompare(localClean) == .orderedSame }) {
+                var guesses = vm.answers
+                if vm.currentIndex >= 0 && vm.currentIndex < guesses.count {
+                    guesses[vm.currentIndex] = guess
+                } else if vm.currentIndex == guesses.count {
+                    guesses.append(guess)
+                }
+                players.append(DailyGameRoastPlayer14803(name: localClean, guesses: guesses))
+            }
+            if players.count >= 2 {
+                return DailyGameRoast14803.renderLine(
+                    for: card,
+                    cardIndex: vm.currentIndex,
+                    players: players
+                )
+            }
+        }
+        return DailyGameRoast14803.renderLine(
             for: card,
             guess: guess,
-            playerName: savedBoardNameState ?? groupStore.boardName ?? playerName
+            playerName: localName
         )
     }
 
