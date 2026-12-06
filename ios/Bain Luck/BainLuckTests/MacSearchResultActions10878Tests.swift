@@ -153,7 +153,7 @@ final class MacSearchResultActions10878Tests: XCTestCase {
                 )
             }
         }
-        XCTAssertEqual(menus.count, 6, "two game sites, three market sites, one collection site — mark any new one")
+        XCTAssertEqual(menus.count, 7, "two game sites, four market sites, one collection site — mark any new one")
         XCTAssertEqual(menus.filter { $0.hasPrefix(".eventDetail(") }.count, 2)
     }
 
