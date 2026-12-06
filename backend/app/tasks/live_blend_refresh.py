@@ -611,6 +611,10 @@ def forget_preview_outcomes(refresher, outcome_ids) -> None:
 
 #: A preview batch larger than this is published in chunks (see `_publish_previews`).
 PREVIEW_PUBLISH_CHUNK = 8
+#: Distinct budgets (#14652 / #14929): cross-source `claim_lock` contention must
+#: not consume the Redis execution budget and falsely force a reconnect.
+PREVIEW_PUBLISH_LOCK_WAIT_S = 1.0
+PREVIEW_PUBLISH_EXEC_TIMEOUT_S = 2.0
 
 #: #10090: a claim-lock hold longer than this is logged with what it held, at
 #: most `LONG_CLAIM_HOLD_LOGS` times a minute (`_note_claim_hold`).
@@ -11367,23 +11371,28 @@ class LiveBlendRefresher:
         if _is_preview_authority_stopped(preview):
             self._note_preview_authority_stopped("publication", preview)
             return
+        phase = "lock_wait"
+        lock_asked = _mono()
+        lock_wait_ms = 0.0
         try:
             owner_key = fence_owner_key(self.source)
-            async with asyncio.timeout(1):
-                if preview.claim_lock is None:
-                    preview.claim_lock = _new_claim_lock()
-                pool = self._client().connection_pool
-                lock_asked = _mono()
-                # #10090: a receipt preview (the price a reader waits for) is
-                # handed the lock before stamp work (`PriorityLock`).
-                urgent = getattr(preview.claim_lock, "urgent", None)
-                async with (urgent() if refused is not None and urgent is not None
-                            else preview.claim_lock):
+            if preview.claim_lock is None:
+                preview.claim_lock = _new_claim_lock()
+            # #10090: a receipt preview (the price a reader waits for) is
+            # handed the lock before stamp work (`PriorityLock`).
+            urgent = getattr(preview.claim_lock, "urgent", None)
+            lock_cm = urgent() if refused is not None and urgent is not None else preview.claim_lock
+            async with contextlib.AsyncExitStack() as lock_stack:
+                async with asyncio.timeout(PREVIEW_PUBLISH_LOCK_WAIT_S):
+                    await lock_stack.enter_async_context(lock_cm)
+                waited = _mono() - lock_asked
+                lock_wait_ms = waited * 1000.0
+                phase = "publish"
+                async with asyncio.timeout(PREVIEW_PUBLISH_EXEC_TIMEOUT_S):
                     if _is_preview_authority_stopped(preview):
                         self._note_preview_authority_stopped("publication", preview)
                         return
                     if prepare_frames is not None:
-                        waited = _mono() - lock_asked
                         lw = self._receipt_lock_wait
                         lw[0] += 1
                         lw[1] += waited
@@ -11391,6 +11400,7 @@ class LiveBlendRefresher:
                     held_from = _mono()
                     hold_label = ("pub_receipt" if refused is not None
                                   else "pub_prep" if prepare_frames is not None else "pub_frames")
+                    pool = self._client().connection_pool
                     connection = await _checkout(pool)
                     try:
                         if preview.unclaimed(self.source):
@@ -11466,9 +11476,13 @@ class LiveBlendRefresher:
             self.preview_stats["publish_errors"] += 1
             if prepare_frames is not None and isinstance(exc, TimeoutError):
                 self._receipt_lock_wait[3] += 1
+            if phase == "lock_wait":
+                lock_wait_ms = (_mono() - lock_asked) * 1000.0
             logger.warning(
-                "live_blend_refresh[%s]: preview publication incomplete (%s frames)",
-                self.source, len(frames), exc_info=True,
+                "live_blend_refresh[%s]: preview publication incomplete "
+                "(%s frames, phase=%s, exc=%s, lock_wait_ms=%.1f)",
+                self.source, len(frames), phase, type(exc).__name__, lock_wait_ms,
+                exc_info=True,
             )
 
     async def _maybe_snapshot(
