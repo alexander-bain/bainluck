@@ -44,6 +44,12 @@ jobs:
           # PR/scheduled checkout retains the original depth-one behavior.
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
 
+      - name: Record CodeQL checkout provenance
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/integrator/compose-'))
+        env:
+          SECURITY_LANGUAGE: ${{ matrix.language }}
+        run: python3 .github/scripts/ci-prior-evidence.py --security-record codeql-provenance.json --language "$SECURITY_LANGUAGE"
+
       # Decision 668: skip the Python CodeQL autobuild/extraction leg (~8-10m) on
       # pull requests that touch only `frontend/` with zero `.py` files, failing
       # closed (`run_scan=true`) on any error, empty list, or non-frontend file.
@@ -100,12 +106,6 @@ jobs:
               emit("false", f"all {len(files)} changed file(s) under frontend/ with no .py files")
           else:
               emit("true", f"non-frontend or Python file in {len(files)} changed file(s)")
-
-      - name: Record CodeQL checkout provenance
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/integrator/compose-'))
-        env:
-          SECURITY_LANGUAGE: ${{ matrix.language }}
-        run: python3 .github/scripts/ci-prior-evidence.py --security-record codeql-provenance.json --language "$SECURITY_LANGUAGE"
 
       - name: Initialize CodeQL
         if: steps.pr_scope.outputs.run_scan != 'false'
