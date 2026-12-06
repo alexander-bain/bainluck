@@ -2613,6 +2613,10 @@ jobs:
         REUSE_HEAD: ${{ needs.change-scope.outputs.reuse_head }}
         REUSE_BASE: ${{ needs.change-scope.outputs.reuse_base }}
       run: echo "reused run $REUSE_RUN attempt $REUSE_ATTEMPT, tested $REUSE_HEAD, base $REUSE_BASE"
+    - name: "Frontend-only server-push mirror \u2014 zero cross-tier Jest readers"
+      if: needs.change-scope.outputs.frontend_mode == 'skip'
+      working-directory: .
+      run: echo "frontend-build skipped (master server-only push, 0 cross-tier Jest readers)"
     - uses: actions/checkout@v6
       if: needs.change-scope.outputs.reuse != 'true'
       with:
@@ -2648,6 +2652,11 @@ jobs:
     - name: Unit tests (Jest)
       if: needs.change-scope.outputs.reuse != 'true'
       run: npm run test:ci
+    - name: Cross-tier unit tests (subset)
+      if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode == 'subset'
+      env:
+        FRONTEND_TESTS: ${{ needs.change-scope.outputs.frontend_tests }}
+      run: bash ../.github/scripts/run-frontend-subset-jest.sh
     - name: Type check (fail-on-new)
       if: needs.change-scope.outputs.reuse != 'true'
       run: npm run typecheck
