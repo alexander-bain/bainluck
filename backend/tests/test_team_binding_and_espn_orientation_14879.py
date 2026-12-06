@@ -16,6 +16,22 @@ from app.utils.team_binding_invariant import (
 )
 
 
+_FROZEN_NOW = datetime(2026, 12, 5, 19, 30, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch):
+    """Pin the process clock so dated fixtures stay calendar-safe (#12252/#14091)."""
+    from app.tasks import espn_sync
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return _FROZEN_NOW if tz is not None else _FROZEN_NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(espn_sync, "datetime", _FrozenDateTime)
+
+
 class TestSameClubSpellingEquivalence14879:
     """Part 1: the three refused same-club spellings bind in both directions."""
 
@@ -25,6 +41,9 @@ class TestSameClubSpellingEquivalence14879:
             ("Aston Villa FC", "Aston Villa"),
             ("CF Cruz Azul", "Cruz Azul"),
             ("California-San Diego Tritons", "UC San Diego Tritons"),
+            # Accepted trade-off: two clubs differing only by edge club-type
+            # markers share no competition today.
+            ("Barcelona SC", "FC Barcelona"),
         ],
     )
     def test_three_refused_same_club_pairs_now_bind(self, name_a: str, name_b: str):

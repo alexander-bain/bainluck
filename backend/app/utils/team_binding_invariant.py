@@ -110,8 +110,11 @@ _TEAM_KEY_WORD_EXPANSIONS: dict[str, str] = {
 
 #: Leading/trailing legal/club-type markers that represent a formatting choice
 #: rather than a distinct club (`Aston Villa FC` == `Aston Villa`,
-#: `CF Cruz Azul` == `Cruz Azul`). Distinguishing words (`united`, `city`,
-#: `women`, `femenil`, `2`, `b`, etc.) are deliberately excluded (#14879).
+#: `CF Cruz Azul` == `Cruz Azul`). Two clubs differing only by an edge club-type
+#: word (such as ``"Barcelona SC"`` vs ``"FC Barcelona"``) intentionally normalize
+#: to the same name; they share no competition today. Distinguishing words
+#: (`united`, `city`, `women`, `femenil`, `2`, `b`, etc.) are deliberately
+#: excluded (#14879).
 _CLUB_TYPE_AFFIXES: frozenset[str] = frozenset({
     "fc", "cf", "afc", "sc", "cd", "ud", "fk", "sk", "bk", "sv",
 })
