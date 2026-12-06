@@ -232,7 +232,10 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BASE: ${{ github.event.before }}
-        run: bash .github/scripts/ci-live-path-select.sh
+        run: |
+          BASE=""
+          if [ "${{ github.event_name }}" != "pull_request" ]; then BASE="$(bash .github/scripts/ci-deploy-base.sh "$PUSH_BASE" "$GITHUB_SHA" || echo "$PUSH_BASE")"; fi
+          RESOLVED_BASE="$BASE" bash .github/scripts/ci-live-path-select.sh
 
       - name: Record the deployed gate for the watchdog
         env:

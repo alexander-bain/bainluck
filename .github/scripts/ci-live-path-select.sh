@@ -5,7 +5,7 @@ if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
   BASE="$(git merge-base "$PR_BASE" "$HEAD")"
 else
   HEAD="$GITHUB_SHA"
-  BASE="$(bash .github/scripts/ci-deploy-base.sh "$PUSH_BASE" "$HEAD" || echo "$PUSH_BASE")"
+  BASE="${RESOLVED_BASE:-$(bash .github/scripts/ci-deploy-base.sh "$PUSH_BASE" "$HEAD" || echo "$PUSH_BASE")}"
 fi
 # A failed API read never admits a label into the fast lane.
 if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
