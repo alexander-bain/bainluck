@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.dialects.postgresql import JSONB
@@ -32,7 +33,7 @@ from app.utils.guess_rodeo_bank import (
     load_served_rodeo_cards,
     refresh_guess_rodeo_cards_bank,
 )
-from app.utils.task_verdict import COMPLETE, verdict_for
+from app.utils.task_verdict import COMPLETE, PARTIAL, verdict_for
 
 
 @compiles(JSONB, "sqlite")
@@ -494,5 +495,109 @@ async def test_route_reads_fresh_live_probability_enforces_band_and_503s_when_em
 
         with pytest.raises(RodeoBankUnavailableError):
             await load_served_rodeo_cards(db, now_utc=now)
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_stops_at_wall_budget_preserving_saved_cards_as_partial():
+    now = datetime(2026, 12, 6, 22, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        topics = ("sports", "entertainment", "tech", "economics")
+        for idx, topic in enumerate(topics, start=1):
+            _seed_market(
+                sync_db,
+                market_id=idx,
+                name=f"Will milestone {idx} occur cleanly?",
+                probability=0.42,
+                metadata=_profile(topic),
+                last_updated=now - timedelta(minutes=5),
+            )
+
+        clock = {"now": 100.0}
+
+        def _fake_mono():
+            return clock["now"]
+
+        call_idx = {"n": 0}
+
+        def _distinct_slow_respond(_msg: str) -> dict:
+            call_idx["n"] += 1
+            clock["now"] += 46.0
+            return {
+                "prompt": f"Event outcome {call_idx['n']} finishes cleanly this season",
+                "sub": "Season outlook",
+            }
+
+        client = _fake_client(_distinct_slow_respond, db)
+        summary = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=client,
+            wall_budget_s=90.0,
+            monotonic=_fake_mono,
+        )
+        assert summary["llm_calls"] == 2
+        assert summary["cards_written_new"] == 2
+        assert summary["llm_errors"] == 0
+        assert summary["terminal"] == "partial"
+        assert summary["reason"] == "wall_budget:90s"
+        assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == PARTIAL
+        saved = sync_db.scalars(select(GuessRodeoCard)).all()
+        assert len(saved) == 2 and all(row.active for row in saved)
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_catches_soft_time_limit_outside_llm_errors_and_exits_partial():
+    now = datetime(2026, 12, 6, 22, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        for idx, topic in enumerate(("sports", "entertainment", "tech"), start=1):
+            _seed_market(
+                sync_db,
+                market_id=idx,
+                name=f"Will milestone {idx} resolve?",
+                probability=0.48,
+                metadata=_profile(topic),
+                last_updated=now - timedelta(minutes=5),
+            )
+
+        class _SoftLimitCompletions:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **_kwargs):
+                self.calls += 1
+                if self.calls == 2:
+                    raise SoftTimeLimitExceeded()
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=json.dumps(
+                                    {
+                                        "prompt": f"Outcome {self.calls} resolves this season",
+                                        "sub": "Season outlook",
+                                    }
+                                )
+                            )
+                        )
+                    ],
+                    usage=SimpleNamespace(prompt_tokens=60, completion_tokens=15),
+                )
+
+        soft_cli = SimpleNamespace(chat=SimpleNamespace(completions=_SoftLimitCompletions()))
+        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=soft_cli)
+        assert summary["llm_calls"] == 2  # Never attempted 3rd card after SoftTimeLimitExceeded
+        assert summary["cards_written_new"] == 1
+        assert summary["llm_errors"] == 0
+        assert summary["terminal"] == "partial"
+        assert summary["reason"] == "soft_time_limit"
+        assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == PARTIAL
+        saved = sync_db.scalars(select(GuessRodeoCard)).all()
+        assert len(saved) == 1 and saved[0].active is True
     finally:
         sync_db.close()

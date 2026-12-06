@@ -15,9 +15,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,6 +42,8 @@ from app.utils.guess_rodeo_rules import (
 )
 
 logger = logging.getLogger(__name__)
+
+RODEO_REFRESH_WALL_BUDGET_S: float = 90.0
 
 
 class RodeoBankUnavailableError(RuntimeError):
@@ -175,8 +179,11 @@ async def refresh_guess_rodeo_cards_bank(
     max_per_topic: int = RODEO_MAX_PER_TOPIC,
     max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
     market_scan_limit: int = 1500,
+    wall_budget_s: float = RODEO_REFRESH_WALL_BUDGET_S,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Maintain ``guess_rodeo_cards`` and write up to ``max_new_cards`` via small LLM calls."""
+    started_mono = monotonic()
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
 
     markets = (
@@ -320,9 +327,14 @@ async def refresh_guess_rodeo_cards_bank(
     llm_calls = 0
     llm_rejected = 0
     llm_errors = 0
+    budget_exhausted = False
+    soft_limit_hit = False
 
     if client is not None and new_queue:
         for cand in new_queue:
+            if (monotonic() - started_mono) >= wall_budget_s:
+                budget_exhausted = True
+                break
             topic = cand["topic"]
             if by_topic[topic] >= max_per_topic:
                 continue
@@ -344,6 +356,17 @@ async def refresh_guess_rodeo_cards_bank(
                 )
                 content = result.response.choices[0].message.content or "{}"
                 card_prompt, card_sub = _parse_writer_json(content)
+            except SoftTimeLimitExceeded:
+                soft_limit_hit = True
+                logger.warning(
+                    "Rodeo card writer hit Celery SoftTimeLimitExceeded after %s calls; ending partial",
+                    llm_calls,
+                )
+                try:
+                    await db.rollback()
+                except Exception as rb_exc:
+                    logger.debug("Rollback after SoftTimeLimitExceeded: %s", rb_exc)
+                break
             except Exception as exc:
                 llm_errors += 1
                 logger.warning(
@@ -407,7 +430,13 @@ async def refresh_guess_rodeo_cards_bank(
             upserted += 1
 
     cards_active = sum(by_topic.values())
-    if new_queue and client is None:
+    if soft_limit_hit:
+        terminal = "partial"
+        reason = "soft_time_limit"
+    elif budget_exhausted:
+        terminal = "partial"
+        reason = f"wall_budget:{int(wall_budget_s)}s"
+    elif new_queue and client is None:
         terminal = "failed" if cards_active == 0 else "partial"
         reason = "llm_client_unavailable"
     elif llm_calls > 0 and cards_written_new == 0 and llm_errors > 0:
