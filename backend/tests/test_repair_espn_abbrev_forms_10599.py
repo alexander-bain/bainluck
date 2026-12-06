@@ -188,13 +188,27 @@ class TestTheSpecimen10599:
         assert "DIFFERENT fixture" in reason
         assert target is None
 
-    def test_the_reverse_fixture_is_not_this_game(self):
+    def test_the_reverse_fixture_proves_swapped_without_breaking_strict_team_guard(self):
+        # #14918: same fixture on the same slate listed with reversed home/away
+        # proves as LINK_PROVEN (rather than filing an espn_id_drifted false
+        # positive), while `_identity_matches_team` stays strictly oriented and
+        # `_oriented_espn_scores` maps ESPN's away-home score onto our slots.
+        from scripts.repair_event_final_scores import _oriented_espn_scores
+
+        game = _liu_game()
+        assert not _identity_matches_team(
+            "Mercyhurst Lakers", "LIU Sharks",
+            game.home_team, game.away_team, sport_key=FCS,
+        )
         verdict, target, _ = _liu(
-            "401867910", [_liu_game()],
+            "401867910", [game],
             home="Mercyhurst Lakers", away="LIU Sharks",
         )
-        assert verdict == ESPN_ID_DRIFTED
-        assert target is None
+        assert verdict == LINK_PROVEN
+        assert target is game
+        assert _oriented_espn_scores(
+            "Mercyhurst Lakers", "LIU Sharks", game, sport_key=FCS
+        ) == (24, 27)
 
     def test_a_held_id_on_another_day_is_drift_with_no_target(self):
         board = [_liu_game(when=LIU_WHEN + timedelta(days=7))]
