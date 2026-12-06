@@ -148,7 +148,11 @@ async def test_opening_row_followed_by_withdrawal_clears_subsequent_horizons_on_
 
     # Horizon reader:
     # - T-24h is before the opening row -> None
-    # - T-6h (now - 3h) is BETWEEN the opening row (T-7h) and the withdrawal (T-3h) -> 0.58
+    # - T-6h (now - 3h) represents a horizon BEFORE #12855 (between the opening
+    #   row at T-7h and the withdrawal at T-3h), where reading 0.58 is right
+    #   because that is what the event page showed then; horizons AFTER #12855
+    #   and BEFORE today's withdrawal still read that older opening number until
+    #   the withdrawal row lands.
     # - T-1h and start are AFTER the withdrawal -> row rev=1 with blend_probability=None
     async with _sessions(engine)() as session:
         h = await horizon_rows(session, event_id)
