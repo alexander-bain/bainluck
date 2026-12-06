@@ -113,6 +113,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models.models import FuturesOddsSnapshot
 from app.tasks.base import get_task_session
+from app.utils.futures_chart_series import KALSHI_MAX_CANDLES_PER_REQUEST
 from app.utils.kalshi_archive_history import (
     archive_candle_price,
     archive_settled_cutoff,
@@ -160,8 +161,10 @@ AT_RISK_LIVE_LEAD_DAYS = 14
 #: before its live-tier departure is flagged as urgent.
 AT_RISK_GRACE_DAYS = 2
 
-#: Gentle API pacing between outcomes (archive reads enforce tighter limits).
-LIVE_PACING_S = 0.05
+#: Gentle API pacing between requests (matches archive pacing, <=4 req/s).
+LIVE_PACING_S = 0.25
+LIVE_CANDLE_BATCH_SIZE = 10
+CONSECUTIVE_FETCH_ERROR_STOP = 3
 HISTORICAL_PACING_S = 0.25
 HISTORICAL_429_RETRY_S = 1.0
 
@@ -935,18 +938,36 @@ async def run_cliff_drain(
                     )
                 ).fetchall()
                 at_risk_exhausted = len(at_risk_rows) < at_risk_limit
+                at_risk_fetcher = _LiveBatchFetcher(
+                    at_risk_rows, service, historical_cutoff, deadline
+                )
+                cursor_frozen = False
+                consecutive_fetch_errors = 0
 
-                for row in at_risk_rows:
+                for idx, row in enumerate(at_risk_rows):
                     if deadline is not None and _monotonic() >= deadline:
                         break
-                    run["at_risk_outcomes_seen"] += 1
-                    before = run["outcomes_with_history"]
-                    before_fb = run["live_fallback_to_historical"]
                     res_dt = (
                         row.resolution_date.replace(tzinfo=timezone.utc)
                         if row.resolution_date.tzinfo is None
                         else row.resolution_date
                     )
+                    batched, batch_candles, batch_err, fetched_now = (
+                        await at_risk_fetcher.get(idx, res_dt)
+                    )
+                    run["at_risk_outcomes_seen"] += 1
+                    before = run["outcomes_with_history"]
+                    before_fb = run["live_fallback_to_historical"]
+                    before_errors = run["fetch_errors"]
+                    if batched and batch_err is not None:
+                        run["live_tier_outcomes"] = (
+                            run.get("live_tier_outcomes", 0) + 1
+                        )
+                        run["fetch_errors"] += 1
+                        errors.append(f"{row.ticker}: {batch_err}")
+                        cursor_frozen = True
+                        break
+
                     created = await _drain_one(
                         session=session,
                         service=service,
@@ -960,6 +981,7 @@ async def run_cliff_drain(
                         ),
                         historical_cutoff=historical_cutoff,
                         deadline=deadline,
+                        prefetched_live_candles=batch_candles if batched else None,
                     )
                     used_hist = (
                         res_dt < historical_cutoff
@@ -970,19 +992,27 @@ async def run_cliff_drain(
                     if run["outcomes_with_history"] > before:
                         run["at_risk_with_history"] += 1
 
-                    # Advance the at-risk watermark for EVERY row examined —
-                    # the band slides forward, so a row passed here can never
-                    # come back into range.
-                    state["at_risk_cursor_date"] = row.resolution_date.isoformat()
-                    state["at_risk_cursor_id"] = int(row.outcome_id)
+                    if run["fetch_errors"] > before_errors:
+                        # #14884: refused/failed fetches must not advance the
+                        # watermark past the unexamined market.
+                        cursor_frozen = True
+                        consecutive_fetch_errors += 1
+                        if consecutive_fetch_errors >= CONSECUTIVE_FETCH_ERROR_STOP:
+                            break
+                    else:
+                        consecutive_fetch_errors = 0
+                        if not cursor_frozen:
+                            state["at_risk_cursor_date"] = row.resolution_date.isoformat()
+                            state["at_risk_cursor_id"] = int(row.outcome_id)
 
                     if run["at_risk_outcomes_seen"] % CHECKPOINT_EVERY == 0:
                         await session.commit()
                         checkpoint_ok = _checkpoint(state, base, run) and checkpoint_ok
 
-                    await asyncio.sleep(
-                        HISTORICAL_PACING_S if used_hist else LIVE_PACING_S
-                    )
+                    if used_hist or not batched or fetched_now:
+                        await asyncio.sleep(
+                            HISTORICAL_PACING_S if used_hist else LIVE_PACING_S
+                        )
 
                 if at_risk_rows:
                     await session.commit()
@@ -1010,7 +1040,13 @@ async def run_cliff_drain(
             if not rows:
                 exhausted = True
 
-            for row in rows:
+            main_fetcher = _LiveBatchFetcher(
+                rows, service, historical_cutoff, deadline
+            )
+            cursor_frozen = False
+            consecutive_fetch_errors = 0
+
+            for idx, row in enumerate(rows):
                 if deadline is not None and _monotonic() >= deadline:
                     logger.info(
                         "cliff drain: caller deadline after %d outcomes",
@@ -1018,13 +1054,24 @@ async def run_cliff_drain(
                     )
                     break
 
-                run["outcomes_seen"] += 1
-                before_fb = run["live_fallback_to_historical"]
                 res_dt = (
                     row.resolution_date.replace(tzinfo=timezone.utc)
                     if row.resolution_date.tzinfo is None
                     else row.resolution_date
                 )
+                batched, batch_candles, batch_err, fetched_now = (
+                    await main_fetcher.get(idx, res_dt)
+                )
+                run["outcomes_seen"] += 1
+                before_fb = run["live_fallback_to_historical"]
+                before_errors = run["fetch_errors"]
+                if batched and batch_err is not None:
+                    run["live_tier_outcomes"] = run.get("live_tier_outcomes", 0) + 1
+                    run["fetch_errors"] += 1
+                    errors.append(f"{row.ticker}: {batch_err}")
+                    cursor_frozen = True
+                    break
+
                 created = await _drain_one(
                     session=session,
                     service=service,
@@ -1036,6 +1083,7 @@ async def run_cliff_drain(
                     probe_empties=probe_empties and probes_used < MAX_EXISTENCE_PROBES,
                     historical_cutoff=historical_cutoff,
                     deadline=deadline,
+                    prefetched_live_candles=batch_candles if batched else None,
                 )
                 used_hist = (
                     res_dt < historical_cutoff
@@ -1044,11 +1092,18 @@ async def run_cliff_drain(
                 if created is None or run["live_fallback_to_historical"] > before_fb:
                     probes_used += 1
 
-                # Advance the watermark for EVERY outcome examined, including
-                # the ones that yielded nothing. That is the difference between
-                # a drain and a rescan.
-                state["cursor_date"] = row.resolution_date.isoformat()
-                state["cursor_id"] = int(row.outcome_id)
+                if run["fetch_errors"] > before_errors:
+                    # #14884: refused/failed fetches stay ahead of the watermark
+                    # so the next pass retries them instead of dropping them.
+                    cursor_frozen = True
+                    consecutive_fetch_errors += 1
+                    if consecutive_fetch_errors >= CONSECUTIVE_FETCH_ERROR_STOP:
+                        break
+                else:
+                    consecutive_fetch_errors = 0
+                    if not cursor_frozen:
+                        state["cursor_date"] = row.resolution_date.isoformat()
+                        state["cursor_id"] = int(row.outcome_id)
 
                 if run["outcomes_seen"] % CHECKPOINT_EVERY == 0:
                     await session.commit()
@@ -1061,9 +1116,10 @@ async def run_cliff_drain(
                         run["empty_unprobed"],
                     )
 
-                await asyncio.sleep(
-                    HISTORICAL_PACING_S if used_hist else LIVE_PACING_S
-                )
+                if used_hist or not batched or fetched_now:
+                    await asyncio.sleep(
+                        HISTORICAL_PACING_S if used_hist else LIVE_PACING_S
+                    )
 
             await session.commit()
     except Exception as exc:
@@ -1727,6 +1783,82 @@ async def _try_historical_fallback(
     return batch
 
 
+class _LiveBatchFetcher:
+    """Prefetch live-tier outcomes in Kalshi candlestick batches (#14884)."""
+
+    def __init__(self, rows, service, historical_cutoff, deadline):
+        self._rows = rows
+        self._cutoff = (
+            historical_cutoff.replace(tzinfo=timezone.utc)
+            if historical_cutoff is not None and historical_cutoff.tzinfo is None
+            else historical_cutoff
+        )
+        self._batch_fn = getattr(service, "get_market_candlesticks_batch", None)
+        self._prefetched: dict[int, list[dict]] = {}
+        self._fetched_up_to = -1
+        self._batch_error: str | None = None
+
+    def _is_live(self, res_dt: datetime) -> bool:
+        return self._cutoff is None or res_dt >= self._cutoff
+
+    async def get(
+        self, idx: int, res_dt: datetime
+    ) -> tuple[bool, list[dict] | None, str | None, bool]:
+        """Return ``(batched, candles, error, fetched_now)`` for row ``idx``."""
+        if not callable(self._batch_fn) or not self._is_live(res_dt):
+            return False, None, None, False
+        if idx <= self._fetched_up_to:
+            return True, self._prefetched.get(idx), self._batch_error, False
+
+        chunk: list[tuple[int, Any, int, int]] = []
+        min_start: int | None = None
+        max_end: int | None = None
+        for j in range(idx, len(self._rows)):
+            row = self._rows[j]
+            r_dt = (
+                row.resolution_date.replace(tzinfo=timezone.utc)
+                if row.resolution_date.tzinfo is None
+                else row.resolution_date
+            )
+            if not self._is_live(r_dt):
+                break
+            s_ts = int((r_dt - timedelta(days=LOOKBACK_DAYS)).timestamp())
+            e_ts = int((r_dt + timedelta(days=1)).timestamp())
+            cand_min = s_ts if min_start is None else min(min_start, s_ts)
+            cand_max = e_ts if max_end is None else max(max_end, e_ts)
+            periods = max(1, (cand_max - cand_min) // 3600 + 1)
+            if chunk and (
+                len(chunk) >= LIVE_CANDLE_BATCH_SIZE
+                or periods * (len(chunk) + 1) > KALSHI_MAX_CANDLES_PER_REQUEST
+            ):
+                break
+            chunk.append((j, row, s_ts, e_ts))
+            min_start, max_end = cand_min, cand_max
+
+        tickers = [r.ticker for _, r, _, _ in chunk]
+        try:
+            by_ticker = (
+                await self._batch_fn(
+                    tickers, period_interval=60, start_ts=min_start, end_ts=max_end
+                )
+                or {}
+            )
+        except Exception as exc:
+            self._batch_error = str(exc)[:80]
+            self._fetched_up_to = chunk[-1][0]
+            return True, None, self._batch_error, True
+
+        for j, r, s_ts, e_ts in chunk:
+            raw = by_ticker.get(r.ticker) or []
+            self._prefetched[j] = [
+                c
+                for c in raw
+                if c.get("t") is None or s_ts <= int(c["t"]) <= e_ts
+            ]
+        self._fetched_up_to = chunk[-1][0]
+        return True, self._prefetched.get(idx), None, True
+
+
 async def _drain_one(
     *,
     session,
@@ -1739,6 +1871,7 @@ async def _drain_one(
     probe_empties: bool,
     historical_cutoff: Optional[datetime] = None,
     deadline: Optional[float] = None,
+    prefetched_live_candles: Optional[list[dict]] = None,
 ) -> Optional[int]:
     """Fetch and store one outcome's history (live or historical tier).
 
@@ -1787,17 +1920,20 @@ async def _drain_one(
         used_historical_batch = True
     else:
         run["live_tier_outcomes"] = run.get("live_tier_outcomes", 0) + 1
-        try:
-            candles = await service.get_market_candlesticks(
-                ticker=ticker,
-                period_interval=60,
-                start_ts=start_ts,
-                end_ts=end_ts,
-            )
-        except Exception as exc:
-            run["fetch_errors"] = run.get("fetch_errors", 0) + 1
-            errors.append(f"{ticker}: {str(exc)[:80]}")
-            return 0
+        if prefetched_live_candles is not None:
+            candles = prefetched_live_candles
+        else:
+            try:
+                candles = await service.get_market_candlesticks(
+                    ticker=ticker,
+                    period_interval=60,
+                    start_ts=start_ts,
+                    end_ts=end_ts,
+                )
+            except Exception as exc:
+                run["fetch_errors"] = run.get("fetch_errors", 0) + 1
+                errors.append(f"{ticker}: {str(exc)[:80]}")
+                return 0
 
         if not candles:
             # gotcha #53: an empty 200 is a response SHAPE, not a fact. Only the
