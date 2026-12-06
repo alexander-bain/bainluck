@@ -139,7 +139,8 @@ def test_prewarm_calibration_examples_registered_and_scheduled_independently():
     assert "app.tasks.prewarm_calibration_examples" in celery_app.tasks
     entry = celery_app.conf.beat_schedule["prewarm-calibration-examples"]
     assert entry["task"] == "app.tasks.prewarm_calibration_examples"
-    assert entry["schedule"].minute == {28}
+    assert entry["schedule"].minute == {3}
+    assert not (set(entry["schedule"].minute) & set(range(15, 38)))
     assert not (set(entry["schedule"].minute) & set(range(38, 59)))
     assert entry["options"]["queue"] == "background"
     assert entry["options"]["expires"] == 1800
