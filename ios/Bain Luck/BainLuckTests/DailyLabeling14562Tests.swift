@@ -821,4 +821,137 @@ final class DailyLabeling14562Tests: XCTestCase {
             items: items
         )
     }
+
+    func testOutOfOrderBatchDetailLoadDoesNotOverwriteNewerSelection() async throws {
+        var gateStartedContinuation: CheckedContinuation<Void, Never>?
+        var releaseAContinuation: CheckedContinuation<Void, Never>?
+
+        let batchAList = UnifiedBatchListResponse14562(
+            grader: "helper",
+            allowedCategories: nil,
+            dailyStreak: 4,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            dailyStatusMessage: nil,
+            batches: [
+                UnifiedBatchSummaryOption14562(
+                    batchId: "batch-a",
+                    surface: "label_triage",
+                    questionKind: "keep_fix_drop",
+                    title: "Batch A",
+                    shortLabel: "A",
+                    intro: "A",
+                    exampleCount: 0,
+                    totalItems: 1,
+                    completedCount: 0
+                ),
+                UnifiedBatchSummaryOption14562(
+                    batchId: "batch-b",
+                    surface: "label_triage",
+                    questionKind: "keep_fix_drop",
+                    title: "Batch B",
+                    shortLabel: "B",
+                    intro: "B",
+                    exampleCount: 0,
+                    totalItems: 2,
+                    completedCount: 0
+                ),
+            ]
+        )
+
+        let vm = DailyLabelingViewModel14562(
+            fetchBatchesHandler: { batchAList },
+            fetchBatchDetailHandler: { batchId in
+                if batchId == "batch-a" {
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        releaseAContinuation = cont
+                        gateStartedContinuation?.resume()
+                        gateStartedContinuation = nil
+                    }
+                    return Self.sampleBatchDetail(itemCount: 1, batchId: "batch-a")
+                }
+                return Self.sampleBatchDetail(itemCount: 2, batchId: "batch-b")
+            }
+        )
+
+        let taskA = Task {
+            try await vm.selectBatch("batch-a")
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if releaseAContinuation != nil {
+                cont.resume()
+            } else {
+                gateStartedContinuation = cont
+            }
+        }
+
+        // Newer selection finishes before stale batch-a resolves.
+        try await vm.selectBatch("batch-b")
+        XCTAssertEqual(vm.selectedBatchId, "batch-b")
+        XCTAssertEqual(vm.detail?.batchId, "batch-b")
+        XCTAssertEqual(vm.remainingItems.count, 2)
+
+        releaseAContinuation?.resume()
+        releaseAContinuation = nil
+        try await taskA.value
+
+        // Late arrival of batch-a must not overwrite batch-b.
+        XCTAssertEqual(vm.selectedBatchId, "batch-b")
+        XCTAssertEqual(vm.detail?.batchId, "batch-b")
+        XCTAssertEqual(vm.remainingItems.count, 2)
+    }
+
+    func testReloadIfPacificDayChangedReplacesYesterdayBatchAcrossMidnight() async {
+        var currentDayPT = "2026-12-05"
+        var listFetches = 0
+
+        let vm = DailyLabelingViewModel14562(
+            fetchBatchesHandler: {
+                listFetches += 1
+                let activeId = "label-triage-daily-\(currentDayPT)"
+                return UnifiedBatchListResponse14562(
+                    grader: "helper",
+                    allowedCategories: nil,
+                    dailyStreak: 4,
+                    flaggedResolvedCount: 0,
+                    flaggedResolvedMessage: nil,
+                    dailyStatusMessage: nil,
+                    batches: [
+                        UnifiedBatchSummaryOption14562(
+                            batchId: activeId,
+                            surface: "label_triage",
+                            questionKind: "keep_fix_drop",
+                            title: "Set \(currentDayPT)",
+                            shortLabel: currentDayPT,
+                            intro: "Intro",
+                            exampleCount: 0,
+                            totalItems: 2,
+                            completedCount: 0
+                        )
+                    ]
+                )
+            },
+            fetchBatchDetailHandler: { batchId in
+                Self.sampleBatchDetail(itemCount: 2, batchId: batchId)
+            },
+            pacificDayProvider: { currentDayPT }
+        )
+
+        await vm.load()
+        XCTAssertEqual(listFetches, 1)
+        XCTAssertEqual(vm.selectedBatchId, "label-triage-daily-2026-12-05")
+        XCTAssertEqual(vm.detail?.batchId, "label-triage-daily-2026-12-05")
+
+        // Calling on the same Pacific day does not disturb the open set.
+        await vm.reloadIfPacificDayChanged()
+        XCTAssertEqual(listFetches, 1)
+        XCTAssertEqual(vm.detail?.batchId, "label-triage-daily-2026-12-05")
+
+        // Pacific midnight crosses -> yesterday's open set reloads to today's batch.
+        currentDayPT = "2026-12-06"
+        await vm.reloadIfPacificDayChanged()
+        XCTAssertEqual(listFetches, 2)
+        XCTAssertEqual(vm.selectedBatchId, "label-triage-daily-2026-12-06")
+        XCTAssertEqual(vm.detail?.batchId, "label-triage-daily-2026-12-06")
+    }
 }
