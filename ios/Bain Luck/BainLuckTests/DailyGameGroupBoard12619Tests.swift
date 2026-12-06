@@ -436,14 +436,14 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
             let obs = (r.results as? [VNRecognizedTextObservation]) ?? []
             for item in obs {
                 let text = item.topCandidates(1).first?.string ?? ""
-                if text.contains("Today's 15 Cards") {
+                if text.contains("Oddly Fun") {
                     headerMaxY = item.boundingBox.maxY
                 }
             }
         }
         req.recognitionLevel = .accurate
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([req])
-        let maxY = try XCTUnwrap(headerMaxY, "Expected 'Today's 15 Cards' header in reveal render")
+        let maxY = try XCTUnwrap(headerMaxY, "Expected 'Oddly Fun' header in reveal render")
         XCTAssertGreaterThan(maxY, 0.72, "Reveal block header must sit near the top under the title, got Vision maxY=\(maxY)")
     }
 

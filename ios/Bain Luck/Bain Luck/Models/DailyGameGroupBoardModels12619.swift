@@ -162,3 +162,125 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
         }
     }
 }
+
+// MARK: - Public Board Models (`GET /api/guess/board`)
+
+nonisolated struct DailyGamePublicBoardStep12619: Decodable, Sendable, Equatable {
+    let name: String
+}
+
+nonisolated struct DailyGamePublicBoardEntry12619: Decodable, Sendable, Identifiable, Equatable {
+    let entryId: Int
+    let rank: Int
+    let nickname: String
+    let points: Int
+    let stepPoints: [Int]
+    let stepLabels: [String]
+    let totalTimeSeconds: Int
+
+    var id: Int { entryId }
+
+    enum CodingKeys: String, CodingKey {
+        case entryId = "entry_id"
+        case rank
+        case nickname
+        case points
+        case stepPoints = "step_points"
+        case stepLabels = "step_labels"
+        case totalTimeSeconds = "total_time_seconds"
+    }
+
+    init(
+        entryId: Int,
+        rank: Int,
+        nickname: String,
+        points: Int,
+        stepPoints: [Int] = [],
+        stepLabels: [String] = [],
+        totalTimeSeconds: Int = 0
+    ) {
+        self.entryId = entryId
+        self.rank = rank
+        self.nickname = nickname
+        self.points = points
+        self.stepPoints = stepPoints
+        self.stepLabels = stepLabels
+        self.totalTimeSeconds = totalTimeSeconds
+    }
+}
+
+nonisolated struct DailyGamePublicBoardResponse12619: Decodable, Sendable, Equatable {
+    let day: String
+    let editionCode: String
+    let steps: [DailyGamePublicBoardStep12619]
+    let totalCount: Int
+    let page: Int
+    let pageSize: Int
+    let totalPages: Int
+    let entries: [DailyGamePublicBoardEntry12619]
+    let me: DailyGamePublicBoardEntry12619?
+
+    enum CodingKeys: String, CodingKey {
+        case day
+        case editionCode = "edition_code"
+        case steps
+        case totalCount = "total_count"
+        case page
+        case pageSize = "page_size"
+        case totalPages = "total_pages"
+        case entries
+        case me
+    }
+
+    init(
+        day: String,
+        editionCode: String,
+        steps: [DailyGamePublicBoardStep12619] = [],
+        totalCount: Int,
+        page: Int,
+        pageSize: Int = 20,
+        totalPages: Int,
+        entries: [DailyGamePublicBoardEntry12619],
+        me: DailyGamePublicBoardEntry12619? = nil
+    ) {
+        self.day = day
+        self.editionCode = editionCode
+        self.steps = steps
+        self.totalCount = totalCount
+        self.page = page
+        self.pageSize = pageSize
+        self.totalPages = totalPages
+        self.entries = entries
+        self.me = me
+    }
+}
+
+nonisolated enum DailyGamePublicBoardLogic12619 {
+    static func ordinal(_ rank: Int) -> String {
+        let mod100 = rank % 100
+        if (11...13).contains(mod100) {
+            return "\(rank)th"
+        }
+        switch rank % 10 {
+        case 1: return "\(rank)st"
+        case 2: return "\(rank)nd"
+        case 3: return "\(rank)rd"
+        default: return "\(rank)th"
+        }
+    }
+
+    static func currentPlayerEntryId(
+        from groupBoard: DailyGameGroupBoardResponse12619?,
+        playerNickname: String?
+    ) -> Int? {
+        guard let entries = groupBoard?.entries,
+              let raw = playerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        let target = raw.lowercased()
+        return entries.first {
+            $0.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target
+        }?.entryId
+    }
+}
