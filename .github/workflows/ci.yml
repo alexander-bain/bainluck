@@ -5562,6 +5562,9 @@ jobs:
     concurrency:
       group: heroku-deploy
       cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
     outputs:
       deployed: ${{ steps.heroku_deploy.outputs.deployed }}
       prev_live_sha: ${{ steps.heroku_deploy.outputs.prev_live_sha }}
@@ -5616,19 +5619,8 @@ jobs:
         id: heroku_deploy
         run: bash .github/scripts/heroku-deploy.sh
 
-  post-deploy-smoke:
-    needs: [deploy-after-full]
-    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.deploy-after-full.result == 'success' && needs.deploy-after-full.outputs.deployed == 'true'
-    permissions:
-      contents: read
-      issues: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
       - name: Post-deploy smoke rollback check (#13283, Ruling 394c)
+        if: steps.heroku_deploy.outputs.deployed == 'true'
         env:
           AUTO_ROLLBACK_ENABLED: ${{ vars.AUTO_ROLLBACK_ENABLED }}
           HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
@@ -5636,11 +5628,13 @@ jobs:
           REPO: ${{ github.repository }}
           NOW_LINES_ISSUE: "13580"
           EXPECTED_SHA: ${{ github.sha }}
-          PREV_LIVE_SHA: ${{ needs.deploy-after-full.outputs.prev_live_sha }}
+          PREV_LIVE_SHA: ${{ steps.heroku_deploy.outputs.prev_live_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 .github/scripts/post_deploy_smoke_rollback.py \
             --execute \
             --base-url https://api.bainluck.com \
+            --initial-delay-seconds 10 \
+            --retries 5 \
             --expected-sha "$EXPECTED_SHA" \
             --prev-sha "$PREV_LIVE_SHA"

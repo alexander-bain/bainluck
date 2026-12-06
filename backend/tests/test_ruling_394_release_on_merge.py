@@ -170,7 +170,7 @@ def test_394a_deploy_waits_for_full_suite_under_ruling_553():
 
     # Normal server change releases after the full suite finishes when required == 'true'.
     sim = _simulate_master_push(scope="full", required="true", wait_full="false")
-    for expected in ("deploy-after-full", "post-deploy-smoke", "backend-tests", "shard-completeness", "database-integration", "search-recall", "frontend-build", "e2e-contract"):
+    for expected in ("deploy-after-full", "backend-tests", "shard-completeness", "database-integration", "search-recall", "frontend-build", "e2e-contract"):
         assert expected in sim["ran"], (expected, sim["ran"])
 
     # If a parallel backend shard fails, nothing deploys (553: A).
@@ -193,10 +193,9 @@ def test_394b_migration_proves_wait_full_and_deploy_after_full_blocks_until_full
     mv_head = move_and_commit("backend/alembic/versions/0001_init.py", "docs/moved_init.py")
     assert _run_wait_full(tmp_path, ini_head, mv_head) == "true"
 
-    # Graph proof: with wait_full=true, `deploy-after-full` waits for full suite.
+    # Graph proof: with wait_full=true, `deploy-after-full` waits for full suite (and runs smoke on same runner).
     sim_mig = _simulate_master_push(scope="full", required="true", wait_full="true")
     assert "deploy-after-full" in sim_mig["ran"]
-    assert "post-deploy-smoke" in sim_mig["ran"]
 
     # And if a backend shard fails when wait_full=true, NOTHING deploys!
     sim_mig_red = _simulate_master_push(scope="full", required="true", wait_full="true", fail_jobs=("backend-tests",))
@@ -255,10 +254,12 @@ def test_394b_fails_closed_for_github_unclassifiable_and_unresolved_base(tmp_pat
 
 
 def test_394c_post_deploy_smoke_runs_for_real_after_deploy_after_full():
-    smoke = _workflow()["jobs"]["post-deploy-smoke"]
-    assert smoke["needs"] == ["deploy-after-full"]
-    assert smoke["permissions"] == {"contents": "read", "issues": "write"}
-    step = smoke["steps"][-1]
+    jobs = _workflow()["jobs"]
+    assert "post-deploy-smoke" not in jobs
+    rel_job = jobs["deploy-after-full"]
+    assert rel_job["permissions"] == {"contents": "read", "issues": "write"}
+    step = rel_job["steps"][-1]
+    assert step["if"] == "steps.heroku_deploy.outputs.deployed == 'true'"
     assert "--execute" in step["run"]
     assert "--dry-run" not in step["run"]
 
@@ -334,7 +335,7 @@ def test_394_change1_deploy_boots_backend_before_release_on_merge():
         )
         deploy_idx = next(i for i, s in enumerate(steps) if s.get("id") == "heroku_deploy")
         assert boot_idx < deploy_idx, "deploy-after-full"
-        assert deploy_idx == len(steps) - 1, "deploy-after-full"
+        assert deploy_idx == len(steps) - 2, "deploy-after-full"
         assert boot_step["working-directory"] == "backend"
         assert "python -m compileall -q app" in boot_step["run"]
         assert "python -m pytest tests/test_startup.py -q" in boot_step["run"]
