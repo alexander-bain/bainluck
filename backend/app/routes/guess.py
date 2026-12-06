@@ -1781,9 +1781,10 @@ async def get_guess_rodeo_cards(
     try:
         payload = await load_served_rodeo_cards(db, limit=limit)
     except RodeoBankUnavailableError as exc:
+        logger.info("GET /api/guess/rodeo/cards unavailable: %s", exc)
         return JSONResponse(
             status_code=503,
-            content={"detail": f"Rodeo card bank unavailable ({exc})."},
+            content={"detail": "Rodeo card bank unavailable."},
             headers={"Cache-Control": "no-store"},
         )
     except (OperationalError, ProgrammingError) as exc:
