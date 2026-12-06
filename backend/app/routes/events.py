@@ -178,26 +178,16 @@ from app.utils.game_market_class import (
     outcomes_refute_game_winner,
 )
 from app.utils.game_market_classification import (
-    _BTTS_RE as _BTTS_RE,
-    _EXTRA_INNINGS_RE as _EXTRA_INNINGS_RE,
-    _KALSHI_INNING_LEAGUE_PREFIXES as _KALSHI_INNING_LEAGUE_PREFIXES,
-    _KALSHI_PERIOD_LEAGUE_PREFIXES as _KALSHI_PERIOD_LEAGUE_PREFIXES,
-    _MATCHUP_SUBJECT_RE as _MATCHUP_SUBJECT_RE,
-    _NON_SCORING_TOTAL_RE as _NON_SCORING_TOTAL_RE,
-    _PLAYER_PROP_OU_RE as _PLAYER_PROP_OU_RE,
-    _PLAYER_PROP_OU_STAT_RE as _PLAYER_PROP_OU_STAT_RE,
-    _PLAYER_PROP_RE as _PLAYER_PROP_RE,
-    _SCORING_RACE_RE as _SCORING_RACE_RE,
-    _SINGLE_INNING_RE as _SINGLE_INNING_RE,
-    _TICKER_PERIOD_MAP as _TICKER_PERIOD_MAP,
-    _classify_from_ticker as _classify_from_ticker,
-    _classify_game_market as _classify_game_market,
-    _is_extra_innings_market as _is_extra_innings_market,
-    _is_kalshi_game_winner_series as _is_kalshi_game_winner_series,
-    _is_player_prop_ou_market as _is_player_prop_ou_market,
-    _is_scoring_race_market as _is_scoring_race_market,
-    _is_team_stat_market as _is_team_stat_market,
-    _names_a_match_segment as _names_a_match_segment,
+    _KALSHI_PERIOD_LEAGUE_PREFIXES,
+    _MATCHUP_SUBJECT_RE,
+    _PLAYER_PROP_OU_RE,
+    _PLAYER_PROP_RE,
+    _classify_game_market,
+    _is_extra_innings_market,
+    _is_kalshi_game_winner_series,
+    _is_scoring_race_market,
+    _is_team_stat_market,
+    _names_a_match_segment,
 )
 from app.utils.graded_card import rendered_duel_percents
 from app.utils.market_shape import (
@@ -46894,3 +46884,24 @@ async def _search_stale_game_market_ids(
     )
     stale_events = {eid for (eid,) in rows.all()}
     return {mid for mid, eid in linked.items() if eid in stale_events}
+
+
+# Re-exports moved to `app.utils.game_market_classification` (#14798) that are not
+# referenced in this module directly, kept via PEP 562 `__getattr__` for tests
+# that import them from `app.routes.events` without unused-import alerts.
+_LEGACY_GAME_MARKET_REEXPORTS = frozenset({
+    "_NON_SCORING_TOTAL_RE",
+    "_PLAYER_PROP_OU_STAT_RE",
+    "_SINGLE_INNING_RE",
+    "_TICKER_PERIOD_MAP",
+    "_classify_from_ticker",
+    "_is_player_prop_ou_market",
+})
+
+
+def __getattr__(name: str):
+    if name in _LEGACY_GAME_MARKET_REEXPORTS:
+        from app.utils import game_market_classification as _gmc
+
+        return getattr(_gmc, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
