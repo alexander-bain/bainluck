@@ -15,7 +15,6 @@ from app.utils.team_binding_invariant import (
     expand_event_team_key,
 )
 
-
 _FROZEN_NOW = datetime(2026, 12, 5, 19, 30, tzinfo=timezone.utc)
 
 
@@ -41,9 +40,8 @@ class TestSameClubSpellingEquivalence14879:
             ("Aston Villa FC", "Aston Villa"),
             ("CF Cruz Azul", "Cruz Azul"),
             ("California-San Diego Tritons", "UC San Diego Tritons"),
-            # Accepted trade-off: two clubs differing only by edge club-type
-            # markers share no competition today.
-            ("Barcelona SC", "FC Barcelona"),
+            ("Paris Saint-Germain FC", "Paris Saint-Germain"),
+            ("FC Bayern Munich", "Bayern Munich"),
         ],
     )
     def test_three_refused_same_club_pairs_now_bind(self, name_a: str, name_b: str):
@@ -64,6 +62,12 @@ class TestSameClubSpellingEquivalence14879:
             ("Real Madrid CF", "Atletico Madrid"),
             ("Columbus Crew 2", "Columbus Crew"),
             ("FC Barcelona", "Barcelona B"),
+            # Distinct / opposite-edge club affixes must refuse (#14879 review).
+            ("Barcelona SC", "FC Barcelona"),
+            ("SC Rapid", "Rapid FC"),
+            ("CD Olimpia", "Olimpia SC"),
+            ("FK Bodoe", "Bodoe SK"),
+            ("FC Porto", "Porto FC"),
         ],
     )
     def test_near_different_clubs_still_refuse_both_directions(
@@ -173,7 +177,9 @@ class TestEspnOrientationLogAndTeamIdentity14879:
         with caplog.at_level(logging.WARNING, logger="app.utils.espn_helpers"):
             done_oriented = espn_helpers.orient_espn_event_to_row(done_event, done_ee)
 
-        assert [r for r in caplog.records if "ESPN orientation SWAPPED" in r.message] == []
+        assert [
+            r for r in caplog.records if "ESPN orientation SWAPPED" in r.message
+        ] == []
         assert done_oriented.home_team.display_name == "Oklahoma Sooners"
         assert done_oriented.home_score == 70 and done_oriented.away_score == 105
 
@@ -215,7 +221,9 @@ class TestEspnOrientationLogAndTeamIdentity14879:
         upsert_calls = []
         registered_calls = []
 
-        async def _fake_upsert(_session, team_name, espn_team, _sport_id, _cache, _stats):
+        async def _fake_upsert(
+            _session, team_name, espn_team, _sport_id, _cache, _stats
+        ):
             upsert_calls.append((team_name, espn_team.display_name, espn_team.espn_id))
             return home_row if team_name == "Oklahoma Sooners" else away_row
 

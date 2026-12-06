@@ -108,16 +108,27 @@ _TEAM_KEY_WORD_EXPANSIONS: dict[str, str] = {
     "w": "west",
 }
 
-#: Leading/trailing legal/club-type markers that represent a formatting choice
-#: rather than a distinct club (`Aston Villa FC` == `Aston Villa`,
-#: `CF Cruz Azul` == `Cruz Azul`). Two clubs differing only by an edge club-type
-#: word (such as ``"Barcelona SC"`` vs ``"FC Barcelona"``) intentionally normalize
-#: to the same name; they share no competition today. Distinguishing words
-#: (`united`, `city`, `women`, `femenil`, `2`, `b`, etc.) are deliberately
-#: excluded (#14879).
-_CLUB_TYPE_AFFIXES: frozenset[str] = frozenset({
-    "fc", "cf", "afc", "sc", "cd", "ud", "fk", "sk", "bk", "sv",
-})
+#: Leading/trailing legal/club-type markers accepted ONLY when one side carries
+#: edge affixes and the other omits them (`Aston Villa FC` == `Aston Villa`,
+#: `CF Cruz Azul` == `Cruz Azul`). Two names that both carry differing or
+#: opposite-edge markers (such as ``"Barcelona SC"`` vs ``"FC Barcelona"`` or
+#: ``"SC Rapid"`` vs ``"Rapid FC"``) are refused as potentially distinct clubs.
+#: Distinguishing words (`united`, `city`, `women`, `femenil`, `2`, `b`, etc.)
+#: are deliberately excluded (#14879).
+_CLUB_TYPE_AFFIXES: frozenset[str] = frozenset(
+    {
+        "fc",
+        "cf",
+        "afc",
+        "sc",
+        "cd",
+        "ud",
+        "fk",
+        "sk",
+        "bk",
+        "sv",
+    }
+)
 
 #: Exact University of California campus suffixes where `California-<Campus>`
 #: and `UC <Campus>` denote the same athletics program (#14879). Keeps
@@ -161,9 +172,8 @@ def expand_event_team_key(value: Optional[str]) -> str:
 
     Non-leading ``st`` expands to ``state`` (preserving leading ``St. Louis`` /
     ``St. John's`` as Saint), ``mt``/``ft``/cardinal letters expand as whole
-    words, edge club-type affixes (``FC``, ``CF``, ...) are stripped when
-    other tokens remain, and ``California-<UC campus>`` normalizes to
-    ``UC <campus>``. Digits and all other words stay intact.
+    words, and ``California-<UC campus>`` normalizes to ``UC <campus>``.
+    Digits and all other words stay intact.
     """
     basic = normalize_event_team_key(value)
     if not basic:
@@ -176,11 +186,6 @@ def expand_event_team_key(value: Optional[str]) -> str:
         else:
             out.append(_TEAM_KEY_WORD_EXPANSIONS.get(tok, tok))
 
-    while len(out) > 1 and out[0] in _CLUB_TYPE_AFFIXES:
-        out.pop(0)
-    while len(out) > 1 and out[-1] in _CLUB_TYPE_AFFIXES:
-        out.pop()
-
     if len(out) >= 2 and out[0] == "california":
         rest = tuple(out[1:])
         for campus in _UC_CAMPUS_TAIL_TOKENS:
@@ -191,9 +196,21 @@ def expand_event_team_key(value: Optional[str]) -> str:
     return " ".join(out)
 
 
-def event_team_names_equivalent(
-    name_a: Optional[str], name_b: Optional[str]
-) -> bool:
+def _split_edge_club_affixes(
+    tokens: list[str],
+) -> tuple[tuple[str, ...], list[str], tuple[str, ...]]:
+    """Extract leading/trailing club-type affixes while keeping ≥1 core token."""
+    core = list(tokens)
+    leading: list[str] = []
+    trailing: list[str] = []
+    while len(core) > 1 and core[0] in _CLUB_TYPE_AFFIXES:
+        leading.append(core.pop(0))
+    while len(core) > 1 and core[-1] in _CLUB_TYPE_AFFIXES:
+        trailing.append(core.pop())
+    return tuple(leading), core, tuple(reversed(trailing))
+
+
+def event_team_names_equivalent(name_a: Optional[str], name_b: Optional[str]) -> bool:
     """True iff two team names denote the exact same club/school spelling."""
     basic_a = normalize_event_team_key(name_a)
     basic_b = normalize_event_team_key(name_b)
@@ -201,7 +218,20 @@ def event_team_names_equivalent(
         return False
     if basic_a == basic_b:
         return True
-    return expand_event_team_key(basic_a) == expand_event_team_key(basic_b)
+    exp_a = expand_event_team_key(basic_a)
+    exp_b = expand_event_team_key(basic_b)
+    if exp_a == exp_b:
+        return True
+
+    lead_a, core_a, trail_a = _split_edge_club_affixes(exp_a.split())
+    lead_b, core_b, trail_b = _split_edge_club_affixes(exp_b.split())
+    if core_a != core_b:
+        return False
+    has_affix_a = bool(lead_a or trail_a)
+    has_affix_b = bool(lead_b or trail_b)
+    # Only bridge an omitted club-type affix when exactly one side carries one;
+    # conflicting or opposite-edge affixes refuse (#14879 review).
+    return has_affix_a != has_affix_b
 
 
 def binding_defect(
