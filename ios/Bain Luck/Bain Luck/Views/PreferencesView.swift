@@ -526,12 +526,20 @@ struct PreferencesView: View {
                     .font(.subheadline)
                     .fontWeight(.semibold)
                     .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(Color.accentColor, in: Capsule())
+                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 12 : 10)
+                    .background(
+                        Color.accentColor,
+                        in: RoundedRectangle(
+                            cornerRadius: dynamicTypeSize.isAccessibilitySize ? 16 : 999,
+                            style: .continuous
+                        )
+                    )
             }
         }
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
         .background(Color.cardBackground)
@@ -1603,12 +1611,23 @@ struct PreferencesView: View {
     // MARK: - Shared Components
 
     private func sectionHeader(emoji: String, title: String, count: Int?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("\(emoji) \(title)")
-                .font(.title3).fontWeight(.bold)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSingleWordTitle = !trimmedTitle.isEmpty && trimmedTitle.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(emoji)
+                    .font(.title3)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.title3).fontWeight(.bold)
+                    .lineLimit(isSingleWordTitle ? 1 : 2)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(isSingleWordTitle ? 0.55 : 0.78)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(emoji) \(title)")
             if let count, count > 0 {
                 HStack(spacing: 2) {
                     Text("\(count)")
