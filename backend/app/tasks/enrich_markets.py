@@ -1428,20 +1428,13 @@ async def enrich_discover_llm_metadata(limit: int = 100):
                 next_metadata = dict(market["market_metadata"] or {})
                 next_metadata[DISCOVER_LLM_METADATA_KEY] = metadata
 
-                # Persist story_key alongside LLM metadata
-                from app.utils.feed_market_quality import _story_key
-                computed_story_key = _story_key(
-                    market["name"] or "",
-                    market["llm_sport_category"] or market["category"] or "other",
-                )
-
+                # #14875: FuturesMarket maps `market_metadata` only (`story_key`
+                # is unmapped on the ORM model; Core `update(FuturesMarket)`
+                # fails every write with `Unconsumed column names: story_key`).
                 await session.execute(
                     update(FuturesMarket)
                     .where(FuturesMarket.id == market["id"])
-                    .values(
-                        market_metadata=next_metadata,
-                        story_key=computed_story_key,
-                    )
+                    .values(market_metadata=next_metadata)
                 )
                 await session.commit()
                 usage = getattr(response, "usage", None)
@@ -1462,8 +1455,27 @@ async def enrich_discover_llm_metadata(limit: int = 100):
 
         await session.commit()
 
+    if stats["processed"] > 0 and stats["generated"] == 0:
+        stats["terminal"] = "failed"
+        stats["reason"] = "zero_generated"
+    elif stats["errors"] > 0:
+        stats["terminal"] = "partial"
+        stats["reason"] = f"errors:{stats['errors']}/{stats['processed']}"
+    else:
+        stats["terminal"] = "complete"
+        if stats["processed"] == 0:
+            stats["reason"] = "no_stale_candidates"
+
     logger.info("Discover LLM metadata enrichment: %s", stats)
     return stats
+
+
+async def _enrich_discover_llm_metadata_task_result(limit: int = 100) -> dict[str, Any]:
+    """Run Discover LLM enrichment and ensure contract-bearing terminals for _tracked_run (#14875)."""
+    result = await enrich_discover_llm_metadata(limit=limit)
+    if isinstance(result, dict) and result.get("skipped") and "terminal" not in result:
+        return {**result, "terminal": "skipped", "reason": "openai_unavailable"}
+    return result
 
 
 _CU_V2_PROMPT = """You are classifying a prediction-market card for a casual audience's Discover feed. Return ONLY valid JSON matching the schema below — no extra keys, no prose.
