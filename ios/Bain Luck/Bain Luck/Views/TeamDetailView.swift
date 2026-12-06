@@ -75,6 +75,7 @@ struct TeamDetailView: View {
     let slug: String
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @EnvironmentObject private var pinManager: PinManager
     @State private var data: TeamPageResponse?
     @State private var loading = true
     @State private var error: String?
@@ -477,6 +478,7 @@ struct TeamDetailView: View {
                                 }
                             }
                         }
+                        .macBrowseRowMenu(.futuresDetail(id: entry.marketId), pinManager: pinManager)
                     }
                 }
             }
@@ -488,6 +490,7 @@ struct TeamDetailView: View {
                         NavigationLink(value: Route.eventDetail(id: event.id)) {
                             teamGameCard183A(event, team: team)
                         }
+                        .macBrowseRowMenu(.eventDetail(id: event.id), pinManager: pinManager)
                     }
                 }
             }
@@ -499,6 +502,7 @@ struct TeamDetailView: View {
                         NavigationLink(value: Route.eventDetail(id: event.id)) {
                             teamGameCard183A(event, team: team)
                         }
+                        .macBrowseRowMenu(.eventDetail(id: event.id), pinManager: pinManager)
                     }
                 }
             }
@@ -540,6 +544,7 @@ struct TeamDetailView: View {
                                 teamSeasonFutureRow12823(row)
                             }
                         }
+                        .macBrowseRowMenu(.futuresDetail(id: future.marketId), pinManager: pinManager)
                     }
 
                     if futures.isEmpty && (isUnavailable || isPartial) {
