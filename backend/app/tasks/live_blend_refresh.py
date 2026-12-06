@@ -614,7 +614,7 @@ PREVIEW_PUBLISH_CHUNK = 8
 #: Distinct budgets (#14652 / #14929): cross-source `claim_lock` contention must
 #: not consume the Redis execution budget and falsely force a reconnect.
 PREVIEW_PUBLISH_LOCK_WAIT_S = 1.0
-PREVIEW_PUBLISH_EXEC_TIMEOUT_S = 2.0
+PREVIEW_PUBLISH_EXEC_TIMEOUT_S = 1.0
 
 #: #10090: a claim-lock hold longer than this is logged with what it held, at
 #: most `LONG_CLAIM_HOLD_LOGS` times a minute (`_note_claim_hold`).

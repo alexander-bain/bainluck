@@ -71,7 +71,7 @@ def _make_client(read_response) -> tuple[SimpleNamespace, SimpleNamespace]:
 async def test_lock_wait_plus_publish_under_split_budgets_succeeds(monkeypatch):
     """Combined time > lock-wait budget succeeds when each phase fits its own budget."""
     monkeypatch.setattr(live_blend_refresh, "PREVIEW_PUBLISH_LOCK_WAIT_S", 0.2)
-    monkeypatch.setattr(live_blend_refresh, "PREVIEW_PUBLISH_EXEC_TIMEOUT_S", 0.4)
+    monkeypatch.setattr(live_blend_refresh, "PREVIEW_PUBLISH_EXEC_TIMEOUT_S", 0.2)
 
     lock = PriorityLock()
     await lock.acquire()
@@ -111,16 +111,23 @@ async def test_lock_wait_timeout_keeps_redis_client_and_logs_lock_wait_phase(
     """Timing out waiting on claim_lock must not clear `_redis` or touch the pool."""
     caplog.set_level(logging.WARNING, logger=LOGGER)
     monkeypatch.setattr(live_blend_refresh, "PREVIEW_PUBLISH_LOCK_WAIT_S", 0.1)
-    monkeypatch.setattr(live_blend_refresh, "PREVIEW_PUBLISH_EXEC_TIMEOUT_S", 0.4)
+    monkeypatch.setattr(live_blend_refresh, "PREVIEW_PUBLISH_EXEC_TIMEOUT_S", 0.1)
 
     lock = PriorityLock()
     await lock.acquire()
     reg = _make_registry(lock)
     client, connection = _make_client(lambda: [1, 0, ""])
+    client_calls = 0
+
+    def _checkout_client():
+        nonlocal client_calls
+        client_calls += 1
+        return client
+
     worker = LiveBlendRefresher("kalshi")
     worker._redis = client
     monkeypatch.setattr(blend_preview, "registry", lambda: reg)
-    monkeypatch.setattr(worker, "_client", lambda: client)
+    monkeypatch.setattr(worker, "_client", _checkout_client)
 
     try:
         await worker._publish_previews([_sample_frame()])
@@ -129,6 +136,7 @@ async def test_lock_wait_timeout_keeps_redis_client_and_logs_lock_wait_phase(
 
     assert worker.preview_stats["publish_errors"] == 1
     assert worker._redis is client
+    assert client_calls == 0
     client.connection_pool.get_connection.assert_not_called()
     connection.disconnect.assert_not_called()
     assert any(
