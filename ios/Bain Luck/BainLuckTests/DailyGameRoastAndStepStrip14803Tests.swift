@@ -619,5 +619,3 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
         XCTAssertEqual(countExact, "Sam matched the world to the point. Check Sam for notes.")
     }
 }
-    }
-}
