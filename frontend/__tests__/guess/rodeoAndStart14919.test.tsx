@@ -1,0 +1,263 @@
+// /guess/rodeo and /guess/start (#14919) — THE RODEO AND THE FRONT DOOR.
+//
+// What is pinned here:
+//   1. The Rodeo's rules as the owner set them: within 20 is safe, the edge
+//      included; the window never tightens; the handicap is the average miss
+//      over the last 20 cards; the lines it says need enough cards behind them.
+//   2. The starter bank is fit to show: every percent is 1 to 99, no card twice,
+//      every card's words pass the site's copy bans.
+//   3. The two new pages keep the promises `guessPage.test.tsx` holds /guess to.
+//      That file scans only the files directly under `app/guess`, so pages in a
+//      folder below it would otherwise be held to nothing.
+//   4. The front door is one door: a first visit prints one thing to do, the
+//      ruled sentence that says this is not betting, and neither other game.
+
+import fs from "fs";
+import path from "path";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import RodeoPage from "@/app/guess/rodeo/page";
+import StartPage from "@/app/guess/start/page";
+import { ALL_COPY_BANS, findBannedCopy, visibleTextFromHtml } from "@/lib/copyBans";
+import {
+  byRange,
+  byTopic,
+  currentRun,
+  dealOrder,
+  handicap,
+  HANDICAP_CARDS,
+  insightLines,
+  isSafe,
+  leanOf,
+  missOf,
+  rangeOf,
+  RODEO_TOPICS,
+  RODEO_WINDOW,
+  type RodeoPlay,
+  type RodeoTopic,
+} from "@/lib/guess/rodeo";
+import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+const ROOT = path.join(__dirname, "..", "..");
+const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+
+function stripComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((line) => line.replace(/(^|\s)\/\/.*$/, ""))
+    .join("\n");
+}
+
+const NEW_PAGE_FILES = [
+  "app/guess/rodeo/layout.tsx",
+  "app/guess/rodeo/page.tsx",
+  "app/guess/start/layout.tsx",
+  "app/guess/start/page.tsx",
+];
+const NEW_LIB_FILES = ["lib/guess/rodeo.ts", "lib/guess/rodeoBank.ts", "lib/guess/rodeoStorage.ts"];
+const NOT_BETTING = "Nothing to bet, nothing to buy. Just a fun quiz.";
+
+function play(topic: RodeoTopic, answer: number, guess: number, cardId = "t"): RodeoPlay {
+  return { cardId, topic, answer, guess };
+}
+
+describe("the Rodeo's rules", () => {
+  it("is safe within 20, the edge included, and out one point past it", () => {
+    expect(RODEO_WINDOW).toBe(20);
+    expect(isSafe(missOf(play("Sports", 40, 60)))).toBe(true);
+    expect(isSafe(missOf(play("Sports", 40, 20)))).toBe(true);
+    expect(isSafe(missOf(play("Sports", 40, 61)))).toBe(false);
+    expect(isSafe(missOf(play("Sports", 40, 19)))).toBe(false);
+  });
+
+  it("keeps one window for every card: nothing in the rules reads the length of the run", () => {
+    // The owner's correction: the cards do not get harder. A second window, or
+    // a function of the run, would be the regression.
+    const code = stripComments(read("lib/guess/rodeo.ts"));
+    expect(code.match(/RODEO_WINDOW = \d+/g)).toEqual(["RODEO_WINDOW = 20"]);
+    expect(/isSafe\([^)]*,/.test(code)).toBe(false);
+  });
+
+  it("reads the handicap from the last 20 cards and nothing older", () => {
+    expect(handicap([])).toBeNull();
+    const old = Array.from({ length: 5 }, () => play("Sports", 50, 99));
+    const recent = Array.from({ length: HANDICAP_CARDS }, () => play("Sports", 50, 60));
+    expect(handicap([...old, ...recent])).toBe(10);
+    expect(handicap([play("Sports", 30, 37)])).toBe(7);
+  });
+
+  it("counts the run back from the last card to the first one outside the window", () => {
+    expect(currentRun([])).toBe(0);
+    expect(currentRun([play("Sports", 50, 55), play("Sports", 50, 90), play("Sports", 50, 45), play("Sports", 50, 70)])).toBe(2);
+    expect(currentRun([play("Sports", 50, 55), play("Sports", 50, 90)])).toBe(0);
+  });
+
+  it("lists topics with the one costing the most first", () => {
+    const lines = byTopic([
+      play("Sports", 50, 55),
+      play("Sports", 50, 57),
+      play("World and money", 50, 80),
+      play("Space and tech", 50, 62),
+    ]);
+    expect(lines.map((l) => l.topic)).toEqual(["World and money", "Space and tech", "Sports"]);
+    expect(lines[2]).toEqual({ topic: "Sports", cards: 2, averageMiss: 6 });
+  });
+
+  it("names a lean only with enough cards and enough of a lean", () => {
+    const high = Array.from({ length: 5 }, () => play("Sports", 30, 45));
+    expect(leanOf(high.slice(0, 4))).toBeNull();
+    expect(leanOf(high)).toEqual({ lean: "high", by: 15, cards: 5 });
+    const even = [play("Sports", 30, 45), play("Sports", 30, 15), play("Sports", 30, 33), play("Sports", 30, 27), play("Sports", 30, 30)];
+    expect(leanOf(even)).toBeNull();
+    expect(leanOf(Array.from({ length: 6 }, () => play("Sports", 70, 60)))?.lean).toBe("low");
+  });
+
+  it("sorts a card into long shots, toss-ups and favorites by the world's number", () => {
+    expect([rangeOf(20), rangeOf(21), rangeOf(79), rangeOf(80)]).toEqual(["long shots", "toss-ups", "toss-ups", "favorites"]);
+    const lines = byRange([play("Sports", 10, 30), play("Sports", 12, 40), play("Sports", 90, 70)]);
+    expect(lines.find((l) => l.range === "long shots")).toEqual({ range: "long shots", cards: 2, averageMiss: 24, signed: 24 });
+    expect(lines.find((l) => l.range === "favorites")?.signed).toBe(-20);
+  });
+
+  it("says nothing until there are cards behind a sentence, then says the useful things first", () => {
+    expect(insightLines([play("Sports", 50, 60)])).toEqual([]);
+    const plays = [
+      ...Array.from({ length: 3 }, () => play("Sports", 40, 45)),
+      ...Array.from({ length: 3 }, () => play("World and money", 10, 40)),
+    ];
+    const lines = insightLines(plays);
+    expect(lines[0]).toBe("Your best topic is Sports: off by 5.0 on average over 3 cards.");
+    expect(lines[1]).toBe("World and money costs you the most: off by 30.0 on average over 3 cards.");
+    expect(lines).toContain("You guess high: 17.5 points over the world on average. Try sliding a little lower.");
+    expect(lines).toContain("Long shots catch you: on things the world gives 20% or less, you guess 30.0 points too high.");
+    for (const line of lines) expect(findBannedCopy(line, ALL_COPY_BANS)).toEqual([]);
+  });
+
+  it("deals every card once before any card twice", () => {
+    let seed = 7;
+    const random = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const order = dealOrder(RODEO_BANK.length, random);
+    expect([...order].sort((a, b) => a - b)).toEqual(RODEO_BANK.map((_, i) => i));
+  });
+});
+
+describe("the starter bank", () => {
+  it("holds enough cards, each once, across every topic", () => {
+    expect(RODEO_BANK.length).toBeGreaterThanOrEqual(60);
+    expect(new Set(RODEO_BANK.map((c) => c.id)).size).toBe(RODEO_BANK.length);
+    expect(new Set(RODEO_BANK.map((c) => c.prompt)).size).toBe(RODEO_BANK.length);
+    for (const topic of RODEO_TOPICS) {
+      expect({ topic, cards: RODEO_BANK.filter((c) => c.topic === topic).length >= 10 }).toEqual({ topic, cards: true });
+    }
+  });
+
+  it("never prints 0% or 100% for an open market", () => {
+    for (const card of RODEO_BANK) {
+      expect({ id: card.id, ok: Number.isInteger(card.answer) && card.answer >= 1 && card.answer <= 99 }).toEqual({ id: card.id, ok: true });
+    }
+  });
+
+  it("says when its numbers were read, in Pacific Time", () => {
+    expect(RODEO_BANK_READ).toMatch(/ PT on /);
+  });
+
+  it("passes the site's copy bans on every card", () => {
+    for (const card of RODEO_BANK) {
+      expect({ id: card.id, hits: findBannedCopy(`${card.prompt}. ${card.sub}.`, ALL_COPY_BANS) }).toEqual({ id: card.id, hits: [] });
+    }
+  });
+});
+
+describe("the two new pages keep /guess's promises", () => {
+  it("are unlisted, each with its own canonical address", async () => {
+    const rodeo = (await import("@/app/guess/rodeo/layout")).metadata;
+    const start = (await import("@/app/guess/start/layout")).metadata;
+    expect(rodeo.robots).toEqual({ index: false, follow: false });
+    expect(start.robots).toEqual({ index: false, follow: false });
+    expect(rodeo.alternates).toEqual({ canonical: "/guess/rodeo" });
+    expect(start.alternates).toEqual({ canonical: "/guess/start" });
+  });
+
+  it("call the three GA4 hooks above their first return, in page.tsx itself (`ga4HookCompliance` reads that file)", () => {
+    for (const file of ["app/guess/rodeo/page.tsx", "app/guess/start/page.tsx"]) {
+      const code = stripComments(read(file));
+      const body = code.slice(code.indexOf("export default function"));
+      const firstReturn = body.indexOf("return");
+      for (const hook of ["usePageTracking(", "useScrollDepth(", "useEngagementTime("]) {
+        const at = body.indexOf(hook);
+        expect({ file, hook, found: at > 0, aboveReturn: at < firstReturn }).toEqual({ file, hook, found: true, aboveReturn: true });
+      }
+      expect(body.match(/pageType: "guess"/g)?.length).toBe(3);
+    }
+  });
+
+  it("follow the design system and stay off the network and the held-back surfaces", () => {
+    const heldBack = ["DailyChallengeCard", "GuessCard", "ResolutionCard", "ResolutionGroup", "ChallengeModal"];
+    const routes = ["/daily", "/challenge", "/discover/stats", "/discover/scorecard", "/play"];
+    for (const file of [...NEW_PAGE_FILES, ...NEW_LIB_FILES]) {
+      const code = stripComments(read(file));
+      expect({ file, dark: /\bdark:/.test(code) }).toEqual({ file, dark: false });
+      expect({ file, hex: /#[0-9a-fA-F]{3,8}\b/.test(code) }).toEqual({ file, hex: false });
+      expect({ file, rgb: /\brgba?\(|\bhsla?\(/.test(code) }).toEqual({ file, rgb: false });
+      expect({ file, main: /<main\b/.test(code) }).toEqual({ file, main: false });
+      expect({ file, tall: /min-h-screen/.test(code) }).toEqual({ file, tall: false });
+      expect({ file, net: /\bfetch\(|XMLHttpRequest|sendBeacon|WebSocket|\/api\//.test(code) }).toEqual({ file, net: false });
+      expect({ file, url: /https?:\/\//.test(code) }).toEqual({ file, url: false });
+      for (const name of heldBack) expect({ file, name, hit: code.includes(name) }).toEqual({ file, name, hit: false });
+      for (const route of routes) {
+        for (const q of ['"', "'", "`"]) expect({ file, route, hit: code.includes(`${q}${route}${q}`) }).toEqual({ file, route, hit: false });
+      }
+    }
+  });
+});
+
+describe("what a first visit prints", () => {
+  it("the front door is one door: one thing to do, the not-betting sentence, and neither other game", () => {
+    const html = renderToStaticMarkup(<StartPage />);
+    const text = visibleTextFromHtml(html);
+    expect(text).toContain("Play today's game");
+    expect(text).toContain(NOT_BETTING);
+    expect(html).toContain('href="/guess"');
+    expect(html).toContain('data-testid="start-open-more"');
+    expect(html).not.toContain('data-testid="start-more-ways"');
+    expect(html).not.toContain("/guess/rodeo");
+    expect(text).not.toMatch(/Rodeo|Showdown/);
+    expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
+    // The sentence is read before the button: it comes first in the page.
+    expect(html.indexOf(NOT_BETTING)).toBeLessThan(html.indexOf('data-testid="start-today"'));
+  });
+
+  it("the Rodeo opens on a card and a slider at 50%, says it is not betting, and says its numbers do not update", () => {
+    const html = renderToStaticMarkup(<RodeoPage />);
+    const text = visibleTextFromHtml(html);
+    expect(text).toContain(RODEO_BANK[0].prompt);
+    expect(text).toContain("What chance does the world give this?");
+    expect(text).toContain("50%");
+    expect(text).toContain(NOT_BETTING);
+    expect(text).toContain(`read at ${RODEO_BANK_READ} and do not update`);
+    expect(text).toContain("stay on this device");
+    expect(html).toContain('data-testid="rodeo-lock"');
+    expect(html).not.toContain('data-testid="rodeo-verdict"');
+    expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
+  });
+});
