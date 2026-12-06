@@ -1635,11 +1635,11 @@ jobs:
         \ \\\n  tests/integration/test_dnpl_capacity_lifecycle_10090_pg.py \\\n  tests/integration/test_dnpl_reservations_10090_pg.py \\\n  tests/test_preview_reservations_redis_10090.py\
         \ \\\n  tests/test_preview_reservation_policy_10090.py \\\n  tests/integration/test_dnpl_post_cancel_idle_status_10090_pg.py \\\n  tests/integration/test_dnpl_capacity_pass_production_size_10090_pg.py\
         \ \\\n  tests/integration/test_dnpl_authority_10090_pg.py \\\n  tests/integration/test_signed_in_sports_metadata_reuse_10090.py \\\n \
-        \ tests/integration/test_dnpl_activation_10090_pg.py \\\n  tests/integration/test_dnpl_reservation_relimit_10090_pg.py \\\n  tests/test_dnpl_idle_retirement_cancellation_10090.py\
+        \ tests/integration/test_dnpl_activation_10090_pg.py \\\n  tests/integration/test_dnpl_reservation_relimit_10090_pg.py \\\n  tests/test_dnpl_idle_retirement_cancellation_10090.py \\\n  tests/integration/test_dnpl_auto_rebind_14652_pg.py\
         \ \\\n  -v -rs > /tmp/held-row11138.txt 2>&1; then\n  gate_status=0\nelse\n  gate_status=$?\nfi\ncat /tmp/held-row11138.txt\necho \"EXIT\
         \ CODE: $gate_status\"\ntest \"$gate_status\" -eq 0\nif grep -qiE \"[0-9]+ skipped\" /tmp/held-row11138.txt; then\n  echo \"::error::#11138\
-        \ held-row gate SKIPPED\"\n  exit 1\nfi\ngrep -qE \"[^0-9]278 passed[,[:space:]]\" /tmp/held-row11138.txt || {\n  echo \"::error::#11138\
-        \ held-row/default-DNPL/reservations/returned-clock gate did not run all 278 cases\"\n  exit 1\n}\n"
+        \ held-row gate SKIPPED\"\n  exit 1\nfi\ngrep -qE \"[^0-9]289 passed[,[:space:]]\" /tmp/held-row11138.txt || {\n  echo \"::error::#11138\
+        \ held-row/default-DNPL/reservations/returned-clock gate did not run all 289 cases\"\n  exit 1\n}\n"
     - id: db_193_10090_a_held_pm_quote_returning_to_its_s
       name: '#10090 a held PM quote returning to its stored price is published, held or just released (real Postgres)'
       if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
