@@ -42,11 +42,13 @@
 #   tools/native-upload.sh --export  --build 8             # archive + .ipa  (no credential)
 #   tools/native-upload.sh --validate --build 8            # + App Store validation (key)
 #   tools/native-upload.sh --upload --internal-only --build 8  # + internal TestFlight delivery (key)
+#   tools/native-upload.sh --upload --owner-line-game-release 1.1.0 --build 8  # + App Store 1.1 owner-line upload
 #   tools/native-upload.sh --export --reuse-archive
 #
-#   --repo PATH          archive that tree instead of the script's own
-#   --allow-stale-tree   build anyway from a tree that is behind master or dirty
-#   --internal-only      allow BL_DAILY_GAME_ENABLED != NO for internal TestFlight only (refused for --validate)
+#   --repo PATH                        archive that tree instead of the script's own
+#   --allow-stale-tree                 build anyway from a tree that is behind master or dirty
+#   --internal-only                    allow BL_DAILY_GAME_ENABLED != NO for internal TestFlight only (refused for --validate)
+#   --owner-line-game-release 1.1.0    allow BL_DAILY_GAME_ENABLED != NO for App Store 1.1 (version string 1.1.0) only (owner's own line)
 #
 # CREDENTIALS (upload/validate only; never committed, never printed)
 #   ASC_KEY_ID     App Store Connect API key id       (e.g. ABCD123456)
@@ -114,6 +116,9 @@ MODE=""
 BUILD_NUMBER=""
 REUSE_ARCHIVE=0
 INTERNAL_ONLY=0
+OWNER_LINE_GAME_RELEASE=""
+OWNER_LINE_GAME_RELEASE_SET=0
+OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION="1.1.0"
 CALL148_RECORD_PATH="${NATIVE_CALL148_RECORD_PATH:-$HOME/.bainluck/call148-build-record.json}"
 
 while [ $# -gt 0 ]; do
@@ -126,13 +131,31 @@ while [ $# -gt 0 ]; do
     --reuse-archive)       REUSE_ARCHIVE=1 ;;
     --allow-stale-tree)    ALLOW_STALE_TREE=1 ;;
     --internal-only)       INTERNAL_ONLY=1 ;;
+    --owner-line-game-release)
+      OWNER_LINE_GAME_RELEASE_SET=1
+      if [ $# -lt 2 ]; then
+        echo "FAIL: --owner-line-game-release requires '$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION' (got nothing)" >&2
+        exit 2
+      fi
+      shift
+      OWNER_LINE_GAME_RELEASE="${1:-}"
+      ;;
     --repo)                shift ;;  # already consumed above, before REPO_ROOT derived
     --build)               shift; BUILD_NUMBER="${1:-}" ;;
-    -h|--help)             sed -n '1,59p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help)             sed -n '1,62p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "FAIL: unknown argument '$1' (see --help)" >&2; exit 2 ;;
   esac
   shift
 done
+
+if [ "$OWNER_LINE_GAME_RELEASE_SET" -eq 1 ] && [ "$OWNER_LINE_GAME_RELEASE" != "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ]; then
+  echo "FAIL: --owner-line-game-release only accepts '$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION', got '$OWNER_LINE_GAME_RELEASE'" >&2
+  exit 2
+fi
+if [ "$OWNER_LINE_GAME_RELEASE_SET" -eq 1 ] && [ "$INTERNAL_ONLY" -eq 1 ]; then
+  echo "FAIL: --owner-line-game-release cannot be combined with --internal-only" >&2
+  exit 2
+fi
 
 if [ -z "$MODE" ]; then
   echo "FAIL: name a mode — --dry-run, --archive, --export, --validate or --upload" >&2
@@ -544,15 +567,15 @@ else:
     print(uniq)
 ' "$PBXPROJ" 2>/dev/null)
 GAME_SWITCH_INFO=${GAME_SWITCH_INFO:-UNREADABLE}
-note "game sw : BL_DAILY_GAME_ENABLED=$GAME_SWITCH_INFO (internal_only=$INTERNAL_ONLY)"
+note "game sw : BL_DAILY_GAME_ENABLED=$GAME_SWITCH_INFO (internal_only=$INTERNAL_ONLY, owner_line_game_release=${OWNER_LINE_GAME_RELEASE:-none})"
 
 PBX_GAME_OFF=0
 if [ "$GAME_SWITCH_INFO" = "NO" ]; then
   PBX_GAME_OFF=1
-elif [ "$INTERNAL_ONLY" -ne 1 ]; then
+elif [ "$INTERNAL_ONLY" -ne 1 ] && [ "$OWNER_LINE_GAME_RELEASE" != "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ]; then
   echo
   echo "PREFLIGHT: FAIL — Call 148 blocks non-internal builds when BL_DAILY_GAME_ENABLED is not NO (saw '$GAME_SWITCH_INFO')." >&2
-  note "Set BL_DAILY_GAME_ENABLED = NO in every configuration, or pass --internal-only for internal TestFlight only."
+  note "Set BL_DAILY_GAME_ENABLED = NO in every configuration, pass --internal-only for internal TestFlight only, or pass --owner-line-game-release $OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION on the owner's own line."
   exit 2
 fi
 
@@ -771,10 +794,18 @@ else
   tmp_ipa_dir=$(mktemp -d)
   /usr/bin/unzip -qq -o "$IPA" 'Payload/*/Info.plist' -d "$tmp_ipa_dir" 2>/dev/null
   ipa_plist=$(find "$tmp_ipa_dir/Payload" -maxdepth 2 -name Info.plist 2>/dev/null | head -1)
+  if [ -z "$ipa_plist" ] && [ "$OWNER_LINE_GAME_RELEASE" = "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ]; then
+    fail=1
+    echo "FAIL: exported .ipa contains no Payload/*/Info.plist to verify CFBundleShortVersionString == $OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION."
+  fi
   if [ -n "$ipa_plist" ]; then
     i_ver=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$ipa_plist" 2>/dev/null || echo "?")
     i_build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$ipa_plist" 2>/dev/null || echo "?")
     note "ipa     : $(basename "$IPA")  $i_ver ($i_build)  $((bytes / 1024 / 1024)) MB"
+    if [ "$OWNER_LINE_GAME_RELEASE" = "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ] && [ "$i_ver" != "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ]; then
+      fail=1
+      echo "FAIL: exported .ipa has CFBundleShortVersionString=$i_ver, expected '$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION' for --owner-line-game-release."
+    fi
     if [ "$i_build" != "$EFFECTIVE_BUILD" ]; then
       fail=1
       echo "FAIL: the .ipa carries build $i_build, not $EFFECTIVE_BUILD — export renumbered it."
@@ -786,11 +817,11 @@ else
       false|no|0) IPA_GAME_OFF=1 ;;
       *)
         IPA_GAME_OFF=0
-        if [ "$INTERNAL_ONLY" -ne 1 ]; then
+        if [ "$INTERNAL_ONLY" -ne 1 ] && [ "$OWNER_LINE_GAME_RELEASE" != "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ]; then
           fail=1
-          echo "FAIL: exported .ipa has BLDailyGameEnabled=$i_game (expected false/NO) without --internal-only (Call 148)."
+          echo "FAIL: exported .ipa has BLDailyGameEnabled=$i_game (expected false/NO) without --internal-only or --owner-line-game-release $OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION (Call 148)."
         fi
-        if [ "$MODE" = "validate" ]; then
+        if [ "$MODE" = "validate" ] && [ "$OWNER_LINE_GAME_RELEASE" != "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ]; then
           fail=1
           echo "FAIL: Call 148 forbids validating a build whose .ipa has BLDailyGameEnabled=$i_game."
         fi
@@ -852,7 +883,7 @@ record_call148_build() {
   fi
   /usr/bin/python3 -c '
 import datetime, json, os, sys, tempfile
-rec_path, build_num, sha, game_flag, internal_flag = sys.argv[1:6]
+rec_path, build_num, sha, game_flag, internal_flag, owner_rel = sys.argv[1:7]
 parent = os.path.dirname(os.path.abspath(rec_path))
 os.makedirs(parent, exist_ok=True)
 data = {"builds": {}}
@@ -863,12 +894,17 @@ if os.path.exists(rec_path):
             data = loaded
     except Exception:
         data = {"builds": {}}
-data["builds"][str(build_num)] = {
+now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+entry = {
     "daily_game_enabled": (game_flag == "True"),
     "internal_only": (internal_flag == "True"),
     "sha": sha,
-    "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "recorded_at": now_iso,
 }
+if owner_rel:
+    entry["owner_line_game_release"] = owner_rel
+    entry["owner_line_game_release_at"] = now_iso
+data["builds"][str(build_num)] = entry
 fd, tmp = tempfile.mkstemp(dir=parent, prefix=".call148.", suffix=".tmp")
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -879,7 +915,7 @@ except Exception:
     if os.path.exists(tmp):
         os.unlink(tmp)
     raise
-' "$CALL148_RECORD_PATH" "$EFFECTIVE_BUILD" "${TREE_SHA:-unknown}" "$game_enabled_py" "$internal_only_py"
+' "$CALL148_RECORD_PATH" "$EFFECTIVE_BUILD" "${TREE_SHA:-unknown}" "$game_enabled_py" "$internal_only_py" "$OWNER_LINE_GAME_RELEASE"
 }
 
 # ─── WHICH DELIVERY TOOL, AND WHY IT IS NOT ALWAYS altool ────────────────────
@@ -935,6 +971,10 @@ if [ -n "$PROXY_HOST" ] && [ -x "$ITMS" ] && [ "$MODE" = "validate" ]; then
   echo "  Use --upload: App Store Connect validates on ingest and reports the result"
   echo "  as the build's processingState (INVALID rather than VALID)."
   exit 1
+fi
+
+if [ "$MODE" = "upload" ] && [ "$OWNER_LINE_GAME_RELEASE" = "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ]; then
+  echo "This upload carries the daily game. It runs only on the owner's own line."
 fi
 
 if [ -n "$PROXY_HOST" ] && [ -x "$ITMS" ]; then
