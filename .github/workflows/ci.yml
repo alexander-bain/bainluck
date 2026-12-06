@@ -650,8 +650,9 @@ jobs:
 
   golden-baseline-floor:
     needs: change-scope
-    # #10708: a pure-ios/ candidate cannot move the golden baseline (backend).
-    if: needs.change-scope.outputs.scope != 'native' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')))
+    # #10708 & Decision 668: pure-ios/ and pure-frontend/ candidates cannot move
+    # the backend golden baseline.
+    if: needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')))
     runs-on: ubuntu-latest
     defaults:
       run:
