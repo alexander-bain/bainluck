@@ -14,6 +14,7 @@ from app.utils.aggregation import stamp_source_reading
 async def portable_nonvenue_write(
     session, event, source, value, *, metadata=None, values=None, evidence=None,
     trace_inputs=None, received_at=None, away_value=None, draw_value=None,
+    publication_writer=None,
 ):
     if value is None:
         sources = dict(event.win_probability_sources or {})

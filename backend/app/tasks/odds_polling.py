@@ -1022,6 +1022,7 @@ async def _ingest_event_odds(
         )
         await write_nonvenue_probability(
             session, event, "betting", None,
+            publication_writer="odds_poll",
             metadata={"betting_book_count": 0, **live_clock_metadata},
             received_at=received_at,
             evidence={
@@ -1211,6 +1212,7 @@ async def _ingest_event_odds(
             await write_nonvenue_probability(
                 session, event, "betting",
                 _betting_value,
+                publication_writer="odds_poll",
                 metadata={"betting_book_count": _book_count} | live_clock_metadata,
                 received_at=received_at,
                 evidence={
@@ -2777,6 +2779,7 @@ async def _poll_all_odds():
                                         from app.utils.nonvenue_live_push import write_nonvenue_probability
                                         await write_nonvenue_probability(
                                             session, event_obj, "stat_model", round(stat_wp, 4),
+                                            publication_writer="odds_poll",
                                             trace_inputs=lambda: {
                                                 "model_inputs": "odds_poll",
                                                 "home_score": home_score,

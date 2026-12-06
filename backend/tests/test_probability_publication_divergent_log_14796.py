@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 
 import pytest
@@ -32,7 +32,15 @@ def _array_on_sqlite(type_, compiler, **kw):
     return "TEXT"
 
 
-def _obs(source: str, value: float | None, bag: dict, *, rev: int = 1) -> dict:
+def _obs(
+    source: str,
+    value: float | None,
+    bag: dict,
+    *,
+    rev: int = 1,
+    evidence: dict | None = None,
+    publication_writer: str | None = None,
+) -> dict:
     return {
         "source": source,
         "value": value,
@@ -42,7 +50,8 @@ def _obs(source: str, value: float | None, bag: dict, *, rev: int = 1) -> dict:
         "returned_sources": dict(bag),
         "metadata_keys": [],
         "prior_txn_row_write": False,
-        "evidence": None,
+        "evidence": evidence,
+        "publication_writer": publication_writer,
     }
 
 
@@ -97,6 +106,8 @@ def _seed_event_and_kept_pub(
     status: str,
     espn_win_prob_home: float | None,
     opening_home_probability: float | None,
+    evidence: dict | None = None,
+    recorded_at: datetime | None = None,
 ) -> dict:
     sport = Sport(id=1, key="basketball_nba", name="NBA", group="Basketball", active=True)
     event = Event(
@@ -120,9 +131,10 @@ def _seed_event_and_kept_pub(
         status=status,
         espn_win_prob_home=espn_win_prob_home,
         opening_home_probability=opening_home_probability,
-        observations=[_obs("betting", None, sources, rev=rev)],
+        observations=[_obs("betting", None, sources, rev=rev, evidence=evidence)],
         queued_frame=None,
     )
+    recorded_at = recorded_at or datetime.now(timezone.utc)
     with Session(engine) as s:
         if s.get(Sport, 1) is None:
             s.add(sport)
@@ -130,8 +142,8 @@ def _seed_event_and_kept_pub(
         s.add(
             ProbabilityPublication(
                 **pub,
-                txn_started_at=datetime.now(timezone.utc),
-                recorded_at=datetime.now(timezone.utc),
+                txn_started_at=recorded_at - timedelta(seconds=1),
+                recorded_at=recorded_at,
             )
         )
         s.commit()
@@ -231,8 +243,11 @@ def test_same_blend_mismatch_is_counted_and_summarized_at_info_never_error(
         pp._reset_divergent_log_state_for_tests()
 
 
+@pytest.mark.parametrize(
+    "evidence,kept_writer", [(None, "unknown"), ({"rule": "median"}, "odds_poll")]
+)
 def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blends(
-    monkeypatch, caplog
+    monkeypatch, caplog, evidence, kept_writer
 ):
     pp._reset_divergent_log_state_for_tests()
     _install_sqlite_conflict_handler(monkeypatch)
@@ -240,6 +255,7 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
     engine = _sqlite_session_factory()
     try:
         bag = {"kalshi": 0.8, "betting": 0.4}
+        kept_recorded_at = datetime(2000, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
         kept_pub = _seed_event_and_kept_pub(
             engine,
             event_id=99001,
@@ -248,6 +264,8 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
             status="live",
             espn_win_prob_home=None,
             opening_home_probability=None,
+            evidence=evidence,
+            recorded_at=kept_recorded_at,
         )
         # Status flips live -> completed without rev moving; kalshi drops out so blend shifts 0.6 -> 0.4.
         with Session(engine) as s:
@@ -255,7 +273,9 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
             ev.status = "completed"
             s.commit()
 
-        obs = _obs("stat_model", None, bag, rev=2)
+        obs = _obs(
+            "stat_model", None, bag, rev=2, publication_writer="espn_game_sync"
+        )
         caplog.clear()
         with Session(engine) as s:
             counts1 = pp.record_committing_publications(s, [(99001, obs, None)])
@@ -273,6 +293,10 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
         assert "refused_blend=0.4" in msg
         assert "kept_status=live" in msg
         assert "refused_status=completed" in msg
+        assert f"kept_writer={kept_writer} " in msg
+        assert "refused_writer=espn_game_sync " in msg
+        assert "kept_tier=sources refused_tier=sources" in msg
+        assert "kept_recorded_at=2000-01-02T03:04:05 " in msg
         assert "blend" in msg
         assert "status" in msg
         assert kept_pub["payload_sha256"] in msg
