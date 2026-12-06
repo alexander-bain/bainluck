@@ -275,14 +275,14 @@ async def test_api_health_exposes_auto_rebind_fields_without_breaking_on_failure
         ),
         patch(
             "app.services.dnpl_auto_rebind.read_auto_rebind_health",
-            AsyncMock(return_value=("2026-12-05T22:00:00+00:00", 2)),
+            AsyncMock(return_value=("2025-01-15T22:00:00+00:00", 2)),
         ),
     ):
         resp = await health_route.api_health_check()
 
     body = json.loads(resp.body)
     assert (
-        body["preview_authority"]["last_auto_rebind_at"] == "2026-12-05T22:00:00+00:00"
+        body["preview_authority"]["last_auto_rebind_at"] == "2025-01-15T22:00:00+00:00"
     )
     assert body["preview_authority"]["auto_rebind_count_24h"] == 2
     assert body["dnpl_all_preview_sources_bound"] is True
@@ -349,7 +349,7 @@ async def test_read_auto_rebind_health_bounds_slow_db_and_caches_30s():
     assert time.monotonic() - t0 < 0.3
 
     calls = [0]
-    ts = datetime(2026, 12, 5, 22, 0, 0, tzinfo=timezone.utc)
+    ts = datetime(2025, 1, 15, 22, 0, 0, tzinfo=timezone.utc)
 
     class _FastRes:
         def mappings(self):
