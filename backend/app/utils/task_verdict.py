@@ -739,6 +739,9 @@ ENFORCED_TASKS = frozenset({
     # #14183 5(a): live-feed 30s republisher; returns complete (all published or idle
     # no_live_shapes), partial (pass_wall_cap / subset), failed (0 of N), skipped (disabled).
     "prewarm_live_feed_shapes",        # terminal + shapes_published + shapes_targeted
+    # #14875: Discover LLM metadata enrichment; returns failed when processed > 0 and
+    # generated == 0, partial on partial errors, complete on full/no-stale pass, skipped when disabled.
+    "enrich_discover_llm",             # terminal + processed + generated + errors
 })
 
 

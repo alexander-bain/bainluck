@@ -610,6 +610,8 @@ class TestEnforcementScope:
             "grade_guess_return_forecast",
             # #14183 5(a): live-feed 30s republisher (`_prewarm_live_feed_shapes_task_result`).
             "prewarm_live_feed_shapes",
+            # #14875: Discover LLM metadata enrichment.
+            "enrich_discover_llm",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

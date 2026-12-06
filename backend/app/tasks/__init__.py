@@ -3050,8 +3050,12 @@ def enrich_discover_llm_metadata(self, limit: int = 100):
     SoftTimeLimitExceeded (an overrun is recorded as a failure and frees the
     worker slot) under a 660s hard limit that gives the LLM batch room to finish.
     """
-    from app.tasks.enrich_markets import enrich_discover_llm_metadata as _enrich
-    return _tracked_run("enrich_discover_llm", _enrich(limit))
+    from app.tasks.enrich_markets import _enrich_discover_llm_metadata_task_result as _enrich
+    from app.utils.task_verdict import raise_if_failed_verdict
+
+    result = _tracked_run("enrich_discover_llm", _enrich(limit))
+    raise_if_failed_verdict("enrich_discover_llm", result)
+    return result
 
 
 @celery_app.task(bind=True, name="app.tasks.enrich_cu_v2_profiles", soft_time_limit=600, time_limit=660)

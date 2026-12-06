@@ -584,17 +584,16 @@ async def test_cu_v2_a_failed_llm_call_rolls_back_only_its_own_market(pg_engine,
 # ---------------------------------------------------------------------------
 # enrich_discover_llm_metadata
 #
-# Its write cannot land today: it passes ``story_key=`` to an ORM UPDATE of
-# FuturesMarket, which does not map that column, so SQLAlchemy refuses every
-# market ("Unconsumed column names: story_key") after the paid call. That is a
-# separate defect with its own owner, and this file does not pin it either way.
-# What it pins is the transaction shape, which is wrong on the parent whether
-# or not the write lands: the reads before each call stay open across it.
+# #14875 removed the undeclared ``story_key=`` field from the ORM UPDATE of
+# ``FuturesMarket`` and added loud verdict reporting so a 0-generated batch
+# fails loudly. The probes keep pinning no transaction held across calls, AND
+# the test now asserts that both markets' ``market_metadata[DISCOVER_LLM_METADATA_KEY]``
+# writes actually persisted and zero errors occurred.
 # ---------------------------------------------------------------------------
 
 
 async def test_discover_metadata_holds_nothing_while_it_waits_on_the_next_markets_llm_call(pg_engine, monkeypatch):
-    from app.tasks.enrich_markets import enrich_discover_llm_metadata
+    from app.tasks.enrich_markets import DISCOVER_LLM_METADATA_KEY, enrich_discover_llm_metadata
 
     stub = _LLMStub(_discover_payload())
     _install(monkeypatch, stub)
@@ -608,7 +607,59 @@ async def test_discover_metadata_holds_nothing_while_it_waits_on_the_next_market
     )
     assert probe["event_row"] == "free", probe
     assert probe["first_market_row"] == "free", probe
-    assert (stub.calls, stats["processed"]) == (2, 2)
+    assert (stub.calls, stats["processed"], stats["generated"], stats["errors"]) == (2, 2, 2, 0)
+    assert stats["terminal"] == "complete"
+    rows = await _rows(pg_engine)
+    assert DISCOVER_LLM_METADATA_KEY in rows[M1]["market_metadata"]
+    assert DISCOVER_LLM_METADATA_KEY in rows[M2]["market_metadata"]
+
+
+async def test_discover_metadata_update_rejects_undeclared_model_column_and_reports_failed_verdict(
+    pg_engine, monkeypatch
+):
+    """#14875: undeclared ORM UPDATE columns raise CompileError, and 0-generated batches fail loudly."""
+    from sqlalchemy import update
+    from sqlalchemy.exc import CompileError
+
+    from app.models.models import FuturesMarket
+    from app.tasks.enrich_markets import enrich_discover_llm_metadata
+    from app.utils.task_verdict import (
+        FAILED,
+        TaskFailedVerdictError,
+        raise_if_failed_verdict,
+        verdict_for,
+    )
+
+    with pytest.raises(CompileError, match="Unconsumed column names: story_key"):
+        async with pg_engine.begin() as conn:
+            await conn.execute(
+                update(FuturesMarket)
+                .where(FuturesMarket.id == M1)
+                .values(story_key="story:undeclared_test")
+            )
+
+    class _AlwaysFailStub:
+        def __init__(self):
+            self.calls = 0
+
+        def __call__(self, _kind, _client, **_kwargs):
+            self.calls += 1
+            raise RuntimeError("simulated enrichment failure")
+
+    stub = _AlwaysFailStub()
+    _install(monkeypatch, stub)
+
+    stats = await enrich_discover_llm_metadata(limit=2)
+
+    assert (stub.calls, stats["processed"], stats["generated"], stats["errors"]) == (2, 2, 0, 2)
+    assert stats["terminal"] == "failed"
+    assert stats["reason"] == "zero_generated"
+    assert verdict_for("enrich_discover_llm", stats).verdict == FAILED
+    with pytest.raises(TaskFailedVerdictError):
+        raise_if_failed_verdict("enrich_discover_llm", stats)
+    rows = await _rows(pg_engine)
+    assert rows[M1]["market_metadata"] == {}
+    assert rows[M2]["market_metadata"] == {}
 
 
 # ---------------------------------------------------------------------------
