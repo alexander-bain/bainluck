@@ -608,6 +608,8 @@ class TestEnforcementScope:
             # #14564 / 606: A: nightly /guess return forecast and morning grade.
             "compute_guess_return_forecast",
             "grade_guess_return_forecast",
+            # #14919 / 671: A: Stage 2 Rodeo cards bank refresh.
+            "refresh_guess_rodeo_cards",
             # #14183 5(a): live-feed 30s republisher (`_prewarm_live_feed_shapes_task_result`).
             "prewarm_live_feed_shapes",
             # #14875: Discover LLM metadata enrichment.

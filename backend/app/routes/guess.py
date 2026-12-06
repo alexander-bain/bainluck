@@ -83,6 +83,10 @@ from app.utils.guess_daily import (
     GuessInvalidGroupCodeError,
     GuessInvalidSubmissionError,
 )
+from app.utils.guess_rodeo_bank import (
+    RodeoBankUnavailableError,
+    load_served_rodeo_cards,
+)
 from app.utils.rate_limit import _get_async_rl_redis, _router_peer_ip
 
 logger = logging.getLogger(__name__)
@@ -1765,3 +1769,33 @@ async def get_guess_admin_return_counts(
         "total_count": total_count,
         "rows": rows_out,
     }
+
+
+@router.get("/rodeo/cards")
+async def get_guess_rodeo_cards(
+    response: Response,
+    limit: int = Query(120, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve live-priced Stage 2 Rodeo cards (`5..95`) from ``guess_rodeo_cards`` (#14919, 671: A)."""
+    try:
+        payload = await load_served_rodeo_cards(db, limit=limit)
+    except RodeoBankUnavailableError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": f"Rodeo card bank unavailable ({exc})."},
+            headers={"Cache-Control": "no-store"},
+        )
+    except (OperationalError, ProgrammingError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        logger.warning("GET /api/guess/rodeo/cards database failure: %s", exc)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Rodeo card bank unavailable."},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    response.headers["Cache-Control"] = "public, max-age=60"
+    return payload
