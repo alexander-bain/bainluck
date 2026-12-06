@@ -1270,6 +1270,44 @@ async def enrich_market_hooks(limit: int = 50):
     return stats
 
 
+async def _discover_served_market_ids(session, now: datetime) -> list[int]:
+    """Return Discover-served open futures market IDs in descending score order (#14875)."""
+    from app.routes.feed import _score_futures
+    from app.utils.personalization import PersonalizationContext
+
+    try:
+        items = await _score_futures(
+            session,
+            now,
+            sport_filter=None,
+            ctx=PersonalizationContext(),
+            my_teams_only=False,
+        )
+    except Exception as exc:
+        logger.warning("Discover LLM served-priority lookup failed; falling back to backlog order: %s", exc)
+        try:
+            await session.rollback()
+        except Exception:
+            pass
+        return []
+
+    ranked = sorted(items or (), key=lambda item: item.get("score") or 0, reverse=True)
+    ordered_ids: list[int] = []
+    seen: set[int] = set()
+    for item in ranked:
+        raw_id = (item.get("data") or {}).get("id")
+        if raw_id is None:
+            continue
+        try:
+            market_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if market_id not in seen:
+            seen.add(market_id)
+            ordered_ids.append(market_id)
+    return ordered_ids
+
+
 async def enrich_discover_llm_metadata(limit: int = 100):
     """Generate cached structured Discover metadata for feed-shaped markets."""
     from app.models.models import FuturesMarket, FuturesOutcome
@@ -1316,14 +1354,41 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             FuturesMarket.volume_24h >= 5_000,
             FuturesMarket.market_tier <= 3,
         )
+        non_crypto_filter = or_(
+            FuturesMarket.llm_sport_category.is_(None),
+            FuturesMarket.llm_sport_category != "crypto",
+        )
+
+        # #14875: prioritize futures Discover is actually serving right now
+        # ahead of the general volume-sorted backlog, so unprofiled first-page
+        # markets are enriched before unserved higher-volume rows.
+        served_ids = await _discover_served_market_ids(session, now)
+        served_candidates: list[FuturesMarket] = []
+        if served_ids:
+            served_rank = {mid: idx for idx, mid in enumerate(served_ids)}
+            served_result = await session.execute(
+                select(FuturesMarket).where(
+                    FuturesMarket.id.in_(served_ids),
+                    FuturesMarket.status == "open",
+                    non_crypto_filter,
+                )
+            )
+            served_candidates = sorted(
+                served_result.scalars().all(),
+                key=lambda m: served_rank.get(m.id, len(served_ids)),
+            )
+
+        backlog_filters = [
+            FuturesMarket.status == "open",
+            feed_candidate_scope,
+            non_crypto_filter,
+        ]
+        if served_ids:
+            backlog_filters.append(FuturesMarket.id.notin_(served_ids))
 
         result = await session.execute(
             select(FuturesMarket)
-            .where(
-                FuturesMarket.status == "open",
-                feed_candidate_scope,
-                FuturesMarket.llm_sport_category != "crypto",
-            )
+            .where(*backlog_filters)
             .order_by(
                 feed_category_priority.asc(),
                 FuturesMarket.volume_24h.desc().nullslast(),
@@ -1332,7 +1397,14 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             )
             .limit(limit * 4)
         )
-        candidates = result.scalars().all()
+        backlog_candidates = result.scalars().all()
+        candidates = []
+        seen_candidate_ids: set[int] = set()
+        for m in (*served_candidates, *backlog_candidates):
+            if m.id in seen_candidate_ids:
+                continue
+            seen_candidate_ids.add(m.id)
+            candidates.append(m)
         # #963 / gotcha #6: the per-item rollback below (on an LLM error) EXPIRES
         # every ORM object in `candidates`; the next iteration's attribute access
         # then triggers a lazy refresh on the async greenlet path ->
