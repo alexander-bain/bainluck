@@ -16,7 +16,7 @@ from sqlalchemy.orm import aliased
 from app.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
 from app.services.durable_snapshot_reads import read_snapshots
 from app.utils.feed_market_quality import is_empty_book_midpoint
-from app.utils.futures_dated_trades import marked_trade_outcome_ids
+from app.utils.futures_dated_trades import TRADE_DISPLAY_MAX_AGE, marked_trade_outcome_ids
 from app.utils.futures_unsupported_price import (
     MIDPOINT_TRADE_SOURCES,
     field_names_two_favourites,
@@ -544,9 +544,10 @@ async def load_thin_midpoint_trades(
 ) -> ThinMidpointTrades:
     """Read the latest dated execution for each open, trade-backed outcome.
 
-    A candidate with no verified execution has a null value so every surface
-    can withhold it. A failed bank read identifies the affected markets so
-    callers can refuse an incomplete result. Book captures lack execution time.
+    A candidate with no execution in the display window has a null value.
+    The window applies to the venue's execution time (Decision 663).
+    A failed bank read identifies the affected markets so callers can refuse
+    an incomplete result. Book captures lack execution time.
     """
     candidates: dict[int, tuple[FuturesMarket, list[FuturesOutcome]]] = {}
     for market in markets:
@@ -581,6 +582,7 @@ async def load_thin_midpoint_trades(
     if not candidates:
         return ThinMidpointTrades()
     now = now or datetime.now(timezone.utc)
+    cutoff = now - TRADE_DISPLAY_MAX_AGE
     banks, unavailable = await _read_durable_histories(db, list(candidates), now=now)
     result = ThinMidpointTrades(unavailable_market_ids=unavailable)
     for market_id, (market, outcomes) in candidates.items():
@@ -599,7 +601,7 @@ async def load_thin_midpoint_trades(
                 (
                     point for point in reversed(series.get(outcome.id, ()))
                     if point.tier == TRADE_EXECUTION_TIER
-                    and point.observed_at <= now
+                    and cutoff <= point.observed_at <= now
                     and 0 < point.probability < 1
                 ),
                 None,

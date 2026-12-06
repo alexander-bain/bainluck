@@ -14,6 +14,7 @@ from app.utils.generic_market_history import (
 )
 
 SWING_WINDOW = timedelta(hours=48)
+TRADE_DISPLAY_MAX_AGE = timedelta(hours=48)
 SWING_SIZE = Decimal("0.20")
 SWING_COUNT = 3
 MIN_EXECUTED_VALUE = Decimal("1")

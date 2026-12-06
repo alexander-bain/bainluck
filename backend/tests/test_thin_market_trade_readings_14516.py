@@ -131,8 +131,16 @@ def test_the_reported_comb_qualifies_only_through_the_venues_own_history():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("trade_age", [timedelta(minutes=19), timedelta(days=21)])
-async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age):
+@pytest.mark.parametrize(
+    "trade_age, shown",
+    [
+        (timedelta(hours=47, minutes=59), True),
+        (timedelta(hours=48), True),
+        (timedelta(hours=48, minutes=1), False),
+        (timedelta(days=21), False),
+    ],
+)
+async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age, shown):
     observed = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
     market = _market(
         [
@@ -144,6 +152,10 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age)
             ),
             _outcome(
                 3, "Tight", 0.6, yes_bid=0.59, yes_ask=0.61, last_updated=observed
+            ),
+            _outcome(
+                4, "Tight sibling", 0.15,
+                yes_bid=0.14, yes_ask=0.16, last_updated=observed,
             ),
         ],
         source="polymarket",
@@ -165,7 +177,7 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age)
     )
     assert trade_read.unavailable_market_ids == set()
     trades = trade_read.points
-    assert trades == {1: trade, 2: None}
+    assert trades == {1: trade if shown else None, 2: None}
     withheld = await futures_price_screen.withheld_price_outcome_ids_for_markets(
         None, [market], thin_midpoint_trades=trades
     )
@@ -179,32 +191,34 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age)
     )
     (card_market,) = futures_market_snapshot.from_plain(through_wire)
     detail_rows = {row["id"]: row for row in detail["outcomes"]}
-    assert detail_rows[1]["source_mark"]["sources"][0]["probability"] == 0.23
-    assert (
-        datetime.fromisoformat(
-            detail_rows[1]["source_mark"]["sources"][0]["observed_at"]
-        )
-        == executed
-    )
+    if shown:
+        source = detail_rows[1]["source_mark"]["sources"][0]
+        assert source["probability"] == 0.23
+        assert datetime.fromisoformat(source["observed_at"]) == executed
+    else:
+        assert detail_rows[1]["source_mark"]["reason"] == "no_probability"
     assert {oid: row["probability"] for oid, row in detail_rows.items()} == {
-        1: 0.23,
+        1: 0.23 if shown else None,
         2: None,
         3: 0.6,
+        4: 0.15,
     }
     assert {row.id: row.current_probability for row in card_market.outcomes} == {
-        1: Decimal(".23"),
+        1: Decimal(".23") if shown else None,
         2: None,
         3: 0.6,
+        4: 0.15,
     }
-    assert card_market.outcomes[0].price_observed_epoch == int(executed.timestamp())
+    stamp = int(executed.timestamp()) if shown else None
+    assert card_market.outcomes[0].price_observed_epoch == stamp
     assert market.outcomes[0].current_probability == 0.36
     with freeze_time(observed):
         native_rows = await futures._verified_title_source_rows(None, market)
     native_quotes = {
         row.outcome_id: row for row in futures._title_quote_rows(market, native_rows)
     }
-    assert native_quotes[1].probability == 0.23
-    assert native_quotes[1].observed_at == executed
+    assert native_quotes[1].probability == (0.23 if shown else None)
+    assert native_quotes[1].observed_at == (executed if shown else None)
     assert native_quotes[2].probability is None
 
 
