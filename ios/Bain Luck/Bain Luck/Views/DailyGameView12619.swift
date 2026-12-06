@@ -980,6 +980,7 @@ struct DailyGameView12619: View {
         }
         return DailyGameRoast14803.renderLine(
             for: card,
+            cardIndex: vm.currentIndex,
             guess: guess,
             playerName: localName
         )
