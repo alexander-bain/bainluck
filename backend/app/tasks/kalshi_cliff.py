@@ -965,7 +965,6 @@ async def run_cliff_drain(
                         )
                         run["fetch_errors"] += 1
                         errors.append(f"{row.ticker}: {batch_err}")
-                        cursor_frozen = True
                         break
 
                     created = await _drain_one(
@@ -1069,7 +1068,6 @@ async def run_cliff_drain(
                     run["live_tier_outcomes"] = run.get("live_tier_outcomes", 0) + 1
                     run["fetch_errors"] += 1
                     errors.append(f"{row.ticker}: {batch_err}")
-                    cursor_frozen = True
                     break
 
                 created = await _drain_one(
