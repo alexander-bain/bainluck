@@ -123,7 +123,9 @@ async def test_plan_dereferences_espn_id_and_moves_only_legs_on_the_wrong_game(c
     plan = await repair.plan_link(db, 56675315, pm, espn)
 
     pm.get_event_by_id.assert_awaited_once_with("727929")
-    pm.gamma_client.get.assert_awaited_once_with("/events/slug/mlb-mia-hou-2026-07-21")
+    pm.gamma_client.get.assert_awaited_once_with(
+        "/events/slug/mlb-mia-hou-2026-07-21", headers={}
+    )
     espn.get_scoreboard.assert_awaited_once_with("baseball_mlb", date="20260721")
     assert plan["polymarket_game_id"] == "10078803"
     assert plan["espn_game_id"] == "401816209"
