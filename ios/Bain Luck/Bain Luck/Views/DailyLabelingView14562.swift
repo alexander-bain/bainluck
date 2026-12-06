@@ -454,7 +454,7 @@ struct DailyLabelingView14562: View {
                 Text("Daily labeling reminder")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text("One on-device alert at 9:15 AM that opens Today's Labeling.")
+                Text(LabelerDailyReminder14562.toggleSubtitle)
                     .font(.caption)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)

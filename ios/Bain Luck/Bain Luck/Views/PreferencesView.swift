@@ -968,9 +968,10 @@ struct PreferencesView: View {
                         Text("Daily labeling reminder")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
-                        Text("On-device alert at 9:15 AM that opens Today's Labeling")
+                        Text(LabelerDailyReminder14562.toggleSubtitle)
                             .font(.caption2)
                             .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(14)
