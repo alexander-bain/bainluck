@@ -220,7 +220,7 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
     const html = renderToStaticMarkup(<GuessPage />);
     expect(html).toContain('data-testid="edition-loading"');
     const text = visibleTextFromHtml(html);
-    expect(text).toContain("Guess the Chance");
+    expect(text).toContain("Oddly Fun");
     expect(findBannedCopy(text, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);
   });
 

@@ -30,7 +30,7 @@ interface ResolvedEdition {
 }
 
 export default function GuessPage() {
-  usePageTracking({ pageType: "guess", pageTitle: "Guess the Chance" });
+  usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun" });
   useScrollDepth({ pageType: "guess" });
   useEngagementTime({ pageType: "guess" });
 
@@ -176,7 +176,7 @@ export default function GuessPage() {
               className="mx-auto max-w-md space-y-2 rounded-3xl border-2 border-surface-border bg-surface-card p-5 text-center"
               data-testid="edition-loading"
             >
-              <h1 className="text-2xl font-black text-text-primary">Guess the Chance</h1>
+              <h1 className="text-2xl font-black text-text-primary">Oddly Fun</h1>
               <p className="text-sm text-text-secondary">Loading today&apos;s cards…</p>
             </div>
           </div>

@@ -19,11 +19,11 @@ const OUTGOING_SHARE_CONTENT_TYPES = new Set([
   "challenge",
 ]);
 
-export const DEFAULT_GUESS_TITLE = "Guess the Chance";
+export const DEFAULT_GUESS_TITLE = "Oddly Fun";
 export const PLAIN_GUESS_DESCRIPTION =
   "Fifteen cards a day. Guess what the world thinks will happen and see how close you get. No betting.";
 export const GUESS_SHARE_IMAGE = "/guess/opengraph-image";
-export const GUESS_SHARE_ALT = "Guess the Chance — 15 cards on Bain Luck. No betting.";
+export const GUESS_SHARE_ALT = "Oddly Fun: 15 cards on Bain Luck. No betting.";
 
 export const PACK_METADATA_REVALIDATE_SECONDS = 600;
 export const PACK_METADATA_TIMEOUT_MS = 2000;
@@ -499,10 +499,10 @@ export function buildGuessShareMetadata(input: {
 
     if (challenge.score !== null && challenge.name !== null) {
       shareTitle = `${challenge.name} scored ${challenge.score}. Can you beat it?`;
-      shareDescription = `Today: ${subjectList}. Guess the Chance on Bain Luck. No betting.`;
+      shareDescription = `Today: ${subjectList}. Oddly Fun on Bain Luck. No betting.`;
     } else if (challenge.score !== null) {
       shareTitle = `Can you beat ${challenge.score} today?`;
-      shareDescription = `Today: ${subjectList}. Guess the Chance on Bain Luck. No betting.`;
+      shareDescription = `Today: ${subjectList}. Oddly Fun on Bain Luck. No betting.`;
     } else if (picked.halfSentences !== null) {
       const [ha, hb, hc] = picked.halfSentences;
       shareTitle = `${ha} ${hb} ${hc} Guess the chance.`;
