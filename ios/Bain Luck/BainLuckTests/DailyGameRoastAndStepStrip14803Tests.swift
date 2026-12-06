@@ -53,6 +53,68 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
         XCTAssertEqual(namedLow, "Sam Lee is skeptical at 20% — Sam Lee thinks differently.")
     }
 
+    func testSpokenNamesUsesFirstWordUnlessTwoPlayersClashAndGroupsSharedWorstGuess() {
+        let nonClashing = DailyGameRoast14803.spokenNames(["Sam Lee", "Maya Patel", "Jordan"])
+        XCTAssertEqual(nonClashing["Sam Lee"], "Sam")
+        XCTAssertEqual(nonClashing["Maya Patel"], "Maya")
+        XCTAssertEqual(nonClashing["Jordan"], "Jordan")
+
+        let clashing = DailyGameRoast14803.spokenNames(["Sam Lee", "sam Park", "Maya Patel"])
+        XCTAssertEqual(clashing["Sam Lee"], "Sam Lee")
+        XCTAssertEqual(clashing["sam Park"], "sam Park")
+        XCTAssertEqual(clashing["Maya Patel"], "Maya Patel")
+
+        let card = DailyGameCard12619(
+            id: "c-group",
+            kind: .chance,
+            flavor: "straight",
+            ours: false,
+            topic: "Sports",
+            emoji: "🏀",
+            prompt: "Team wins title",
+            short: "Team title",
+            context: "Season market.",
+            answer: 70,
+            roastHigh: "{g}% is steep, {n}!",
+            roastLow: "{n} {is} skeptical at {g}% — check {n}."
+        )
+
+        // Two players share the worst guess while a third does not -> groups the two, uses first words + plural verb.
+        let sharedTwo = DailyGameRoast14803.renderLine(
+            for: card,
+            cardIndex: 0,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Maya Patel", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Jordan Ray", guesses: [65]),
+            ]
+        )
+        XCTAssertEqual(sharedTwo, "Sam and Maya are skeptical at 20% — check Sam and Maya.")
+
+        // Three+ players sharing the same worst guess (everyone) -> "all of you".
+        let everyone = DailyGameRoast14803.renderLine(
+            for: card,
+            cardIndex: 0,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Maya Patel", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Jordan Ray", guesses: [20]),
+            ]
+        )
+        XCTAssertEqual(everyone, "All of you are skeptical at 20% — check all of you.")
+
+        // Collision on first name keeps whole names in the group line.
+        let collidedWorst = DailyGameRoast14803.renderLine(
+            for: card,
+            cardIndex: 0,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Sam Park", guesses: [68]),
+            ]
+        )
+        XCTAssertEqual(collidedWorst, "Sam Lee is skeptical at 20% — check Sam Lee.")
+    }
+
     func testUnknownOrMalformedTokenFailsClosedToNil() {
         XCTAssertNil(
             DailyGameRoast14803.fillLine(
