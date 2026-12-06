@@ -21,6 +21,29 @@ def test_golden_baseline_floor_skips_frontend_and_native_only_prs():
     assert "pull_request" in cond
 
 
+def test_fast_gate_skips_python_setup_and_housekeeping_only_on_frontend_prs():
+    ci_wf = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
+    steps = ci_wf["jobs"]["fast-gate"]["steps"]
+    expected_if = (
+        "github.event_name != 'pull_request' || "
+        "needs.change-scope.outputs.scope != 'frontend' || "
+        "needs.change-scope.outputs.live == 'true'"
+    )
+    gated_steps = [
+        next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout")),
+        next(s for s in steps if s.get("name") == "Check call keywords across backend/app (#13281)"),
+        next(s for s in steps if s.get("name") == "Post-deploy smoke rollback stand-in 500 dry-run (#13283)"),
+        next(s for s in steps if str(s.get("uses", "")).startswith("actions/setup-python")),
+        next(s for s in steps if s.get("name") == "Install dependencies"),
+        next(s for s in steps if "run_fast_gate_housekeeping.py" in str(s.get("run", ""))),
+    ]
+    for step in gated_steps:
+        assert step.get("if") == expected_if
+
+    head_check = next(s for s in steps if s.get("id") == "head_check")
+    assert "if" not in head_check
+
+
 def test_codeql_python_pr_scope_step_only_skips_clean_frontend_prs():
     codeql_wf = yaml.safe_load(CODEQL_YML.read_text(encoding="utf-8"))
     job = codeql_wf["jobs"]["analyze"]

@@ -402,6 +402,9 @@ def expected_steps(kind, value, count, block):
         compose,
         f"{scope} && {reuse} && {compose}",
         f"{scope} && {reuse} && {live} && {compose}",
+        # Decision 668: only pure frontend/ pull requests skip fast-gate Python
+        # setup/housekeeping; push (master / compose) and non-frontend PRs always execute.
+        "github.event_name != 'pull_request' || needs.change-scope.outputs.scope != 'frontend' || needs.change-scope.outputs.live == 'true'",
     }
     skipped = {
         "needs.change-scope.outputs.reuse == 'true'",
