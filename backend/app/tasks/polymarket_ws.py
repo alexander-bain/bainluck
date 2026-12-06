@@ -8707,6 +8707,10 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                     "recycle_reset" if stats.get("status") == "resubscribe"
                     else exit_reason
                 )
+            with contextlib.suppress(Exception):
+                preview_receipt = getattr(blend_refresher, "preview_receipt", None)
+                if preview_receipt is not None:
+                    preview_receipt.close()
             # #11929 27-B: the stats loop is reaped above, so no tick races
             # this; every open span closes at its last tick alive. A failure or
             # an interrupt leaves them for the next run's `recover`.
