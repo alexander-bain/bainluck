@@ -202,7 +202,7 @@ final class DailyGameRoastTable14803Tests: XCTestCase {
         let c2 = makeChanceCard(id: "h2", answer: 60)
         let pack = makePack(cards: [c0, c1, c2])
 
-        let sam = DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [59, 61, 60])
+        let sam = DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [59, 61, 61])
         let alex = DailyGameRoastPlayer14803(name: "Alex Chen", guesses: [52, 52, 52])
 
         let hot = DailyGameRoast14803.roastFor(
