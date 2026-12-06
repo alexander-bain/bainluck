@@ -156,13 +156,12 @@ jest.mock("@/lib/guess/winChance", () => ({
     ),
 }));
 
-import ChanceGame, { firstNameForGuessInput } from "@/app/guess/ChanceGame";
+import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { generateMetadata } from "@/app/guess/page";
 import BottomNav from "@/components/BottomNav";
 import DesktopNav from "@/components/DesktopNav";
 import { _resetFunnelQueueForTest } from "@/lib/funnelCount";
-import { cleanDailyNickname } from "@/lib/guess/api";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { buildGuessShareMetadata, buildGuessSharePageUrl } from "@/lib/guess/sharePreview";
 import {
@@ -187,18 +186,6 @@ function findByTestId(container: DomNode, testId: string): DomNode | undefined {
   return walk(container).find((node) => node["data-testid"] === testId);
 }
 
-function getReactProps(node: DomNode): Record<string, unknown> {
-  const key = Object.keys(node).find((k) => k.startsWith("__reactProps$"));
-  return key ? (node[key] as Record<string, unknown>) : {};
-}
-
-function setInputValue(node: DomNode, value: string): void {
-  const onChange = getReactProps(node).onChange as ((e: { target: { value: string } }) => unknown) | undefined;
-  if (!onChange) throw new Error("Missing onChange handler");
-  node.value = value;
-  onChange({ target: { value } });
-}
-
 async function flushUi(rounds = 4): Promise<void> {
   for (let i = 0; i < rounds; i++) {
     await act(async () => {
@@ -216,7 +203,7 @@ function jsonResp(status: number, body: unknown): Response {
   } as unknown as Response;
 }
 
-describe("#14893 — website group link persistence, canonical/OG URL, and signed-in first-name prefill", () => {
+describe("#14893 — website group link persistence, canonical/OG URL, and no account-name prefill", () => {
   const origFetch = global.fetch;
   let host: DomNode;
   let root: Root | null = null;
@@ -432,12 +419,7 @@ describe("#14893 — website group link persistence, canonical/OG URL, and signe
     expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "/guess?group=grpfriend1&day=2026-12-05");
   });
 
-  it("(d) offers signed-in visitor's first name without overriding remembered name or manual clears", async () => {
-    expect(firstNameForGuessInput("Alex Bain", cleanDailyNickname, false)).toBe("Alex");
-    expect(firstNameForGuessInput("  Maya-Lin Chen ", cleanDailyNickname, false)).toBe("Maya-Lin");
-    expect(firstNameForGuessInput("You", cleanDailyNickname, false)).toBe("");
-    expect(firstNameForGuessInput("alex@example.com", cleanDailyNickname, false)).toBe("");
-
+  it("does not prefill the name box with a signed-in visitor's account name", async () => {
     mockAuthState.isAuthenticated = true;
     mockAuthState.user = { uid: "u1", email: "jordan@example.com", displayName: "Jordan Lee", photoURL: null };
 
@@ -446,17 +428,9 @@ describe("#14893 — website group link persistence, canonical/OG URL, and signe
       root.render(React.createElement(ChanceGame, { pack: DAILY_PACK }));
     });
     await flushUi();
-    const input = findByTestId(host, "name-input");
-    expect(input?.value).toBe("Jordan");
-
-    // Manual clear is not overwritten by the signed-in prefill effect.
-    await act(async () => {
-      if (input) setInputValue(input, "");
-    });
-    await flushUi();
     expect(findByTestId(host, "name-input")?.value).toBe("");
 
-    // Stored last-player name wins over signed-in displayName.
+    // Remembered local player name still populates as before.
     await act(async () => {
       root?.unmount();
       root = null;

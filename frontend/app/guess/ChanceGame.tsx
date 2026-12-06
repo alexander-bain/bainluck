@@ -187,19 +187,6 @@ const QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
 const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 
-export function firstNameForGuessInput(
-  displayName: string | null | undefined,
-  cleanFn: (raw: string) => string,
-  isLegacyPack: boolean,
-): string {
-  const firstToken = (displayName ?? "").trim().split(/\s+/)[0] ?? "";
-  if (!firstToken) return "";
-  const cleaned = cleanFn(firstToken);
-  if (!cleaned || cleaned.toLowerCase() === "you") return "";
-  if (!isLegacyPack && !isAllowedNicknameChars(cleaned)) return "";
-  return cleaned;
-}
-
 function ReturnForecastCard({
   forecast,
   selfForecast,
@@ -1053,7 +1040,6 @@ export default function ChanceGame({
   const resultsBoardTrackedRef = useRef(false);
   const justFinishedRef = useRef(false);
   const resultAnnouncedRef = useRef(false);
-  const nameDraftEditedRef = useRef(false);
   const groupCodeRef = useRef<string | null>(initialGroupCode);
   groupCodeRef.current = groupCode;
 
@@ -1309,16 +1295,6 @@ export default function ChanceGame({
     }
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
   }, [pack, initialGroupCode, isLegacyPack, loadBoard]);
-
-  // #14893: offer a signed-in visitor's first name when the name box has no remembered or edited name.
-  useEffect(() => {
-    if (names.length > 0 || nameDraftEditedRef.current || loadLastPlayerName()) return;
-    if (!auth?.isAuthenticated || !auth.user?.displayName) return;
-    const first = firstNameForGuessInput(auth.user.displayName, cleanDraftName, isLegacyPack);
-    if (first) {
-      setNameDraft((prev) => prev || first);
-    }
-  }, [auth?.isAuthenticated, auth?.user?.displayName, cleanDraftName, isLegacyPack, names.length]);
 
   useEffect(() => {
     if (
@@ -2096,10 +2072,7 @@ export default function ChanceGame({
                       id="guess-name"
                       data-testid="name-input"
                       value={nameDraft}
-                      onChange={(e) => {
-                        nameDraftEditedRef.current = true;
-                        setNameDraft(e.target.value);
-                      }}
+                      onChange={(e) => setNameDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") addName();
                       }}
