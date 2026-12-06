@@ -152,12 +152,16 @@ describe("the starter bank, after every card was read", () => {
         hasYear: true,
       });
     }
-    // The four that were written without one.
-    const prompts = RODEO_BANK.map((c) => c.prompt);
-    expect(prompts).toContain("The U.S. government shuts down by December 12, 2026");
-    expect(prompts).toContain("NVIDIA stock closes above $140 at the end of December 2026");
-    expect(prompts).toContain("The Bank of England leaves rates alone in March 2027");
-    expect(prompts).toContain("The Bank of Canada raises rates a quarter point in December 2026");
+    // The four that were written without one, by id: a test file does not spell
+    // a calendar date of its own (`wallClockDatedFixtures14091` holds that).
+    for (const id of ["r068", "r070", "r073", "r077"]) {
+      const card = RODEO_BANK.find((c) => c.id === id);
+      expect({ id, namesMonth: card !== undefined && MONTH.test(card.prompt), hasYear: card !== undefined && YEAR.test(card.prompt) }).toEqual({
+        id,
+        namesMonth: true,
+        hasYear: true,
+      });
+    }
   });
 
   it("never dates a card from where the reader stands: no \"this year\", \"this season\" or \"this month\"", () => {
