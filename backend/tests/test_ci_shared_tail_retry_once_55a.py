@@ -29,6 +29,8 @@ from tests.conftest import rerun_annotation
 REPO = Path(__file__).resolve().parents[2]
 CI = Path(os.environ.get("CI_WORKFLOW_PATH") or REPO / ".github" / "workflows" / "ci.yml")
 PLUGIN_STEP = "#55-A shared tail — provision the pinned retry-once plugin"
+PLUGIN_SCRIPT = REPO / ".github" / "scripts" / "provision-tail-retry-plugin.sh"
+PLUGIN_CMD = "bash ../.github/scripts/provision-tail-retry-plugin.sh"
 WHEEL_SHA = "edf1886209c2b7dafe35b5bf1708d6ec40ccf6c6b357f0f02807efcec0204c99"
 
 
@@ -80,7 +82,8 @@ def test_the_plugin_is_the_pinned_wheel_checked_by_hash_without_deps():
     steps = _worker()["steps"]
     step = next(s for s in steps if s.get("name") == PLUGIN_STEP)
     assert "matrix.group == 'shared-tail'" in step["if"]
-    run = step["run"]
+    assert step["run"].strip() == PLUGIN_CMD
+    run = PLUGIN_SCRIPT.read_text()
     assert "pytest-rerunfailures==16.7" in run
     assert f"{WHEEL_SHA}  $dir/$wheel" in run and "sha256sum -c -" in run
     assert "pip download --no-deps --only-binary=:all:" in run
