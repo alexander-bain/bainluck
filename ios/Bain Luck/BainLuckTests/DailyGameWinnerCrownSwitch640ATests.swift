@@ -15,9 +15,18 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
     func testBundleDefaultsKeep423AListIntactAndStaySafeBeforeCrownArtworkArrives() async throws {
         XCTAssertEqual(
             AppIconChoice423A.alternateIconNames,
-            ["AppIconWinter", "AppIconNewYearsEve"]
+            ["AppIconWinter", "AppIconNewYearsEve", "AppIconHappy"]
         )
-        XCTAssertFalse(DailyGameWinnerCrownIcon640A.isArtworkInstalled())
+        XCTAssertTrue(DailyGameWinnerCrownIcon640A.isArtworkInstalled())
+        XCTAssertFalse(
+            DailyGameWinnerCrownIcon640A.isArtworkInstalled(bundleInfo: [
+                "CFBundleIcons": [
+                    "CFBundleAlternateIcons": [
+                        "AppIconWinter": [:],
+                    ]
+                ]
+            ])
+        )
 
         XCTAssertTrue(
             DailyGameWinnerCrownIcon640A.isArtworkInstalled(bundleInfo: [
@@ -37,7 +46,7 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
         let crownSwitch = DailyGameWinnerCrownSwitch640A(
             defaults: defaults,
             supportsAlternateIcons: { true },
-            isArtworkInstalled: { DailyGameWinnerCrownIcon640A.isArtworkInstalled() },
+            isArtworkInstalled: { false },
             currentIconName: { nil },
             setIconName: { calls.append($0) }
         )
@@ -49,6 +58,13 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
         XCTAssertEqual(outcome, .artworkNotInstalled)
         XCTAssertTrue(calls.isEmpty)
         XCTAssertNil(crownSwitch.crownedDayPT)
+
+        // Ensure `.shared` itself keeps the silent switch inactive until Builder C's offer card lands.
+        let sharedOutcome = try await DailyGameWinnerCrownSwitch640A.shared.syncForGroupStanding(
+            dayPT: "2026-12-04",
+            isDayGroupWinner: true
+        )
+        XCTAssertEqual(sharedOutcome, .artworkNotInstalled)
     }
 
     func testOriginalToCrownToOriginalRoundTrip() async throws {
