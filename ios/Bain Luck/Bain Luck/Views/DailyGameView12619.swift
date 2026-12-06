@@ -860,18 +860,30 @@ struct DailyGameView12619: View {
                     .clipShape(Capsule())
             }
 
-            HStack {
-                Text(isExact ? DailyGameCopy12619.correctHeading : DailyGameCopy12619.lockedHeading)
-                    .font(.headline)
-                    .foregroundStyle(DS.textPrimary)
-                Spacer()
-                Text(DailyGameCopy12619.pointsEarnedBadge(reveal.points))
-                    .font(.subheadline.weight(.heavy).monospacedDigit())
-                    .foregroundStyle(reveal.points > 0 ? DS.greenReadable : DS.textSecondaryReadable)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background((reveal.points > 0 ? DS.greenReadable : DS.textMuted).opacity(0.14))
-                    .clipShape(Capsule())
+            let revealTitle = Text(isExact ? DailyGameCopy12619.correctHeading : DailyGameCopy12619.lockedHeading)
+                .font(.headline)
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            let pointsBadge = Text(DailyGameCopy12619.pointsEarnedBadge(reveal.points))
+                .font(.subheadline.weight(.heavy).monospacedDigit())
+                .foregroundStyle(reveal.points > 0 ? DS.greenReadable : DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background((reveal.points > 0 ? DS.greenReadable : DS.textMuted).opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    revealTitle
+                    pointsBadge
+                }
+            } else {
+                HStack {
+                    revealTitle
+                    Spacer()
+                    pointsBadge
+                }
             }
 
             Text(DailyGameCopy12619.worldAnswerSummary(DailyGameScoring12619.answerSummaryText(for: card)))

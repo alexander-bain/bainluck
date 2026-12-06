@@ -23,9 +23,9 @@ interface WinChanceParityFixture {
 }
 
 function formatChanceLabel(value: number): string {
-  if (value >= 0.995) return "99%+ chance";
-  if (value < 0.005) return "<1% chance";
-  return `${Math.round(value * 100)}% chance`;
+  if (value >= 0.995) return "99%+ chance to win";
+  if (value < 0.005) return "<1% chance to win";
+  return `${Math.round(value * 100)}% chance to win`;
 }
 
 function computeScenarios(pack: GamePack): WinChanceParityCase[] {

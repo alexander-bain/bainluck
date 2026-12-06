@@ -8,8 +8,8 @@ import XCTest
 @testable import Bain_Luck
 
 /// `#14822` Row A9 / Decision `670: A`: verifies exact website parity (`frontend/lib/guess/winChance.ts`
-/// + `engine.ts`), ViewModel lifecycle, wording rules (`Pure Luck`, `74% chance`, no `0%` or `100%`
-/// while cards remain), non-overlapping 30s clock layout, and `390pt` default + `.accessibility5`
+/// + `engine.ts`), ViewModel lifecycle, wording rules (`Pure Luck`, `74% chance to win`, no `0%`
+/// or `100%` while cards remain), non-overlapping 30s clock layout, and `390pt` default + `.accessibility5`
 /// renders against `Fixtures/ServerBuilt/guess_today.json` + `Fixtures/daily_game_win_chance_a9_fixture.json`.
 @MainActor
 final class DailyGameWinChanceA9Tests: XCTestCase {
@@ -130,6 +130,8 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
                 XCTAssertEqual(pair.count, 2)
                 XCTAssertEqual(pair[0], expectedWin, accuracy: 1e-12, "Player chance pair[0] on \(scenario.name)")
                 XCTAssertEqual(pair[1], expectedCoin, accuracy: 1e-12, "Coin chance pair[1] on \(scenario.name)")
+                XCTAssertNotEqual(snapshot.winChanceLabel, "0% chance to win")
+                XCTAssertNotEqual(snapshot.winChanceLabel, "100% chance to win")
                 XCTAssertNotEqual(snapshot.winChanceLabel, "0% chance")
                 XCTAssertNotEqual(snapshot.winChanceLabel, "100% chance")
             } else {
@@ -140,14 +142,14 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
 
     func testChanceWordingClampsExtremeProbabilitiesAndFormatsExactPercents() {
         XCTAssertEqual(DailyGameWinChanceA9.coinName, "Pure Luck")
-        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.74), "74% chance")
-        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.735), "74% chance")
-        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.0), "<1% chance")
-        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.0049), "<1% chance")
-        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.005), "1% chance")
-        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.9949), "99% chance")
-        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.995), "99%+ chance")
-        XCTAssertEqual(DailyGameWinChanceA9.formatChance(1.0), "99%+ chance")
+        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.74), "74% chance to win")
+        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.735), "74% chance to win")
+        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.0), "<1% chance to win")
+        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.0049), "<1% chance to win")
+        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.005), "1% chance to win")
+        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.9949), "99% chance to win")
+        XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.995), "99%+ chance to win")
+        XCTAssertEqual(DailyGameWinChanceA9.formatChance(1.0), "99%+ chance to win")
     }
 
     func testViewModelInPlayScoreboardLifecycleAcrossCardsAndSteps() throws {
@@ -382,7 +384,7 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         let expectedPlayStrings = [
             "You 50",
             "Pure Luck 20",
-            "84% chance",
+            "84% chance to win",
             "30s card clock",
             "0:24",
         ]
@@ -432,7 +434,8 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         let expectedRevealStrings = [
             "You 35",
             "Pure Luck 20",
-            "71% chance",
+            "71% chance to win",
+            "+15 pts",
         ]
         try captureAndVerify390(
             revealView,

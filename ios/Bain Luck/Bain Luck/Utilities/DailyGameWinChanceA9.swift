@@ -259,17 +259,17 @@ nonisolated enum DailyGameWinChanceA9 {
         return wins.map { $0 / Double(runs) }
     }
 
-    /// Formats a winning probability for display while cards remain (`<1% chance` .. `99%+ chance`).
+    /// Formats a winning probability for display while cards remain (`<1% chance to win` .. `99%+ chance to win`).
     /// Never emits `0%` or `100%` when called for an in-play estimate.
     static func formatChance(_ value: Double) -> String {
         if value >= 0.995 {
-            return "99%+ chance"
+            return "99%+ chance to win"
         }
         if value < 0.005 {
-            return "<1% chance"
+            return "<1% chance to win"
         }
         let rounded = Int((value * 100.0).rounded(.toNearestOrAwayFromZero))
-        return "\(rounded)% chance"
+        return "\(rounded)% chance to win"
     }
 
     /// Builds the live in-play scoreboard comparing the solo player against Pure Luck after `completedCount` cards.
