@@ -1149,6 +1149,13 @@ export default function FactoryFloor(initial: {
             ref={detail}
             onCancel={closeDetail}
           >
+            <button
+              type="button"
+              aria-label={selectedCrew ? "Close crew card" : "Close change details"}
+              onClick={closeDetail}
+            >
+              <X size={18} />
+            </button>
             {selectedCrew ? crewCard(selectedCrew, "factory-crew-title") : selected ? (
               <div>
                 {group && (
@@ -1225,13 +1232,6 @@ export default function FactoryFloor(initial: {
                 )}
               </div>
             )}
-            <button
-              type="button"
-              aria-label={selectedCrew ? "Close crew card" : "Close change details"}
-              onClick={closeDetail}
-            >
-              <X size={18} />
-            </button>
           </dialog>
         )}
       </section>

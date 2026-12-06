@@ -559,6 +559,7 @@
   margin-top: 8px;
 }
 .detail > button {
+  order: 1;
   background: transparent;
   border: 0;
   align-self: flex-start;
@@ -2985,4 +2986,67 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 
 @media (max-width: 540px) {
   .machines { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* A phone with a larger browser font has fewer ems of room for the same words. */
+@media (max-width: 640px) and (max-width: 18em) {
+  :global(main):has(.factory) > :global(div) { padding-inline: 0; }
+
+  .factory {
+    margin-inline: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .heading,
+  .checksQueue,
+  .queueCounts,
+  .machines,
+  .crates,
+  .builders,
+  .builderNameInputs,
+  .shelf,
+  .clipboard,
+  .delivery,
+  .dailyPictures,
+  .groupCrates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .checksQueue > * { grid-column: 1 / -1; }
+  .sectionHeading > *, .foremanNote > div, .verdict > div, .queueHeading > h3 { min-width: 0; }
+
+  .verdict, .summary, .baySignals, .machineSummary, .machineTop, .crate {
+    flex-wrap: wrap;
+  }
+
+  .machineTop { display: flex; gap: 4px 8px; }
+  .baySignals { flex-direction: row; align-items: baseline; }
+  .baySignals .lamp { flex: none; }
+  .crateLetter, .crateNumber, .unsureMark { line-height: 1.15; }
+  .unsureMark { position: static; width: auto; height: auto; padding-inline: 4px; }
+  .summary .sectionNote { white-space: normal; }
+
+  .floorFooter { padding-inline: 12px; }
+  .detail {
+    width: calc(100% - 24px);
+    max-width: calc(100% - 24px);
+    padding: 12px;
+  }
+  .detail[open] { flex-direction: column; gap: 6px; }
+  .detail > div { flex: none; }
+  .detail > button {
+    order: -1;
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    flex: none;
+    align-self: flex-end;
+    background: var(--paper);
+  }
+
+  .delivery > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--edge);
+    padding: 8px 0 0;
+  }
 }

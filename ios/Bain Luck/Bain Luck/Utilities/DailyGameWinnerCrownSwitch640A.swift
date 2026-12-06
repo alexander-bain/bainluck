@@ -48,7 +48,8 @@ final class DailyGameWinnerCrownSwitch640A {
         #if os(iOS)
         return DailyGameWinnerCrownSwitch640A(
             supportsAlternateIcons: { UIApplication.shared.supportsAlternateIcons },
-            isArtworkInstalled: { DailyGameWinnerCrownIcon640A.isArtworkInstalled() },
+            // Hold silent auto-switching disabled until Builder C's offer card PR lands.
+            isArtworkInstalled: { false },
             currentIconName: { UIApplication.shared.alternateIconName },
             setIconName: { iconName in
                 try await UIApplication.shared.setAlternateIconName(iconName)

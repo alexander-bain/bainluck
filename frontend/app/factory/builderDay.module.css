@@ -45,3 +45,9 @@
   .card { flex-basis: 100%; }
   .scrollHint { display: block; margin: 0 0 0.3rem; color: var(--secondary); font-size: 0.8rem; }
 }
+
+@media (max-width: 640px) and (max-width: 18em) {
+  .section { padding-inline: 12px; }
+  .card summary, .empty { padding-inline: 10px; }
+  .dayList { padding-inline: 36px 10px; }
+}
