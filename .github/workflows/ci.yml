@@ -65,6 +65,8 @@ jobs:
       native_tests: ${{ steps.decide.outputs.native_tests }}
       pr_mode: ${{ steps.pr_impact.outputs.pr_mode }}
       pr_tests: ${{ steps.pr_impact.outputs.pr_tests }}
+      frontend_mode: ${{ steps.frontend_impact.outputs.frontend_mode }}
+      frontend_tests: ${{ steps.frontend_impact.outputs.frontend_tests }}
       run_db_groups: ${{ steps.pr_impact.outputs.run_db_groups }}
       has_frontend: ${{ steps.pr_impact.outputs.has_frontend }}
       has_ios: ${{ steps.pr_impact.outputs.has_ios }}
@@ -86,6 +88,7 @@ jobs:
           sparse-checkout: |
             .github
             backend
+            frontend/__tests__
             tools/release
             tools/speed
 
@@ -213,6 +216,13 @@ jobs:
           BASE="$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null || echo "$PR_BASE")"
           python3 tools/release/pr_impact_tests.py --base "$BASE" --head "$PR_HEAD" --scope "$SCOPE"
 
+      - name: Select impacted Jest tests on master server push (668)
+        id: frontend_impact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.decide.outputs.scope == 'full'
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+        run: python3 tools/release/frontend_impact_tests.py --base "$PUSH_BASE" --head '${{ github.sha }}' --resolve-push-base
+
       - name: Extend change-scope with impacted tests for live-path
         id: live
         env:
@@ -222,22 +232,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BASE: ${{ github.event.before }}
-        run: |
-          set -eu
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            HEAD="$PR_HEAD"
-            BASE="$(git merge-base "$PR_BASE" "$HEAD")"
-          else
-            HEAD="$GITHUB_SHA"
-            BASE="$(bash .github/scripts/ci-deploy-base.sh "$PUSH_BASE" "$HEAD" || echo "$PUSH_BASE")"
-          fi
-          # A failed API read never admits a label into the fast lane.
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.]' > /tmp/live-prs.json || echo '[]' > /tmp/live-prs.json
-          else
-            gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/pulls" > /tmp/live-prs.json || echo '[]' > /tmp/live-prs.json
-          fi
-          python tools/release/live_path.py --base "$BASE" --head "$HEAD" --prs-json /tmp/live-prs.json
+        run: bash .github/scripts/ci-live-path-select.sh
 
       - name: Record the deployed gate for the watchdog
         env:
@@ -374,19 +369,7 @@ jobs:
         if: needs.change-scope.outputs.live == 'true'
         env:
           SELECTED_TESTS: ${{ needs.change-scope.outputs.tests }}
-        run: |
-          python -m compileall -q backend/app backend/tests
-          if [ -d tools/speed ]; then
-            python -m compileall -q tools/speed
-            while IFS= read -r -d '' SCRIPT; do bash -n "$SCRIPT"; done < <(find tools/speed -name '*.sh' -print0)
-          fi
-          python - <<'PYCODE'
-          import json, os, subprocess, sys
-          tests = json.loads(os.environ['SELECTED_TESTS'])
-          if not tests or 'tests/test_startup.py' not in tests:
-              raise SystemExit('No selected tests or missing startup smoke test')
-          subprocess.run([sys.executable, '-m', 'pytest', *tests, '-q'], cwd='backend', check=True)
-          PYCODE
+        run: python -m compileall -q backend/app backend/tests && bash .github/scripts/run-live-path-selected-tests.sh tests/test_startup.py
       - name: Check whether master head moved past this commit (#14175)
         id: head_check
         run: |
@@ -5312,11 +5295,16 @@ jobs:
           REUSE_BASE: ${{ needs.change-scope.outputs.reuse_base }}
         run: echo "reused run $REUSE_RUN attempt $REUSE_ATTEMPT, tested $REUSE_HEAD, base $REUSE_BASE"
 
+      - name: Frontend-only server-push mirror — zero cross-tier Jest readers
+        if: needs.change-scope.outputs.frontend_mode == 'skip'
+        working-directory: .
+        run: echo "frontend-build skipped (master server-only push, 0 cross-tier Jest readers)"
+
       - uses: actions/checkout@v6
-        if: needs.change-scope.outputs.reuse != 'true'
+        if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode != 'skip'
 
       - uses: actions/setup-node@v7
-        if: needs.change-scope.outputs.reuse != 'true'
+        if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode != 'skip'
         with:
           node-version: "20"
           cache: npm
@@ -5341,12 +5329,12 @@ jobs:
       # re-checks it under `-S` in the BACKEND suite, so a new import breaks
       # there, where the fix is, rather than here, where it isn't.
       - uses: actions/setup-python@v7
-        if: needs.change-scope.outputs.reuse != 'true'
+        if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode != 'skip'
         with:
           python-version: "3.11"
 
       - name: Install dependencies
-        if: needs.change-scope.outputs.reuse != 'true'
+        if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode != 'skip'
         run: npm ci
 
       # Item 2 — the ONLY uncached artifact in this workflow. pip is cached by
@@ -5362,7 +5350,7 @@ jobs:
       # lockfile alone, or the cache goes stale the moment sources change while
       # still reporting a hit.
       - name: Cache the Next.js build cache
-        if: needs.change-scope.outputs.reuse != 'true'
+        if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode != 'skip' && needs.change-scope.outputs.frontend_mode != 'subset'
         uses: actions/cache@v4
         with:
           path: frontend/.next/cache
@@ -5372,11 +5360,11 @@ jobs:
             next-
 
       - name: Build (ESLint gate — NOT a TypeScript gate, see the step below)
-        if: needs.change-scope.outputs.reuse != 'true'
+        if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode != 'skip' && needs.change-scope.outputs.frontend_mode != 'subset'
         run: npm run build
 
       - name: Unit tests (Jest)
-        if: needs.change-scope.outputs.reuse != 'true'
+        if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode != 'skip' && needs.change-scope.outputs.frontend_mode != 'subset'
         # L2-233. 116 suites / 1,393 tests that, until this step existed, ran
         # only on an engineer's laptop: no workflow invoked jest, and neither
         # `jest` nor `ts-jest` was even declared in package.json — so `npx jest`
@@ -5412,8 +5400,14 @@ jobs:
         # deleted.
         run: npm run test:ci
 
+      - name: Cross-tier unit tests (subset)
+        if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode == 'subset'
+        env:
+          FRONTEND_TESTS: ${{ needs.change-scope.outputs.frontend_tests }}
+        run: bash ../.github/scripts/run-frontend-subset-jest.sh
+
       - name: Type check (fail-on-new)
-        if: needs.change-scope.outputs.reuse != 'true'
+        if: needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode != 'skip' && needs.change-scope.outputs.frontend_mode != 'subset'
         # L2-234. `npm run build` above has never enforced TypeScript:
         # next.config.mjs sets `typescript.ignoreBuildErrors: true` (gotcha
         # #10), so a wrong or missing type deploys green. This is the step that
