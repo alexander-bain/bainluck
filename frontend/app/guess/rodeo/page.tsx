@@ -15,6 +15,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import {
+  trackGuessRodeoCardLock,
+  trackGuessRodeoRunEnd,
+  trackGuessRodeoStartOver,
+} from "@/lib/guess/analytics";
+import {
   byTopic,
   dealOrder,
   handicap,
@@ -114,14 +119,30 @@ export default function RodeoPage() {
 
   const lock = useCallback(() => {
     const play: RodeoPlay = { cardId: card.id, topic: card.topic, answer: card.answer, guess };
+    const miss = missOf(play);
+    const cardSafe = isSafe(miss);
     const nextPlays = [...plays, play];
-    const nextRun = isSafe(missOf(play)) ? run + 1 : run;
+    const nextRun = cardSafe ? run + 1 : run;
     const nextBest = Math.max(best, nextRun);
     setPlays(nextPlays);
     setRun(nextRun);
     setBest(nextBest);
     setPhase("reveal");
     saveRodeo({ plays: nextPlays, best: nextBest });
+    trackGuessRodeoCardLock({
+      topic: card.topic,
+      miss,
+      is_safe: cardSafe,
+      run_length: nextRun,
+    });
+    if (!cardSafe) {
+      const currentHandicap = handicap(nextPlays);
+      trackGuessRodeoRunEnd({
+        run_length: run,
+        cards_played: nextPlays.length,
+        handicap: currentHandicap !== null ? Math.round(currentHandicap * 10) / 10 : miss,
+      });
+    }
   }, [best, card, guess, plays, run]);
 
   const next = useCallback(() => {
@@ -135,6 +156,7 @@ export default function RodeoPage() {
   }, [order.length, position, safe]);
 
   const startOver = useCallback(() => {
+    const cardsPlayed = plays.length;
     clearRodeo();
     setPlays([]);
     setBest(0);
@@ -145,7 +167,8 @@ export default function RodeoPage() {
     if (phase === "reveal") setPosition((at) => at + 1);
     setGuess(50);
     setPhase("guess");
-  }, [phase]);
+    trackGuessRodeoStartOver({ cards_played: cardsPlayed, run_length: run });
+  }, [phase, plays.length, run]);
 
   const score = useMemo(() => handicap(plays), [plays]);
   const topics = useMemo(() => byTopic(plays), [plays]);
