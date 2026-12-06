@@ -233,9 +233,21 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BASE: ${{ github.event.before }}
         run: |
-          BASE=""
-          if [ "${{ github.event_name }}" != "pull_request" ]; then BASE="$(bash .github/scripts/ci-deploy-base.sh "$PUSH_BASE" "$GITHUB_SHA" || echo "$PUSH_BASE")"; fi
-          RESOLVED_BASE="$BASE" bash .github/scripts/ci-live-path-select.sh
+          set -eu
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            HEAD="$PR_HEAD"
+            BASE="$(git merge-base "$PR_BASE" "$HEAD")"
+          else
+            HEAD="$GITHUB_SHA"
+            BASE="$(bash .github/scripts/ci-deploy-base.sh "$PUSH_BASE" "$HEAD" || echo "$PUSH_BASE")"
+          fi
+          # A failed API read never admits a label into the fast lane.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.]' > /tmp/live-prs.json || echo '[]' > /tmp/live-prs.json
+          else
+            gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/pulls" > /tmp/live-prs.json || echo '[]' > /tmp/live-prs.json
+          fi
+          python tools/release/live_path.py --base "$BASE" --head "$HEAD" --prs-json /tmp/live-prs.json
 
       - name: Record the deployed gate for the watchdog
         env:
@@ -372,7 +384,19 @@ jobs:
         if: needs.change-scope.outputs.live == 'true'
         env:
           SELECTED_TESTS: ${{ needs.change-scope.outputs.tests }}
-        run: python -m compileall -q backend/app backend/tests && bash .github/scripts/run-live-path-selected-tests.sh tests/test_startup.py
+        run: |
+          python -m compileall -q backend/app backend/tests
+          if [ -d tools/speed ]; then
+            python -m compileall -q tools/speed
+            while IFS= read -r -d '' SCRIPT; do bash -n "$SCRIPT"; done < <(find tools/speed -name '*.sh' -print0)
+          fi
+          python - <<'PYCODE'
+          import json, os, subprocess, sys
+          tests = json.loads(os.environ['SELECTED_TESTS'])
+          if not tests or 'tests/test_startup.py' not in tests:
+              raise SystemExit('No selected tests or missing startup smoke test')
+          subprocess.run([sys.executable, '-m', 'pytest', *tests, '-q'], cwd='backend', check=True)
+          PYCODE
       - name: Check whether master head moved past this commit (#14175)
         id: head_check
         run: |
