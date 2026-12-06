@@ -108,6 +108,28 @@ _TEAM_KEY_WORD_EXPANSIONS: dict[str, str] = {
     "w": "west",
 }
 
+#: Leading/trailing legal/club-type markers that represent a formatting choice
+#: rather than a distinct club (`Aston Villa FC` == `Aston Villa`,
+#: `CF Cruz Azul` == `Cruz Azul`). Distinguishing words (`united`, `city`,
+#: `women`, `femenil`, `2`, `b`, etc.) are deliberately excluded (#14879).
+_CLUB_TYPE_AFFIXES: frozenset[str] = frozenset({
+    "fc", "cf", "afc", "sc", "cd", "ud", "fk", "sk", "bk", "sv",
+})
+
+#: Exact University of California campus suffixes where `California-<Campus>`
+#: and `UC <Campus>` denote the same athletics program (#14879). Keeps
+#: non-UC `California ...` schools (`California Golden Bears`, `California Baptist`)
+#: distinct from `UC ...`.
+_UC_CAMPUS_TAIL_TOKENS: tuple[tuple[str, ...], ...] = (
+    ("san", "diego"),
+    ("santa", "barbara"),
+    ("santa", "cruz"),
+    ("irvine",),
+    ("davis",),
+    ("riverside",),
+    ("merced",),
+)
+
 
 def normalize_club_name(value: Optional[str]) -> str:
     """Lowercase alphanumerics only — 'St.Louis Cardinals' == 'St. Louis Cardinals'.
@@ -135,8 +157,10 @@ def expand_event_team_key(value: Optional[str]) -> str:
     """Exact spelling expansion over ``normalize_event_team_key``.
 
     Non-leading ``st`` expands to ``state`` (preserving leading ``St. Louis`` /
-    ``St. John's`` as Saint), and ``mt``/``ft``/cardinal letters expand as
-    whole words. Digits and all other words stay intact.
+    ``St. John's`` as Saint), ``mt``/``ft``/cardinal letters expand as whole
+    words, edge club-type affixes (``FC``, ``CF``, ...) are stripped when
+    other tokens remain, and ``California-<UC campus>`` normalizes to
+    ``UC <campus>``. Digits and all other words stay intact.
     """
     basic = normalize_event_team_key(value)
     if not basic:
@@ -148,6 +172,19 @@ def expand_event_team_key(value: Optional[str]) -> str:
             out.append("state")
         else:
             out.append(_TEAM_KEY_WORD_EXPANSIONS.get(tok, tok))
+
+    while len(out) > 1 and out[0] in _CLUB_TYPE_AFFIXES:
+        out.pop(0)
+    while len(out) > 1 and out[-1] in _CLUB_TYPE_AFFIXES:
+        out.pop()
+
+    if len(out) >= 2 and out[0] == "california":
+        rest = tuple(out[1:])
+        for campus in _UC_CAMPUS_TAIL_TOKENS:
+            if rest[: len(campus)] == campus:
+                out = ["uc", *out[1:]]
+                break
+
     return " ".join(out)
 
 

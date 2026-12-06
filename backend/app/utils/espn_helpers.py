@@ -1356,6 +1356,26 @@ def espn_orientation_verdict(event, ee) -> str:
     return ESPN_ORIENTATION_UNRESOLVED
 
 
+_LOGGED_SWAPPED_ORIENTATION_EVENTS: set[tuple] = set()
+_MAX_LOGGED_SWAPPED_ORIENTATION_EVENTS = 2000
+
+
+def _should_warn_swapped_orientation(event, ee) -> bool:
+    """Emit swapped-orientation WARNING once per active game; completed rows log at debug (#14879)."""
+    if getattr(event, "status", None) in ("completed", "closed"):
+        return False
+    event_id = getattr(event, "id", None)
+    if event_id is None:
+        return True
+    key = (event_id, getattr(ee, "espn_id", None))
+    if key in _LOGGED_SWAPPED_ORIENTATION_EVENTS:
+        return False
+    if len(_LOGGED_SWAPPED_ORIENTATION_EVENTS) >= _MAX_LOGGED_SWAPPED_ORIENTATION_EVENTS:
+        _LOGGED_SWAPPED_ORIENTATION_EVENTS.clear()
+    _LOGGED_SWAPPED_ORIENTATION_EVENTS.add(key)
+    return True
+
+
 def orient_espn_event_to_row(event, ee, stats=None):
     """Return ``ee`` re-oriented onto THIS row's sides, or ``ee`` unchanged.
 
@@ -1388,7 +1408,8 @@ def orient_espn_event_to_row(event, ee, stats=None):
         # later refusal gets to be argued from.
         return ee
 
-    logger.warning(
+    _log_fn = logger.warning if _should_warn_swapped_orientation(event, ee) else logger.debug
+    _log_fn(
         "ESPN orientation SWAPPED for event %s (%s @ %s): ESPN's home is %s "
         "(#7338). Re-orienting scores and the ESPN probability leg onto our "
         "sides rather than writing them by ESPN's slot.",
@@ -2998,9 +3019,13 @@ async def sync_scheduled_events(session, sport_key, espn_events, stats):
         else:
             # #9482: a spelling-only difference takes ESPN's name first, so the
             # side resolves (and #1918 binds) to ESPN's id-anchored team row.
-            apply_espn_respelling(event, ee, sched_team_cache, stats, source="espn_scheduled")
-            home_team = await upsert_team(session, event.home_team_name, ee.home_team, event.sport_id, sched_team_cache, stats)
-            away_team = await upsert_team(session, event.away_team_name, ee.away_team, event.sport_id, sched_team_cache, stats)
+            # #14879: orient ESPN's home/away teams onto our row's sides before
+            # name respelling, upsert, and identity registration so neutral-site
+            # reversed boards do not pair home_team with away_team's ESPN ID.
+            team_ee = orient_espn_event_to_row(event, ee)
+            apply_espn_respelling(event, team_ee, sched_team_cache, stats, source="espn_scheduled")
+            home_team = await upsert_team(session, event.home_team_name, team_ee.home_team, event.sport_id, sched_team_cache, stats)
+            away_team = await upsert_team(session, event.away_team_name, team_ee.away_team, event.sport_id, sched_team_cache, stats)
         # #1918/#4883. Same column, same resolver and the same OVERWRITE shape as
         # the live door in `tasks/espn_sync` — which has been gated since the guard
         # shipped, while these two were not. `upsert_team` reaches the DB through
@@ -3028,8 +3053,9 @@ async def sync_scheduled_events(session, sport_key, espn_events, stats):
             event.away_team_id = away_team.id
 
         # Register ESPN team identities (cached to avoid re-registering)
+        identity_ee = orient_espn_event_to_row(event, ee) if filled is not None else team_ee
         await register_espn_team_identities(
-            session, home_team, away_team, ee, sport_key, sched_identity_cache
+            session, home_team, away_team, identity_ee, sport_key, sched_identity_cache
         )
 
         # Correct commence_time from ESPN if significantly different
