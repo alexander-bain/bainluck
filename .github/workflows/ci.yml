@@ -5654,7 +5654,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          filter: blob:none
       - name: Post-deploy smoke rollback check (#13283, Ruling 394c)
         env:
           AUTO_ROLLBACK_ENABLED: ${{ vars.AUTO_ROLLBACK_ENABLED }}
@@ -5669,6 +5668,5 @@ jobs:
           python3 .github/scripts/post_deploy_smoke_rollback.py \
             --execute \
             --base-url https://api.bainluck.com \
-            --initial-delay-seconds 10 \
             --expected-sha "$EXPECTED_SHA" \
             --prev-sha "$PREV_LIVE_SHA"
