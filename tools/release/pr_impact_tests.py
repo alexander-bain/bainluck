@@ -532,6 +532,11 @@ def analyze_pr_impact(
     }
     if (root / "backend" / "tests" / "test_startup.py").is_file():
         filtered.add("tests/test_startup.py")
+    if (
+        any(p.startswith(("backend/scripts/", "scripts/")) for p in clean_changed)
+        and (root / "backend" / "tests" / "test_agent_origin_outbound_tag.py").is_file()
+    ):
+        filtered.add("tests/test_agent_origin_outbound_tag.py")
 
     if len(filtered) > MAX_SUBSET_TESTS:
         return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
