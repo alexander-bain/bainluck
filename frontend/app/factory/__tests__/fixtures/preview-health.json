@@ -1,10 +1,20 @@
 {
   "on": {
     "preview_authority": {
-      "stop_reported": true,
+      "stop_reported": false,
       "bound": true,
       "sources": {
         "kalshi": { "bound": true, "authority_state": "ready" },
+        "polymarket": { "bound": true, "authority_state": "ready" }
+      }
+    }
+  },
+  "off": {
+    "preview_authority": {
+      "stop_reported": false,
+      "bound": false,
+      "sources": {
+        "kalshi": { "bound": false },
         "polymarket": { "bound": true, "authority_state": "ready" }
       }
     }

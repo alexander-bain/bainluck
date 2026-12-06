@@ -23,13 +23,30 @@ afterEach(() => {
 
 test.each([
   [fixture.on, "on"],
+  [fixture.off, "off"],
   [fixture.stopped, "stopped"],
-  [fixture.missing, "off"],
-  [{ preview_authority: { bound: true, sources: { kalshi: { bound: true } } } }, "off"],
-  [{ preview_authority: null }, "off"],
+  [{ preview_authority: { bound: true, sources: { kalshi: { bound: true } } } }, "not known"],
+  [{ preview_authority: { sources: { kalshi: { bound: false } } } }, "not known"],
+  [{ preview_authority: { sources: { kalshi: { bound: "true" }, polymarket: { bound: true } } } }, "not known"],
+  [{ preview_authority: null }, "not known"],
 ])("uses the two per-source bound fields in %j", async (health, state) => {
   jest.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(health));
   await expect(readPreviewLamp(url)).resolves.toMatchObject({ state });
+});
+
+test("the served health answer with empty sources reads not known", async () => {
+  jest.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(fixture.missing), {
+    headers: { "Content-Type": "application/json" },
+  }));
+  const data = await readPreviewLamp(url);
+  expect(data).toEqual({ state: "not known", at: new Date(today).toISOString() });
+
+  jest.mocked(useSWR).mockReturnValue({
+    data, error: undefined, isLoading: false, isValidating: false, mutate: jest.fn(),
+  });
+  const html = renderToStaticMarkup(<PreviewAuthorityLamp now={today} />);
+  expect(html).toContain('data-preview-lamp="not known"');
+  expect(html).toContain("DNPL</strong> not known");
 });
 
 test("reports failed and invalid responses as failed reads", async () => {

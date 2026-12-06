@@ -25,12 +25,15 @@ export async function readPreviewLamp(url: string) {
   }
   const sources = health.preview_authority?.sources;
   const readings = [sources?.kalshi, sources?.polymarket];
-  let state: "on" | "off" | "stopped" = "off";
-  if (readings.every(source => source?.bound === true)) {
+  let state: "on" | "off" | "stopped" | "not known";
+  if (readings.some(source => typeof source?.bound !== "boolean")) {
+    state = "not known";
+  } else if (readings.every(source => source?.bound === true)) {
     state = "on";
-  } else if (readings.every(source => typeof source?.bound === "boolean") &&
-      readings.some(source => source?.bound === false && source.authority_state === "stopped")) {
+  } else if (readings.some(source => source?.bound === false && source.authority_state === "stopped")) {
     state = "stopped";
+  } else {
+    state = "off";
   }
   return { state, at: new Date().toISOString() };
 }
