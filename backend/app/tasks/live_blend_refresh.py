@@ -10349,14 +10349,6 @@ class LiveBlendRefresher:
                 )
         return frames
 
-    async def _bind_preview_authority(self, preview) -> None:
-        bind_primary = getattr(preview, "bind_primary", None)
-        if callable(bind_primary):
-            from app.services.dnpl_authority import AuthorityStore
-            from app.tasks.base import get_task_session
-
-            await bind_primary(AuthorityStore(self._session_factory or get_task_session))
-
     async def _claim_preview_epoch(self, connection, preview) -> None:
         """One atomic INCR + SET owner (`FENCE_CLAIM_SCRIPT`); caller holds the claim lock."""
         from app.utils.blend_preview import (
@@ -10364,7 +10356,12 @@ class LiveBlendRefresher:
         )
 
         if preview.ledger:
-            await self._bind_preview_authority(preview)
+            bind_primary = getattr(preview, "bind_primary", None)
+            if callable(bind_primary):
+                from app.services.dnpl_authority import AuthorityStore
+                from app.tasks.base import get_task_session
+
+                await bind_primary(AuthorityStore(self._session_factory or get_task_session))
             # Owner claim remains atomic inside the exact ready namespace.
             await preview.claim(self._preview_call(connection), self.source)
         else:
@@ -10591,9 +10588,8 @@ class LiveBlendRefresher:
                         self._note_preview_authority_stopped("claim", preview)
                         return None
                     if preview.unclaimed(self.source):
-                        if getattr(preview, "authority", False) is None:
-                            # A non-ready primary sample needs no Redis socket.
-                            await self._bind_preview_authority(preview)
+                        # Prove the transport is available before opening the
+                        # independent primary session used to bind authority.
                         pool = self._client().connection_pool
                         connection = await _checkout(pool)
                         try:

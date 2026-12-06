@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -30,7 +31,11 @@ async def test_unbound_preview_flushes_skip_redis_and_throttle_logs(
     reg = AuthorityLedgerRegistry(sources=SOURCES)
     worker = LiveBlendRefresher("kalshi", owns_preview_maintenance=False)
     now = [100.0]
-    client = Mock(side_effect=RuntimeError)
+    connection = SimpleNamespace(send_command=AsyncMock(), disconnect=AsyncMock())
+    pool = SimpleNamespace(
+        get_connection=AsyncMock(return_value=connection), release=AsyncMock()
+    )
+    client = Mock(return_value=SimpleNamespace(connection_pool=pool))
     prepare = AsyncMock()
     read = AsyncMock(side_effect=ValueError("authority still preparing"))
     monkeypatch.setattr(AuthorityStore, "read_for_producer", read)
@@ -44,9 +49,11 @@ async def test_unbound_preview_flushes_skip_redis_and_throttle_logs(
         assert await worker._preview_admission_read() is None
         assert await worker._prepare_ledger_previews([{"ledger_op": "settle"}]) == []
         await worker._publish_previews([], prepare_frames=prepare)
-        client.assert_not_called()
+        assert read.await_count == 1 + index // 300
+        assert pool.get_connection.await_count == read.await_count
 
     prepare.assert_not_awaited()
+    connection.send_command.assert_not_awaited()
     assert read.await_count == 4
     assert worker.preview_stats["publish_errors"] == 0
     records = [record for record in caplog.records if record.name == LOGGER]
@@ -64,11 +71,7 @@ async def test_new_unbound_transition_warns_after_a_bound_read(monkeypatch, capl
     active = [unbound]
     worker = LiveBlendRefresher("kalshi", owns_preview_maintenance=False)
     ticket = AsyncMock(return_value=(19, []))
-    monkeypatch.setattr(
-        AuthorityStore,
-        "read_for_producer",
-        AsyncMock(side_effect=ValueError("authority unready")),
-    )
+    monkeypatch.setattr(worker, "_client", Mock(side_effect=ConnectionError))
     monkeypatch.setattr(blend_preview, "registry", lambda: active[0])
     monkeypatch.setattr(live_blend_refresh, "_mono", lambda: 100.0)
     monkeypatch.setattr(worker, "_preview_ticket", ticket)
@@ -130,3 +133,6 @@ async def test_preparing_worker_binds_and_publishes_on_the_next_retry(monkeypatc
     assert receipt is not None
     assert receipt.authority == ready
     assert worker.preview_stats["published"] == 1
+    clock[0] = 160.0
+    assert await worker._preview_admission_read() is not None
+    assert samples == [100.0, 100.0, 130.0]
