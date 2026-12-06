@@ -543,6 +543,128 @@ def analyze_pr_impact(
     }
 
 
+def _strip_js_comments(src: str) -> str:
+    """Remove // and /* */ comments while preserving string/template literals."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                out.append(c)
+                if c == "\\":
+                    i += 1
+                    if i < n:
+                        out.append(src[i])
+                elif c == quote:
+                    break
+                i += 1
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+_QUOTED_PATH_RE = re.compile(r"""(['"`])([^'"`\n]+)\1""")
+_JOIN_CALL_RE = re.compile(r"""\bjoin\s*\(([^()]+)\)""")
+
+
+def _normalize_cross_tier_ref(raw: str, *, allow_bain_luck: bool) -> str | None:
+    cleaned = re.sub(r"\$\{[^}]+\}/?", "", raw.strip()).lstrip("./")
+    while cleaned.startswith("../"):
+        cleaned = cleaned[3:]
+    for prefix in ("backend/", "ios/"):
+        if prefix in cleaned:
+            idx = cleaned.index(prefix)
+            candidate = cleaned[idx:]
+            if "/" in candidate and any(ch not in " \t" for ch in candidate.split("/", 1)[1]):
+                return candidate
+    if allow_bain_luck and cleaned.startswith("Bain Luck/"):
+        return "ios/" + cleaned
+    return None
+
+
+def _extract_frontend_cross_tier_refs(src: str) -> set[str]:
+    stripped = _strip_js_comments(src)
+    allow_bain_luck = bool(re.search(r"""['"`][^'"`\n]*\bios\b""", stripped))
+    refs: set[str] = set()
+    for _, raw in _QUOTED_PATH_RE.findall(stripped):
+        norm = _normalize_cross_tier_ref(raw, allow_bain_luck=allow_bain_luck)
+        if norm:
+            refs.add(norm)
+    for call_args in _JOIN_CALL_RE.findall(stripped):
+        parts = [val for _, val in _QUOTED_PATH_RE.findall(call_args)]
+        for idx, part in enumerate(parts):
+            if part in ("backend", "ios") and idx + 1 < len(parts):
+                subparts = [p.strip("/") for p in parts[idx:] if p.strip("/")]
+                if len(subparts) >= 2:
+                    refs.add("/".join(subparts))
+    return refs
+
+
+def select_frontend_path_readers(root: Path, changed: list[str]) -> list[str]:
+    """Return frontend Jest test files under `frontend/__tests__/` reading changed `backend/` or `ios/` paths."""
+    targets = [p.strip() for p in changed if p.strip().startswith(("backend/", "ios/"))]
+    if not targets:
+        return []
+    tests_root = root / "frontend" / "__tests__"
+    if not tests_root.is_dir():
+        return []
+
+    dir_cache: dict[str, bool] = {}
+
+    def _is_dir(rel: str) -> bool:
+        clean = rel.rstrip("/")
+        if clean not in dir_cache:
+            dir_cache[clean] = (root / clean).is_dir()
+        return dir_cache[clean]
+
+    matched: list[str] = []
+    fe_root = root / "frontend"
+    for path in sorted(tests_root.rglob("*")):
+        if not path.is_file() or path.suffix not in {".ts", ".tsx", ".js", ".jsx"}:
+            continue
+        name = path.name
+        if ".test." not in name and ".spec." not in name:
+            continue
+        src = path.read_text(encoding="utf-8", errors="ignore")
+        refs = _extract_frontend_cross_tier_refs(src)
+        if not refs:
+            continue
+        hit = False
+        for changed_path in targets:
+            for ref in refs:
+                ref_clean = ref.rstrip("/")
+                if changed_path == ref_clean:
+                    hit = True
+                    break
+                if (ref.endswith("/") or _is_dir(ref_clean)) and changed_path.startswith(ref_clean + "/"):
+                    hit = True
+                    break
+            if hit:
+                break
+        if hit:
+            matched.append(path.relative_to(fe_root).as_posix())
+    return matched
+
+
 def select_pr_impact_tests(
     root: Path,
     changed: list[str],
@@ -582,9 +704,29 @@ def main(argv: list[str] | None = None) -> int:
 
     has_frontend = any(p.startswith("frontend/") for p in changed)
     has_ios = any(p.startswith("ios/") for p in changed)
+    raw_frontend_readers = (
+        []
+        if (args.scope == "frontend" or has_frontend)
+        else select_frontend_path_readers(root, changed)
+    )
+    # #14167 / #10708 already run `__tests__/ios/` when `has_ios` or `scope == 'native'`.
+    frontend_reader_tests = [
+        p
+        for p in raw_frontend_readers
+        if not ((has_ios or args.scope == "native") and p.startswith("__tests__/ios/"))
+    ]
 
     if args.json_only:
-        print(json.dumps({**analysis, "has_frontend": has_frontend, "has_ios": has_ios}))
+        print(
+            json.dumps(
+                {
+                    **analysis,
+                    "has_frontend": has_frontend,
+                    "has_ios": has_ios,
+                    "frontend_reader_tests": frontend_reader_tests,
+                }
+            )
+        )
         return 0
 
     payload = (
@@ -593,6 +735,7 @@ def main(argv: list[str] | None = None) -> int:
         f"run_db_groups={str(bool(analysis['run_db_groups'])).lower()}\n"
         f"has_frontend={str(has_frontend).lower()}\n"
         f"has_ios={str(has_ios).lower()}\n"
+        f"frontend_reader_tests={json.dumps(frontend_reader_tests)}\n"
     )
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:

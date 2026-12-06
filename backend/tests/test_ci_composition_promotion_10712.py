@@ -170,6 +170,9 @@ STEP_ENV_KEYS[("change-scope", "Select impacted backend tests for PR short gate 
 STEP_ENV_KEYS[("fast-gate", "Run impacted PR backend tests (#14355, 553: A)")] = {
     "PR_TESTS",
 }
+STEP_ENV_KEYS[("fast-gate", "Run website tests that read changed server or app files")] = {
+    "FRONTEND_READER_TESTS",
+}
 STEP_ENV_KEYS[("change-scope", "Record the deployed gate for the watchdog")] = {"LIVE_MODE"}
 STEP_ENV_KEYS[("change-scope", "Flaky quarantine (#12252)")] = {"GH_TOKEN"}
 # #3497 / #12797 (Fable, 9:35 PM Nov 17): change-scope decides the shard timings ONCE
