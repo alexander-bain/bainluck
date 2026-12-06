@@ -257,9 +257,16 @@ def test_394c_post_deploy_smoke_runs_for_real_after_deploy_after_full():
     jobs = _workflow()["jobs"]
     assert "post-deploy-smoke" not in jobs
     rel_job = jobs["deploy-after-full"]
-    assert rel_job["permissions"] == {"contents": "read", "issues": "write"}
+    assert rel_job["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+        "actions": "read",
+        "deployments": "read",
+        "issues": "write",
+    }
     step = rel_job["steps"][-1]
     assert step["if"] == "steps.heroku_deploy.outputs.deployed == 'true'"
+    assert step["timeout-minutes"] == 15
     assert "--execute" in step["run"]
     assert "--dry-run" not in step["run"]
 

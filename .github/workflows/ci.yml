@@ -5564,6 +5564,9 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      pull-requests: read
+      actions: read
+      deployments: read
       issues: write
     outputs:
       deployed: ${{ steps.heroku_deploy.outputs.deployed }}
@@ -5621,6 +5624,7 @@ jobs:
 
       - name: Post-deploy smoke rollback check (#13283, Ruling 394c)
         if: steps.heroku_deploy.outputs.deployed == 'true'
+        timeout-minutes: 15
         env:
           AUTO_ROLLBACK_ENABLED: ${{ vars.AUTO_ROLLBACK_ENABLED }}
           HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}

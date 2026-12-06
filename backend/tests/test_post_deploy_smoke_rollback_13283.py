@@ -270,12 +270,19 @@ def test_ci_workflow_wires_live_post_deploy_smoke_without_heroku_cli():
     assert "deploy" not in wf["jobs"]
     assert "post-deploy-smoke" not in wf["jobs"]
     rel_job = wf["jobs"]["deploy-after-full"]
-    assert rel_job["permissions"] == {"contents": "read", "issues": "write"}
+    assert rel_job["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+        "actions": "read",
+        "deployments": "read",
+        "issues": "write",
+    }
     assert rel_job["outputs"]["deployed"] == "${{ steps.heroku_deploy.outputs.deployed }}"
     deploy_step = next(s for s in rel_job["steps"] if s.get("id") == "heroku_deploy")
     smoke_step = rel_job["steps"][-1]
     assert rel_job["steps"].index(deploy_step) < rel_job["steps"].index(smoke_step)
     assert smoke_step["if"] == "steps.heroku_deploy.outputs.deployed == 'true'"
+    assert smoke_step["timeout-minutes"] == 15
     assert smoke_step["env"]["AUTO_ROLLBACK_ENABLED"] == "${{ vars.AUTO_ROLLBACK_ENABLED }}"
     assert smoke_step["env"]["HEROKU_API_KEY"] == "${{ secrets.HEROKU_API_KEY }}"
     assert smoke_step["env"]["GH_TOKEN"] == "${{ github.token }}"
