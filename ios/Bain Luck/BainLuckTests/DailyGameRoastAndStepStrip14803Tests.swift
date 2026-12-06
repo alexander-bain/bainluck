@@ -315,4 +315,183 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
         try handler.perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
+
+    // MARK: - 429: A Gap 2 — Exact Hits & Count Cards
+
+    func testExactHitCalloutRotatesThreeLinesAndFormatsChancePercentVsRawCount() {
+        let chanceCard = DailyGameCard12619(
+            id: "chance-exact",
+            kind: .chance,
+            flavor: "straight",
+            topic: "Sports",
+            emoji: "🏈",
+            prompt: "Team wins division",
+            short: "Team wins division",
+            context: "Division title chance.",
+            answer: 60,
+            roastHigh: "{n} high",
+            roastLow: "{n} low"
+        )
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: chanceCard, cardIndex: 0, guess: 60, playerName: "Sam"),
+            "Sam said 60%. The world says 60%. Either Sam is a genius or Sam is the world."
+        )
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: chanceCard, cardIndex: 1, guess: 60, playerName: nil),
+            "Dead on at 60%. You have clearly played this before."
+        )
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: chanceCard, cardIndex: 2, guess: 60, playerName: "Quinn"),
+            "Quinn matched the world to the point. Check Quinn for notes."
+        )
+
+        let countCard = DailyGameCard12619(
+            id: "count-exact",
+            kind: .count,
+            flavor: "count",
+            topic: "Weather",
+            emoji: "🌧️",
+            prompt: "How many rainy days",
+            short: "Rainy days",
+            context: "Weekly rain count.",
+            answer: 6,
+            maxCount: 20,
+            stepPenalty: 4,
+            roastHigh: "{n} guessed {g} vs {w}",
+            roastLow: "{n} guessed {g} vs {w}"
+        )
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: countCard, cardIndex: 1, guess: 6, playerName: "Sam"),
+            "Dead on at 6. Sam has clearly played this before."
+        )
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: countCard, cardIndex: 0, guess: 6, playerName: nil),
+            "You said 6. The world says 6. Either you are a genius or you are the world."
+        )
+    }
+
+    func testCountCardFiresFarRoastOnlyWhenZeroPointsAndTapCardNeverEarnsLine() {
+        let countCard = DailyGameCard12619(
+            id: "count-far",
+            kind: .count,
+            flavor: "count",
+            topic: "Sports",
+            emoji: "⚾",
+            prompt: "How many doubles",
+            short: "Doubles hit",
+            context: "Game doubles count.",
+            answer: 4,
+            maxCount: 20,
+            stepPenalty: 4,
+            roastHigh: "{n} said {g} against {w} (off by {d}).",
+            roastLow: "{n} went under at {g} vs {w} (short by {d})."
+        )
+        // stepPenalty = 4, miss = 4 -> 20 - 16 = 4 pts (partial score) -> quiet nil.
+        XCTAssertNil(DailyGameRoast14803.renderLine(for: countCard, cardIndex: 3, guess: 8, playerName: "Sam"))
+
+        // miss = 5 -> 20 - 20 = 0 pts -> earns roastHigh.
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: countCard, cardIndex: 3, guess: 9, playerName: "Sam"),
+            "Sam said 9 against 4 (off by 5)."
+        )
+        // miss = 4 under (`guess = 0`) -> 20 - 16 = 4 pts -> quiet; stepPenalty = 5, guess = 0 -> 0 pts -> roastLow.
+        let strictCountCard = DailyGameCard12619(
+            id: "count-strict",
+            kind: .count,
+            flavor: "count",
+            topic: "Sports",
+            emoji: "⚾",
+            prompt: "How many doubles",
+            short: "Doubles hit",
+            context: "Strict step count.",
+            answer: 5,
+            maxCount: 20,
+            stepPenalty: 5,
+            roastHigh: "{n} high {g}",
+            roastLow: "{n} went under at {g} vs {w} (short by {d})."
+        )
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: strictCountCard, cardIndex: 4, guess: 1, playerName: "Quinn"),
+            "Quinn went under at 1 vs 5 (short by 4)."
+        )
+
+        let tapCard = DailyGameCard12619(
+            id: "tap-no-line",
+            kind: .side,
+            flavor: "side",
+            topic: "Sports",
+            emoji: "🏀",
+            prompt: "Tap card",
+            short: "Tap card",
+            context: "Two-way tap.",
+            answer: 1,
+            roastHigh: "Should not print",
+            roastLow: "Should not print"
+        )
+        XCTAssertNil(DailyGameRoast14803.renderLine(for: tapCard, cardIndex: 0, guess: 1, playerName: "Sam"))
+    }
+
+    func testGroupExactHitFiresUnlessChanceHowlerMissesByAtLeast30AndSupportsCountCards() {
+        let chanceCard = DailyGameCard12619(
+            id: "chance-group-exact",
+            kind: .chance,
+            flavor: "straight",
+            topic: "Sports",
+            emoji: "🏈",
+            prompt: "Club reaches final",
+            short: "Club final",
+            context: "Synthetic tournament odds.",
+            answer: 40,
+            roastHigh: "{n} reached {g}% against {w}% ({d} off).",
+            roastLow: "{n} dropped to {g}% against {w}%."
+        )
+
+        // Exact hit fires when worst other miss is < 30 (65 - 40 = 25).
+        let withSmallMiss = DailyGameRoast14803.renderLine(
+            for: chanceCard,
+            cardIndex: 1,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [0, 40]),
+                DailyGameRoastPlayer14803(name: "Alex Chen", guesses: [0, 65]),
+            ]
+        )
+        XCTAssertEqual(withSmallMiss, "Dead on at 40%. Sam has clearly played this before.")
+
+        // Exact hit is suppressed on `.chance` when another player missed by >= 30 (70 - 40 = 30), falling back to far line.
+        let withHowler = DailyGameRoast14803.renderLine(
+            for: chanceCard,
+            cardIndex: 1,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [0, 40]),
+                DailyGameRoastPlayer14803(name: "Alex Chen", guesses: [0, 70]),
+            ]
+        )
+        XCTAssertEqual(withHowler, "Alex reached 70% against 40% (30 off).")
+
+        // `.count` card exact hit is NOT suppressed by a large miss (roast.ts checks `card.kind === "chance" && worst >= 30`).
+        let countCard = DailyGameCard12619(
+            id: "count-group-exact",
+            kind: .count,
+            flavor: "count",
+            topic: "Weather",
+            emoji: "🌧️",
+            prompt: "How many clear days",
+            short: "Clear days",
+            context: "Weekly forecast.",
+            answer: 3,
+            maxCount: 40,
+            stepPenalty: 1,
+            roastHigh: "{n} guessed {g} vs {w}.",
+            roastLow: "{n} guessed {g} vs {w}."
+        )
+        let countExact = DailyGameRoast14803.renderLine(
+            for: countCard,
+            cardIndex: 2,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [0, 0, 3]),
+                DailyGameRoastPlayer14803(name: "Alex Chen", guesses: [0, 0, 38]),
+            ]
+        )
+        XCTAssertEqual(countExact, "Sam matched the world to the point. Check Sam for notes.")
+    }
 }
