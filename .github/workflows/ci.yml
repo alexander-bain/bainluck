@@ -3519,7 +3519,7 @@ jobs:
       - name: "#10090 PM release wake with the stage trace off and on (real Postgres)"
         id: db_184_10090_pm_release_wake_with_the_stage_tra
         if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
-        run: bash ../.github/scripts/run-pg-junit-gate.sh --label release-wake10090 --junit /tmp/release-wake10090-junit.xml --log /tmp/release-wake10090.txt --expected 30 -- tests/integration/test_pm_stamp_release_wake_10090_pg.py tests/integration/test_pm_skip_locked_row_10090_pg.py -v -rs -p no:cacheprovider
+        run: "if python -m pytest tests/integration/test_pm_stamp_release_wake_10090_pg.py \\\n  tests/integration/test_pm_skip_locked_row_10090_pg.py \\\n  -v -rs > /tmp/release-wake10090.txt 2>&1; then\n  gate_status=0\nelse\n  gate_status=$?\nfi\ncat /tmp/release-wake10090.txt\necho \"EXIT CODE: $gate_status\"\ntest \"$gate_status\" -eq 0\nif grep -qiE \"[0-9]+ skipped\" /tmp/release-wake10090.txt; then\n  echo \"::error::#10090 PM release-wake gate SKIPPED\"\n  exit 1\nfi\ngrep -qE \"[^0-9]30 passed[,[:space:]]\" /tmp/release-wake10090.txt || {\n  echo \"::error::#10090 PM release-wake gate did not run all thirty cases\"\n  exit 1\n}\n"
       - name: "#10090 a withdrawn PM price leaves the page through contention, cancellation and restart (real Postgres)"
         id: db_185_10090_a_withdrawn_pm_price_leaves_the_pa
         if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
