@@ -260,6 +260,42 @@ describe("the two new pages keep /guess's promises", () => {
     expect(start.alternates).toEqual({ canonical: "/guess/start" });
   });
 
+  it("each says it is itself when its link is sent, never the daily game (`shareUnfurl` reads the built page)", async () => {
+    // Next hands a child its parent's `openGraph` whole when the child declares
+    // none, so a page that set only its canonical shared as /guess. The built
+    // pages are read by `shareUnfurl.test.ts`; this reads the declaration, so
+    // the fault shows without a build.
+    const parent = (await import("@/app/guess/layout")).metadata;
+    const pages: Array<[string, string]> = [
+      ["/guess/rodeo", "rodeo"],
+      ["/guess/start", "start"],
+      ["/guess/showdown", "showdown"],
+    ];
+    for (const [route, folder] of pages) {
+      const metadata = (await import(`@/app/guess/${folder}/layout`)).metadata;
+      const og = metadata.openGraph as { url?: string; title?: string; images?: Array<{ url: string }> };
+      const twitter = metadata.twitter as { card?: string; images?: string[] };
+      expect({ route, url: og?.url }).toEqual({ route, url: route });
+      expect({ route, canonical: metadata.alternates?.canonical }).toEqual({ route, canonical: route });
+      expect({ route, image: og?.images?.[0]?.url }).toEqual({ route, image: "/guess/opengraph-image" });
+      expect({ route, card: twitter?.card, image: twitter?.images?.[0] }).toEqual({
+        route,
+        card: "summary_large_image",
+        image: "/guess/opengraph-image",
+      });
+      expect(og?.url).not.toBe((parent.openGraph as { url?: string }).url);
+      expect(findBannedCopy(`${og?.title}. ${metadata.description}`, ALL_COPY_BANS)).toEqual([]);
+    }
+    // The rule can fail: a folder under app/guess with a layout that sets no
+    // openGraph is exactly what this guards.
+    const folders = fs
+      .readdirSync(path.join(ROOT, "app/guess"), { withFileTypes: true })
+      .filter((d) => d.isDirectory() && fs.existsSync(path.join(ROOT, "app/guess", d.name, "page.tsx")))
+      .map((d) => d.name)
+      .sort();
+    expect(folders).toEqual(pages.map(([, folder]) => folder).sort());
+  });
+
   it("call the three GA4 hooks above their first return, in page.tsx itself (`ga4HookCompliance` reads that file)", () => {
     for (const file of ["app/guess/rodeo/page.tsx", "app/guess/start/page.tsx", "app/guess/showdown/page.tsx"]) {
       const code = stripComments(read(file));
