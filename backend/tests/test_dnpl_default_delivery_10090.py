@@ -113,6 +113,7 @@ async def test_new_events_publish_before_locked_persistence_without_enrollment(
     worker.source = source
     monkeypatch.setattr(worker, "_client", lambda: client)
     try:
+        assert await worker.claim_preview_display() is not None
         # Same worker, new events after construction; no event-list mutation.
         for eid in (15333395, 15333999):
             event, market = _event(eid)
