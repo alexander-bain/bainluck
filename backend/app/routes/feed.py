@@ -23,7 +23,7 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
-from functools import lru_cache
+from functools import lru_cache, wraps
 from math import isfinite
 from typing import Any, Optional, Union
 
@@ -4567,7 +4567,27 @@ async def _load_live_sports_size_scores(
     return scores
 
 
+def _is_feed_prewarm(request: Request) -> bool:
+    return bool(
+        getattr(request, "scope", None) and request.scope.get(FEED_PREWARM_SCOPE_KEY)
+    )
+
+
+def _public_feed_response(handler):
+    """Finish every response at the route boundary, including cached pages."""
+
+    @wraps(handler)
+    async def wrapped(response: Response, request: Request, *args, **kwargs):
+        payload = await handler(response, request, *args, **kwargs)
+        if _is_feed_prewarm(request):
+            return payload  # The warmer republishes this as an internal cache entry.
+        return _finish_trade_backed_feed(payload, refresh=not kwargs.get("debug"))
+
+    return wrapped
+
+
 @router.get("")
+@_public_feed_response
 async def get_feed(
     response: Response,
     request: Request,
@@ -4797,23 +4817,22 @@ async def get_feed(
     # cannot force cold rebuilds (that would be a free DoS lever on the most
     # expensive endpoint we have). Only the in-process beat, which constructs its
     # own Request, can set it.
-    _prewarm_rebuild = bool(
-        getattr(request, "scope", None) and request.scope.get(FEED_PREWARM_SCOPE_KEY)
-    )
+    _prewarm_rebuild = _is_feed_prewarm(request)
 
     async def _finish_feed_payload(payload: dict) -> dict:
-        if not payload.get("items"):
-            return payload
-        from app.routes.title_feed_projection import (
-            project_registered_futures_cards,
-            project_super_bowl_card,
-        )
+        if payload.get("items"):
+            from app.routes.title_feed_projection import (
+                project_registered_futures_cards,
+                project_super_bowl_card,
+            )
 
-        items = await project_registered_futures_cards(payload["items"])
-        if (mode or "").lower() == "sports":
-            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
-        return {**payload, "items": items} if items is not payload["items"] else payload
+            items = await project_registered_futures_cards(payload["items"])
+            if (mode or "").lower() == "sports":
+                wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+                items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
+            if items is not payload["items"]:
+                payload = {**payload, "items": items}
+        return payload
 
     # --- LAT-P271 (#2143): the warm rail refreshes its inputs, it does not
     # inherit them -------------------------------------------------------------
@@ -7139,6 +7158,7 @@ async def get_feed(
         # Degradation is an explicit stage result, never inferred from item count.
         _build_quality = "complete"
         _degraded_reason: str | None = None
+        _primary_base_capture: dict = {}
 
         # Futures scoring draws from the SAME one absolute request budget the
         # singleflight waiter and cold-compute admission consumed above (Queue
@@ -7178,7 +7198,6 @@ async def get_feed(
                     # Queue 305 (#1475): capture the primary pass's loaded, ordered
                     # candidate base so the #1090 broaden re-score can reuse it
                     # instead of re-paying the ~494ms market_load SELECT.
-                    _primary_base_capture: dict = {}
                     # LAT-P105 (#1459): the relaxed config is a pure function of
                     # the strict one, so it is derived BEFORE the pass instead of
                     # after it. That is the whole trick — knowing the broaden
@@ -7215,6 +7234,9 @@ async def get_feed(
                         ),
                         timeout=_futures_budget_s(),
                     )
+                    if _primary_base_capture.get("trade_history_unavailable"):
+                        _build_quality = "degraded"
+                        _degraded_reason = "saved_trade_read_failed"
 
                     # #1090: broaden recall when the post-filter pool collapses. The
                     # Open golf week + summer break strands real, open markets behind
@@ -7950,6 +7972,8 @@ async def get_feed(
             edition_status=_edition_status,
             continuation_start=_continuation_start,
         )
+        if trade_refresh := _primary_base_capture.get("trade_refresh_candidates"):
+            payload["_trade_refresh_candidates"] = trade_refresh
         _edition = payload.get(FEED_EDITION_FIELD)
 
 
@@ -9028,6 +9052,28 @@ async def _attach_missing_ground_truth_traces(
         item["db_trace"] = summarize_missing_ground_truth_db_trace(
             item, matches, now=now
         )
+
+
+def _finish_trade_backed_feed(payload: dict, *, refresh: bool) -> dict:
+    """Consider the served page's cards, including when it came from cache."""
+    if not any(key.startswith("_") for key in payload):
+        return payload
+    from app.routes.futures import request_served_trade_refreshes
+    from app.utils.feed_served_markets import market_ids_in_feed_payload
+
+    public_payload = {
+        key: value for key, value in payload.items() if not key.startswith("_")
+    }
+    candidates = payload.get("_trade_refresh_candidates")
+    if refresh and candidates:
+        served = {
+            market_id: candidates[str(market_id)]
+            for market_id in market_ids_in_feed_payload(public_payload)
+            if str(market_id) in candidates
+        }
+        if served:
+            request_served_trade_refreshes(served)
+    return public_payload
 
 
 def _publish_feed_item(item: dict) -> None:
@@ -17465,12 +17511,25 @@ async def _score_futures(
             # both database arms are `IN`-list reads keyed on a bookmaker, so
             # `withheld_price_outcome_ids_for_markets` batches the Kalshi arm to
             # one call and the midpoint arm to one per venue. See its docstring.
-            plain_rows = _futures_snapshot.to_plain(
-                loaded,
-                withheld_by_market=await withheld_price_outcome_ids_for_markets(
-                    db, loaded
-                ),
+            from app.utils.futures_price_screen import load_thin_midpoint_trades
+
+            trade_read = await load_thin_midpoint_trades(db, loaded, now=now)
+            thin_trades = trade_read.points
+            available = [
+                market for market in loaded
+                if market.id not in trade_read.unavailable_market_ids
+            ]
+            withheld = await withheld_price_outcome_ids_for_markets(
+                db, available,
+                **({"thin_midpoint_trades": thin_trades} if thin_trades else {}),
             )
+            plain_rows = _futures_snapshot.to_plain(
+                available, withheld_by_market=withheld, thin_midpoint_trades=thin_trades
+            )
+            if trade_read.unavailable_market_ids:
+                plain_rows["trade_history_unavailable"] = True
+            if trade_read.refresh_candidates:
+                plain_rows["trade_refresh_candidates"] = trade_read.refresh_candidates
             outcome_rows = [
                 outcome
                 for market in loaded
@@ -17489,6 +17548,7 @@ async def _score_futures(
             _snapshot_key,
             _build_market_rows,
             max_age_s=_pic.shared_build_ttl_s("market_load"),
+            publish_if=lambda rows: not rows.get("trade_history_unavailable"),
         )
         # A payload this build cannot read is a MISS, never an empty feed: an
         # unreadable shape must send us back through the builder, not report
@@ -17523,6 +17583,12 @@ async def _score_futures(
         if capture_base is not None:
             capture_base["markets"] = markets
             capture_base["curator_ids"] = set(external_curator_recall_ids)
+            capture_base["trade_history_unavailable"] = _snapshot_payload.get(
+                "trade_history_unavailable", False
+            )
+            capture_base["trade_refresh_candidates"] = _snapshot_payload.get(
+                "trade_refresh_candidates"
+            )
             capture_base["fun_admission_ids"] = set(fun_admission_ids)
 
     if not markets:

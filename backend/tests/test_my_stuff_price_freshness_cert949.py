@@ -729,7 +729,10 @@ class TestTheCallSiteReadsTheDerivedStamp:
         """
         source = self._source()
         assert "loaded = result.scalars().unique().all()" in source
-        assert "_futures_snapshot.to_plain(\n                loaded," in source
+        # Failed trade-bank reads remove affected markets from the hydrated
+        # list. The freshness fold still uses the rows already in memory.
+        assert "market for market in loaded\n" in source
+        assert "_futures_snapshot.to_plain(\n                available," in source
         # Code lines only — the call site's own comment names the statement it
         # rejected, and a scan that counted the comment could never pass.
         code = "\n".join(

@@ -38,12 +38,14 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
 
 from app.tasks import generic_market_history_fill as fill
 from app.utils import generic_market_history as gmh
+from app.utils.futures_price_screen import _read_durable_histories
 
 DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL")
 
@@ -137,6 +139,62 @@ async def pg_session():
 
 async def _timeout_now(session) -> str:
     return (await session.execute(text("SELECT current_setting('statement_timeout')"))).scalar_one()
+
+
+async def test_dated_executions_survive_the_quote_cache_expiry(pg_session):
+    payload = _payload()
+    outcome = payload["outcomes"][str(OUTCOME_ID)]
+    outcome["executions"] = [["trade-id", "2026-09-18T04:00:00+00:00", "0.07", "14"]]
+    outcome["points"][-1][-1] = gmh.TRADE_EXECUTION_TIER
+    assert (await fill.publish_durable_history(pg_session, MARKET_ID, payload))["status"] == "ok"
+    await pg_session.commit()
+
+    later = NOW + timedelta(days=9)
+    assert await fill.read_durable_history(pg_session, MARKET_ID, now=later) is None
+    assert await fill.read_durable_history(
+        pg_session, MARKET_ID, now=later, for_trade_retention=True
+    ) == payload
+    await pg_session.execute(text("SET LOCAL statement_timeout = '17s'"))
+    banks, unavailable = await _read_durable_histories(pg_session, [MARKET_ID], now=later)
+    assert banks == {MARKET_ID: payload}
+    assert unavailable == set()
+    assert await _timeout_now(pg_session) == "17s"
+
+
+async def test_worker_selects_three_same_venue_swings_in_the_last_48_hours(pg_session):
+    await pg_session.execute(text("""
+        CREATE TEMP TABLE futures_odds_snapshots (
+            id integer PRIMARY KEY,
+            outcome_id integer,
+            bookmaker text,
+            probability numeric,
+            captured_at timestamptz,
+            reading_count integer NOT NULL
+        ) ON COMMIT DROP
+    """))
+    quotes = {
+        (1, "polymarket"): ((50, 0.7), (47, 0.49), (46, 0.28), (45, 0.51), (44, 0.29)),
+        (2, "polymarket"): ((47, 0.31), (46, 0.33), (45, 0.32), (44, 0.33)),
+        (2, "consensus"): ((47, 0.9), (46, 0.2), (45, 0.9), (44, 0.3)),
+        (3, "polymarket"): ((50, 0.8), (47, 0.3), (46, 0.8), (45, 0.3)),
+    }
+    rows = [
+        {"outcome": oid, "book": book, "prob": probability, "at": NOW - timedelta(hours=hours)}
+        for (oid, book), readings in quotes.items()
+        for hours, probability in readings
+    ]
+    await pg_session.execute(text("""
+        INSERT INTO futures_odds_snapshots (id, outcome_id, bookmaker, probability, captured_at, reading_count)
+        VALUES (:id, :outcome, :book, :prob, :at, 1)
+    """), [dict(record, id=index) for index, record in enumerate(rows, start=1)])
+    market = SimpleNamespace(
+        source="polymarket", status="open", market_metadata={},
+        outcomes=[
+            SimpleNamespace(id=oid, name=f"Entry {oid}", external_id=f"0x{oid}_yes", current_probability=0.7)
+            for oid in (1, 2, 3)
+        ],
+    )
+    assert await fill._select_trade_outcomes(pg_session, market, NOW) == {1}
 
 
 # ── the GUC that must not escape ────────────────────────────────────────────
