@@ -4820,6 +4820,10 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
                     "recycle_reset" if stats.get("status") == "resubscribe"
                     else "exit"
                 )
+            with contextlib.suppress(Exception):
+                preview_receipt = getattr(blend_refresher, "preview_receipt", None)
+                if preview_receipt is not None:
+                    preview_receipt.close()
             await asyncio.gather(admission_task, *open_tasks, return_exceptions=True)
             # #10657: reaped after the drain like the tasks above — a loop
             # that lost its cancellation must end here, not outlive the run

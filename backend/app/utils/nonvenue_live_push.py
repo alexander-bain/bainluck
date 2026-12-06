@@ -442,6 +442,7 @@ async def write_nonvenue_probability(
     price_read_at=None,
     away_value: float | None = None,
     draw_value: float | None = None,
+    publication_writer: str | None = None,
 ):
     """Atomically replace/remove one allowed source and queue its returned blend.
 
@@ -466,6 +467,7 @@ async def write_nonvenue_probability(
     ``price_read_at`` dates a sportsbook consensus by its oldest counted line,
     capped at ``received_at`` (#12938). The ESPN predictor supplies the time
     its HTTP response arrived (#12581). Other ESPN writes omit it.
+    ``publication_writer`` names the caller for the conflict log.
     """
     if source not in NONVENUE_SOURCES:
         raise ValueError(f"not a nonvenue probability source: {source}")
@@ -482,7 +484,8 @@ async def write_nonvenue_probability(
     try:
         return await _write(session, event, source, value, metadata, values, evidence,
                             trace, seam, received_at, entry_extra, price_read_at,
-                            away_value=away_value, draw_value=draw_value)
+                            away_value=away_value, draw_value=draw_value,
+                            publication_writer=publication_writer)
     except BaseException as exc:
         if seam is not None:
             trace.write_failed(seam, exc)
@@ -491,7 +494,7 @@ async def write_nonvenue_probability(
 
 async def _write(session, event, source, value, metadata, values, evidence, trace, seam,
                  received_at=None, entry_extra=None, price_read_at=None,
-                 away_value=None, draw_value=None):
+                 away_value=None, draw_value=None, publication_writer=None):
     prior_txn_row_write = await _probe_prior_txn_row_write(session, event.id)
     # Literal source dispatch keeps the existing writer/eligibility scanner
     # able to verify every mint. This entry point never accepts venue sources.
@@ -613,6 +616,7 @@ async def _write(session, event, source, value, metadata, values, evidence, trac
             "metadata_keys": sorted(metadata or {}),
             "prior_txn_row_write": prior_txn_row_write,
             "evidence": evidence,
+            "publication_writer": publication_writer,
         },
     )
     if seam is not None:

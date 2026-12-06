@@ -318,18 +318,33 @@ class PreviewReceipt:
         """Close the minute if the clock has left it; every flush calls this."""
         self._roll(self._wall())
 
+    def close(self) -> None:
+        """Flush the open partial minute when the consumer shuts down."""
+        self._roll(self._wall(), final=True)
+
     # ── the minute ───────────────────────────────────────────────────────────
 
-    def _roll(self, wall: float) -> None:
+    def _roll(self, wall: float, *, final: bool = False) -> None:
         size = PREVIEW_RECEIPT_WINDOW_S
         if self._start is None:
+            if final:
+                return
             self._start = math.floor(wall / size) * size
             self._from = wall  # never claim seconds before the arm watched
             self._base = dict(self._counters())
             return
-        if wall < self._start + size:
+        if not final and wall < self._start + size:
             return
-        self._emit(self._start + size)
+        if final and wall >= self._start + size:
+            # Close the completed minute first so the trailing slice never exceeds 60 s.
+            self._emit(self._start + size)
+            self._start = math.floor(wall / size) * size
+            self._from = self._start
+        window_end = wall if final else self._start + size
+        self._emit(window_end)
+        if final:
+            self._start = None
+            return
         self._start = math.floor(wall / size) * size
         self._from = self._start
 
