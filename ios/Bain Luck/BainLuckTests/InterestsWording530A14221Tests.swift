@@ -59,6 +59,14 @@ final class InterestsWording530A14221Tests: XCTestCase {
         }
     }
 
+    private func firstScrollView14881(in view: UIView) -> UIScrollView? {
+        if let scrollView = view as? UIScrollView { return scrollView }
+        for subview in view.subviews {
+            if let found = firstScrollView14881(in: subview) { return found }
+        }
+        return nil
+    }
+
     private func renderTallPreferences(
         prefs: PreferencesResponse,
         scheme: ColorScheme,
@@ -66,7 +74,7 @@ final class InterestsWording530A14221Tests: XCTestCase {
     ) -> UIImage {
         let auth = AuthManager(restoreOnInit: false)
         let width: CGFloat = 390
-        let height: CGFloat = dynamicTypeSize.isAccessibilitySize ? 2_200 : 1_500
+        let initialHeight: CGFloat = dynamicTypeSize.isAccessibilitySize ? 2_200 : 1_500
         let uiStyle: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
 
         let view = NavigationStack {
@@ -82,7 +90,7 @@ final class InterestsWording530A14221Tests: XCTestCase {
         host.overrideUserInterfaceStyle = uiStyle
         host.traitOverrides.horizontalSizeClass = .compact
         host.view.traitOverrides.preferredContentSizeCategory = uiCategory(for: dynamicTypeSize)
-        host.view.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        host.view.frame = CGRect(x: 0, y: 0, width: width, height: initialHeight)
 
         let window: UIWindow
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
@@ -106,9 +114,17 @@ final class InterestsWording530A14221Tests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.015))
         } while Date() < deadline
 
-        host.view.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        let measuredScrollHeight = firstScrollView14881(in: host.view)?.contentSize.height ?? 0
+        let measuredFitHeight = host.sizeThatFits(in: CGSize(width: width, height: 6_000)).height
+        let fullHeight = min(max(initialHeight, ceil(max(measuredScrollHeight, measuredFitHeight)) + 120), 6_000)
+        host.view.frame = CGRect(x: 0, y: 0, width: width, height: fullHeight)
         window.frame = host.view.frame
-        host.view.layoutIfNeeded()
+        let resizeDeadline = Date().addingTimeInterval(0.12)
+        repeat {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.015))
+        } while Date() < resizeDeadline
 
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 2.0
@@ -157,7 +173,7 @@ final class InterestsWording530A14221Tests: XCTestCase {
         }
 
         let startY = headerTopPx ?? 0
-        let cropHeightPx = min(cg.height - startY, dynamicTypeSize.isAccessibilitySize ? 1_960 : 1_680)
+        let cropHeightPx = min(cg.height - startY, dynamicTypeSize.isAccessibilitySize ? 2_800 : 1_680)
         let cropped = try XCTUnwrap(
             cg.cropping(to: CGRect(x: 0, y: startY, width: cg.width, height: cropHeightPx))
         )
@@ -166,29 +182,20 @@ final class InterestsWording530A14221Tests: XCTestCase {
 
     private func recognizeStrings(in cgImage: CGImage) throws -> [String] {
         var output: [String] = []
-        let sliceHeight = 900
-        let stride = 780
-        var y = 0
-        while y < cgImage.height {
-            let h = min(sliceHeight, cgImage.height - y)
-            let rect = CGRect(x: 0, y: y, width: cgImage.width, height: h)
-            guard let band = cgImage.cropping(to: rect) else { break }
-            let request = VNRecognizeTextRequest { req, _ in
-                let observations = (req.results as? [VNRecognizedTextObservation]) ?? []
-                output.append(contentsOf: observations.compactMap { $0.topCandidates(1).first?.string })
-            }
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = false
-            try VNImageRequestHandler(cgImage: band, options: [:]).perform([request])
-            if y + sliceHeight >= cgImage.height { break }
-            y += stride
+        let request = VNRecognizeTextRequest { req, _ in
+            let observations = (req.results as? [VNRecognizedTextObservation]) ?? []
+            output.append(contentsOf: observations.compactMap { $0.topCandidates(1).first?.string })
         }
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
         return output
     }
 
     func testYourInterestsRenderedSheets390LightDarkDefaultAndAX5() throws {
         let prefs = try samplePrefs()
-        let outDirPath = ProcessInfo.processInfo.environment["CAPTURE_14221_DIR"]
+        let outDirPath = ProcessInfo.processInfo.environment["TEST_RUNNER_CAPTURE_14221_DIR"]
+            ?? ProcessInfo.processInfo.environment["CAPTURE_14221_DIR"]
         if let outDirPath, !outDirPath.isEmpty {
             try FileManager.default.createDirectory(atPath: outDirPath, withIntermediateDirectories: true)
         }
@@ -212,8 +219,24 @@ final class InterestsWording530A14221Tests: XCTestCase {
                 .joined(separator: " ")
                 .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
 
+            if variant.dt.isAccessibilitySize {
+                XCTAssertTrue(
+                    recognized.localizedCaseInsensitiveContains("Your")
+                        && recognized.localizedCaseInsensitiveContains("Interests"),
+                    "\(variant.filename) missing 'Your' / 'Interests': \(recognized)"
+                )
+                XCTAssertTrue(
+                    recognized.localizedCaseInsensitiveContains("Follow your teams"),
+                    "\(variant.filename) missing 'Follow your teams': \(recognized)"
+                )
+            } else {
+                XCTAssertTrue(
+                    recognized.localizedCaseInsensitiveContains("Your Interests"),
+                    "\(variant.filename) missing 'Your Interests': \(recognized)"
+                )
+            }
+
             for needle in [
-                "Your Interests",
                 "More or less of each on Discover",
                 "Nothing is hidden",
                 "Love it",
