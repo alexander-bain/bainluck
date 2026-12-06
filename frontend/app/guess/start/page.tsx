@@ -38,10 +38,16 @@ const MORE_WAYS: Way[] = [
     testId: "start-way-rodeo",
   },
   {
-    href: "/guess",
+    href: "/guess/showdown",
     title: "Play it with someone: Showdown",
-    line: "One phone, everyone guesses, no clock. Add each name when the game asks who is playing.",
+    line: "Ten sliders, one phone, no clock. The lowest average miss wins.",
     testId: "start-way-showdown",
+  },
+  {
+    href: "/guess",
+    title: "Today's game, together",
+    line: "The same cards as everyone else today. Add each name when the game asks who is playing.",
+    testId: "start-way-together",
   },
 ];
 

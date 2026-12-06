@@ -18,6 +18,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import RodeoPage from "@/app/guess/rodeo/page";
+import ShowdownPage from "@/app/guess/showdown/page";
 import StartPage from "@/app/guess/start/page";
 import { ALL_COPY_BANS, findBannedCopy, visibleTextFromHtml } from "@/lib/copyBans";
 import {
@@ -38,6 +39,18 @@ import {
   type RodeoTopic,
 } from "@/lib/guess/rodeo";
 import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
+import {
+  averageMiss,
+  luckPool,
+  PURE_LUCK,
+  type Seat,
+  seatName,
+  SHOWDOWN_CARDS,
+  shownChance,
+  standingsByAverage,
+  winChances,
+  winners,
+} from "@/lib/guess/showdown";
 
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -70,8 +83,10 @@ const NEW_PAGE_FILES = [
   "app/guess/rodeo/page.tsx",
   "app/guess/start/layout.tsx",
   "app/guess/start/page.tsx",
+  "app/guess/showdown/layout.tsx",
+  "app/guess/showdown/page.tsx",
 ];
-const NEW_LIB_FILES = ["lib/guess/rodeo.ts", "lib/guess/rodeoBank.ts", "lib/guess/rodeoStorage.ts"];
+const NEW_LIB_FILES = ["lib/guess/rodeo.ts", "lib/guess/rodeoBank.ts", "lib/guess/rodeoStorage.ts", "lib/guess/showdown.ts"];
 const NOT_BETTING = "Nothing to bet, nothing to buy. Just a fun quiz.";
 
 function play(topic: RodeoTopic, answer: number, guess: number, cardId = "t"): RodeoPlay {
@@ -192,6 +207,9 @@ describe("the two new pages keep /guess's promises", () => {
   it("are unlisted, each with its own canonical address", async () => {
     const rodeo = (await import("@/app/guess/rodeo/layout")).metadata;
     const start = (await import("@/app/guess/start/layout")).metadata;
+    const showdown = (await import("@/app/guess/showdown/layout")).metadata;
+    expect(showdown.robots).toEqual({ index: false, follow: false });
+    expect(showdown.alternates).toEqual({ canonical: "/guess/showdown" });
     expect(rodeo.robots).toEqual({ index: false, follow: false });
     expect(start.robots).toEqual({ index: false, follow: false });
     expect(rodeo.alternates).toEqual({ canonical: "/guess/rodeo" });
@@ -199,7 +217,7 @@ describe("the two new pages keep /guess's promises", () => {
   });
 
   it("call the three GA4 hooks above their first return, in page.tsx itself (`ga4HookCompliance` reads that file)", () => {
-    for (const file of ["app/guess/rodeo/page.tsx", "app/guess/start/page.tsx"]) {
+    for (const file of ["app/guess/rodeo/page.tsx", "app/guess/start/page.tsx", "app/guess/showdown/page.tsx"]) {
       const code = stripComments(read(file));
       const body = code.slice(code.indexOf("export default function"));
       const firstReturn = body.indexOf("return");
@@ -259,5 +277,76 @@ describe("what a first visit prints", () => {
     expect(html).toContain('data-testid="rodeo-lock"');
     expect(html).not.toContain('data-testid="rodeo-verdict"');
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
+  });
+});
+
+describe("Showdown, the ten-slider version", () => {
+  const seat = (name: string, misses: number[], isLuck = false): Seat => ({ name, misses, isLuck });
+  const seeded = (start: number) => {
+    let seed = start;
+    return () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+  };
+
+  it("is ten cards, and Pure Luck carries the daily game's own name", () => {
+    expect(SHOWDOWN_CARDS).toBe(10);
+    expect(PURE_LUCK).toBe("Pure Luck");
+  });
+
+  it("ranks the lowest average first, and keeps the order people sat down in for a tie", () => {
+    expect(averageMiss([])).toBeNull();
+    expect(averageMiss([10, 20])).toBe(15);
+    const rows = standingsByAverage([seat("Ada", [20, 10]), seat("Grace", [5, 7]), seat(PURE_LUCK, [10, 20], true)]);
+    expect(rows.map((r) => r.name)).toEqual(["Grace", "Ada", PURE_LUCK]);
+    expect(rows[0]).toMatchObject({ average: 6, last: 7, isLuck: false });
+  });
+
+  it("names every seat on the lowest average as a winner, so a tie is said as a tie", () => {
+    expect(winners([seat("Ada", [10]), seat("Grace", [4]), seat(PURE_LUCK, [30], true)])).toEqual(["Grace"]);
+    expect(winners([seat("Ada", [10]), seat("Grace", [10]), seat(PURE_LUCK, [30], true)])).toEqual(["Ada", "Grace"]);
+    expect(winners([seat("Ada", [])])).toEqual([]);
+  });
+
+  it("gives the chance to win as the result once the cards are done", () => {
+    const done = [seat("Ada", [10, 10]), seat("Grace", [4, 4]), seat(PURE_LUCK, [30, 30], true)];
+    expect(winChances(done, 0, [25], seeded(3))).toEqual([0, 100, 0]);
+    const tied = [seat("Ada", [10]), seat("Grace", [10]), seat(PURE_LUCK, [30], true)];
+    expect(winChances(tied, 0, [25], seeded(3))).toEqual([50, 50, 0]);
+  });
+
+  it("moves the chance to win toward whoever is ahead, and it always adds up to 100", () => {
+    const pool = luckPool(RODEO_BANK.map((c) => c.answer));
+    const even = winChances([seat("Ada", []), seat("Grace", []), seat(PURE_LUCK, [], true)], 10, pool, seeded(11));
+    expect(Math.abs(even[0] - even[1])).toBeLessThan(6);
+    const ahead = winChances([seat("Ada", [2, 3, 2, 4, 3]), seat("Grace", [30, 28, 35, 31, 29]), seat(PURE_LUCK, [25, 25, 25, 25, 25], true)], 5, pool, seeded(11));
+    expect(ahead[0]).toBeGreaterThan(90);
+    expect(ahead[1]).toBeLessThan(5);
+    for (const set of [even, ahead]) expect(Math.round(set.reduce((s, c) => s + c, 0))).toBe(100);
+  });
+
+  it("never shows 0% or 100% while cards remain", () => {
+    expect([shownChance(0, true), shownChance(100, true), shownChance(41.6, true)]).toEqual([1, 99, 42]);
+    expect([shownChance(0, false), shownChance(100, false)]).toEqual([0, 100]);
+  });
+
+  it("gives an empty name a plain one and cuts a long one", () => {
+    expect(seatName("  ", 1)).toBe("Player 2");
+    expect(seatName(" Ada ", 0)).toBe("Ada");
+    expect(seatName("Bartholomew the Third", 0)).toBe("Bartholomew");
+  });
+
+  it("opens on who is playing, says it is not betting, and has no clock", () => {
+    const html = renderToStaticMarkup(<ShowdownPage />);
+    const text = visibleTextFromHtml(html);
+    expect(text).toContain("Who is playing?");
+    expect(text).toContain(NOT_BETTING);
+    expect(text).toContain("No clock");
+    expect(text).toContain("Pure Luck plays too, and always says 50%.");
+    expect(html).toContain('data-testid="showdown-start"');
+    expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
+    const code = stripComments(read("app/guess/showdown/page.tsx"));
+    expect(/setInterval|setTimeout|countdown|secondsRemaining/i.test(code)).toBe(false);
   });
 });
