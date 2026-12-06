@@ -5,8 +5,10 @@ Uses the ``limits`` library (Redis-backed in production, in-memory in dev)
 to enforce per-IP and per-user rate limits as ASGI middleware.
 
 Rate limits:
-  - Anonymous:      60 requests / minute  (keyed by client IP)
-  - Authenticated: 120 requests / minute  (keyed by user UID from JWT)
+  - Anonymous:      180 requests / minute  (keyed by client IP)
+  - Authenticated:  240 requests / minute  (keyed by user UID from JWT)
+  - SSE stream connects (/api/markets/stream, /api/events/{id}/stream):
+                    120 requests / minute  (dedicated stream:{key} bucket)
   - Fresh event detail/history GETs: 180/minute shared per caller, separate
                    from ordinary traffic (anonymous or verified user).
   - Admin:         300 requests / minute  (keyed by a HASH of the admin bearer
@@ -43,8 +45,8 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Rate limit constants
 # ---------------------------------------------------------------------------
-ANON_RATE_LIMIT = "60/minute"
-AUTH_RATE_LIMIT = "120/minute"
+ANON_RATE_LIMIT = "180/minute"
+AUTH_RATE_LIMIT = "240/minute"
 # #9349: a held live page can request a fresh detail/history pair each second.
 # Share ONE bounded budget across all event IDs, distinct from ordinary API
 # traffic. 120 paired reads/minute plus 60 headroom; never an exemption.
@@ -95,6 +97,15 @@ HEALTH_RATE_LIMIT = "120/minute"
 _HEALTH_MAX = 120
 _HEALTH_PATH = "/api/health"
 
+# #14911 (Decision 669): SSE stream connects (/api/markets/stream and
+# /api/events/{id}/stream) draw their own bounded stream:{key} allowance so
+# opening/reopening live streams never consumes the caller's general REST
+# budget, while still holding a strict 120/minute ceiling per caller.
+STREAM_RATE_LIMIT = "120/minute"
+_STREAM_MAX = 120
+_STREAM_MARKET_PATH = "/api/markets/stream"
+_STREAM_EVENT_PATH = r"/api/events/[1-9][0-9]*/stream"
+
 # Queue 315 Item 1: /api/admin is rate limited, not exempt. This is ONE SHARED
 # BUCKET per token value (P3) — Alex's browser, every agent lane, `/health`, the
 # browser-audit rail and flow_sentinel's nightly self-calls all present the same
@@ -125,8 +136,8 @@ _RL_CHECK_TIMEOUT = 0.6
 
 # Fixed-window parameters for the async-redis hot path (mirrors ANON/AUTH above).
 _RL_WINDOW_SECONDS = 60
-_ANON_MAX = 60
-_AUTH_MAX = 120
+_ANON_MAX = 180
+_AUTH_MAX = 240
 _ADMIN_MAX = 300
 _TRUSTED_MAX = 600
 
@@ -295,6 +306,7 @@ _fresh_game_market_limit = None
 _grading_limit = None
 _cu_labeling_limit = None
 _health_limit = None
+_stream_limit = None
 
 
 def _is_fresh_event_read(request: Request) -> bool:
@@ -418,6 +430,23 @@ def _get_health_limit():
         from limits import parse as parse_limit
         _health_limit = parse_limit(HEALTH_RATE_LIMIT)
     return _health_limit
+
+
+def _is_stream_connect(request: Request) -> bool:
+    """True on GET SSE stream connects (/api/markets/stream, /api/events/{id}/stream)."""
+    if request.method != "GET":
+        return False
+    path = request.url.path
+    return path == _STREAM_MARKET_PATH or re.fullmatch(_STREAM_EVENT_PATH, path) is not None
+
+
+def _get_stream_limit():
+    """Parsed SSE stream connect limit for the dev/CI in-memory fallback path."""
+    global _stream_limit
+    if _stream_limit is None:
+        from limits import parse as parse_limit
+        _stream_limit = parse_limit(STREAM_RATE_LIMIT)
+    return _stream_limit
 
 
 def _get_limits():
@@ -867,6 +896,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if health_probe:
             key = f"health:{key}"
             max_requests = _HEALTH_MAX
+        stream_connect = not admin_key and _is_stream_connect(request)
+        if stream_connect:
+            key = f"stream:{key}"
+            max_requests = _STREAM_MAX
 
         fresh_event_read = not admin_key and not trusted_peer and _is_fresh_event_read(request)
         if fresh_event_read:
@@ -939,6 +972,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             limit = _get_cu_labeling_limit()
         elif health_probe:
             limit = _get_health_limit()
+        elif stream_connect:
+            limit = _get_stream_limit()
         elif fresh_game_market_read:
             limit = _get_fresh_game_market_limit()
         elif fresh_market_read:

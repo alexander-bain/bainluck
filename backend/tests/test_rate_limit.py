@@ -420,7 +420,7 @@ class TestRateLimitFailFast:
         resp = client.get("/api/feed")
         assert resp.status_code == 429
         assert "Rate limit exceeded" in resp.json()["detail"]
-        rl_mod._ANON_MAX = 60  # restore
+        rl_mod._ANON_MAX = 180  # restore
 
 
 class TestRateLimitMiddleware:
