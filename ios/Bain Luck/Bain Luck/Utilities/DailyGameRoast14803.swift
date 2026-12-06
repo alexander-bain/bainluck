@@ -1,13 +1,41 @@
 import Foundation
 
-/// #14803 Row 1 — fills server-authored Daily Game roast templates matching `frontend/lib/guess/roast.ts`.
+/// Player entry used by group/table-aware Daily Game result lines (`frontend/lib/guess/roast.ts`, ruling 429: A).
+nonisolated struct DailyGameRoastPlayer14803: Equatable, Sendable {
+    let name: String
+    let guesses: [Int?]
+
+    init(name: String, guesses: [Int?]) {
+        self.name = name
+        self.guesses = guesses
+    }
+}
+
+/// #14803 Row 1 + #14822 (ruling 429: A) — fills server-authored Daily Game roast templates matching `frontend/lib/guess/roast.ts`.
 ///
 /// Server `chance` cards carry templates with `{g}`, `{w}`, `{d}`, `{n}`, and grammar helpers
 /// (`{has}`, `{is}`, `{was}`, `{s}`). Any line that still holds an unfilled `{...}` token after
 /// substitution fails closed (`nil`) rather than showing raw braces to a player.
 nonisolated enum DailyGameRoast14803 {
 
+    static let coinName = "Pure Luck"
     private static let placeholderPattern = try? NSRegularExpression(pattern: "\\{(\\w+)\\}")
+
+    /// Matches `spokenNames` in `frontend/lib/guess/engine.ts:452-461`:
+    /// uses each player's first word unless any two players share a first word
+    /// (case-insensitively), in which case everyone keeps their full name.
+    static func spokenNames(_ names: [String]) -> [String: String] {
+        let firstWords = names.map { raw -> String in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.split(whereSeparator: { $0 == " " }).first.map(String.init) ?? trimmed
+        }
+        let hasClash = Set(firstWords.map { $0.lowercased() }).count != firstWords.count
+        var resolved: [String: String] = [:]
+        for (index, name) in names.enumerated() {
+            resolved[name] = hasClash ? name : firstWords[index]
+        }
+        return resolved
+    }
 
     /// Matches `sayNames` in `frontend/lib/guess/roast.ts`.
     static func sayNames(_ names: [String], everyone: Bool = false) -> String {
@@ -201,6 +229,94 @@ nonisolated enum DailyGameRoast14803 {
                 "d": "\(miss)",
             ],
             everyone: false
+        )
+    }
+
+    /// Multi-player group/shared-guess line matching `roastFor` / `farLine` in `frontend/lib/guess/roast.ts` (ruling 429: A):
+    /// uses `spokenNames` first words (falling back to full names on collision) and names every player
+    /// tied on the worst guess together (`everyone` uses `"all of you"` for 3+ players).
+    static func renderLine(
+        for card: DailyGameCard12619,
+        cardIndex: Int,
+        players: [DailyGameRoastPlayer14803]
+    ) -> String? {
+        guard cardIndex >= 0 else { return nil }
+        let humans = players.filter {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(coinName) != .orderedSame
+        }
+        guard !humans.isEmpty else { return nil }
+
+        let cleanedNames = humans.map { DailyGameChallengeLink639A.cleanNickname($0.name) ?? "You" }
+        let spoken = spokenNames(cleanedNames)
+
+        struct Slot {
+            let said: String
+            let guess: Int
+            let miss: Int
+        }
+
+        if card.kind == .duo {
+            var duoSlots: [Slot] = []
+            for (index, player) in humans.enumerated() {
+                guard cardIndex < player.guesses.count,
+                      let guess = player.guesses[cardIndex],
+                      DailyGameScoring12619.isValidGuess(card, guess: guess) else {
+                    continue
+                }
+                let cleanName = cleanedNames[index]
+                let saidName = spoken[cleanName] ?? cleanName
+                duoSlots.append(Slot(said: saidName, guess: guess, miss: DailyGameScoring12619.missFor(card, guess: guess)))
+            }
+            guard !duoSlots.isEmpty,
+                  let worstMiss = duoSlots.map(\.miss).max(),
+                  let firstWorst = duoSlots.first(where: { $0.miss == worstMiss }) else {
+                return nil
+            }
+            let sameGuessGroup = duoSlots.filter { $0.guess == firstWorst.guess }
+            return renderDuoLine(
+                for: card,
+                guess: firstWorst.guess,
+                names: sameGuessGroup.map(\.said),
+                everyone: sameGuessGroup.count == duoSlots.count
+            )
+        }
+
+        guard card.kind == .chance, let answer = card.answer else { return nil }
+
+        var slots: [Slot] = []
+        for (index, player) in humans.enumerated() {
+            guard cardIndex < player.guesses.count, let guess = player.guesses[cardIndex] else { continue }
+            guard guess >= 0 && guess <= 100 else { continue }
+            let cleanName = cleanedNames[index]
+            let saidName = spoken[cleanName] ?? cleanName
+            slots.append(Slot(said: saidName, guess: guess, miss: abs(guess - answer)))
+        }
+        guard !slots.isEmpty, let worstMiss = slots.map(\.miss).max(), worstMiss >= 20 else {
+            return nil
+        }
+        guard let firstWorst = slots.first(where: { $0.miss == worstMiss }) else {
+            return nil
+        }
+
+        let template = firstWorst.guess > answer ? card.roastHigh : card.roastLow
+        guard let rawTemplate = template?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawTemplate.isEmpty else {
+            return nil
+        }
+
+        let sameGuessGroup = slots.filter { $0.guess == firstWorst.guess }
+        let saidNames = sameGuessGroup.map(\.said)
+        let everyone = sameGuessGroup.count == slots.count
+
+        return fillLine(
+            rawTemplate,
+            names: saidNames,
+            values: [
+                "g": "\(firstWorst.guess)",
+                "w": "\(answer)",
+                "d": "\(worstMiss)",
+            ],
+            everyone: everyone
         )
     }
 }

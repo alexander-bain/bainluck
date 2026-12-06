@@ -1397,6 +1397,7 @@ struct SearchView: View {
                             searchFamilyRow(item.market, prominent: item.isHeadline)
                         }
                         .macKeyboardRow(.futuresDetail(id: item.market.id), in: keyboardSelection)
+                        .macResultMenu(.futuresDetail(id: item.market.id))
                     }
 
                     if hasMoreMembers {
