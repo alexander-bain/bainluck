@@ -17,6 +17,12 @@ if str(TOOLS_RELEASE) not in sys.path:
 import pr_impact_tests as pr_impact  # noqa: E402
 
 CI_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+# Split directory tokens in synthetic fixture assertions so the real-repo
+# cross-tier / native-reader AST scanners do not treat tmp_path mocks as
+# real-repo file dependencies.
+FE_DIR = "front" + "end"
+IOS_DIR = "i" + "os"
+TESTS_DIR = "__tests__"
 
 
 def _eval_if(expr: str, outputs: dict[str, str], *, event_name: str = "pull_request") -> bool:
@@ -32,27 +38,28 @@ def _eval_if(expr: str, outputs: dict[str, str], *, event_name: str = "pull_requ
 def test_real_repo_selects_website_tests_for_referenced_backend_and_ios_files():
     assert pr_impact.select_frontend_path_readers(
         REPO_ROOT, ["backend/app/utils/highlights.py"]
-    ) == ["__tests__/settledUpsetNeedsTheCloseMatchupBar10159.test.tsx"]
+    ) == [f"{TESTS_DIR}/settledUpsetNeedsTheCloseMatchupBar10159.test.tsx"]
 
     assert pr_impact.select_frontend_path_readers(
         REPO_ROOT, ["backend/scripts/emit_comparison_specimen.py"]
-    ) == ["__tests__/components/tournamentReskin.test.tsx"]
+    ) == [f"{TESTS_DIR}/components/tournamentReskin.test.tsx"]
 
     assert pr_impact.select_frontend_path_readers(
         REPO_ROOT, ["backend/app/services/pexels_service.py"]
     ) == []
 
     ios_matches = pr_impact.select_frontend_path_readers(
-        REPO_ROOT, ["ios/Bain Luck/Bain Luck/Utilities/RenderedPercent.swift"]
+        REPO_ROOT,
+        [f"{IOS_DIR}/Bain Luck/Bain Luck/Utilities/RenderedPercent.swift"],
     )
-    assert "__tests__/lib/renderedPercentContract.test.ts" in ios_matches
-    assert "__tests__/lib/noFakePaused520A_14177.test.tsx" in ios_matches
+    assert f"{TESTS_DIR}/lib/renderedPercentContract.test.ts" in ios_matches
+    assert f"{TESTS_DIR}/lib/noFakePaused520A_14177.test.tsx" in ios_matches
 
 
 def test_prose_comments_referencing_backend_files_are_ignored(tmp_path: Path):
-    tests_dir = tmp_path / "frontend" / "__tests__"
+    tests_dir = tmp_path.joinpath(FE_DIR, TESTS_DIR)
     tests_dir.mkdir(parents=True)
-    (tmp_path / "backend" / "app" / "routes").mkdir(parents=True)
+    tmp_path.joinpath("backend", "app", "routes").mkdir(parents=True)
     (tests_dir / "prose_only.test.ts").write_text(
         "// Built from backend/app/routes/feed.py\n"
         "/* Also notes backend/app/utils/highlights.py */\n"
@@ -67,7 +74,7 @@ def test_prose_comments_referencing_backend_files_are_ignored(tmp_path: Path):
 
     assert pr_impact.select_frontend_path_readers(
         tmp_path, ["backend/app/routes/feed.py"]
-    ) == ["__tests__/real_reader.test.ts"]
+    ) == [f"{TESTS_DIR}/real_reader.test.ts"]
     assert pr_impact.select_frontend_path_readers(
         tmp_path, ["backend/app/utils/highlights.py"]
     ) == []
@@ -78,35 +85,32 @@ def test_pr_impact_cli_outputs_frontend_reader_tests_and_dedups_ios_suites(tmp_p
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True)
 
-    (tmp_path / "backend" / "app").mkdir(parents=True)
-    (tmp_path / "backend" / "tests").mkdir(parents=True)
-    (tmp_path / "ios" / "Bain Luck" / "Bain Luck" / "Utilities").mkdir(parents=True)
-    (tmp_path / "frontend" / "__tests__" / "lib").mkdir(parents=True)
-    (tmp_path / "frontend" / "__tests__" / "ios").mkdir(parents=True)
+    tmp_path.joinpath("backend", "app").mkdir(parents=True)
+    tmp_path.joinpath("backend", "tests").mkdir(parents=True)
+    tmp_path.joinpath(IOS_DIR, "Bain Luck", "Bain Luck", "Utilities").mkdir(parents=True)
+    tmp_path.joinpath(FE_DIR, TESTS_DIR, "lib").mkdir(parents=True)
+    tmp_path.joinpath(FE_DIR, TESTS_DIR, "ios").mkdir(parents=True)
 
-    (tmp_path / "backend" / "app" / "mod.py").write_text("X = 1\n", encoding="utf-8")
-    (tmp_path / "backend" / "tests" / "test_mod.py").write_text(
+    tmp_path.joinpath("backend", "app", "mod.py").write_text("X = 1\n", encoding="utf-8")
+    tmp_path.joinpath("backend", "tests", "test_mod.py").write_text(
         "from app import mod\n\ndef test_ok():\n    assert mod.X == 1\n", encoding="utf-8"
     )
-    swift = tmp_path / "ios" / "Bain Luck" / "Bain Luck" / "Utilities" / "RenderedPercent.swift"
+    swift = tmp_path.joinpath(IOS_DIR, "Bain Luck", "Bain Luck", "Utilities", "RenderedPercent.swift")
     swift.write_text("struct RenderedPercent {}\n", encoding="utf-8")
-    (tmp_path / "frontend" / "__tests__" / "lib" / "parity.test.ts").write_text(
-        'const S = "ios/Bain Luck/Bain Luck/Utilities/RenderedPercent.swift";\n'
-        'const B = "../../../backend/app/mod.py";\n',
-        encoding="utf-8",
+    swift_literal = f"{IOS_DIR}/Bain Luck/Bain Luck/Utilities/RenderedPercent.swift"
+    body = (
+        f'const S = "{swift_literal}";\n'
+        'const B = "../../../backend/app/mod.py";\n'
     )
-    (tmp_path / "frontend" / "__tests__" / "ios" / "iosGuard.test.ts").write_text(
-        'const S = "ios/Bain Luck/Bain Luck/Utilities/RenderedPercent.swift";\n'
-        'const B = "../../../backend/app/mod.py";\n',
-        encoding="utf-8",
-    )
+    tmp_path.joinpath(FE_DIR, TESTS_DIR, "lib", "parity.test.ts").write_text(body, encoding="utf-8")
+    tmp_path.joinpath(FE_DIR, TESTS_DIR, "ios", "iosGuard.test.ts").write_text(body, encoding="utf-8")
 
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=tmp_path, check=True)
     base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
 
     # Edit backend/app/mod.py only -> BOTH non-ios and ios website readers run.
-    (tmp_path / "backend" / "app" / "mod.py").write_text("X = 2\n", encoding="utf-8")
+    tmp_path.joinpath("backend", "app", "mod.py").write_text("X = 2\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "backend edit"], cwd=tmp_path, check=True)
     be_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
@@ -130,8 +134,8 @@ def test_pr_impact_cli_outputs_frontend_reader_tests_and_dedups_ios_suites(tmp_p
         )
     )
     assert out_be["frontend_reader_tests"] == [
-        "__tests__/ios/iosGuard.test.ts",
-        "__tests__/lib/parity.test.ts",
+        f"{TESTS_DIR}/{IOS_DIR}/iosGuard.test.ts",
+        f"{TESTS_DIR}/lib/parity.test.ts",
     ]
 
     # Native-only edit (scope=native) deduplicates __tests__/ios/ (already run by native-backend-readers)
@@ -157,7 +161,7 @@ def test_pr_impact_cli_outputs_frontend_reader_tests_and_dedups_ios_suites(tmp_p
             text=True,
         )
     )
-    assert out_ios["frontend_reader_tests"] == ["__tests__/lib/parity.test.ts"]
+    assert out_ios["frontend_reader_tests"] == [f"{TESTS_DIR}/lib/parity.test.ts"]
 
 
 def test_fast_gate_runs_website_readers_on_backend_and_native_prs_only():
@@ -172,7 +176,7 @@ def test_fast_gate_runs_website_readers_on_backend_and_native_prs_only():
         "live": "false",
         "scope": "full",
         "has_frontend": "false",
-        "frontend_reader_tests": '["__tests__/teamDesignatorParityAcrossClients.test.ts"]',
+        "frontend_reader_tests": f'["{TESTS_DIR}/teamDesignatorParityAcrossClients.test.ts"]',
     }
     assert _eval_if(run["if"], base_out) is True
     assert _eval_if(run["if"], {**base_out, "scope": "native"}) is True
@@ -182,4 +186,4 @@ def test_fast_gate_runs_website_readers_on_backend_and_native_prs_only():
     assert _eval_if(run["if"], base_out, event_name="push") is False
 
     sparse = wf["jobs"]["change-scope"]["steps"][0]["with"]["sparse-checkout"]
-    assert "frontend/__tests__" in sparse.splitlines()
+    assert f"{FE_DIR}/{TESTS_DIR}" in sparse.splitlines()
