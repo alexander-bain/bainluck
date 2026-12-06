@@ -245,6 +245,28 @@ final class DailyGameViewModel12619: ObservableObject {
         return DailyGameScoring12619.isValidGuess(card, guess: draftGuess)
     }
 
+    /// Decision `670: A` (`#14822` Row A9): running score against Pure Luck plus Monte Carlo
+    /// win chance (matching `frontend/lib/guess/winChance.ts`) after every completed card.
+    var inPlayScoreboard: DailyGameInPlayScoreboardA9? {
+        guard let pack, !pack.cards.isEmpty else { return nil }
+        let completedCount: Int
+        switch phase {
+        case .playingCard:
+            completedCount = min(pack.cards.count, min(currentIndex, answers.count))
+        case .revealedCard(let reveal):
+            completedCount = min(pack.cards.count, reveal.cardIndex + 1)
+        case .stepComplete(let stepIndex):
+            completedCount = min(pack.cards.count, (stepIndex + 1) * perStepCount)
+        case .loading, .failed, .betCheckGate, .finished:
+            return nil
+        }
+        return DailyGameWinChanceA9.inPlayScoreboard(
+            pack: pack,
+            playerAnswers: answers,
+            completedCount: completedCount
+        )
+    }
+
     func completedCount(inStep stepIndex: Int) -> Int {
         guard let pack else { return 0 }
         let per = perStepCount
