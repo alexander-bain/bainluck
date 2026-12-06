@@ -11331,10 +11331,13 @@ celery_app.conf.beat_schedule = {
         "options": {"queue": "heavy"},
     },
     "prewarm-calibration-examples": {
-        # #11527: keep /api/calibration/examples buckets warm in 50h Redis on
-        # `background` independently of `precompute_calibration_main` on heavy.
+        # #11527 / #14836: keep /api/calibration/examples buckets warm in 50h
+        # Redis on `background` independently of `precompute_calibration_main`.
+        # Scheduled at :03 (zero other `background` beats fire at :03, 3m after
+        # :00 bursts drain, clear of both the :15-:37 calibration rebuild and
+        # the :38-:58 heavy-sync window).
         "task": "app.tasks.prewarm_calibration_examples",
-        "schedule": crontab(minute=42),
+        "schedule": crontab(minute=3),
         "options": {"queue": "background", "expires": 1800},
     },
     "calibration-beat-gauge-sampler": {

@@ -2252,7 +2252,8 @@ def free_background_slots(
 #: `explicit 121 implicit 37 total 158`.
 #: RE-DERIVED at builder-e/11527-calibration-examples-speed-and-prewarm (#11527):
 #: 158 -> 159, explicit 121 -> 122, fall-through UNMOVED at 37
-#: (`prewarm-calibration-examples` hourly at `:42` on `background`,
+#: (`prewarm-calibration-examples` hourly at `:03` on `background` — moved
+#: clear of both `:15–:37` calibration rebuild and `:38–:58` heavy-sync window in `#14836`,
 #: `soft_time_limit=150` / `time_limit=180` / `expires=1800`, 120s budget,
 #: single-flight guarded, `skip_warm=True`). Census over assembled
 #: `beat_schedule`: `explicit 122 implicit 37 total 159`.
