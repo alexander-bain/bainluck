@@ -99,13 +99,83 @@ nonisolated enum DailyGameRoast14803 {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Selects and fills a `chance` card's result line when the player's guess is off by at least
-    /// 20 points, using their board nickname or `"You"` when playing solo without a name.
+    static let duoEarnedMiss = 40
+
+    /// Renders a two-slider `.duo` card's result line matching `frontend/lib/guess/roast.ts` (`earnsLine` + `farLine`):
+    /// - Earned when `pointsFor == 0` OR either slider missed by `>= 40` (`duoEarnedMiss`).
+    /// - Emits `roastFlip` when non-tied guess and answers point in opposite directions (`(a > b) != (wa > wb)`).
+    /// - Otherwise emits `roastFar` naming `{part}`, `{g}` (`%`), `{w}` (`%`), and `{d}` for the worse slider.
+    static func renderDuoLine(
+        for card: DailyGameCard12619,
+        guess: Int,
+        names: [String],
+        everyone: Bool = false
+    ) -> String? {
+        guard card.kind == .duo,
+              card.parts.count >= 2,
+              DailyGameScoring12619.isValidGuess(card, guess: guess) else {
+            return nil
+        }
+
+        let worstMiss = DailyGameScoring12619.missFor(card, guess: guess)
+        let points = DailyGameScoring12619.pointsFor(card, guess: guess)
+        guard points == 0 || worstMiss >= duoEarnedMiss else {
+            return nil
+        }
+
+        let (a, b) = DailyGameScoring12619.duoParts(guess)
+        let wa = card.parts[0].answer ?? card.parts[0].percent ?? 0
+        let wb = card.parts[1].answer ?? card.parts[1].percent ?? 0
+        let flipped = a != b && wa != wb && (a > b) != (wa > wb)
+
+        if flipped,
+           let rawFlip = card.roastFlip?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawFlip.isEmpty {
+            return fillLine(
+                rawFlip,
+                names: names,
+                values: ["d": "\(worstMiss)"],
+                everyone: everyone
+            )
+        }
+
+        let second = abs(b - wb) > abs(a - wa)
+        let part = card.parts[second ? 1 : 0]
+        let trimmedShort = part.short?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let partShort = (trimmedShort?.isEmpty == false) ? trimmedShort! : part.label
+        let partAnswer = second ? wb : wa
+        let partGuess = second ? b : a
+
+        guard let rawFar = card.roastFar?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawFar.isEmpty else {
+            return nil
+        }
+
+        return fillLine(
+            rawFar,
+            names: names,
+            values: [
+                "part": partShort,
+                "g": "\(partGuess)%",
+                "w": "\(partAnswer)%",
+                "d": "\(worstMiss)",
+            ],
+            everyone: everyone
+        )
+    }
+
+    /// Selects and fills a `chance` or `duo` card's result line,
+    /// using the player's board nickname or `"You"` when playing solo without a name.
     static func renderLine(
         for card: DailyGameCard12619,
         guess: Int?,
         playerName: String?
     ) -> String? {
+        if card.kind == .duo {
+            guard let guess else { return nil }
+            let resolvedName = DailyGameChallengeLink639A.cleanNickname(playerName) ?? "You"
+            return renderDuoLine(for: card, guess: guess, names: [resolvedName], everyone: false)
+        }
         guard let guess, card.kind == .chance, let answer = card.answer else { return nil }
         let miss = abs(guess - answer)
         let template: String?
