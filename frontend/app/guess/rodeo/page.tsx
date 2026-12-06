@@ -107,8 +107,10 @@ export default function RodeoPage() {
   }, []);
 
   const card: RodeoCard = RODEO_BANK[order[position % order.length]];
+  // A reveal is drawn from the play behind it, and only when there is one.
   const lastMiss = phase === "reveal" && plays.length > 0 ? missOf(plays[plays.length - 1]) : null;
-  const safe = lastMiss !== null && isSafe(lastMiss);
+  const revealing = lastMiss !== null;
+  const safe = revealing && isSafe(lastMiss);
 
   const lock = useCallback(() => {
     const play: RodeoPlay = { cardId: card.id, topic: card.topic, answer: card.answer, guess };
@@ -137,7 +139,13 @@ export default function RodeoPage() {
     setPlays([]);
     setBest(0);
     setRun(0);
-  }, []);
+    // Starting over while a card's answer is showing: that card is spent and
+    // there is no play behind it any more, so deal the next one. Left in
+    // "reveal" the page had a verdict to print and nothing to print it from.
+    if (phase === "reveal") setPosition((at) => at + 1);
+    setGuess(50);
+    setPhase("guess");
+  }, [phase]);
 
   const score = useMemo(() => handicap(plays), [plays]);
   const topics = useMemo(() => byTopic(plays), [plays]);
@@ -168,7 +176,7 @@ export default function RodeoPage() {
           <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
           <p className="text-base text-text-secondary">{card.sub}</p>
 
-          {phase === "guess" ? (
+          {!revealing ? (
             <>
               <p className="text-base font-bold text-text-primary">What chance does the world give this?</p>
               <div className="text-center text-6xl font-black tabular-nums text-text-primary" data-testid="rodeo-guess" aria-live="polite">
