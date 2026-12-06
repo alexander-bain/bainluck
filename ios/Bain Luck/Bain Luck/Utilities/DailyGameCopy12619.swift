@@ -248,6 +248,14 @@ enum DailyGameCopy12619 {
         forChallenge ? challengeShareCTA : boardAddMyScoreCTA
     }
 
+    // MARK: - Decision 640: A (Crown Home Screen Icon Offer)
+    static let crownOfferTitle = "Top of the board."
+    static let crownOfferBody = "Wear the crown on your Home Screen."
+    static let crownOfferButton = "Wear the crown"
+    static let crownOfferAppliedNote = "Wearing the crown."
+    static let crownOfferFootnote = "Change it any time in Preferences."
+    static let crownOfferError = "Couldn't switch the app icon right now."
+
     // MARK: - Public Board (`GET /api/guess/board`)
     static let publicBoardHeading = "Everyone who played today"
     static let publicBoardSheetTitle = "Today's board"
