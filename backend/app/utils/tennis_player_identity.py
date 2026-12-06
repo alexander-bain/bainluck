@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Event, Sport, Team
-from app.utils.espn_tennis_anchor import orient_sides
+from app.utils.player_names import orient_sides
 
 _TOUR_BY_DRAW = {"mens-singles": "atp", "womens-singles": "wta"}
 _PLAYER_SLUG = re.compile(r"(?:atp|wta)-player-[1-9][0-9]*")
