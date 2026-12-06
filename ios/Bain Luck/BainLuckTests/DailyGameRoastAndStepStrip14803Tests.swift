@@ -53,6 +53,68 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
         XCTAssertEqual(namedLow, "Sam Lee is skeptical at 20% — Sam Lee thinks differently.")
     }
 
+    func testSpokenNamesUsesFirstWordUnlessTwoPlayersClashAndGroupsSharedWorstGuess() {
+        let nonClashing = DailyGameRoast14803.spokenNames(["Sam Lee", "Maya Patel", "Jordan"])
+        XCTAssertEqual(nonClashing["Sam Lee"], "Sam")
+        XCTAssertEqual(nonClashing["Maya Patel"], "Maya")
+        XCTAssertEqual(nonClashing["Jordan"], "Jordan")
+
+        let clashing = DailyGameRoast14803.spokenNames(["Sam Lee", "sam Park", "Maya Patel"])
+        XCTAssertEqual(clashing["Sam Lee"], "Sam Lee")
+        XCTAssertEqual(clashing["sam Park"], "sam Park")
+        XCTAssertEqual(clashing["Maya Patel"], "Maya Patel")
+
+        let card = DailyGameCard12619(
+            id: "c-group",
+            kind: .chance,
+            flavor: "straight",
+            ours: false,
+            topic: "Sports",
+            emoji: "🏀",
+            prompt: "Team wins title",
+            short: "Team title",
+            context: "Season market.",
+            answer: 70,
+            roastHigh: "{g}% is steep, {n}!",
+            roastLow: "{n} {is} skeptical at {g}% — check {n}."
+        )
+
+        // Two players share the worst guess while a third does not -> groups the two, uses first words + plural verb.
+        let sharedTwo = DailyGameRoast14803.renderLine(
+            for: card,
+            cardIndex: 0,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Maya Patel", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Jordan Ray", guesses: [65]),
+            ]
+        )
+        XCTAssertEqual(sharedTwo, "Sam and Maya are skeptical at 20% — check Sam and Maya.")
+
+        // Three+ players sharing the same worst guess (everyone) -> "all of you".
+        let everyone = DailyGameRoast14803.renderLine(
+            for: card,
+            cardIndex: 0,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Maya Patel", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Jordan Ray", guesses: [20]),
+            ]
+        )
+        XCTAssertEqual(everyone, "All of you are skeptical at 20% — check all of you.")
+
+        // Collision on first name keeps whole names in the group line.
+        let collidedWorst = DailyGameRoast14803.renderLine(
+            for: card,
+            cardIndex: 0,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Sam Park", guesses: [68]),
+            ]
+        )
+        XCTAssertEqual(collidedWorst, "Sam Lee is skeptical at 20% — check Sam Lee.")
+    }
+
     func testUnknownOrMalformedTokenFailsClosedToNil() {
         XCTAssertNil(
             DailyGameRoast14803.fillLine(
@@ -367,5 +429,69 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
             roastLow: "Should not print"
         )
         XCTAssertNil(DailyGameRoast14803.renderLine(for: tapCard, cardIndex: 0, guess: 1, playerName: "Sam"))
+    }
+
+    func testGroupExactHitFiresUnlessChanceHowlerMissesByAtLeast30AndSupportsCountCards() {
+        let chanceCard = DailyGameCard12619(
+            id: "chance-group-exact",
+            kind: .chance,
+            flavor: "straight",
+            topic: "Sports",
+            emoji: "🏈",
+            prompt: "Club reaches final",
+            short: "Club final",
+            context: "Synthetic tournament odds.",
+            answer: 40,
+            roastHigh: "{n} reached {g}% against {w}% ({d} off).",
+            roastLow: "{n} dropped to {g}% against {w}%."
+        )
+
+        // Exact hit fires when worst other miss is < 30 (65 - 40 = 25).
+        let withSmallMiss = DailyGameRoast14803.renderLine(
+            for: chanceCard,
+            cardIndex: 1,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [0, 40]),
+                DailyGameRoastPlayer14803(name: "Alex Chen", guesses: [0, 65]),
+            ]
+        )
+        XCTAssertEqual(withSmallMiss, "Dead on at 40%. Sam has clearly played this before.")
+
+        // Exact hit is suppressed on `.chance` when another player missed by >= 30 (70 - 40 = 30), falling back to far line.
+        let withHowler = DailyGameRoast14803.renderLine(
+            for: chanceCard,
+            cardIndex: 1,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [0, 40]),
+                DailyGameRoastPlayer14803(name: "Alex Chen", guesses: [0, 70]),
+            ]
+        )
+        XCTAssertEqual(withHowler, "Alex reached 70% against 40% (30 off).")
+
+        // `.count` card exact hit is NOT suppressed by a large miss (roast.ts checks `card.kind === "chance" && worst >= 30`).
+        let countCard = DailyGameCard12619(
+            id: "count-group-exact",
+            kind: .count,
+            flavor: "count",
+            topic: "Weather",
+            emoji: "🌧️",
+            prompt: "How many clear days",
+            short: "Clear days",
+            context: "Weekly forecast.",
+            answer: 3,
+            maxCount: 40,
+            stepPenalty: 1,
+            roastHigh: "{n} guessed {g} vs {w}.",
+            roastLow: "{n} guessed {g} vs {w}."
+        )
+        let countExact = DailyGameRoast14803.renderLine(
+            for: countCard,
+            cardIndex: 2,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [0, 0, 3]),
+                DailyGameRoastPlayer14803(name: "Alex Chen", guesses: [0, 0, 38]),
+            ]
+        )
+        XCTAssertEqual(countExact, "Sam matched the world to the point. Check Sam for notes.")
     }
 }

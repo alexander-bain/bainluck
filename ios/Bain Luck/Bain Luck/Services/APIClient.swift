@@ -2005,4 +2005,72 @@ actor APIClient {
             throw APIError.decodingError(underlying: error)
         }
     }
+
+    private nonisolated struct ReturnForecastActivityBody14893: Encodable, Sendable {
+        let dayPt: String
+        let stage: String
+        let selfForecast: String
+    }
+
+    private nonisolated struct ReturnForecastActivityResponse14893: Decodable, Sendable {
+        let predictedPct: Int?
+    }
+
+    /// Sends signed-in `"Back tomorrow?"` `self_forecast` selection matching
+    /// `frontend/lib/guess/returnForecast.ts` (`POST /api/guess/return-forecast/activity`).
+    func recordGuessReturnForecastSelection(dayPT: String, selfForecast: String) async throws -> Int? {
+        let body = ReturnForecastActivityBody14893(
+            dayPt: dayPT,
+            stage: "signal_update",
+            selfForecast: selfForecast
+        )
+        let response: ReturnForecastActivityResponse14893 = try await postEncodable(
+            "/api/guess/return-forecast/activity",
+            body: body
+        )
+        if let pct = response.predictedPct, (0...100).contains(pct) {
+            return pct
+        }
+        return nil
+    }
+
+    /// Fetches one Pacific day's paged public standings (`GET /api/guess/board`).
+    func fetchDailyGamePublicBoard12619(
+        day: String? = nil,
+        page: Int = 1,
+        pageSize: Int = 20,
+        entryId: Int? = nil
+    ) async throws -> DailyGamePublicBoardResponse12619 {
+        var components = URLComponents(string: baseURL + "/api/guess/board")
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "page", value: String(max(1, page))),
+            URLQueryItem(name: "page_size", value: String(max(1, min(100, pageSize)))),
+        ]
+        if let day, !day.isEmpty {
+            items.insert(URLQueryItem(name: "day", value: day), at: 0)
+        }
+        if let entryId, entryId > 0 {
+            items.append(URLQueryItem(name: "entry_id", value: String(entryId)))
+        }
+        components?.queryItems = items
+        guard let url = components?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(DailyGamePublicBoardResponse12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
 }

@@ -189,7 +189,7 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
     expect(meta.openGraph?.title).toBe("Sam scored 165. Can you beat it?");
     expect(meta.twitter?.title).toBe("Sam scored 165. Can you beat it?");
     expect(meta.openGraph?.description).toBe(
-      "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Guess the Chance on Bain Luck. No betting.",
+      "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Oddly Fun on Bain Luck. No betting.",
     );
     expect(meta.twitter?.description).toBe(meta.openGraph?.description);
     expect(meta.openGraph?.images).toEqual([
@@ -206,7 +206,7 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
       expect(meta.openGraph?.title).toBe("Can you beat 165 today?");
       expect(meta.twitter?.title).toBe("Can you beat 165 today?");
       expect(meta.openGraph?.description).toBe(
-        "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Guess the Chance on Bain Luck. No betting.",
+        "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Oddly Fun on Bain Luck. No betting.",
       );
     }
   });

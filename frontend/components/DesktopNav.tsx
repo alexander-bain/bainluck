@@ -5,7 +5,11 @@ import { usePathname } from "next/navigation";
 import { useAnalyticsContext } from "@/components/Analytics";
 import BainLuckMark from "@/components/BainLuckMark";
 import { BROWSE_PAGES as browsePages } from "@/lib/browsePages";
-import { GUESS_STORAGE_CHANGED_EVENT, hasPlayedTodayGame } from "@/lib/guess/storage";
+import {
+  GUESS_STORAGE_CHANGED_EVENT,
+  hasPlayedTodayGame,
+  loadTodayPendingPlayHref,
+} from "@/lib/guess/storage";
 import { useState, useRef, useEffect } from "react";
 
 export default function DesktopNav() {
@@ -13,6 +17,7 @@ export default function DesktopNav() {
   const { track } = useAnalyticsContext();
   const [browseOpen, setBrowseOpen] = useState(false);
   const [showPlayDot, setShowPlayDot] = useState(false);
+  const [playHref, setPlayHref] = useState("/guess");
   const browseRef = useRef<HTMLDivElement>(null);
   const browseButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -24,15 +29,19 @@ export default function DesktopNav() {
   }, [pathname]);
 
   // Decision 625: A — dot on Play until today's daily game is finished on this device.
+  // #14893: keep an arriving group code in the Play link so navigating back never drops it.
   useEffect(() => {
-    const syncPlayDot = () => setShowPlayDot(!hasPlayedTodayGame());
-    syncPlayDot();
+    const syncPlayState = () => {
+      setShowPlayDot(!hasPlayedTodayGame());
+      setPlayHref(loadTodayPendingPlayHref());
+    };
+    syncPlayState();
     if (typeof window === "undefined") return;
-    window.addEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayDot);
-    window.addEventListener("storage", syncPlayDot);
+    window.addEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayState);
+    window.addEventListener("storage", syncPlayState);
     return () => {
-      window.removeEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayDot);
-      window.removeEventListener("storage", syncPlayDot);
+      window.removeEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayState);
+      window.removeEventListener("storage", syncPlayState);
     };
   }, [pathname]);
 
@@ -71,7 +80,8 @@ export default function DesktopNav() {
     },
     {
       label: "Play",
-      href: "/guess",
+      href: playHref,
+      isPlay: true,
       isActive: pathname === "/guess" || Boolean(pathname?.startsWith("/guess/")),
     },
     {
@@ -103,7 +113,7 @@ export default function DesktopNav() {
           }`}
         >
           {tab.label}
-          {tab.href === "/guess" && showPlayDot && (
+          {tab.isPlay && showPlayDot && (
             <span
               data-testid="play-unplayed-dot"
               aria-hidden="true"
@@ -184,7 +194,7 @@ export default function DesktopNav() {
           }`}
         >
           {tab.label}
-          {tab.href === "/guess" && showPlayDot && (
+          {tab.isPlay && showPlayDot && (
             <span
               data-testid="play-unplayed-dot"
               aria-hidden="true"

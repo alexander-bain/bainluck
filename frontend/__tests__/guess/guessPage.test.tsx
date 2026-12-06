@@ -61,7 +61,7 @@ describe("/guess — the page", () => {
       },
     ]);
     expect(metadata.twitter?.images).toEqual(["/guess/opengraph-image"]);
-    expect(metadata.title).toBe("Guess the Chance");
+    expect(metadata.title).toBe("Oddly Fun");
   });
 
   it("calls the three GA4 hooks above its first return", () => {
@@ -132,13 +132,13 @@ describe("/guess — the page", () => {
     const Page = (await import("@/app/guess/page")).default;
     const shellHtml = renderToStaticMarkup(<Page />);
     const shellText = visibleTextFromHtml(shellHtml);
-    expect(shellText).toContain("Guess the Chance");
+    expect(shellText).toContain("Oddly Fun");
     expect(findBannedCopy(shellText, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);
     expect(shellText).not.toMatch(/\bquestions?\b/i);
 
     const html = renderToStaticMarkup(<ChanceGame pack={GUESS_PACK} />);
     const text = visibleTextFromHtml(html);
-    expect(text).toContain("Guess the Chance");
+    expect(text).toContain("Oddly Fun");
     expect(text).toContain("Who is playing on this phone?");
     expect(text).toContain(`Numbers as of ${GUESS_PACK.asOf}`);
     expect(html).toContain('data-testid="start-button"');

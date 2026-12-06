@@ -116,11 +116,11 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
 
     func testStrip7CopyWithAndWithoutStreakContainsNoRuledWords() {
         let zero = DailyGameMorningReminder14725.notificationContent(streak: 0)
-        XCTAssertEqual(zero.title, "Today's 15 cards are ready")
+        XCTAssertEqual(zero.title, "Oddly Fun is ready")
         XCTAssertEqual(zero.body, "See what the world thinks today.")
 
         let streak = DailyGameMorningReminder14725.notificationContent(streak: 6)
-        XCTAssertEqual(streak.title, "Today's 15 cards are ready")
+        XCTAssertEqual(streak.title, "Oddly Fun is ready")
         XCTAssertEqual(streak.body, "Keep your 6-day streak going.")
 
         for text in [zero.title, zero.body, streak.title, streak.body] {
@@ -155,7 +155,7 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
         let scheduledOn = await reminder.sync(playedToday: true, streak: 3)
         XCTAssertTrue(scheduledOn)
         XCTAssertEqual(added.count, 1)
-        XCTAssertEqual(added[0].content.title, "Today's 15 cards are ready")
+        XCTAssertEqual(added[0].content.title, "Oddly Fun is ready")
         XCTAssertEqual(added[0].content.body, "Keep your 3-day streak going.")
         XCTAssertEqual(added[0].content.userInfo["route"] as? String, DailyGameMorningReminder14725.routeKey)
 

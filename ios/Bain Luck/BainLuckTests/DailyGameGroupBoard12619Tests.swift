@@ -436,14 +436,14 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
             let obs = (r.results as? [VNRecognizedTextObservation]) ?? []
             for item in obs {
                 let text = item.topCandidates(1).first?.string ?? ""
-                if text.contains("Today's 15 Cards") {
+                if text.contains("Oddly Fun") {
                     headerMaxY = item.boundingBox.maxY
                 }
             }
         }
         req.recognitionLevel = .accurate
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([req])
-        let maxY = try XCTUnwrap(headerMaxY, "Expected 'Today's 15 Cards' header in reveal render")
+        let maxY = try XCTUnwrap(headerMaxY, "Expected 'Oddly Fun' header in reveal render")
         XCTAssertGreaterThan(maxY, 0.72, "Reveal block header must sit near the top under the title, got Vision maxY=\(maxY)")
     }
 
@@ -496,11 +496,29 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
 
         await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
         XCTAssertEqual(vm.state, .loaded(boardV1))
+        XCTAssertNotNil(vm.lastRefreshedAt)
+        XCTAssertNil(vm.refreshError)
 
         shouldFail = true
         await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
         XCTAssertEqual(vm.state, .loaded(boardV1), "Failed refresh must keep last loaded board instead of showing error")
         XCTAssertEqual(seenStatesDuringLoad.last, .loaded(boardV1), "Reload must not flash .loading while previous board is shown")
+        XCTAssertEqual(vm.refreshError, "Could not refresh the board right now.")
+
+        shouldFail = false
+        await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
+        XCTAssertNil(vm.refreshError)
+        XCTAssertNotNil(vm.lastRefreshedAt)
+
+        let gameViewSource = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Bain Luck/Views/DailyGameView12619.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(gameViewSource.contains(".refreshable {"))
+        XCTAssertTrue(gameViewSource.contains("await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)"))
     }
 
     func testStepTimesSubmissionParityAndPiece6bChallengeGroupLifecycle() async throws {

@@ -30,10 +30,34 @@ struct DailyGameGroupBoardCard12619: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Group standings")
-                .font(.headline.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Group standings")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if vm.isRefreshing {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Refreshing…")
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                    .accessibilityIdentifier("dailyGame12619.groupBoard.refreshing")
+                } else if let refreshError = vm.refreshError {
+                    Text(refreshError)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dailyGame12619.groupBoard.refreshError")
+                } else if let refreshedAt = vm.lastRefreshedAt {
+                    Text("Updated \(Self.updatedTimeText(refreshedAt))")
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .accessibilityIdentifier("dailyGame12619.groupBoard.refreshedAt")
+                }
+            }
 
             stateContent
 
@@ -63,6 +87,13 @@ struct DailyGameGroupBoardCard12619: View {
                 .stroke(DS.border, lineWidth: 1)
         )
         .accessibilityIdentifier("dailyGame12619.groupBoard")
+    }
+
+    private static func updatedTimeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
     }
 
     @ViewBuilder

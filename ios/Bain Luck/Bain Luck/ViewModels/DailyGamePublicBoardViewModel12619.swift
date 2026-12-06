@@ -1,0 +1,67 @@
+import Combine
+import Foundation
+
+/// Manages loading paged public standings (`GET /api/guess/board`) for the daily game
+/// before play and on the finished screen. Keeps the last loaded page on screen during
+/// refreshes or page changes so transient errors never blank the board.
+@MainActor
+final class DailyGamePublicBoardViewModel12619: ObservableObject {
+    enum LoadState: Equatable {
+        case idle
+        case loading
+        case loaded(DailyGamePublicBoardResponse12619)
+        case failed(String)
+    }
+
+    static let defaultPageSize = 20
+
+    @Published private(set) var state: LoadState = .idle
+    @Published private(set) var isRefreshing: Bool = false
+    @Published private(set) var refreshError: String?
+    @Published private(set) var currentPage: Int = 1
+
+    private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
+
+    init(
+        loader: (@Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619)? = nil
+    ) {
+        self.loader = loader ?? { day, page, pageSize, entryId in
+            try await APIClient.shared.fetchDailyGamePublicBoard12619(
+                day: day,
+                page: page,
+                pageSize: pageSize,
+                entryId: entryId
+            )
+        }
+    }
+
+    func load(day: String? = nil, page: Int = 1, entryId: Int? = nil) async {
+        let targetPage = max(1, page)
+        let hasExistingBoard: Bool = {
+            if case .loaded = state { return true }
+            return false
+        }()
+
+        if hasExistingBoard {
+            isRefreshing = true
+            refreshError = nil
+        } else {
+            state = .loading
+            refreshError = nil
+        }
+
+        do {
+            let response = try await loader(day, targetPage, Self.defaultPageSize, entryId)
+            currentPage = max(1, response.page)
+            state = .loaded(response)
+            refreshError = nil
+        } catch {
+            if hasExistingBoard {
+                refreshError = DailyGameCopy12619.publicBoardRefreshError
+            } else {
+                state = .failed(DailyGameCopy12619.publicBoardLoadError)
+            }
+        }
+        isRefreshing = false
+    }
+}
