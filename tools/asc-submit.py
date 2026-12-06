@@ -463,9 +463,12 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
         None,
     )
     lid = loc["id"] if target and loc else "<version-localization-id>"
+    release_type = "MANUAL" if args.manual_release else "AFTER_APPROVAL"
     print("\nDRY-RUN plan" if not args.submit else "\nSubmission plan")
     if not target:
-        print(f"POST /appStoreVersions: IOS {version}, releaseType=AFTER_APPROVAL")
+        print(f"POST /appStoreVersions: IOS {version}, releaseType={release_type}")
+    elif args.manual_release and target["attributes"].get("releaseType") != "MANUAL":
+        print(f"PATCH /appStoreVersions/{vid}: releaseType=MANUAL")
     print(
         f"PATCH /appStoreVersions/{vid}/relationships/build: {args.build or '<build-number>'}"
     )
@@ -541,7 +544,7 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
                     "attributes": {
                         "platform": "IOS",
                         "versionString": version,
-                        "releaseType": "AFTER_APPROVAL",
+                        "releaseType": release_type,
                     },
                     "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
                 }
@@ -556,6 +559,22 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
         or actual.get("appStoreState") not in WRITABLE
     ):
         raise Refusal("target version is not the confirmed editable IOS version")
+    if args.manual_release and actual.get("releaseType") != "MANUAL":
+        client.request(
+            "PATCH",
+            f"/appStoreVersions/{vid}",
+            {
+                "data": {
+                    "type": "appStoreVersions",
+                    "id": vid,
+                    "attributes": {"releaseType": "MANUAL"},
+                }
+            },
+        )
+        current = metadata(client, vid)
+        actual = current["version"]["data"]["attributes"]
+    if args.manual_release and actual.get("releaseType") != "MANUAL":
+        raise Refusal("releaseType readback is not MANUAL; refusing to submit")
     loc = next(
         (
             loc
@@ -749,6 +768,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--locale", default="en-US")
     p.add_argument("--whats-new-file")
     p.add_argument("--review-notes-file")
+    p.add_argument(
+        "--manual-release",
+        action="store_true",
+        help="set releaseType=MANUAL so the owner releases by hand after review approval (default: AFTER_APPROVAL)",
+    )
     stamp = datetime.now(PT).strftime("%Y%m%dT%H%M%S%z")
     p.add_argument(
         "--receipts", default=f"~/.bainluck/asc-submit/{stamp}-{os.getpid()}.jsonl"
@@ -805,6 +829,7 @@ def self_check() -> int:
             self.calls = []
             self.fault = None
             self.states = {"v5": "READY_FOR_SALE"}
+            self.release_types = {"v5": "AFTER_APPROVAL"}
             self.attached = {"v5": "old-build"}
             self.news, self.notes = {}, {}
             self.submissions = []
@@ -823,6 +848,7 @@ def self_check() -> int:
                     "platform": "IOS",
                     "versionString": "1.0.5" if vid == "v5" else "1.0.6",
                     "appStoreState": self.states[vid],
+                    "releaseType": self.release_types.get(vid, "AFTER_APPROVAL"),
                 },
                 "relationships": {
                     "build": {
@@ -847,7 +873,19 @@ def self_check() -> int:
                 data = body["data"]
                 if path == "/appStoreVersions":
                     self.states["v6"] = "PREPARE_FOR_SUBMISSION"
+                    self.release_types["v6"] = (
+                        "AFTER_APPROVAL"
+                        if self.fault == "manual-readback"
+                        else data["attributes"].get("releaseType", "AFTER_APPROVAL")
+                    )
                     return Response({"data": self.row("v6")}, 201)
+                if path.startswith("/appStoreVersions/") and path.count("/") == 2:
+                    vid = path.split("/")[2]
+                    if self.fault != "manual-readback" and "releaseType" in data.get(
+                        "attributes", {}
+                    ):
+                        self.release_types[vid] = data["attributes"]["releaseType"]
+                    return Response({"data": self.row(vid)})
                 if path.endswith("/relationships/build"):
                     self.attached[path.split("/")[2]] = data["id"]
                     return Response({}, 204)
@@ -1074,7 +1112,14 @@ def self_check() -> int:
             for name, text in [("news", "Release notes\n"), ("notes", "Review note\n")]:
                 (self.root / name).write_text(text)
 
-        def run_flow(self, apple, submit=False, line="submit 1.0.6\n", tty=True):
+        def run_flow(
+            self,
+            apple,
+            submit=False,
+            line="submit 1.0.6\n",
+            tty=True,
+            extra_argv=(),
+        ):
             argv = [
                 "--version",
                 "1.0.6",
@@ -1084,6 +1129,7 @@ def self_check() -> int:
                 str(self.root / "news"),
                 "--review-notes-file",
                 str(self.root / "notes"),
+                *extra_argv,
             ]
             if submit:
                 argv.append("--submit")
@@ -1212,8 +1258,78 @@ def self_check() -> int:
                     ("PATCH", "/reviewSubmissions/submission"),
                 ],
             )
+            post_body = next(
+                body
+                for m, p, body in apple.calls
+                if m == "POST" and p == "/appStoreVersions"
+            )
+            self.assertEqual(
+                post_body["data"]["attributes"]["releaseType"], "AFTER_APPROVAL"
+            )
             self.assertEqual(
                 apple.submissions[0]["attributes"]["state"], "WAITING_FOR_REVIEW"
+            )
+
+        def test_manual_release_on_new_version_and_dry_run(self):
+            dry_apple = Apple()
+            _, dry_out = self.run_flow(
+                dry_apple, submit=False, extra_argv=("--manual-release",)
+            )
+            self.assertIn("POST /appStoreVersions: IOS 1.0.6, releaseType=MANUAL", dry_out)
+            self.assertTrue(all(m == "GET" for m, _, _ in dry_apple.calls))
+
+            apple = Apple()
+            result, _ = self.run_flow(
+                apple, submit=True, extra_argv=("--manual-release",)
+            )
+            self.assertEqual(result, "1.0.6")
+            post_body = next(
+                body
+                for m, p, body in apple.calls
+                if m == "POST" and p == "/appStoreVersions"
+            )
+            self.assertEqual(post_body["data"]["attributes"]["releaseType"], "MANUAL")
+            self.assertEqual(apple.release_types["v6"], "MANUAL")
+            self.assertEqual(
+                apple.submissions[0]["attributes"]["state"], "WAITING_FOR_REVIEW"
+            )
+
+        def test_manual_release_patches_existing_editable_version_and_dry_run(self):
+            dry_apple = Apple()
+            dry_apple.states["v6"] = "PREPARE_FOR_SUBMISSION"
+            dry_apple.release_types["v6"] = "AFTER_APPROVAL"
+            _, dry_out = self.run_flow(
+                dry_apple, submit=False, extra_argv=("--manual-release",)
+            )
+            self.assertIn("PATCH /appStoreVersions/v6: releaseType=MANUAL", dry_out)
+            self.assertTrue(all(m == "GET" for m, _, _ in dry_apple.calls))
+
+            apple = Apple()
+            apple.states["v6"] = "PREPARE_FOR_SUBMISSION"
+            apple.release_types["v6"] = "AFTER_APPROVAL"
+            result, _ = self.run_flow(
+                apple, submit=True, extra_argv=("--manual-release",)
+            )
+            self.assertEqual(result, "1.0.6")
+            writes = [(m, p, b) for m, p, b in apple.calls if m != "GET"]
+            self.assertEqual(writes[0][0:2], ("PATCH", "/appStoreVersions/v6"))
+            self.assertEqual(
+                writes[0][2]["data"]["attributes"]["releaseType"], "MANUAL"
+            )
+            self.assertEqual(apple.release_types["v6"], "MANUAL")
+            self.assertEqual(
+                apple.submissions[0]["attributes"]["state"], "WAITING_FOR_REVIEW"
+            )
+
+        def test_manual_release_readback_mismatch_refuses_before_submission(self):
+            apple = Apple()
+            apple.fault = "manual-readback"
+            with self.assertRaises(Refusal):
+                self.run_flow(apple, submit=True, extra_argv=("--manual-release",))
+            self.assertFalse(
+                any(
+                    m == "POST" and p == "/reviewSubmissions" for m, p, _ in apple.calls
+                )
             )
 
         def test_post_create_gap_cannot_submit_review(self):

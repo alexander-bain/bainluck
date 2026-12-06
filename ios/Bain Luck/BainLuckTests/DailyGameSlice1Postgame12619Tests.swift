@@ -168,6 +168,59 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         XCTAssertEqual(vmSignedIn.postResultAsk, .done)
     }
 
+    func testBackTomorrowPersistsPerDayDispatchesSelectionAndUpdatesForecast14893() async throws {
+        let suiteName = "BackTomorrow14893.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let edition = try decodeEdition(includeFollowTargets: false)
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        var capturedCalls: [(String, DailyGameBackTomorrowChoice12619, Bool)] = []
+
+        let vm = DailyGameViewModel12619(
+            loader: { edition },
+            tracker: tracker,
+            backTomorrowSender: { dayPT, choice, isSignedIn in
+                await MainActor.run {
+                    capturedCalls.append((dayPT, choice, isSignedIn))
+                }
+                return isSignedIn ? 82 : nil
+            },
+            runClockLoop: false,
+            todayDayPT: "2026-12-04"
+        )
+        vm.seedForTesting(edition, startAtIndex: 14, answers: completeAnswers, phase: .finished)
+        vm.selectBackTomorrow(.maybe, isSignedIn: true)
+        for _ in 0..<25 where capturedCalls.isEmpty || vm.liveReturnForecastPercent == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        XCTAssertEqual(capturedCalls.count, 1)
+        XCTAssertEqual(capturedCalls.first?.0, "2026-12-04")
+        XCTAssertEqual(capturedCalls.first?.1, .maybe)
+        XCTAssertEqual(capturedCalls.first?.2, true)
+        XCTAssertEqual(vm.returnForecastPercent, 82)
+        XCTAssertEqual(tracker.loadBackTomorrowChoice(for: "2026-12-04"), .maybe)
+        XCTAssertEqual(
+            DailyGameCopy12619.backTomorrowConfirmation(for: .maybe),
+            "Saved. We'll be here if you stop by."
+        )
+
+        // Restoring today's finished completion restores the saved choice.
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-04",
+                answers: completeAnswers,
+                timedOutIndices: []
+            )
+        )
+        let restored = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false, todayDayPT: "2026-12-04")
+        await restored.load(restoreSavedCompletion: true, expectedDayPT: "2026-12-04")
+        XCTAssertEqual(restored.phase, .finished)
+        XCTAssertEqual(restored.backTomorrowChoice, .maybe)
+    }
+
     func testZeroCoinsCurrencyCopyAndFeatureSwitchFailsClosed() throws {
         XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
         XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))

@@ -3,6 +3,7 @@
 // packs) never overwrite each other. Browser storage only: it never leaves the
 // device on its own, and the game works without it by simply not remembering.
 
+import { isValidGroupCode } from "./api";
 import { isValidGuess, MAX_CARD_SECONDS } from "./engine";
 import type { GamePack, PlayerEntry } from "./types";
 
@@ -26,7 +27,9 @@ const SLOT = "bainluck_guess_v1";
 const SLOT_PREFIX = `${SLOT}:`;
 const PLAYER_NAME_SLOT = "bainluck_guess_player_name_v1";
 const BET_CHECK_SLOT = "bainluck_guess_bet_check_v1";
+const PENDING_GROUP_PREFIX = "bainluck_guess_group_v1:";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
+const pendingGroupSlotFor = (day: string) => `${PENDING_GROUP_PREFIX}${day.trim()}`;
 
 export const GUESS_STORAGE_CHANGED_EVENT = "bainluck:guess:storage-changed";
 
@@ -109,6 +112,47 @@ export function saveLastPlayerName(name: string): void {
   } catch {
     // Storage is a convenience. A phone that refuses it still plays.
   }
+}
+
+export function savePendingGroup(day: string, groupCode: string): void {
+  const cleanDay = day.trim();
+  if (!cleanDay || !isValidGroupCode(groupCode)) return;
+  try {
+    window.localStorage.setItem(pendingGroupSlotFor(cleanDay), groupCode.trim());
+    notifyGuessStorageChanged();
+  } catch {
+    // Storage is a convenience. A browser that refuses it still plays.
+  }
+}
+
+export function loadPendingGroup(day: string): string | null {
+  const cleanDay = day.trim();
+  if (!cleanDay) return null;
+  try {
+    const raw = window.localStorage.getItem(pendingGroupSlotFor(cleanDay));
+    return isValidGroupCode(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingGroup(day: string): void {
+  const cleanDay = day.trim();
+  if (!cleanDay) return;
+  try {
+    window.localStorage.removeItem(pendingGroupSlotFor(cleanDay));
+    notifyGuessStorageChanged();
+  } catch {
+    // Ignore storage removal errors.
+  }
+}
+
+export function loadTodayPendingPlayHref(now: Date = new Date()): string {
+  if (typeof window === "undefined" || !window.localStorage) return "/guess";
+  const todayDay = pacificTodayPackId(now);
+  const group = loadPendingGroup(todayDay);
+  if (!group) return "/guess";
+  return `/guess?group=${encodeURIComponent(group)}&day=${encodeURIComponent(todayDay)}`;
 }
 
 /** Finished daily `/guess` games and boards are kept with no 30-day deletion (470: A). */

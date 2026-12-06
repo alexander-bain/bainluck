@@ -13,6 +13,7 @@ struct DailyGameView12619: View {
     let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
+    @StateObject private var publicBoardVM: DailyGamePublicBoardViewModel12619
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
 
@@ -34,6 +35,8 @@ struct DailyGameView12619: View {
     @State private var crownOfferApplying = false
     @State private var crownOfferAppliedInSession = false
     @State private var crownOfferError: String?
+    @State private var showPrePlayPublicBoard = false
+    @State private var showPrePlayBoardSheet = false
 
     private enum BoardNamePromptPurpose: String, Identifiable {
         case challenge
@@ -56,7 +59,8 @@ struct DailyGameView12619: View {
         onRequestReminder: (() async -> Bool)? = nil,
         groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
         groupStore: DailyGameGroupStore12619 = .shared,
-        crownSwitch: DailyGameWinnerCrownSwitch640A = .shared
+        crownSwitch: DailyGameWinnerCrownSwitch640A = .shared,
+        publicBoardVM: DailyGamePublicBoardViewModel12619? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -65,6 +69,7 @@ struct DailyGameView12619: View {
         self.onRequestSignIn = onRequestSignIn
         self.onRequestReminder = onRequestReminder
         self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
+        self._publicBoardVM = StateObject(wrappedValue: publicBoardVM ?? DailyGamePublicBoardViewModel12619())
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
@@ -110,6 +115,7 @@ struct DailyGameView12619: View {
                             headerSection(pack: pack)
                             stepStrip(pack: pack)
                             betCheckCard(choice: vm.betCheckChoice)
+                            prePlayPublicBoardInlineSection
                         }
                     }
                 }
@@ -122,6 +128,9 @@ struct DailyGameView12619: View {
                             stepStrip(pack: pack)
                             clockBanner
                             cardPlaySection(card: card, pack: pack)
+                            if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
+                                prePlayPublicBoardSheetButton
+                            }
                         }
                     }
                 }
@@ -155,6 +164,18 @@ struct DailyGameView12619: View {
                             finishedSection(pack: pack)
                         }
                     }
+                    .refreshable {
+                        if let activeGroupCode = activeGroupBoardCode {
+                            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+                        } else {
+                            await vm.reloadIfPacificDayChanged()
+                        }
+                        await publicBoardVM.load(
+                            day: currentBoardDayPT,
+                            page: publicBoardVM.currentPage,
+                            entryId: currentPlayerPublicBoardEntryId
+                        )
+                    }
                 }
             }
         }
@@ -162,6 +183,9 @@ struct DailyGameView12619: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .sheet(isPresented: $showPrePlayBoardSheet) {
+            prePlayPublicBoardSheet
+        }
         .onAppear {
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
             if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : nil {
@@ -1064,6 +1088,36 @@ struct DailyGameView12619: View {
                 }
             }
 
+            DailyGamePublicBoardCard12619(
+                vm: publicBoardVM,
+                currentPlayerEntryId: currentPlayerPublicBoardEntryId,
+                onPageChange: { nextPage in
+                    Task {
+                        await publicBoardVM.load(
+                            day: currentBoardDayPT,
+                            page: nextPage,
+                            entryId: currentPlayerPublicBoardEntryId
+                        )
+                    }
+                },
+                onRetry: {
+                    Task {
+                        await publicBoardVM.load(
+                            day: currentBoardDayPT,
+                            page: publicBoardVM.currentPage,
+                            entryId: currentPlayerPublicBoardEntryId
+                        )
+                    }
+                }
+            )
+            .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
+                await publicBoardVM.load(
+                    day: currentBoardDayPT,
+                    page: publicBoardVM.currentPage,
+                    entryId: currentPlayerPublicBoardEntryId
+                )
+            }
+
             VStack(alignment: .leading, spacing: 8) {
                 Text(DailyGameCopy12619.stepBreakdownHeading)
                     .font(.caption.weight(.bold))
@@ -1197,6 +1251,127 @@ struct DailyGameView12619: View {
         vm.edition?.day ?? vm.pack?.id
     }
 
+    private var currentPlayerPublicBoardEntryId: Int? {
+        guard case .loaded(let board) = groupBoardVM.state else { return nil }
+        let boardNickname = savedBoardNameState ?? groupStore.boardName
+        return DailyGamePublicBoardLogic12619.currentPlayerEntryId(
+            from: board,
+            playerNickname: boardNickname
+        )
+    }
+
+    @ViewBuilder
+    private var prePlayPublicBoardInlineSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                showPrePlayPublicBoard.toggle()
+            } label: {
+                Text(
+                    showPrePlayPublicBoard
+                        ? DailyGameCopy12619.publicBoardHideButton
+                        : DailyGameCopy12619.publicBoardSeeButton
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .padding(.horizontal, 14)
+                .background(DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dailyGame.prePlayBoardToggle")
+
+            if showPrePlayPublicBoard {
+                DailyGamePublicBoardCard12619(
+                    vm: publicBoardVM,
+                    currentPlayerEntryId: nil,
+                    onPageChange: { nextPage in
+                        Task {
+                            await publicBoardVM.load(day: currentBoardDayPT, page: nextPage, entryId: nil)
+                        }
+                    },
+                    onRetry: {
+                        Task {
+                            await publicBoardVM.load(
+                                day: currentBoardDayPT,
+                                page: publicBoardVM.currentPage,
+                                entryId: nil
+                            )
+                        }
+                    }
+                )
+                .task(id: currentBoardDayPT ?? "") {
+                    await publicBoardVM.load(day: currentBoardDayPT, page: 1, entryId: nil)
+                }
+            }
+        }
+    }
+
+    private var prePlayPublicBoardSheetButton: some View {
+        Button {
+            showPrePlayBoardSheet = true
+        } label: {
+            Text(DailyGameCopy12619.publicBoardSeeButton)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .padding(.horizontal, 14)
+                .background(DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("dailyGame.prePlayBoardSheetButton")
+    }
+
+    private var prePlayPublicBoardSheet: some View {
+        NavigationStack {
+            ScrollView {
+                DailyGamePublicBoardCard12619(
+                    vm: publicBoardVM,
+                    currentPlayerEntryId: nil,
+                    onPageChange: { nextPage in
+                        Task {
+                            await publicBoardVM.load(day: currentBoardDayPT, page: nextPage, entryId: nil)
+                        }
+                    },
+                    onRetry: {
+                        Task {
+                            await publicBoardVM.load(
+                                day: currentBoardDayPT,
+                                page: publicBoardVM.currentPage,
+                                entryId: nil
+                            )
+                        }
+                    }
+                )
+                .padding(DailyChallengeLayout.pagePadding)
+            }
+            .background(DS.surface)
+            .navigationTitle(DailyGameCopy12619.publicBoardSheetTitle)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(DailyGameCopy12619.publicBoardDone) {
+                        showPrePlayBoardSheet = false
+                    }
+                }
+            }
+            .task(id: currentBoardDayPT ?? "") {
+                await publicBoardVM.load(day: currentBoardDayPT, page: 1, entryId: nil)
+            }
+        }
+    }
+
     private func boardAddScoreTitle(for groupCode: String) -> String? {
         guard let dayPT = currentBoardDayPT,
               !groupStore.hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
@@ -1292,6 +1467,19 @@ struct DailyGameView12619: View {
                         backTomorrowOptionButtons
                     }
                 }
+
+                if let chosen = vm.backTomorrowChoice {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(DS.blueReadable)
+                        Text(DailyGameCopy12619.backTomorrowConfirmation(for: chosen))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityIdentifier("dailyGame12619.backTomorrow.confirmation")
+                }
             }
         }
         .padding(14)
@@ -1310,7 +1498,7 @@ struct DailyGameView12619: View {
         ForEach(DailyGameBackTomorrowChoice12619.allCases) { choice in
             let isSelected = vm.backTomorrowChoice == choice
             Button {
-                vm.selectBackTomorrow(choice)
+                vm.selectBackTomorrow(choice, isSignedIn: isSignedIn)
             } label: {
                 Text(DailyGameCopy12619.backTomorrowChoiceLabel(choice))
                     .font(.subheadline.weight(.semibold))
@@ -1529,6 +1717,7 @@ struct DailyGameView12619: View {
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
         syncWinnerCrownFromLoadedBoard()
+        await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
 
         let shareText = DailyGameCopy12619.challengeShareText(
             score: vm.totalPoints,
@@ -1570,6 +1759,7 @@ struct DailyGameView12619: View {
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(targetGroupCode)|\(dayPT)"
         syncWinnerCrownFromLoadedBoard()
+        await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
         boardNamePromptPurpose = nil
     }
 

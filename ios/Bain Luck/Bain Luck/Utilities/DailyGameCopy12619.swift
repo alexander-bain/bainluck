@@ -7,8 +7,8 @@ import Foundation
 /// owner in one place without hunting across view builders.
 enum DailyGameCopy12619 {
     // MARK: - Navigation & Header
-    static let navigationTitle = "Today's Game"
-    static let inlineHeaderTitle = "Today's 15 Cards"
+    static let navigationTitle = "Oddly Fun"
+    static let inlineHeaderTitle = "Oddly Fun"
     static let loadingMessage = "Loading today's cards..."
     static let retryButton = "Try again"
     static let loadErrorFallback = "We couldn't load today's cards right now."
@@ -183,6 +183,17 @@ enum DailyGameCopy12619 {
         }
     }
 
+    static func backTomorrowConfirmation(for choice: DailyGameBackTomorrowChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Saved. See you tomorrow."
+        case .maybe:
+            return "Saved. We'll be here if you stop by."
+        case .no:
+            return "Saved. Thanks for playing today."
+        }
+    }
+
     static func returnForecastText(percent: Int) -> String {
         "Chance you're back tomorrow: \(percent)%"
     }
@@ -191,7 +202,7 @@ enum DailyGameCopy12619 {
         "Which friend could beat \(score)? 🤔"
     }
 
-    static let challengeBody = "Send today's 15-card run to a friend and see how their picks compare."
+    static let challengeBody = "Send today's Oddly Fun run to a friend and see how their picks compare."
     static let challengeShareCTA = "Send challenge"
 
     static func challengeShareText(
@@ -208,7 +219,7 @@ enum DailyGameCopy12619 {
             day: day,
             groupCode: groupCode
         )
-        return "I scored \(score) / \(maxScore) on today's Bain Luck. Think you can beat it?\n\(url.absoluteString)"
+        return "I scored \(score) / \(maxScore) on Oddly Fun. Think you can beat it?\n\(url.absoluteString)"
     }
 
     static let followBridgeHeading = "Follow what you picked"
@@ -244,4 +255,31 @@ enum DailyGameCopy12619 {
     static let crownOfferAppliedNote = "Wearing the crown."
     static let crownOfferFootnote = "Change it any time in Preferences."
     static let crownOfferError = "Couldn't switch the app icon right now."
+
+    // MARK: - Public Board (`GET /api/guess/board`)
+    static let publicBoardHeading = "Everyone who played today"
+    static let publicBoardSheetTitle = "Today's board"
+    static let publicBoardSeeButton = "See today's board"
+    static let publicBoardHideButton = "Hide today's board"
+    static let publicBoardLoading = "Loading today's board..."
+    static let publicBoardEmpty = "No finished games saved on today's public board yet."
+    static let publicBoardLoadError = "Could not load today's board right now."
+    static let publicBoardRefreshError = "Couldn't refresh today's board. Showing the last saved list."
+    static let publicBoardYouBadge = "You"
+    static let publicBoardPrevious = "Previous"
+    static let publicBoardNext = "Next"
+    static let publicBoardDone = "Done"
+    static let publicBoardRetry = "Try again"
+
+    static func publicBoardGamesCount(_ count: Int) -> String {
+        "\(count) \(count == 1 ? "game" : "games")"
+    }
+
+    static func publicBoardPlaceSummary(rank: Int, totalCount: Int) -> String {
+        "You finished \(DailyGamePublicBoardLogic12619.ordinal(rank)) of \(totalCount)."
+    }
+
+    static func publicBoardPageLabel(page: Int, totalPages: Int) -> String {
+        "Page \(page) of \(totalPages)"
+    }
 }

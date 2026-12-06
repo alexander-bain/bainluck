@@ -12,16 +12,21 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     }
 
     @Published private(set) var state: LoadState = .idle
+    @Published private(set) var isRefreshing: Bool = false
+    @Published private(set) var lastRefreshedAt: Date?
+    @Published private(set) var refreshError: String?
     @Published private(set) var isSubmitting: Bool = false
     @Published private(set) var submissionError: String?
     @Published private(set) var lastSubmitWasNameRefusal: Bool = false
 
     private let loader: @Sendable (String, String?) async throws -> DailyGameGroupBoardResponse12619
     private let submitter: @Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619
+    private let nowProvider: @Sendable () -> Date
 
     init(
         loader: (@Sendable (String, String?) async throws -> DailyGameGroupBoardResponse12619)? = nil,
-        submitter: (@Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619)? = nil
+        submitter: (@Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619)? = nil,
+        nowProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.loader = loader ?? { groupCode, day in
             try await APIClient.shared.fetchDailyGameGroupBoard12619(groupCode: groupCode, day: day)
@@ -29,6 +34,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         self.submitter = submitter ?? { groupCode, submission in
             try await APIClient.shared.submitDailyGameGroupEntry12619(groupCode: groupCode, submission: submission)
         }
+        self.nowProvider = nowProvider
     }
 
     var rankedRows: [DailyGameGroupBoardLogic12619.RankedRow] {
@@ -43,20 +49,28 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             state = .failed("That group link looks invalid.")
             return
         }
+        refreshError = nil
         let hasExistingBoardForGroup: Bool = {
             if case .loaded(let existing) = state, existing.groupCode == groupCode {
                 return true
             }
             return false
         }()
-        if !hasExistingBoardForGroup {
+        if hasExistingBoardForGroup {
+            isRefreshing = true
+        } else {
             state = .loading
         }
+        defer { isRefreshing = false }
         do {
             let board = try await loader(groupCode, day)
             state = .loaded(board)
+            lastRefreshedAt = nowProvider()
+            refreshError = nil
         } catch {
-            if !hasExistingBoardForGroup {
+            if hasExistingBoardForGroup {
+                refreshError = "Could not refresh the board right now."
+            } else {
                 state = .failed("Could not load this group's board right now.")
             }
         }
