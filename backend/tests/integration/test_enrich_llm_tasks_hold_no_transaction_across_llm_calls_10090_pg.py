@@ -593,10 +593,17 @@ async def test_cu_v2_a_failed_llm_call_rolls_back_only_its_own_market(pg_engine,
 
 
 async def test_discover_metadata_holds_nothing_while_it_waits_on_the_next_markets_llm_call(pg_engine, monkeypatch):
+    from app.tasks import enrich_markets
     from app.tasks.enrich_markets import DISCOVER_LLM_METADATA_KEY, enrich_discover_llm_metadata
+
+    async def _served_test_markets(_session, _now):
+        # Shared CI DB contains other integration suites' markets; pin served-first
+        # ordering directly to this fixture's M1/M2 so real-PG lock probes target them.
+        return [M1, M2]
 
     stub = _LLMStub(_discover_payload())
     _install(monkeypatch, stub)
+    monkeypatch.setattr(enrich_markets, "_discover_served_market_ids", _served_test_markets)
 
     stats = await enrich_discover_llm_metadata(limit=2)
 
@@ -622,6 +629,7 @@ async def test_discover_metadata_update_rejects_undeclared_model_column_and_repo
     from sqlalchemy.exc import CompileError
 
     from app.models.models import FuturesMarket
+    from app.tasks import enrich_markets
     from app.tasks.enrich_markets import enrich_discover_llm_metadata
     from app.utils.task_verdict import (
         FAILED,
@@ -646,8 +654,12 @@ async def test_discover_metadata_update_rejects_undeclared_model_column_and_repo
             self.calls += 1
             raise RuntimeError("simulated enrichment failure")
 
+    async def _served_test_markets(_session, _now):
+        return [M1, M2]
+
     stub = _AlwaysFailStub()
     _install(monkeypatch, stub)
+    monkeypatch.setattr(enrich_markets, "_discover_served_market_ids", _served_test_markets)
 
     stats = await enrich_discover_llm_metadata(limit=2)
 
