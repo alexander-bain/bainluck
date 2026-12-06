@@ -1362,6 +1362,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
         # #14875: prioritize futures Discover is actually serving right now
         # ahead of the general volume-sorted backlog, so unprofiled first-page
         # markets are enriched before unserved higher-volume rows.
+        open_status = "open"
         served_ids = await _discover_served_market_ids(session, now)
         served_candidates: list[FuturesMarket] = []
         if served_ids:
@@ -1369,7 +1370,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             served_result = await session.execute(
                 select(FuturesMarket).where(
                     FuturesMarket.id.in_(served_ids),
-                    FuturesMarket.status == "open",
+                    FuturesMarket.status == open_status,
                     non_crypto_filter,
                 )
             )
@@ -1379,7 +1380,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             )
 
         backlog_filters = [
-            FuturesMarket.status == "open",
+            FuturesMarket.status == open_status,
             feed_candidate_scope,
             non_crypto_filter,
         ]
