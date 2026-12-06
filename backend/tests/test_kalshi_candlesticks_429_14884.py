@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from app.services import kalshi_api as kalshi_api_mod
+from app.tasks import kalshi as kalshi_tasks
 from app.tasks import kalshi_cliff as drain
 from tests.test_kalshi_cliff_drain import _Row, _install_fakes
 
@@ -243,3 +244,163 @@ async def test_cliff_drain_batches_live_candlesticks_and_honors_pacing(monkeypat
     assert len(batch_calls) < 5
     assert [t for grp in batch_calls for t in grp] == [f"KX-BATCH-{i}" for i in range(5)]
     assert fakes["state"]["cursor_id"] == 604
+
+
+class _HistoryResult:
+    def __init__(self, rows=(), rowcount=1):
+        self._rows = list(rows)
+        self.rowcount = rowcount
+
+    def fetchall(self):
+        return self._rows
+
+
+class _HistorySession:
+    def __init__(self, rows):
+        self._rows = list(rows)
+
+    async def execute(self, stmt, params=None):
+        sql = str(stmt).upper()
+        if "UPDATE " in sql:
+            return _HistoryResult(rowcount=1)
+        return _HistoryResult(rows=self._rows)
+
+    async def commit(self):
+        return None
+
+    async def rollback(self):
+        return None
+
+
+class _HistoryRedis:
+    def __init__(self):
+        self.store: dict[str, str] = {}
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def set(self, key, val):
+        self.store[key] = val
+
+
+class _HistorySessionCM:
+    def __init__(self, session):
+        self._session = session
+
+    def __call__(self):
+        return self
+
+    async def __aenter__(self):
+        return self._session
+
+    async def __aexit__(self, *args):
+        return False
+
+
+class _HistoryRow:
+    def __init__(self, outcome_id: int, ticker: str, commence_time: datetime):
+        self.outcome_id = outcome_id
+        self.ticker = ticker
+        self.commence_time = commence_time
+        self.existing_opening = None
+        self.existing_opening_at = None
+
+
+@pytest.mark.asyncio
+async def test_backfill_kalshi_price_history_stops_after_consecutive_429_or_deadline(
+    monkeypatch,
+):
+    now = datetime.now(timezone.utc)
+    rows = [_HistoryRow(10 + i, f"KX-HIST-{i}", now - timedelta(hours=i + 1)) for i in range(6)]
+    req = httpx.Request(
+        "GET", "https://api.elections.kalshi.com/trade-api/v2/markets/candlesticks"
+    )
+    err_429 = httpx.HTTPStatusError(
+        "429", request=req, response=httpx.Response(429, request=req)
+    )
+    calls: list[str] = []
+
+    class _Always429Service:
+        async def get_market_candlesticks(self, ticker, period_interval=60):
+            calls.append(ticker)
+            raise err_429
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(kalshi_tasks, "get_task_session", _HistorySessionCM(_HistorySession(rows)))
+    monkeypatch.setattr(kalshi_api_mod, "KalshiAPIService", _Always429Service)
+
+    res = await kalshi_tasks._backfill_kalshi_price_history(limit=10, mode="open_sparse")
+
+    assert res["stopped_reason"] == "consecutive_fetch_errors"
+    assert len(calls) == kalshi_tasks.KALSHI_HISTORY_CONSECUTIVE_FETCH_ERROR_STOP
+    assert len(res["errors"]) == kalshi_tasks.KALSHI_HISTORY_CONSECUTIVE_FETCH_ERROR_STOP
+
+    calls.clear()
+    monkeypatch.setattr(kalshi_tasks, "KALSHI_HISTORY_BUDGET_S", 0.0)
+    res_deadline = await kalshi_tasks._backfill_kalshi_price_history(limit=10, mode="open_sparse")
+
+    assert res_deadline["stopped_reason"] == "deadline"
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_pregame_openings_stops_on_consecutive_429_and_freezes_cursor(
+    monkeypatch,
+):
+    base = datetime.now(timezone.utc) - timedelta(days=2)
+    rows = [_HistoryRow(200 + i, f"KX-PRE-{i}", base + timedelta(minutes=i)) for i in range(6)]
+    req = httpx.Request(
+        "GET", "https://api.elections.kalshi.com/trade-api/v2/markets/candlesticks"
+    )
+    err_429 = httpx.HTTPStatusError(
+        "429", request=req, response=httpx.Response(429, request=req)
+    )
+    calls: list[str] = []
+    redis = _HistoryRedis()
+
+    class _OneThen429Service:
+        async def get_market_candlesticks(
+            self, ticker, period_interval=60, start_ts=None, end_ts=None
+        ):
+            calls.append(ticker)
+            if ticker == "KX-PRE-0":
+                return [{"t": int(base.timestamp()) - 3600, "yes_price": 0.44}]
+            raise err_429
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(kalshi_tasks, "get_task_session", _HistorySessionCM(_HistorySession(rows)))
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: redis)
+    monkeypatch.setattr(kalshi_api_mod, "KalshiAPIService", _OneThen429Service)
+
+    res = await kalshi_tasks._backfill_kalshi_pregame_openings(limit=10)
+
+    assert res["stopped_reason"] == "consecutive_fetch_errors"
+    assert calls == ["KX-PRE-0", "KX-PRE-1", "KX-PRE-2", "KX-PRE-3"]
+    assert res["unrecoverable"] == 0
+    assert redis.store["kalshi:pregame_openings:keyset_cursor"].endswith("|200")
+
+    # If the very first rows fail on 429, the cursor must not move at all.
+    calls.clear()
+    redis_first_fail = _HistoryRedis()
+
+    class _All429Service:
+        async def get_market_candlesticks(
+            self, ticker, period_interval=60, start_ts=None, end_ts=None
+        ):
+            calls.append(ticker)
+            raise err_429
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: redis_first_fail)
+    monkeypatch.setattr(kalshi_api_mod, "KalshiAPIService", _All429Service)
+
+    res2 = await kalshi_tasks._backfill_kalshi_pregame_openings(limit=10)
+    assert res2["stopped_reason"] == "consecutive_fetch_errors"
+    assert len(calls) == kalshi_tasks.KALSHI_HISTORY_CONSECUTIVE_FETCH_ERROR_STOP
+    assert "kalshi:pregame_openings:keyset_cursor" not in redis_first_fail.store
