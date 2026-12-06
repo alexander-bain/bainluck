@@ -1,0 +1,288 @@
+"use client";
+
+// /guess/rodeo — THE RODEO (#14919). An unlisted prototype.
+//
+// Sliders, one after another, for as long as a person lasts. Within 20 of the
+// world's number keeps the run going; the first card outside 20 ends it. No
+// clock. The handicap (average miss over the last 20 cards) and the lines under
+// it say what a person is doing well and what is costing them.
+//
+// Stage one, on purpose: the cards come from a fixed starter bank and everything
+// a person does stays on their device. The page says both on its face.
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import {
+  byTopic,
+  dealOrder,
+  handicap,
+  HANDICAP_CARDS,
+  insightLines,
+  isSafe,
+  MIN_CARDS_FOR_A_LEAN,
+  missOf,
+  oneDecimal,
+  resumeRodeo,
+  RODEO_WINDOW,
+  type RodeoCard,
+  type RodeoPlay,
+} from "@/lib/guess/rodeo";
+import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
+import { clearRodeo, loadRodeo, saveRodeo } from "@/lib/guess/rodeoStorage";
+
+const PRIMARY =
+  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95";
+const QUIET =
+  "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
+const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
+
+type Phase = "guess" | "reveal";
+
+function Stat({ label, value, testId }: { label: string; value: string; testId: string }) {
+  return (
+    <div className="min-w-0 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2">
+      <div className="text-xs font-black uppercase tracking-wide text-text-secondary">{label}</div>
+      <div className="text-2xl font-black tabular-nums text-text-primary" data-testid={testId}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
+/** The line from 0 to 100 with the within-20 window, the world's number and the guess on it. */
+function WindowTrack({ answer, guess }: { answer: number; guess: number }) {
+  const low = Math.max(0, answer - RODEO_WINDOW);
+  const high = Math.min(100, answer + RODEO_WINDOW);
+  const side = (at: number) => (at > 62 ? { right: `${100 - at}%` } : { left: `${at}%` });
+  return (
+    <div className="relative py-7" data-testid="rodeo-track">
+      <span className="absolute top-0 whitespace-nowrap text-sm font-black tabular-nums text-text-primary" style={side(answer)}>
+        World {answer}%
+      </span>
+      <div className="relative h-4 rounded-full border border-surface-border bg-surface-elevated">
+        <div
+          className="absolute inset-y-0 border-x-2 border-accent-brand bg-surface-card"
+          style={{ left: `${low}%`, width: `${high - low}%` }}
+        />
+        <div className="absolute -top-2 h-8 w-1 -translate-x-1/2 rounded bg-accent-brand" style={{ left: `${answer}%` }} />
+        <div className="absolute -top-2 h-8 w-1 -translate-x-1/2 rounded bg-text-primary" style={{ left: `${guess}%` }} />
+      </div>
+      <span className="absolute bottom-0 whitespace-nowrap text-sm font-black tabular-nums text-text-primary" style={side(guess)}>
+        You {guess}%
+      </span>
+    </div>
+  );
+}
+
+export default function RodeoPage() {
+  usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun Rodeo" });
+  useScrollDepth({ pageType: "guess" });
+  useEngagementTime({ pageType: "guess" });
+
+  const [order, setOrder] = useState<number[]>(() => RODEO_BANK.map((_, i) => i));
+  const [position, setPosition] = useState(0);
+  const [guess, setGuess] = useState(50);
+  const [phase, setPhase] = useState<Phase>("guess");
+  const [plays, setPlays] = useState<RodeoPlay[]>([]);
+  const [best, setBest] = useState(0);
+  const [run, setRun] = useState(0);
+
+  // What the device remembers arrives after the first paint, so the server's
+  // page and the browser's first page are the same page.
+  // A reload in the middle of a run keeps the run, and deals the cards this
+  // person has not played before the ones they have.
+  useEffect(() => {
+    const saved = loadRodeo();
+    const resumed = resumeRodeo(
+      saved.plays,
+      saved.best,
+      RODEO_BANK.map((c) => c.id),
+    );
+    setPlays(saved.plays);
+    setBest(resumed.best);
+    setRun(resumed.run);
+    setOrder(resumed.order);
+  }, []);
+
+  const card: RodeoCard = RODEO_BANK[order[position % order.length]];
+  // A reveal is drawn from the play behind it, and only when there is one.
+  const lastMiss = phase === "reveal" && plays.length > 0 ? missOf(plays[plays.length - 1]) : null;
+  const revealing = lastMiss !== null;
+  const safe = revealing && isSafe(lastMiss);
+
+  const lock = useCallback(() => {
+    const play: RodeoPlay = { cardId: card.id, topic: card.topic, answer: card.answer, guess };
+    const nextPlays = [...plays, play];
+    const nextRun = isSafe(missOf(play)) ? run + 1 : run;
+    const nextBest = Math.max(best, nextRun);
+    setPlays(nextPlays);
+    setRun(nextRun);
+    setBest(nextBest);
+    setPhase("reveal");
+    saveRodeo({ plays: nextPlays, best: nextBest });
+  }, [best, card, guess, plays, run]);
+
+  const next = useCallback(() => {
+    if (!safe) setRun(0);
+    const nextPosition = position + 1;
+    if (nextPosition % order.length === 0) setOrder(dealOrder(RODEO_BANK.length));
+    setPosition(nextPosition);
+    setGuess(50);
+    setPhase("guess");
+    if (typeof window !== "undefined") window.scrollTo(0, 0);
+  }, [order.length, position, safe]);
+
+  const startOver = useCallback(() => {
+    clearRodeo();
+    setPlays([]);
+    setBest(0);
+    setRun(0);
+    // Starting over while a card's answer is showing: that card is spent and
+    // there is no play behind it any more, so deal the next one. Left in
+    // "reveal" the page had a verdict to print and nothing to print it from.
+    if (phase === "reveal") setPosition((at) => at + 1);
+    setGuess(50);
+    setPhase("guess");
+  }, [phase]);
+
+  const score = useMemo(() => handicap(plays), [plays]);
+  const topics = useMemo(() => byTopic(plays), [plays]);
+  const insights = useMemo(() => insightLines(plays), [plays]);
+  const counted = Math.min(HANDICAP_CARDS, plays.length);
+
+  return (
+    <div className="px-1 pb-8">
+      <div className="mx-auto max-w-md space-y-4">
+        <div className="pt-4 text-center">
+          <h1 className="text-3xl font-black text-text-primary">Oddly Fun Rodeo</h1>
+          <p className="mt-1 text-base text-text-secondary">
+            One slider after another. Stay within {RODEO_WINDOW} of what the world thinks and the run goes on.
+          </p>
+          <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <Stat label="This run" value={String(run)} testId="rodeo-run" />
+          <Stat label="Best run" value={String(best)} testId="rodeo-best" />
+          <Stat label="Handicap" value={score === null ? "none" : oneDecimal(score)} testId="rodeo-handicap" />
+        </div>
+
+        <div className={`${PANEL} space-y-3`} data-testid="rodeo-card">
+          <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
+            {card.topic}
+          </span>
+          <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
+          <p className="text-base text-text-secondary">{card.sub}</p>
+
+          {!revealing ? (
+            <>
+              <p className="text-base font-bold text-text-primary">What chance does the world give this?</p>
+              <div className="text-center text-6xl font-black tabular-nums text-text-primary" data-testid="rodeo-guess" aria-live="polite">
+                {guess}%
+              </div>
+              <input
+                id="rodeo-slider"
+                type="range"
+                min={1}
+                max={99}
+                step={1}
+                value={guess}
+                onChange={(e) => setGuess(Number(e.target.value))}
+                aria-label="Your guess, in percent"
+                data-testid="rodeo-slider"
+                className="h-10 w-full touch-none accent-accent-brand"
+              />
+              <div className="flex justify-between text-sm font-semibold text-text-secondary">
+                <span>1%</span>
+                <span>50% coin flip</span>
+                <span>99%</span>
+              </div>
+              <button type="button" className={PRIMARY} onClick={lock} data-testid="rodeo-lock">
+                Lock it in
+              </button>
+            </>
+          ) : (
+            <>
+              <WindowTrack answer={card.answer} guess={guess} />
+              <p
+                className={`rounded-2xl border-2 px-3 py-2 text-lg font-black ${
+                  safe ? "border-accent-brand text-text-primary" : "border-accent-danger text-accent-danger"
+                }`}
+                data-testid="rodeo-verdict"
+                role="status"
+              >
+                {safe
+                  ? `Safe. Off by ${lastMiss}. The run is ${run}.`
+                  : `Off by ${lastMiss}. That is outside ${RODEO_WINDOW}, so the run ends at ${run}.`}
+              </p>
+              <button type="button" className={PRIMARY} onClick={next} data-testid="rodeo-next">
+                {safe ? "Next card" : "Ride again"}
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className={`${PANEL} space-y-3`} data-testid="rodeo-scorecard">
+          <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">Your handicap</h2>
+          {score === null ? (
+            <p className="text-base text-text-primary">
+              Your handicap is your average miss over your last {HANDICAP_CARDS} cards. Lower is better, as in golf. Play a card to get one.
+            </p>
+          ) : (
+            <>
+              <p className="text-base text-text-primary">
+                Average miss over your last {counted === 1 ? "card" : `${counted} cards`}:{" "}
+                <strong className="font-black">{oneDecimal(score)}</strong>. Lower is better.
+              </p>
+              {insights.length > 0 ? (
+                <ul className="space-y-2" data-testid="rodeo-insights">
+                  {insights.map((line) => (
+                    <li key={line} className="rounded-2xl border-2 border-surface-border bg-surface-elevated px-3 py-2 text-base font-semibold text-text-primary">
+                      {line}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-base text-text-secondary">
+                  Play at least {MIN_CARDS_FOR_A_LEAN} cards and this card starts saying what you do well and what costs you.
+                </p>
+              )}
+              <table className="w-full text-left text-base tabular-nums text-text-primary">
+                <thead>
+                  <tr className="text-xs font-black uppercase tracking-wide text-text-secondary">
+                    <th className="py-1">Topic</th>
+                    <th className="py-1 text-right">Cards</th>
+                    <th className="py-1 text-right">Average miss</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {topics.map((line) => (
+                    <tr key={line.topic} className="border-t border-surface-border">
+                      <td className="py-1.5">{line.topic}</td>
+                      <td className="py-1.5 text-right">{line.cards}</td>
+                      <td className="py-1.5 text-right">{oneDecimal(line.averageMiss)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <button type="button" className={QUIET} onClick={startOver} data-testid="rodeo-start-over">
+                Start my handicap over
+              </button>
+            </>
+          )}
+        </div>
+
+        <p className="text-sm text-text-secondary">
+          A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. Your runs and your handicap stay on this device.
+        </p>
+        <p className="text-center">
+          <Link href="/guess/start" className="text-base font-bold text-text-primary underline">
+            Back to Oddly Fun
+          </Link>
+        </p>
+      </div>
+    </div>
+  );
+}

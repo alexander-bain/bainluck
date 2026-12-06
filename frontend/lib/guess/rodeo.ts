@@ -1,0 +1,249 @@
+// The Rodeo (#14919): a run of sliders, for as long as a person lasts.
+// Pure functions, no React, no network, no storage.
+//
+// THE RULES, as the owner set them on Sun Dec 6:
+//   • One slider card after another. A card is safe when the guess lands within
+//     20 of the world's number. The first card outside 20 ends the run.
+//   • The cards do NOT get harder. Staying within 20 many times in a row is hard
+//     enough. The window never tightens.
+//   • The score is the length of the run. The best run is kept.
+//   • The handicap is the average miss over the last 20 cards. Lower is better,
+//     as in golf. It is read by topic too, so it says what to study.
+//   • No clock. The handicap is personal: it is not on any board.
+//
+// WHY 20. A slider in the daily game pays 20 points less one for every point
+// off (`engine.ts`), so it pays nothing past 20. "Safe" here is "would have
+// scored in the daily game": one idea, two games.
+
+/** How far off a guess may be and still keep the run going. Never tightens. */
+export const RODEO_WINDOW = 20;
+/** How many of the most recent cards the handicap reads. */
+export const HANDICAP_CARDS = 20;
+/** How many plays are kept on the device. Older ones fall off the front. */
+export const RODEO_KEPT_PLAYS = 300;
+/** A topic or a range needs this many cards before a line is said about it. */
+export const MIN_CARDS_FOR_A_LINE = 3;
+/** The lean line needs this many cards, and this many points, before it is said. */
+export const MIN_CARDS_FOR_A_LEAN = 5;
+export const LEAN_POINTS = 4;
+
+export type RodeoTopic = "Sports" | "Screen and music" | "Space and tech" | "World and money";
+
+export const RODEO_TOPICS: RodeoTopic[] = ["Sports", "Screen and music", "Space and tech", "World and money"];
+
+/** One slider card: one market, one outcome, the world's percent. */
+export interface RodeoCard {
+  id: string;
+  topic: RodeoTopic;
+  /** The outcome, written as a plain statement. */
+  prompt: string;
+  /** The market it comes from, in a few words. */
+  sub: string;
+  /** The world's percent, 1 to 99. */
+  answer: number;
+}
+
+/** One card a person has played. This is all that is kept. */
+export interface RodeoPlay {
+  cardId: string;
+  topic: RodeoTopic;
+  answer: number;
+  guess: number;
+}
+
+export function missOf(play: Pick<RodeoPlay, "answer" | "guess">): number {
+  return Math.abs(play.guess - play.answer);
+}
+
+/** Safe is within the window, the edge included: off by 20 keeps the run. */
+export function isSafe(miss: number): boolean {
+  return miss <= RODEO_WINDOW;
+}
+
+function mean(values: number[]): number | null {
+  if (values.length === 0) return null;
+  return values.reduce((sum, v) => sum + v, 0) / values.length;
+}
+
+/** One decimal, the way a golf handicap is said. */
+export function oneDecimal(value: number): string {
+  return (Math.round(value * 10) / 10).toFixed(1);
+}
+
+/** The average miss over the last `HANDICAP_CARDS` cards, or null before the first card. */
+export function handicap(plays: RodeoPlay[]): number | null {
+  return mean(plays.slice(-HANDICAP_CARDS).map(missOf));
+}
+
+export interface TopicLine {
+  topic: RodeoTopic;
+  cards: number;
+  averageMiss: number;
+}
+
+/** Every topic played, the one costing the most first. Ties keep the bank's topic order. */
+export function byTopic(plays: RodeoPlay[]): TopicLine[] {
+  const lines: TopicLine[] = [];
+  for (const topic of RODEO_TOPICS) {
+    const misses = plays.filter((p) => p.topic === topic).map(missOf);
+    const average = mean(misses);
+    if (average !== null) lines.push({ topic, cards: misses.length, averageMiss: average });
+  }
+  return lines.sort((a, b) => b.averageMiss - a.averageMiss);
+}
+
+export type Lean = "high" | "low";
+
+export interface LeanLine {
+  lean: Lean;
+  /** Points over or under, on average, as a positive number. */
+  by: number;
+  cards: number;
+}
+
+/**
+ * Which way a person misses. Guessing 60 when the world says 40 is high by 20.
+ * Said only with enough cards and enough of a lean to be worth a sentence.
+ */
+export function leanOf(plays: RodeoPlay[]): LeanLine | null {
+  const recent = plays.slice(-HANDICAP_CARDS);
+  if (recent.length < MIN_CARDS_FOR_A_LEAN) return null;
+  const signed = mean(recent.map((p) => p.guess - p.answer));
+  if (signed === null || Math.abs(signed) < LEAN_POINTS) return null;
+  return { lean: signed > 0 ? "high" : "low", by: Math.abs(signed), cards: recent.length };
+}
+
+export type RangeName = "long shots" | "toss-ups" | "favorites";
+
+export interface RangeLine {
+  range: RangeName;
+  cards: number;
+  averageMiss: number;
+  /** Positive when the guesses ran over the world's number in this range. */
+  signed: number;
+}
+
+/** A long shot is 20% or less. A favorite is 80% or more. The rest are toss-ups. */
+export function rangeOf(answer: number): RangeName {
+  if (answer <= 20) return "long shots";
+  if (answer >= 80) return "favorites";
+  return "toss-ups";
+}
+
+export function byRange(plays: RodeoPlay[]): RangeLine[] {
+  const names: RangeName[] = ["long shots", "toss-ups", "favorites"];
+  const lines: RangeLine[] = [];
+  for (const range of names) {
+    const inRange = plays.filter((p) => rangeOf(p.answer) === range);
+    const average = mean(inRange.map(missOf));
+    const signed = mean(inRange.map((p) => p.guess - p.answer));
+    if (average !== null && signed !== null) lines.push({ range, cards: inRange.length, averageMiss: average, signed });
+  }
+  return lines;
+}
+
+/**
+ * What the card says back, in plain sentences, most useful first. Each sentence
+ * needs enough cards behind it; with too few, the list is short or empty and the
+ * page says how many more it takes.
+ */
+export function insightLines(plays: RodeoPlay[]): string[] {
+  const lines: string[] = [];
+  const topics = byTopic(plays).filter((t) => t.cards >= MIN_CARDS_FOR_A_LINE);
+  if (topics.length >= 2) {
+    const worst = topics[0];
+    const best = topics[topics.length - 1];
+    if (worst.averageMiss - best.averageMiss >= 1) {
+      lines.push(`Your best topic is ${best.topic}: off by ${oneDecimal(best.averageMiss)} on average over ${best.cards} cards.`);
+      lines.push(`${worst.topic} costs you the most: off by ${oneDecimal(worst.averageMiss)} on average over ${worst.cards} cards.`);
+    }
+  }
+  const lean = leanOf(plays);
+  if (lean) {
+    lines.push(
+      lean.lean === "high"
+        ? `You guess high: ${oneDecimal(lean.by)} points over the world on average. Try sliding a little lower.`
+        : `You guess low: ${oneDecimal(lean.by)} points under the world on average. Try sliding a little higher.`,
+    );
+  }
+  const longShots = byRange(plays).find((r) => r.range === "long shots");
+  if (longShots && longShots.cards >= MIN_CARDS_FOR_A_LINE && longShots.signed >= RODEO_WINDOW / 2) {
+    lines.push(
+      `Long shots catch you: on things the world gives 20% or less, you guess ${oneDecimal(longShots.signed)} points too high.`,
+    );
+  }
+  const favorites = byRange(plays).find((r) => r.range === "favorites");
+  if (favorites && favorites.cards >= MIN_CARDS_FOR_A_LINE && favorites.signed <= -RODEO_WINDOW / 2) {
+    lines.push(
+      `You doubt the favorites: on things the world gives 80% or more, you guess ${oneDecimal(Math.abs(favorites.signed))} points too low.`,
+    );
+  }
+  return lines;
+}
+
+/** The length of the run that ends the list: safe cards counted back from the last play. */
+export function currentRun(plays: RodeoPlay[]): number {
+  let run = 0;
+  for (let i = plays.length - 1; i >= 0; i -= 1) {
+    if (!isSafe(missOf(plays[i]))) break;
+    run += 1;
+  }
+  return run;
+}
+
+/**
+ * An order to deal the bank in: every card once before any card twice.
+ * `random` is injected so a test can fix it.
+ */
+export function dealOrder(count: number, random: () => number = Math.random): number[] {
+  const order = Array.from({ length: count }, (_, i) => i);
+  for (let i = count - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+}
+
+/**
+ * The order to deal in for someone who has played before: the cards they have
+ * not seen yet first, then the ones they have. Each half is shuffled, and every
+ * card still comes once before any card comes twice.
+ */
+export function dealUnplayedFirst(
+  bankIds: string[],
+  playedIds: string[],
+  random: () => number = Math.random,
+): number[] {
+  const played = new Set(playedIds);
+  const shuffled = dealOrder(bankIds.length, random);
+  return [...shuffled.filter((i) => !played.has(bankIds[i])), ...shuffled.filter((i) => played.has(bankIds[i]))];
+}
+
+export interface RodeoResume {
+  /** The run a person was on when they left: a reload must not end it. */
+  run: number;
+  best: number;
+  order: number[];
+}
+
+/**
+ * What the page picks back up from what the device remembers. A reload in the
+ * middle of a run keeps the run, and the next card is one not yet played.
+ */
+export function resumeRodeo(
+  plays: RodeoPlay[],
+  savedBest: number,
+  bankIds: string[],
+  random: () => number = Math.random,
+): RodeoResume {
+  const run = currentRun(plays);
+  return {
+    run,
+    best: Math.max(savedBest, run),
+    order: dealUnplayedFirst(
+      bankIds,
+      plays.map((p) => p.cardId),
+      random,
+    ),
+  };
+}
