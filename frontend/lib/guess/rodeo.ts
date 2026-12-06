@@ -203,3 +203,47 @@ export function dealOrder(count: number, random: () => number = Math.random): nu
   }
   return order;
 }
+
+/**
+ * The order to deal in for someone who has played before: the cards they have
+ * not seen yet first, then the ones they have. Each half is shuffled, and every
+ * card still comes once before any card comes twice.
+ */
+export function dealUnplayedFirst(
+  bankIds: string[],
+  playedIds: string[],
+  random: () => number = Math.random,
+): number[] {
+  const played = new Set(playedIds);
+  const shuffled = dealOrder(bankIds.length, random);
+  return [...shuffled.filter((i) => !played.has(bankIds[i])), ...shuffled.filter((i) => played.has(bankIds[i]))];
+}
+
+export interface RodeoResume {
+  /** The run a person was on when they left: a reload must not end it. */
+  run: number;
+  best: number;
+  order: number[];
+}
+
+/**
+ * What the page picks back up from what the device remembers. A reload in the
+ * middle of a run keeps the run, and the next card is one not yet played.
+ */
+export function resumeRodeo(
+  plays: RodeoPlay[],
+  savedBest: number,
+  bankIds: string[],
+  random: () => number = Math.random,
+): RodeoResume {
+  const run = currentRun(plays);
+  return {
+    run,
+    best: Math.max(savedBest, run),
+    order: dealUnplayedFirst(
+      bankIds,
+      plays.map((p) => p.cardId),
+      random,
+    ),
+  };
+}

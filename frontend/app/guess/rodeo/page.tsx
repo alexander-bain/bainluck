@@ -24,6 +24,7 @@ import {
   MIN_CARDS_FOR_A_LEAN,
   missOf,
   oneDecimal,
+  resumeRodeo,
   RODEO_WINDOW,
   type RodeoCard,
   type RodeoPlay,
@@ -90,11 +91,19 @@ export default function RodeoPage() {
 
   // What the device remembers arrives after the first paint, so the server's
   // page and the browser's first page are the same page.
+  // A reload in the middle of a run keeps the run, and deals the cards this
+  // person has not played before the ones they have.
   useEffect(() => {
     const saved = loadRodeo();
+    const resumed = resumeRodeo(
+      saved.plays,
+      saved.best,
+      RODEO_BANK.map((c) => c.id),
+    );
     setPlays(saved.plays);
-    setBest(saved.best);
-    setOrder(dealOrder(RODEO_BANK.length));
+    setBest(resumed.best);
+    setRun(resumed.run);
+    setOrder(resumed.order);
   }, []);
 
   const card: RodeoCard = RODEO_BANK[order[position % order.length]];

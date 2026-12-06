@@ -11,6 +11,11 @@
 //
 // Every card: one market, one outcome, a percent from 1 to 99 (an open market
 // never prints 0% or 100%).
+//
+// AN ID IS NEVER USED TWICE. A device remembers the cards a person has played
+// by id, so a card taken out leaves a gap (r056, r058 and r060 were taken out
+// before the first merge: their numbers, as read, were not ones a careful
+// reader would believe, and the served bank is where such a card gets checked).
 
 import type { RodeoCard } from "./rodeo";
 
@@ -73,11 +78,8 @@ export const RODEO_BANK: RodeoCard[] = [
   { id: "r053", topic: "Space and tech", prompt: "Nuclear fusion is achieved before 2040", sub: "Nuclear fusion", answer: 61 },
   { id: "r054", topic: "Space and tech", prompt: "A useful quantum computer exists before 2030", sub: "Quantum computing", answer: 39 },
   { id: "r055", topic: "Space and tech", prompt: "A useful quantum computer exists before 2040", sub: "Quantum computing", answer: 62 },
-  { id: "r056", topic: "Space and tech", prompt: "The Riemann hypothesis wins the Millennium Prize before 2030", sub: "Millennium Prize", answer: 65 },
   { id: "r057", topic: "Space and tech", prompt: "The U.S. confirms that aliens exist before January 20, 2029", sub: "Aliens", answer: 18 },
-  { id: "r058", topic: "Space and tech", prompt: "A major meteor strike hits Earth before 2030", sub: "Meteor strike", answer: 48 },
   { id: "r059", topic: "Space and tech", prompt: "The AI bubble bursts in 2026", sub: "AI", answer: 22 },
-  { id: "r060", topic: "Space and tech", prompt: "An AI lab announces another Millennium Prize solution by the end of 2027", sub: "AI and math", answer: 89 },
   { id: "r061", topic: "Space and tech", prompt: "Bryan Johnson dunks a basketball before 2027", sub: "Culture", answer: 12 },
   { id: "r062", topic: "Space and tech", prompt: "Lamine Yamal is one of Google's five most searched people of 2026", sub: "Google's most searched people", answer: 25 },
   { id: "r063", topic: "Space and tech", prompt: "Erling Haaland is one of Google's five most searched people of 2026", sub: "Google's most searched people", answer: 68 },

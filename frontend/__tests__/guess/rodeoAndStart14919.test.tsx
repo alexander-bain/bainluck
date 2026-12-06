@@ -26,6 +26,7 @@ import {
   byTopic,
   currentRun,
   dealOrder,
+  dealUnplayedFirst,
   handicap,
   HANDICAP_CARDS,
   insightLines,
@@ -33,6 +34,7 @@ import {
   leanOf,
   missOf,
   rangeOf,
+  resumeRodeo,
   RODEO_TOPICS,
   RODEO_WINDOW,
   type RodeoPlay,
@@ -163,6 +165,48 @@ describe("the Rodeo's rules", () => {
     expect(lines).toContain("You guess high: 17.5 points over the world on average. Try sliding a little lower.");
     expect(lines).toContain("Long shots catch you: on things the world gives 20% or less, you guess 30.0 points too high.");
     for (const line of lines) expect(findBannedCopy(line, ALL_COPY_BANS)).toEqual([]);
+  });
+
+  it("keeps the run through a reload, and deals what a person has not played first", () => {
+    let seed = 11;
+    const random = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const ids = RODEO_BANK.map((c) => c.id);
+    const cardPlay = (index: number, guess: number): RodeoPlay => ({
+      cardId: RODEO_BANK[index].id,
+      topic: RODEO_BANK[index].topic,
+      answer: RODEO_BANK[index].answer,
+      guess,
+    });
+    // Outside the window on one card, then inside it on three: a run of three.
+    const far = (index: number) => (RODEO_BANK[index].answer > 50 ? 1 : 99);
+    const plays = [cardPlay(4, far(4)), cardPlay(9, RODEO_BANK[9].answer), cardPlay(2, RODEO_BANK[2].answer), cardPlay(30, RODEO_BANK[30].answer)];
+    const resumed = resumeRodeo(plays, 3, ids, random);
+    expect(resumed.run).toBe(3);
+    expect(resumed.best).toBe(3);
+    // Every card once, the four played ones last.
+    expect([...resumed.order].sort((a, b) => a - b)).toEqual(ids.map((_, i) => i));
+    expect([...resumed.order.slice(-4)].sort((a, b) => a - b)).toEqual([2, 4, 9, 30]);
+    expect(resumed.order.slice(0, -4).some((i) => [2, 4, 9, 30].includes(i))).toBe(false);
+    // A best run the device lost is never shown below the run a person is on.
+    expect(resumeRodeo(plays, 0, ids, random).best).toBe(3);
+    // Nothing remembered: no run, and the whole bank in some order.
+    const fresh = resumeRodeo([], 0, ids, random);
+    expect(fresh.run).toBe(0);
+    expect(fresh.order).toHaveLength(ids.length);
+    // With every card played the order is still every card once.
+    const all = dealUnplayedFirst(ids, ids, random);
+    expect([...all].sort((a, b) => a - b)).toEqual(ids.map((_, i) => i));
+  });
+
+  it("the page picks a game back up through that one function, so a reload cannot drop the run", () => {
+    const page = stripComments(read("app/guess/rodeo/page.tsx"));
+    const effect = page.slice(page.indexOf("loadRodeo()"), page.indexOf("}, []);"));
+    expect(effect).toContain("resumeRodeo(");
+    expect(effect).toContain("setRun(resumed.run)");
+    expect(effect).toContain("setOrder(resumed.order)");
   });
 
   it("deals every card once before any card twice", () => {
