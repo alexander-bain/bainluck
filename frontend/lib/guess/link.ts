@@ -167,15 +167,15 @@ export function mergeFromLink(here: PlayerEntry[], fromLink: PlayerEntry[]): Pla
  * step by step ("Easy 4 of 5"), used when one person played.
  */
 export function shareMessage(players: { name: string; points: number }[], coinPoints: number, url: string, steps: string[] = []): string {
-  if (players.length === 0) return `Guess the Chance. Your turn:\n${url}`;
+  if (players.length === 0) return `Oddly Fun. Your turn:\n${url}`;
   if (players.length === 1) {
     const by = players[0].points - coinPoints;
     const coin = by > 0 ? `That beats pure luck by ${by}.` : by < 0 ? `Pure luck beat me by ${-by}.` : "I tied pure luck.";
     const detail = steps.length > 0 ? ` (${steps.join(", ")})` : "";
-    return `I scored ${players[0].points} on Guess the Chance${detail}. ${coin} Your turn:\n${url}`;
+    return `I scored ${players[0].points} on Oddly Fun${detail}. ${coin} Your turn:\n${url}`;
   }
   const best = players.reduce((a, b) => (b.points > a.points ? b : a));
-  return `We played Guess the Chance. ${best.name} won with ${best.points}. Your turn:\n${url}`;
+  return `We played Oddly Fun. ${best.name} won with ${best.points}. Your turn:\n${url}`;
 }
 
 /**
@@ -190,12 +190,12 @@ export function stepShareMessage(
   players: { name: string; label: string; points: number }[],
   url: string,
 ): string {
-  if (players.length === 0) return `Guess the Chance, ${stepName}. Your turn:\n${url}`;
+  if (players.length === 0) return `Oddly Fun, ${stepName}. Your turn:\n${url}`;
   if (players.length === 1) {
     const mine = isTaps ? `I got ${players[0].label}` : `I scored ${players[0].label} of ${max}`;
-    return `${mine} on ${stepName} in Guess the Chance. Your turn:\n${url}`;
+    return `${mine} on ${stepName} in Oddly Fun. Your turn:\n${url}`;
   }
   const best = players.reduce((a, b) => (b.points > a.points ? b : a));
   const top = isTaps ? `${best.name} got ${best.label}` : `${best.name} scored ${best.label} of ${max}`;
-  return `We played ${stepName} on Guess the Chance. ${top}. Your turn:\n${url}`;
+  return `We played ${stepName} on Oddly Fun. ${top}. Your turn:\n${url}`;
 }

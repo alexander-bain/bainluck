@@ -317,7 +317,7 @@ function Header({ pack, right }: { pack: GamePack; right: string }) {
     <header className="mb-1 flex items-center justify-between">
       <div className="flex items-center gap-2">
         <BainLuckMark size={26} />
-        <span className="whitespace-nowrap text-sm font-black text-text-primary">Guess the Chance</span>
+        <span className="whitespace-nowrap text-sm font-black text-text-primary">Oddly Fun</span>
       </div>
       <span className="min-w-0 text-right text-xs font-bold text-text-secondary" data-testid="progress">
         {right || `as of ${pack.asOf}`}
@@ -522,7 +522,7 @@ function SharePanel({
     try {
       await navigator.share({
         url: shareUrl,
-        text: shareText ?? "Play today's Guess the Chance.",
+        text: shareText ?? "Play today's Oddly Fun.",
       });
       setSent(true);
       onShared?.("native_share");
@@ -1957,7 +1957,7 @@ export default function ChanceGame({
             <div className="mb-2 inline-flex items-center justify-center text-5xl">
               <BainLuckMark size={44} />
             </div>
-            <h1 className="text-3xl font-black text-text-primary lg:text-4xl">Guess the Chance</h1>
+            <h1 className="text-3xl font-black text-text-primary lg:text-4xl">Oddly Fun</h1>
             <p className="mt-1 text-base text-text-secondary">
               {total} cards in {pack.steps.length} steps. Guess what the world thinks will happen.
             </p>
@@ -2605,7 +2605,7 @@ export default function ChanceGame({
               <SharePanel
                 message={stepMessage}
                 shareUrl={url}
-                shareText={`Play ${info.name} on Guess the Chance.`}
+                shareText={`Play ${info.name} on Oddly Fun.`}
                 canShare={canShare}
                 testId="step-share-panel"
                 onShared={(method) => {
@@ -2871,8 +2871,8 @@ export default function ChanceGame({
             shareUrl={url}
             shareText={
               winners.length === 1
-                ? `${winners[0]} scored ${final[0].points} on Guess the Chance.`
-                : "Play today's Guess the Chance."
+                ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
+                : "Play today's Oddly Fun."
             }
             canShare={canShare}
             testId="share-panel"
