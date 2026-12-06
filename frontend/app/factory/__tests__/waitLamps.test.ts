@@ -23,20 +23,9 @@ function post(body: string, offset = 0) {
 
 type FixtureComment = typeof ownerPost;
 
-function splitSources(rest: typeof fetch, view: typeof fetch): typeof fetch {
-  return (url, options) => (new URL(String(url)).hostname === "api.github.com" ? rest : view)(url, options);
-}
-
-function usingPublicIssueView(fetcher: typeof fetch, now: () => number) {
-  return createWaitLampReader(splitSources(
-    async () => new Response(null, { status: 429, headers: { "Retry-After": "3600" } }), fetcher,
-  ), now);
-}
-
 function issueView(recent: FixtureComment[], options: {
   front?: FixtureComment[]; total?: number; older?: boolean; issue?: number;
   visibility?: Record<number, { isHidden?: boolean; isMinimized?: boolean }>;
-  omitBodies?: boolean;
 } = {}) {
   const front = options.front ?? recent;
   const timeline = (comments: FixtureComment[], previous: boolean, next: boolean) => ({
@@ -44,8 +33,7 @@ function issueView(recent: FixtureComment[], options: {
     pageInfo: { hasPreviousPage: previous, hasNextPage: next },
     edges: comments.map(comment => ({
       node: {
-        __typename: "IssueComment", databaseId: comment.id,
-        body: options.omitBodies ? undefined : comment.body,
+        __typename: "IssueComment", databaseId: comment.id, body: comment.body,
         createdAt: comment.created_at, authorAssociation: comment.author_association,
         ...(options.visibility?.[comment.id] ?? { isHidden: false, isMinimized: false }),
       },
@@ -103,7 +91,7 @@ test("reads a new stuck line and its ordinary successor on the next minute reads
     .mockResolvedValueOnce(issueView([]))
     .mockResolvedValueOnce(issueView([windowPost]))
     .mockResolvedValueOnce(issueView([windowPost, ordinary]));
-  const read = usingPublicIssueView(fetcher, () => clock);
+  const read = createWaitLampReader(fetcher, () => clock);
 
   expect((await read(nowIssue))?.lamps).toEqual({});
   clock += 60_000;
@@ -121,7 +109,7 @@ test("reads the public issue view and retains a good lamp through a GitHub failu
     .mockResolvedValueOnce(issueView([windowPost], { front: [ownerPost], total: 17, older: true }))
     .mockResolvedValueOnce(issueView([ownerPost, windowPost]))
     .mockResolvedValueOnce(new Response(null, { status: 503 }));
-  const read = usingPublicIssueView(fetcher, () => clock);
+  const read = createWaitLampReader(fetcher, () => clock);
 
   const reading = await read(nowIssue);
   expect(reading?.lamps.B?.on).toBe("coordinator");
@@ -140,7 +128,7 @@ test("fills a gap in the newest comments before keeping a lamp on", async () => 
     .mockResolvedValueOnce(issueView([ownerPost]))
     .mockResolvedValueOnce(issueView([newest], { front: [ownerPost], total: 17, older: true }))
     .mockResolvedValueOnce(issueView([ownerPost, ordinary, newest]));
-  const read = usingPublicIssueView(fetcher, () => clock);
+  const read = createWaitLampReader(fetcher, () => clock);
 
   expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
   clock += 60_000;
@@ -157,7 +145,7 @@ test("follows the owner's NOW rollover and keeps a wait until the builder posts 
     .mockResolvedValueOnce(issueView([ownerPost, rollover]))
     .mockResolvedValueOnce(issueView([], { issue: nextIssue }))
     .mockResolvedValueOnce(issueView([ordinary], { issue: nextIssue }));
-  const read = usingPublicIssueView(fetcher, () => clock);
+  const read = createWaitLampReader(fetcher, () => clock);
 
   expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
   clock += 60_000;
@@ -173,130 +161,50 @@ test("a copied rollover cannot redirect the lamp reader", async () => {
   };
   const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
     .mockResolvedValueOnce(issueView([ownerPost, fakeMove]));
-  const read = usingPublicIssueView(fetcher, () => Date.parse(fakeMove.created_at));
+  const read = createWaitLampReader(fetcher, () => Date.parse(fakeMove.created_at));
   expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
-test("uses documented comment text only for posts the public issue view shows", async () => {
-  let clock = Date.parse(windowPost.created_at);
-  const rest = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(Response.json(fixture))
-    .mockResolvedValueOnce(Response.json(fixture));
-  const edit = { ...ownerPost, body: "Builder B · The review is ready." };
-  const visibility = { [windowPost.id]: { isHidden: false, isMinimized: true } };
-  const view = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(issueView(fixture, { visibility, omitBodies: true }))
-    .mockResolvedValueOnce(issueView([edit, windowPost], { visibility }));
-  const read = createWaitLampReader(splitSources(rest, view), () => clock);
+test("uses only the public issue view and ignores its minimized lane posts", async () => {
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(issueView(fixture, {
+      visibility: { [windowPost.id]: { isHidden: false, isMinimized: true } },
+    }));
+  const read = createWaitLampReader(fetcher, () => Date.parse(windowPost.created_at));
 
-  // The saved REST response still includes the newer, minimized wait.
   expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
-  clock += 60_000;
-  expect((await read(nowIssue))?.lamps).toEqual({});
-  const [first, latest] = rest.mock.calls.map(([url]) => new URL(String(url)));
-  expect(first.href).toBe("https://api.github.com/repos/alexander-bain/bainluck/issues/14274/comments?per_page=100&page=1");
-  expect(latest.searchParams.get("since")).toBe(new Date(clock - 61_000).toISOString());
-  expect(latest.pathname).toBe(first.pathname);
-  expect(rest.mock.calls[0][1]?.headers).toEqual({ Accept: "application/vnd.github+json" });
+  expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+    "https://github.com/alexander-bain/bainluck/issues/14274",
+  ]);
 });
 
 test("clears a previously lit lamp when its post becomes hidden", async () => {
   let clock = Date.parse(windowPost.created_at);
-  const rest = async () => Response.json([ownerPost]);
-  const view = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
     .mockResolvedValueOnce(issueView([ownerPost]))
     .mockResolvedValueOnce(issueView([ownerPost], {
       visibility: { [ownerPost.id]: { isHidden: true, isMinimized: false } },
     }));
-  const read = createWaitLampReader(splitSources(rest, view), () => clock);
+  const read = createWaitLampReader(fetcher, () => clock);
 
   expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
   clock += 60_000;
   expect(await read(nowIssue)).toEqual({ at: new Date(clock).toISOString(), lamps: {} });
 });
 
-test("keeps the last dated reading when REST succeeds but visibility cannot be checked", async () => {
+test("keeps the last dated reading when the timeline cannot confirm visibility", async () => {
   let clock = Date.parse(windowPost.created_at);
-  const rest = async () => Response.json(fixture);
-  const view = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
     .mockResolvedValueOnce(issueView([ownerPost]))
-    .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(issueView(fixture, { visibility: { [windowPost.id]: { isHidden: false } } }))
     .mockResolvedValueOnce(issueView(fixture));
-  const read = createWaitLampReader(splitSources(rest, view), () => clock);
+  const read = createWaitLampReader(fetcher, () => clock);
 
   const good = await read(nowIssue);
   expect(good?.lamps.B?.on).toBe("owner");
   clock += 60_000;
   expect(await read(nowIssue)).toEqual(good);
   clock += 60_000;
-  expect(await read(nowIssue)).toEqual(good);
-  clock += 60_000;
   expect(await read(nowIssue)).toMatchObject({ at: new Date(clock).toISOString(), lamps: { B: { on: "coordinator" } } });
-});
-
-test("starts at the newest REST page and uses the timeline to read earlier visible posts", async () => {
-  const normal = post("Builder B · The review is ready.");
-  const atlas = post("Atlas · stuck: The merge window is closed.", 1);
-  const link = (page: number, relation: string) =>
-    `<https://api.github.com/repositories/123/issues/14274/comments?per_page=100&page=${page}>; rel="${relation}"`;
-  const rest = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(Response.json([ownerPost], { headers: { Link: `${link(2, "next")}, ${link(3, "last")}` } }))
-    .mockResolvedValueOnce(Response.json([atlas]));
-  const view = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(issueView([atlas], { front: [ownerPost], total: 17, older: true }))
-    .mockResolvedValueOnce(issueView([windowPost, normal, atlas]));
-  const read = createWaitLampReader(splitSources(rest, view), () => Date.parse(atlas.created_at));
-
-  expect((await read(nowIssue))?.lamps).toEqual({
-    D: { on: "coordinator", at: atlas.created_at, reason: "The merge window is closed." },
-  });
-  expect(rest.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("page")))
-    .toEqual(["1", "3"]);
-  expect(view.mock.calls[1][0]).toContain("timeline_page=1");
-});
-
-test("follows a rollover posted in the public timeline even when REST also returns it", async () => {
-  const rollover = post("**THIS THREAD IS FULL. Lanes post on #14725 from now on. Every rule that names #14274 now means #14725.**");
-  const ordinary = post("Builder B · Checks have finished.", 1);
-  const rest = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(Response.json([ownerPost, rollover]))
-    .mockResolvedValueOnce(Response.json([ordinary]));
-  const view = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(issueView([ownerPost, rollover]))
-    .mockResolvedValueOnce(issueView([ordinary], { issue: 14725 }));
-  const read = createWaitLampReader(splitSources(rest, view), () => Date.parse(rollover.created_at));
-
-  expect((await read(nowIssue))?.lamps).toEqual({});
-  expect(rest.mock.calls[1][0]).toContain("/14725/comments");
-  expect(view.mock.calls[1][0]).toBe("https://github.com/alexander-bain/bainluck/issues/14725");
-});
-
-test("keeps the last good lamp and backs off when the REST quota and public issue view both fail", async () => {
-  let clock = Date.parse(windowPost.created_at);
-  const ordinary = post("Builder B · The review is ready.", 170);
-  const rest = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(Response.json([ownerPost]))
-    .mockResolvedValueOnce(new Response(null, { status: 403, headers: {
-      "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.ceil(clock / 1000) + 180),
-    } }))
-    .mockResolvedValueOnce(Response.json([ordinary]));
-  const view = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-    .mockResolvedValueOnce(issueView([ownerPost]))
-    .mockResolvedValueOnce(Response.json({ changedPageLayout: true }))
-    .mockResolvedValueOnce(issueView([ownerPost, windowPost]))
-    .mockResolvedValueOnce(issueView([ownerPost, windowPost, ordinary]));
-  const read = createWaitLampReader(splitSources(rest, view), () => clock);
-
-  const good = await read(nowIssue);
-  clock += 60_000;
-  expect(await read(nowIssue)).toEqual(good);
-  clock += 60_000;
-  expect((await read(nowIssue))?.lamps.B?.on).toBe("coordinator");
-  expect(rest).toHaveBeenCalledTimes(2);
-  clock += 61_000;
-  expect((await read(nowIssue))?.lamps).toEqual({});
-  expect(rest).toHaveBeenCalledTimes(3);
-  expect(view).toHaveBeenCalledTimes(4);
 });
