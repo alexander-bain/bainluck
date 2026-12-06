@@ -241,6 +241,13 @@ describe("the two new pages keep /guess's promises", () => {
       expect({ file, tall: /min-h-screen/.test(code) }).toEqual({ file, tall: false });
       expect({ file, net: /\bfetch\(|XMLHttpRequest|sendBeacon|WebSocket|\/api\//.test(code) }).toEqual({ file, net: false });
       expect({ file, url: /https?:\/\//.test(code) }).toEqual({ file, url: false });
+      // A colour class that names no token draws nothing, and nothing fails: the
+      // first draft of these pages wrote `accent-success`, which Tailwind does
+      // not define, and a verdict came out in the body colour.
+      const accents = Array.from(code.matchAll(/\b(?:text|bg|border|accent)-accent-([a-z]+)\b/g), (m) => m[1]);
+      for (const accent of accents) {
+        expect({ file, accent, defined: ["live", "brand", "futures", "warning", "danger"].includes(accent) }).toEqual({ file, accent, defined: true });
+      }
       for (const name of heldBack) expect({ file, name, hit: code.includes(name) }).toEqual({ file, name, hit: false });
       for (const route of routes) {
         for (const q of ['"', "'", "`"]) expect({ file, route, hit: code.includes(`${q}${route}${q}`) }).toEqual({ file, route, hit: false });

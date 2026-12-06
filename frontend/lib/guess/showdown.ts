@@ -92,7 +92,7 @@ export function winChances(
   remaining: number,
   pool: number[],
   random: () => number = Math.random,
-  rounds = 2000,
+  rounds = 4000,
 ): number[] {
   const wins = seats.map(() => 0);
   const pick = (list: number[]) => list[Math.min(list.length - 1, Math.floor(random() * list.length))];

@@ -41,6 +41,8 @@ const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 type Phase = "setup" | "guess" | "reveal" | "final";
 
 const POOL = luckPool(RODEO_BANK.map((c) => c.answer));
+/** The estimate wobbles a point or two between plays of the same game; a change smaller than this is not said. */
+const MIN_CHANGE_SHOWN = 3;
 
 function Board({
   title,
@@ -63,11 +65,11 @@ function Board({
       <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">{title}</h2>
       <table className="w-full text-left text-base tabular-nums text-text-primary">
         <thead>
-          <tr className="text-xs font-black uppercase tracking-wide text-text-secondary">
-            <th className="py-1">Player</th>
-            {said && <th className="py-1 text-right">This card</th>}
-            <th className="py-1 text-right">Average</th>
-            {cardsRemain && <th className="py-1 text-right">Chance to win</th>}
+          <tr className="align-bottom text-xs font-black uppercase tracking-wide text-text-secondary">
+            <th className="py-1 pr-1">Player</th>
+            {said && <th className="py-1 pl-2 text-right">This card</th>}
+            <th className="py-1 pl-2 text-right">Average</th>
+            {cardsRemain && <th className="py-1 pl-2 text-right">Chance to win</th>}
           </tr>
         </thead>
         <tbody>
@@ -75,20 +77,20 @@ function Board({
             const change = before ? Math.round(chances[row.seat] - before[row.seat]) : 0;
             return (
               <tr key={row.seat} className="border-t border-surface-border align-top">
-                <td className={`py-1.5 font-black ${row.isLuck ? "text-accent-brand" : "text-text-primary"}`}>{row.name}</td>
+                <td className={`py-1.5 pr-1 font-black ${row.isLuck ? "text-text-secondary" : "text-text-primary"}`}>{row.name}</td>
                 {said && (
-                  <td className="py-1.5 text-right">
+                  <td className="py-1.5 pl-2 text-right">
                     {said[row.seat]}%
                     <br />
                     off by {row.last}
                   </td>
                 )}
-                <td className="py-1.5 text-right">{row.average === null ? "none" : oneDecimal(row.average)}</td>
+                <td className="py-1.5 pl-2 text-right">{row.average === null ? "none" : oneDecimal(row.average)}</td>
                 {cardsRemain && (
-                  <td className="py-1.5 text-right">
+                  <td className="py-1.5 pl-2 text-right">
                     {shownChance(chances[row.seat], true)}%
-                    {before && change !== 0 && (
-                      <span className={`ml-1 text-sm font-black ${change > 0 ? "text-accent-success" : "text-accent-danger"}`}>
+                    {before && Math.abs(change) >= MIN_CHANGE_SHOWN && (
+                      <span className={`ml-1 block text-sm font-black ${change > 0 ? "text-text-primary" : "text-accent-danger"}`}>
                         {change > 0 ? "up" : "down"} {Math.abs(change)}
                       </span>
                     )}
@@ -229,7 +231,7 @@ export default function ShowdownPage() {
                   {seats.map((seat, i) =>
                     seat.isLuck ? (
                       <div key={seat.name} className="flex items-center justify-between border-t border-surface-border pt-2">
-                        <span className="text-base font-black text-accent-brand">{seat.name}</span>
+                        <span className="text-base font-black text-text-secondary">{seat.name}</span>
                         <span className="text-2xl font-black tabular-nums text-text-primary">{PURE_LUCK_GUESS}%</span>
                       </div>
                     ) : (

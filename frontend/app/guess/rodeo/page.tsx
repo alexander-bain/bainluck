@@ -57,7 +57,7 @@ function WindowTrack({ answer, guess }: { answer: number; guess: number }) {
   const side = (at: number) => (at > 62 ? { right: `${100 - at}%` } : { left: `${at}%` });
   return (
     <div className="relative py-7" data-testid="rodeo-track">
-      <span className="absolute top-0 whitespace-nowrap text-sm font-black tabular-nums text-accent-brand" style={side(answer)}>
+      <span className="absolute top-0 whitespace-nowrap text-sm font-black tabular-nums text-text-primary" style={side(answer)}>
         World {answer}%
       </span>
       <div className="relative h-4 rounded-full border border-surface-border bg-surface-elevated">
@@ -191,7 +191,7 @@ export default function RodeoPage() {
               <WindowTrack answer={card.answer} guess={guess} />
               <p
                 className={`rounded-2xl border-2 px-3 py-2 text-lg font-black ${
-                  safe ? "border-accent-success text-accent-success" : "border-accent-danger text-accent-danger"
+                  safe ? "border-accent-brand text-text-primary" : "border-accent-danger text-accent-danger"
                 }`}
                 data-testid="rodeo-verdict"
                 role="status"
