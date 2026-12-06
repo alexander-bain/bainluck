@@ -700,7 +700,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [shared, shared-middle, shared-middle-2, shared-tail, isolated, shared-suffix, shared-tail-2]
+        group: [shared, shared-middle, shared-middle-2, shared-tail, isolated, shared-suffix, shared-tail-2, shared-tail-3]
     # #5007 — the recall rail exercises backend search. A candidate confined to
     # `frontend/` and touching no cross-tier path cannot change what it measures.
     needs: change-scope
@@ -750,7 +750,7 @@ jobs:
       # re-run once. A second failure still fails the step. Every retry prints a
       # `RERUN` line (-rR) and a ::warning:: annotation (backend/tests/conftest.py),
       # so the flake stays visible. Every other group runs exactly as before.
-      PYTEST_ADDOPTS: ${{ (matrix.group == 'shared-tail' || matrix.group == 'shared-tail-2') && '--reruns 1 -rR' || '' }}
+      PYTEST_ADDOPTS: ${{ (matrix.group == 'shared-tail' || matrix.group == 'shared-tail-2' || matrix.group == 'shared-tail-3') && '--reruns 1 -rR' || '' }}
       # #12252 item 2: open `Flaky:` issues; their failures warn, not fail (conftest).
       CI_QUARANTINE: ${{ needs.change-scope.outputs.quarantine }}
       # #12252 item 2: each 55-A retry's nodeid, uploaded as flaky-retries-<attempt>.
@@ -3690,6 +3690,23 @@ jobs:
         # (v5771: one 55P03 held ~78 s of total-points lines). Same fixture.
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_kalshi_live_prop_beside_locked_future_10090_pg.py \\\n  -v -rs 2>&1 | tee /tmp/liveprop10090.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/liveprop10090.txt; then\n  echo \"::error::#10090 live-prop isolation gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]1 passed[,[:space:]]\" /tmp/liveprop10090.txt || {\n  echo \"::error::#10090 live-prop isolation gate did not run its case\"\n  exit 1\n}\n"
+      - name: "#55-A shared tail 3 — provision the pinned retry-once plugin"
+        id: db_004a_55a_shared_tail_retry_once_plugin_3
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/rerunfailures"
+          wheel=pytest_rerunfailures-16.7-py3-none-any.whl
+          pip download --no-deps --only-binary=:all: pytest-rerunfailures==16.7 -d "$dir"
+          echo "edf1886209c2b7dafe35b5bf1708d6ec40ccf6c6b357f0f02807efcec0204c99  $dir/$wheel" | sha256sum -c -
+          pip install --no-deps "$dir/$wheel"
+          python -c "import pytest_rerunfailures; print('retry-once plugin', pytest_rerunfailures.__file__)"
+      - name: "#10703 shared tail 3 — provision pg_trgm on the fresh database"
+        id: db_005_10703_shared_tail_provision_pg_trgm_on_t_3
+        # Search recall supplies this non-table baseline on the prefix runner.
+        # The tail's first fixture rebuilds every ORM table before yielding.
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
+        run: "python - <<'PYPG'\nimport asyncio\nimport os\nfrom sqlalchemy import text\nfrom sqlalchemy.ext.asyncio import create_async_engine\n\nasync def provision():\n    engine = create_async_engine(os.environ[\"SEARCH_TEST_DATABASE_URL\"])\n    try:\n        async with engine.begin() as conn:\n            await conn.execute(text(\"CREATE EXTENSION IF NOT EXISTS pg_trgm\"))\n    finally:\n        await engine.dispose()\n\nasyncio.run(provision())\nPYPG\n"
       - name: "#1927 a negative rank term never excludes, at the route (real Postgres)"
         id: db_202_1927_a_negative_rank_term_never_excludes
         # The wide half of #1927. Discover judges a live game "exceptional" by
@@ -3713,7 +3730,7 @@ jobs:
         # written opt-in on SEARCH_TEST_DATABASE_URL and, until this step, were
         # collected by the unit shards (which do not set it) and named by nothing
         # in this job, i.e. they would have run nowhere.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_feed_negative_rank_keeps_discover_eligibility_1927a_pg.py \\\n  -v -rs 2>&1 | tee /tmp/negrank1927a.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/negrank1927a.txt; then\n  echo \"::error::#1927 negative-rank admission gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#1927 swipes rank and never hide a sport, at the route (real Postgres)"
         id: db_203_1927_swipes_rank_and_never_hide_a_sport_
@@ -3733,7 +3750,7 @@ jobs:
         # the noise filter off), and the anonymous reader's Discover is unchanged.
         #
         # Same skip detection as every gate in this job, for the same reason.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_feed_swipes_rank_never_hide_a_sport_1927_pg.py \\\n  -v -rs 2>&1 | tee /tmp/swiperank1927.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/swiperank1927.txt; then\n  echo \"::error::#1927 swipes-rank-never-hide gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#6919 a settled book closes the market row, both key spaces (real Postgres)"
         id: db_204_6919_a_settled_book_closes_the_market_ro
@@ -3761,7 +3778,7 @@ jobs:
         # origin/master before wiring: 4 of 11 red.
         #
         # Same skip detection as every gate in this job, for the same reason.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_settled_book_closes_the_market_row_6919_real_postgres.py \\\n  -v -rs 2>&1 | tee /tmp/settledclose6919.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/settledclose6919.txt; then\n  echo \"::error::#6919 settlement-close gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#6919 the attended drain's write and its D51 undo (real Postgres)"
         id: db_205_6919_the_attended_drain_s_write_and_its_
@@ -3793,7 +3810,7 @@ jobs:
         # Runs the SHIPPED scripts with `get_task_session` pointed at this
         # database; only the Gamma HTTP call is substituted. Same skip detection
         # as every gate in this job, for the same reason.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_drain_6919_apply_restore_real_postgres.py \\\n  -v -rs 2>&1 | tee /tmp/drain6919.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/drain6919.txt; then\n  echo \"::error::#6919 drain apply/restore gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#2526 sport-category rail resumes from its own cursor (real Postgres)"
         id: db_206_2526_sport_category_rail_resumes_from_it
@@ -3804,19 +3821,19 @@ jobs:
         # timeout, while every unit guard passed on a recording session that
         # accepts any type. Proved non-vacuous before wiring: binding the raw
         # string reds both arms with the production error.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_sport_category_cursor_resume_2526_real_postgres.py \\\n  -v -rs 2>&1 | tee /tmp/cursor2526.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/cursor2526.txt; then\n  echo \"::error::#2526 cursor-resume gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#8132 the D51(b) undo for the fabricated-win repair (real Postgres)"
         id: db_207_8132_the_d51_b_undo_for_the_fabricated_w
         # Runs the SHIPPED #8132 undo (the restore D51(b) relies on) against this database;
         # why each arm needs a server: the test file's docstring. Same skip detection as every gate here.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_restore_8132_undo_real_postgres.py \\\n  -v -rs 2>&1 | tee /tmp/restore8132.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/restore8132.txt; then\n  echo \"::error::#8132 undo gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#8132 a venue-graded leg survives a score-crowner pass (real Postgres)"
         id: db_208_8132_a_venue_graded_leg_survives_a_score
         # The +6h survival read of the #8132 repair: the SHIPPED score crowner must not move a
         # protected leg; why only a server shows it: the test file's docstring. Same skip detection.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_price_crown_leg_guard_8132_real_postgres.py \\\n  -v -rs 2>&1 | tee /tmp/legguard8132.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/legguard8132.txt; then\n  echo \"::error::#8132 leg-guard gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#7354 the settled-orientation rail can open its own census (real Postgres)"
         id: db_209_7354_the_settled_orientation_rail_can_op
@@ -3843,7 +3860,7 @@ jobs:
         # NULL-`espn_id` exclusion that share the predicate. Red-first is
         # executed, not remembered: one arm reverts the cast by surgery on the
         # shipped constant and asserts the server still refuses it.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_repair_7354_population_sql_real_postgres.py \\\n  -v -rs 2>&1 | tee /tmp/census7354.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/census7354.txt; then\n  echo \"::error::#7354 rail census gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#7739 the orientation repair can select its own candidates, and settle its own write (real Postgres)"
         id: db_210_7739_the_orientation_repair_can_select_i
@@ -3871,7 +3888,7 @@ jobs:
         # population (a hardcoded 30 fails there). Red-first is executed, not
         # remembered: one arm rebuilds the merged text by surgery on the shipped
         # constant and asserts the server still refuses it.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_repair_7739_candidate_sql_real_postgres.py \\\n  -v -rs 2>&1 | tee /tmp/candidate7739.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/candidate7739.txt; then\n  echo \"::error::#7739 candidate-query gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\nif grep -qiE \"no tests ran|collected 0 items\" /tmp/candidate7739.txt; then\n  echo \"::error::#7739 candidate-query gate collected NOTHING\"\n  exit 1\nfi\n# 15 in the delivered gate: 9 for the candidate query, plus 6 for the\n# SETTLE statements the repair gained after its first apply was\n# reverted inside 22 seconds by `live_blend_refresh`. A short count\n# means an arm was deleted or renamed out of collection, which pytest\n# reports as success.\nif ! grep -qE \"15 passed\" /tmp/candidate7739.txt; then\n  echo \"::error::#7739 candidate-query gate did not report 15 passed\"\n  exit 1\nfi\n"
       - name: "#7445 the settled-orientation rail applied TWICE writes nothing (real Postgres)"
         id: db_211_7445_the_settled_orientation_rail_applie
@@ -3895,7 +3912,7 @@ jobs:
         # for the arm to mean anything. Red-first is executed, not remembered —
         # one arm reverts the gate by surgery on the shipped planner and asserts
         # the draw's rows flip again.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_repair_7354_is_idempotent_real_postgres.py \\\n  -v -rs 2>&1 | tee /tmp/idem7445.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/idem7445.txt; then\n  echo \"::error::#7445 rail idempotence gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n# A skip check cannot see a DESELECTION: four of the five arms are\n# satisfied by a rail that refuses everything, so losing the decisive\n# game's arm specifically would leave this step green and meaningless.\n# `[= ]5 passed`, not `^5 passed` (the summary is inside an `=====`\n# banner) and not a bare `5 passed` (which `15 passed` would satisfy).\n# Both wrong forms were tried against the real output before this one.\nif ! grep -qE \"[= ]5 passed\" /tmp/idem7445.txt; then\n  echo \"::error::#7445 idempotence gate did not run all 5 arms \u2014 tests were deselected or removed\"\n  exit 1\nfi\n"
       - name: "#2006 the vacuum-block signals, on a real server (real Postgres)"
         id: db_212_2006_the_vacuum_block_signals_on_a_real_
@@ -3924,7 +3941,7 @@ jobs:
         # connection AND being enforced, and the dead-tuple read returning no row
         # and no error — the reachable absence whose mishandling got the first
         # candidate for this issue rejected.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_vacuum_block_signals_2006_real_postgres.py \\\n  -v -rs 2>&1 | tee /tmp/vacuum2006.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/vacuum2006.txt; then\n  echo \"::error::#2006 vacuum-signal gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n# A skip check cannot see a DESELECTION, and most arms here are\n# satisfied by a rail that reports everything: losing the cross-role\n# xid arm specifically would leave this step green and meaningless.\n# `[= ]12 passed`, not `^12 passed` (the summary sits inside an `=====`\n# banner) and not a bare `12 passed` (which `112 passed` satisfies).\nif ! grep -qE \"[= ]13 passed\" /tmp/vacuum2006.txt; then\n  echo \"::error::#2006 vacuum-signal gate did not run all 13 arms \u2014 tests were deselected or removed\"\n  exit 1\nfi\n"
       - name: "#6977 diacritic search fold, three rails (real Postgres)"
         id: db_213_6977_diacritic_search_fold_three_rails_r
@@ -3949,7 +3966,7 @@ jobs:
         # Same skip detection as every gate in this job: pytest exits 0 when
         # each test skips, and a gate that silently did not run reads exactly
         # like one that passed.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_diacritic_fold_pg_6977.py \\\n  -v -rs 2>&1 | tee /tmp/diacriticfold.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/diacriticfold.txt; then\n  echo \"::error::#6977 diacritic fold contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#9836 'ohio st' finds Ohio State, its game and both venues' markets (real Postgres)"
         id: db_214_9836_ohio_st_finds_ohio_state_its_game_a
@@ -3959,7 +3976,7 @@ jobs:
         # word test onto the ILIKE, so only Postgres can show `st` failing to be
         # a word of "Ohio State Buckeyes". Strawman on master fails 4 ship cases;
         # removing either half of the fix alone fails 5-6.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_college_state_abbrev_pg_9836.py \\\n  -v -rs 2>&1 | tee /tmp/collegestate.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/collegestate.txt; then\n  echo \"::error::#9836 college St. contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#9859 'sf giants' cards the San Francisco Giants and leads with their game (real Postgres)"
         id: db_215_9859_sf_giants_cards_the_san_francisco_g
@@ -3968,7 +3985,7 @@ jobs:
         # games, not 49ers @ New York Giants. The Teams gate is pure FTS and
         # `angels` stemming to the stem of "Angeles" is a Postgres fact. The
         # in-rig strawman proves the cases measure the fix.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_city_abbrev_pg_9859.py \\\n  -v -rs 2>&1 | tee /tmp/cityabbrev.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/cityabbrev.txt; then\n  echo \"::error::#9859 city-abbreviation contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "'oscars' lists no fighter named Oscar as a game, on the page or the dropdown (real Postgres)"
         id: db_216_oscars_lists_no_fighter_named_oscar_as_a
@@ -3977,7 +3994,7 @@ jobs:
         # match (`%oscar%` inside "Boscardin") as the dropdown's second row. The
         # ILIKE and the `oscars` -> `oscar` stem are Postgres facts. The in-rig
         # strawman proves the cases measure the fix.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_award_plural_event_arm_pg.py \\\n  -v -rs 2>&1 | tee /tmp/awardplural.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/awardplural.txt; then\n  echo \"::error::award-plural event-arm contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#9897 'chicago' puts Sunday's Bears game with the week's games (real Postgres)"
         id: db_217_9897_chicago_puts_sunday_s_bears_game_wi
@@ -3986,7 +4003,7 @@ jobs:
         # not under basketball a month out. The teams window's `ts_rank_cd` over
         # name + aliases is what puts the Bears seventh, a Postgres fact. The
         # in-rig strawman proves the cases measure the fix.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_city_lead_tier_pg_9897.py \\\n  -v -rs 2>&1 | tee /tmp/cityleadtier.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/cityleadtier.txt; then\n  echo \"::error::#9897 city lead-tier contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#9940 'new york' leads with this week's games, not the city-twice ones (real Postgres)"
         id: db_218_9940_new_york_leads_with_this_week_s_gam
@@ -3995,7 +4012,7 @@ jobs:
         # counts the city's words twice. `ts_rank_cd` over the weighted
         # team-name vectors is the mechanism, a Postgres fact. The in-rig
         # strawman proves the cases measure the fix.
-        if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_city_rank_ties_pg_9940.py \\\n  -v -rs 2>&1 | tee /tmp/cityrankties.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/cityrankties.txt; then\n  echo \"::error::#9940 city rank-ties contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#10024 'dodgers world series' reaches the World Series board, not No results (real Postgres)"
         id: db_219_10024_dodgers_world_series_reaches_the_w
@@ -5207,6 +5224,15 @@ jobs:
           path: /tmp/flaky-retries.txt
           if-no-files-found: ignore
           retention-days: 8
+      - name: "#12252 shared tail 3 — upload this attempt's 55-A retries for the flake sentinel"
+        id: db_flaky_retries_upload_3
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: flaky-retries-shared-tail-3-${{ github.run_attempt }}
+          path: /tmp/flaky-retries.txt
+          if-no-files-found: ignore
+          retention-days: 8
       - name: Summarize database integration failures
         id: database_integration_summary
         if: ${{ !cancelled() }}
@@ -5628,6 +5654,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          filter: blob:none
       - name: Post-deploy smoke rollback check (#13283, Ruling 394c)
         env:
           AUTO_ROLLBACK_ENABLED: ${{ vars.AUTO_ROLLBACK_ENABLED }}
@@ -5642,5 +5669,6 @@ jobs:
           python3 .github/scripts/post_deploy_smoke_rollback.py \
             --execute \
             --base-url https://api.bainluck.com \
+            --initial-delay-seconds 10 \
             --expected-sha "$EXPECTED_SHA" \
             --prev-sha "$PREV_LIVE_SHA"

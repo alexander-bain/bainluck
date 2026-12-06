@@ -36,20 +36,21 @@ def _worker() -> dict:
     return yaml.safe_load(CI.read_text())["jobs"]["database-integration"]
 
 
-#: Fable, Nov 18: the shared tail runs on two runners, split at #4586's full schema reset.
-#: Both halves are the shared tail; no other group retries.
-TAIL_GROUPS = ("shared-tail", "shared-tail-2")
+#: Fable, Nov 18 / Dec 5 (#668): the shared tail runs on three runners
+#: (split at #4586's and #1927's full schema resets). All three halves are the
+#: shared tail; no other group retries.
+TAIL_GROUPS = ("shared-tail", "shared-tail-2", "shared-tail-3")
 
 
 def _addopts_for(group: str) -> str:
     expr = _worker()["env"]["PYTEST_ADDOPTS"]
     m = re.fullmatch(
-        r"\$\{\{ \(matrix\.group == '([\w-]+)' \|\| matrix\.group == '([\w-]+)'\) && '([^']*)' \|\| '' \}\}",
+        r"\$\{\{ \(matrix\.group == '([\w-]+)' \|\| matrix\.group == '([\w-]+)' \|\| matrix\.group == '([\w-]+)'\) && '([^']*)' \|\| '' \}\}",
         expr,
     )
     assert m, f"PYTEST_ADDOPTS is not the reviewed shared-tail expression: {expr!r}"
-    assert (m.group(1), m.group(2)) == TAIL_GROUPS, expr
-    return m.group(3) if group in TAIL_GROUPS else ""
+    assert (m.group(1), m.group(2), m.group(3)) == TAIL_GROUPS, expr
+    return m.group(4) if group in TAIL_GROUPS else ""
 
 
 def test_only_the_shared_tail_retries_and_only_once():
@@ -61,11 +62,12 @@ def test_only_the_shared_tail_retries_and_only_once():
 
 
 def test_each_tail_runner_installs_the_same_pinned_plugin_before_its_first_test():
-    """Both tail runners retry, so each installs the identical pinned wheel before its tests."""
+    """All three tail runners retry, so each installs the identical pinned wheel before its tests."""
     steps = _worker()["steps"]
     names = [s.get("name") for s in steps]
     for group, plugin in (("shared-tail", PLUGIN_STEP),
-                          ("shared-tail-2", PLUGIN_STEP.replace("shared tail ", "shared tail 2 "))):
+                          ("shared-tail-2", PLUGIN_STEP.replace("shared tail ", "shared tail 2 ")),
+                          ("shared-tail-3", PLUGIN_STEP.replace("shared tail ", "shared tail 3 "))):
         step = next(s for s in steps if s.get("name") == plugin)
         assert f"matrix.group == '{group}' " in step["if"]
         assert step["run"] == next(s for s in steps if s.get("name") == PLUGIN_STEP)["run"]
