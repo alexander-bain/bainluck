@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 
 import pytest
@@ -32,7 +32,15 @@ def _array_on_sqlite(type_, compiler, **kw):
     return "TEXT"
 
 
-def _obs(source: str, value: float | None, bag: dict, *, rev: int = 1) -> dict:
+def _obs(
+    source: str,
+    value: float | None,
+    bag: dict,
+    *,
+    rev: int = 1,
+    evidence: dict | None = None,
+    publication_writer: str | None = None,
+) -> dict:
     return {
         "source": source,
         "value": value,
@@ -42,7 +50,8 @@ def _obs(source: str, value: float | None, bag: dict, *, rev: int = 1) -> dict:
         "returned_sources": dict(bag),
         "metadata_keys": [],
         "prior_txn_row_write": False,
-        "evidence": None,
+        "evidence": evidence,
+        "publication_writer": publication_writer,
     }
 
 
@@ -97,6 +106,8 @@ def _seed_event_and_kept_pub(
     status: str,
     espn_win_prob_home: float | None,
     opening_home_probability: float | None,
+    evidence: dict | None = None,
+    recorded_at: datetime | None = None,
 ) -> dict:
     sport = Sport(id=1, key="basketball_nba", name="NBA", group="Basketball", active=True)
     event = Event(
@@ -120,9 +131,10 @@ def _seed_event_and_kept_pub(
         status=status,
         espn_win_prob_home=espn_win_prob_home,
         opening_home_probability=opening_home_probability,
-        observations=[_obs("betting", None, sources, rev=rev)],
+        observations=[_obs("betting", None, sources, rev=rev, evidence=evidence)],
         queued_frame=None,
     )
+    recorded_at = recorded_at or datetime.now(timezone.utc)
     with Session(engine) as s:
         if s.get(Sport, 1) is None:
             s.add(sport)
@@ -130,8 +142,8 @@ def _seed_event_and_kept_pub(
         s.add(
             ProbabilityPublication(
                 **pub,
-                txn_started_at=datetime.now(timezone.utc),
-                recorded_at=datetime.now(timezone.utc),
+                txn_started_at=recorded_at - timedelta(seconds=1),
+                recorded_at=recorded_at,
             )
         )
         s.commit()
@@ -231,8 +243,11 @@ def test_same_blend_mismatch_is_counted_and_summarized_at_info_never_error(
         pp._reset_divergent_log_state_for_tests()
 
 
+@pytest.mark.parametrize(
+    "evidence,kept_writer", [(None, "unknown"), ({"rule": "median"}, "odds_poll")]
+)
 def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blends(
-    monkeypatch, caplog
+    monkeypatch, caplog, evidence, kept_writer
 ):
     pp._reset_divergent_log_state_for_tests()
     _install_sqlite_conflict_handler(monkeypatch)
@@ -240,6 +255,7 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
     engine = _sqlite_session_factory()
     try:
         bag = {"kalshi": 0.8, "betting": 0.4}
+        kept_recorded_at = datetime(2000, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
         kept_pub = _seed_event_and_kept_pub(
             engine,
             event_id=99001,
@@ -248,6 +264,8 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
             status="live",
             espn_win_prob_home=None,
             opening_home_probability=None,
+            evidence=evidence,
+            recorded_at=kept_recorded_at,
         )
         # Status flips live -> completed without rev moving; kalshi drops out so blend shifts 0.6 -> 0.4.
         with Session(engine) as s:
@@ -255,7 +273,9 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
             ev.status = "completed"
             s.commit()
 
-        obs = _obs("stat_model", None, bag, rev=2)
+        obs = _obs(
+            "stat_model", None, bag, rev=2, publication_writer="espn_game_sync"
+        )
         caplog.clear()
         with Session(engine) as s:
             counts1 = pp.record_committing_publications(s, [(99001, obs, None)])
@@ -273,6 +293,10 @@ def test_blend_change_logs_error_once_per_event_rev_refused_hash_with_both_blend
         assert "refused_blend=0.4" in msg
         assert "kept_status=live" in msg
         assert "refused_status=completed" in msg
+        assert f"kept_writer={kept_writer} " in msg
+        assert "refused_writer=espn_game_sync " in msg
+        assert "kept_tier=sources refused_tier=sources" in msg
+        assert "kept_recorded_at=2000-01-02T03:04:05 " in msg
         assert "blend" in msg
         assert "status" in msg
         assert kept_pub["payload_sha256"] in msg
@@ -448,6 +472,108 @@ def test_conflict_missing_existing_row_is_counted_under_its_own_key(
         assert counts["conflict_missing"] == 1
         assert counts["divergent"] == 0
         assert "no existing row" in caplog.text
+    finally:
+        engine.dispose()
+        pp._reset_divergent_log_state_for_tests()
+
+
+def test_withdrawal_from_opening_tier_bumps_rev_without_error_and_repeats_idempotently(
+    monkeypatch, caplog
+):
+    pp._reset_divergent_log_state_for_tests()
+    _install_sqlite_conflict_handler(monkeypatch)
+    caplog.set_level(logging.INFO, logger=_LOGGER)
+    engine = _sqlite_session_factory()
+    try:
+        # Simulate a legacy pre-#12855 opening-tier row stored at rev=0 while the
+        # current codebase computes (None, None) for the same empty source bag.
+        with Session(engine) as s:
+            s.add(Sport(id=1, key="basketball_nba", name="NBA", group="Basketball", active=True))
+            s.add(
+                Event(
+                    id=99105,
+                    sport_id=1,
+                    external_id="ext_99105",
+                    home_team_name="Home",
+                    away_team_name="Away",
+                    commence_time=datetime.now(timezone.utc),
+                    status="scheduled",
+                    opening_home_probability=0.58,
+                    win_probability_sources={},
+                    win_probability_sources_rev=0,
+                    box_score_data={},
+                )
+            )
+            s.add(
+                ProbabilityPublication(
+                    event_id=99105,
+                    rev=0,
+                    schema_version=pp.SCHEMA_VERSION,
+                    sources={},
+                    event_status="scheduled",
+                    blend_inputs={"espn_win_prob_home": None, "opening_home_probability": 0.58},
+                    blend_probability=0.58,
+                    blend_tier="opening",
+                    blend_method=pp.BLEND_METHOD,
+                    source_clocks={},
+                    removed_sources=[],
+                    observations=[_obs("betting", None, {}, rev=0)],
+                    coverage=pp.COVERAGE_COMPLETE,
+                    uncovered_keys=[],
+                    unobserved_bumps=0,
+                    prior_txn_row_write=False,
+                    queued_frame=None,
+                    queued_frame_matches=None,
+                    payload_sha256="legacy_opening_sha",
+                    txn_started_at=datetime.now(timezone.utc),
+                    recorded_at=datetime.now(timezone.utc),
+                )
+            )
+            s.commit()
+
+        obs0 = _obs("betting", None, {}, rev=0)
+        caplog.clear()
+        with Session(engine) as s:
+            ev = s.get(Event, 99105)
+            counts1 = pp.record_committing_publications(s, [(99105, obs0, None)])
+            assert ev.win_probability_sources_rev == 1
+            s.commit()
+
+        assert counts1["withdrawn"] == 1
+        assert counts1["inserted"] == 1
+        assert counts1["divergent"] == 0
+        assert counts1["divergent_blend_changed"] == 0
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        info_msgs = [
+            r.getMessage() for r in caplog.records if r.name == _LOGGER and r.levelno == logging.INFO
+        ]
+        assert len(info_msgs) == 1
+        assert "recorded withdrawal at new rev" in info_msgs[0]
+        assert "old_rev=0 new_rev=1" in info_msgs[0]
+
+        with Session(engine) as s:
+            rows = (
+                s.query(ProbabilityPublication)
+                .filter(ProbabilityPublication.event_id == 99105)
+                .order_by(ProbabilityPublication.rev)
+                .all()
+            )
+            assert [r.rev for r in rows] == [0, 1]
+            assert float(rows[0].blend_probability) == pytest.approx(0.58)
+            assert rows[1].blend_probability is None
+            assert rows[1].blend_tier is None
+            assert rows[1].coverage == pp.COVERAGE_COMPLETE
+
+        # Second write at bumped rev=1 is idempotent: no new bump, no extra row, no ERROR.
+        caplog.clear()
+        obs1 = _obs("betting", None, {}, rev=1)
+        with Session(engine) as s:
+            counts2 = pp.record_committing_publications(s, [(99105, obs1, None)])
+            s.commit()
+        assert counts2["idempotent"] == 1
+        assert counts2["withdrawn"] == 0
+        assert counts2["divergent"] == 0
+        assert not [r for r in caplog.records if r.name == _LOGGER]
     finally:
         engine.dispose()
         pp._reset_divergent_log_state_for_tests()

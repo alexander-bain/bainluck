@@ -5,7 +5,7 @@ The gauge plan §5 (on #11850) asks for, as one task summary in task metrics:
 * ``events_with_line`` — events that started in the last 24 h with a sportsbook
   line (a ``betting`` value in ``win_probability_sources``);
 * ``with_row_by_t_minus_1h`` / ``with_row_by_start`` — how many of those have a
-  ``probability_publications`` row recorded at or before T-1h / the start;
+  numeric ``probability_publications`` row recorded at or before T-1h / the start;
 * ``table_bytes`` — the table's total size (``pg_total_relation_size``, no
   scan), and ``projected_month_bytes`` — the growth since the previous run's
   sample (kept in Redis), scaled to 30 days. No table scan anywhere: the rows
@@ -39,10 +39,12 @@ SELECT
   COUNT(*) FILTER (WHERE EXISTS (
     SELECT 1 FROM probability_publications p
     WHERE p.event_id = e.id AND p.recorded_at <= e.commence_time - INTERVAL '1 hour'
+      AND p.blend_probability BETWEEN 0.0 AND 1.0
   )) AS with_row_by_t_minus_1h,
   COUNT(*) FILTER (WHERE EXISTS (
     SELECT 1 FROM probability_publications p
     WHERE p.event_id = e.id AND p.recorded_at <= e.commence_time
+      AND p.blend_probability BETWEEN 0.0 AND 1.0
   )) AS with_row_by_start
 FROM events e
 WHERE e.commence_time > CAST(:now AS timestamptz) - INTERVAL '24 hours'

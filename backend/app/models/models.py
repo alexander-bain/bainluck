@@ -4167,6 +4167,64 @@ class GuessReturnCount(Base):
     )
 
 
+class GuessRodeoCard(Base):
+    """Curated Rodeo card entry backed by an open market outcome (#14919, 671: A).
+
+    Stores ONLY market/outcome identity, immutable statement wording, topic/tags,
+    active flag, and curation version — never stored probabilities or player/device/IP columns.
+    """
+
+    __tablename__ = "guess_rodeo_cards"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    market_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("futures_markets.id", ondelete="CASCADE"), nullable=False
+    )
+    outcome_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("futures_outcomes.id", ondelete="CASCADE"), nullable=False
+    )
+    prompt: Mapped[str] = mapped_column(String(120), nullable=False)
+    sub: Mapped[str] = mapped_column(
+        String(200), nullable=False, default="", server_default=text("''")
+    )
+    topic: Mapped[str] = mapped_column(String(32), nullable=False)
+    tags: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        onupdate=func.now(),
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "market_id",
+            "outcome_id",
+            name="uq_guess_rodeo_cards_market_outcome",
+        ),
+        Index("ix_guess_rodeo_cards_active_topic", "active", "topic"),
+        Index("ix_guess_rodeo_cards_market_id", "market_id"),
+    )
+
+
 class CuFactLabel(Base):
     """Human fact-labeling and blind dual-rater agreement record (#13900).
 
