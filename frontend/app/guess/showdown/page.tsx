@@ -8,18 +8,21 @@
 // chance to win. It is played side by side with today's game (/guess) before
 // one of the two is chosen.
 //
-// Stage one, on purpose: the cards come from the Rodeo's fixed starter bank and
-// nothing leaves the device.
+// Stage one, on purpose: the cards come from the Rodeo's fixed starter bank. The
+// names and the guesses never leave the device; a game started and a game
+// finished are counted (how many players, whether Pure Luck won) and the page
+// says so.
 
 import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
-import { dealOrder, oneDecimal, type RodeoCard } from "@/lib/guess/rodeo";
+import { oneDecimal, type RodeoCard } from "@/lib/guess/rodeo";
 import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
 import {
   averageMiss,
+  dealRound,
   luckPool,
   MAX_NAME_LENGTH,
   MAX_PLAYERS,
@@ -30,6 +33,7 @@ import {
   SHOWDOWN_CARDS,
   shownChance,
   standingsByAverage,
+  unseenCount,
   winChances,
   winners,
 } from "@/lib/guess/showdown";
@@ -43,6 +47,7 @@ const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 type Phase = "setup" | "guess" | "reveal" | "final";
 
 const POOL = luckPool(RODEO_BANK.map((c) => c.answer));
+const BANK_IDS = RODEO_BANK.map((c) => c.id);
 /** The estimate wobbles a point or two between plays of the same game; a change smaller than this is not said. */
 const MIN_CHANGE_SHOWN = 3;
 
@@ -70,7 +75,7 @@ function Board({
           <tr className="align-bottom text-xs font-black uppercase tracking-wide text-text-secondary">
             <th className="py-1 pr-1">Player</th>
             {said && <th className="py-1 pl-2 text-right">This card</th>}
-            <th className="py-1 pl-2 text-right">Average</th>
+            <th className="py-1 pl-2 text-right">Average miss</th>
             {cardsRemain && <th className="py-1 pl-2 text-right">Chance to win</th>}
           </tr>
         </thead>
@@ -120,6 +125,9 @@ export default function ShowdownPage() {
   const [index, setIndex] = useState(0);
   const [guesses, setGuesses] = useState<number[]>([]);
   const [history, setHistory] = useState<number[][]>([]);
+  // Every card this table has been dealt since the page opened, so the next
+  // round deals the ones it has not seen first.
+  const [seen, setSeen] = useState<string[]>([]);
 
   const players = seats.filter((s) => !s.isLuck).length;
   const card = cards[index];
@@ -127,16 +135,17 @@ export default function ShowdownPage() {
   const start = useCallback(() => {
     const names = typed.map((t, i) => seatName(t, i));
     const fresh: Seat[] = [...names.map((name) => ({ name, misses: [], isLuck: false })), { name: PURE_LUCK, misses: [], isLuck: true }];
-    const order = dealOrder(RODEO_BANK.length).slice(0, SHOWDOWN_CARDS);
+    const dealt = dealRound(BANK_IDS, seen).map((i) => RODEO_BANK[i]);
     setSeats(fresh);
-    setCards(order.map((i) => RODEO_BANK[i]));
+    setCards(dealt);
+    setSeen([...seen, ...dealt.map((c) => c.id)]);
     setIndex(0);
     setGuesses(names.map(() => PURE_LUCK_GUESS));
     setHistory([winChances(fresh, SHOWDOWN_CARDS, POOL)]);
     setPhase("guess");
     trackGuessShowdownStart({ player_count: typed.length });
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [typed]);
+  }, [seen, typed]);
 
   const show = useCallback(() => {
     const next = seats.map((seat, i) => ({
@@ -304,7 +313,7 @@ export default function ShowdownPage() {
               </h2>
               <p className="text-base text-text-primary">The lowest average wins.</p>
               <button type="button" className={PRIMARY} onClick={start} data-testid="showdown-again">
-                Same players, ten new cards
+                {unseenCount(BANK_IDS, seen) >= SHOWDOWN_CARDS ? "Same players, ten new cards" : "Same players, ten more cards"}
               </button>
               <button type="button" className={`${QUIET} w-full`} onClick={() => setPhase("setup")} data-testid="showdown-change">
                 Change players
@@ -315,7 +324,7 @@ export default function ShowdownPage() {
         )}
 
         <p className="text-sm text-text-secondary">
-          A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. Nothing here leaves this device.
+          A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. The names and the guesses stay on this device. Games are counted with no name on them.
         </p>
         <p className="text-center">
           <Link href="/guess/start" className="text-base font-bold text-text-primary underline">

@@ -1,0 +1,353 @@
+// /guess/start, /guess/rodeo and /guess/showdown (#14919) — CARDS AND WORDS A
+// FIRST-TIME READER CANNOT TRIP ON.
+//
+// The Checker read all 75 starter cards and every line on the three pages
+// before strangers were sent to them. What it found, and what is pinned here so
+// the same kind of thing cannot come back:
+//   1. A card that names a month names its year; a title game names its
+//      edition; "this year" is never printed. A card taken out stays out.
+//   2. A page that counts plays does not say that nothing leaves the device.
+//      It says what stays (names, guesses, runs) and that plays are counted.
+//   3. "Ten new cards" is true: a second round deals cards the table has not
+//      seen, and the button stops saying "new" when the bank has run short.
+//   4. A miss carries its unit, and the front door says what a handicap is.
+//   5. The lines under the handicap use plain words, not a bettor's.
+//
+// The pages are mounted and tapped where the fault lived between two pieces of
+// state (a second round; a line that changes with the number of cards played).
+
+import { minimalDom } from "../helpers/minimalDom";
+import fs from "fs";
+import path from "path";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+import RodeoPage from "@/app/guess/rodeo/page";
+import ShowdownPage from "@/app/guess/showdown/page";
+import StartPage from "@/app/guess/start/page";
+import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
+import { insightLines, MIN_CARDS_FOR_A_LEAN, type RodeoPlay, type RodeoTopic } from "@/lib/guess/rodeo";
+import { RODEO_BANK } from "@/lib/guess/rodeoBank";
+import { saveRodeo } from "@/lib/guess/rodeoStorage";
+import { dealRound, SHOWDOWN_CARDS, unseenCount } from "@/lib/guess/showdown";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("@/lib/guess/analytics");
+
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+type DomNode = {
+  tagName?: string;
+  textContent: string;
+  childNodes: DomNode[];
+  parentNode?: { removeChild?: (node: DomNode) => void } | null;
+  [extra: string]: unknown;
+};
+
+type MinimalDocument = {
+  createElement: (tag: string) => DomNode;
+  body: { appendChild: (node: DomNode) => void };
+};
+
+const minimalDoc = minimalDom.document as unknown as MinimalDocument;
+
+const store = new Map<string, string>();
+const localStorageShim = {
+  getItem: (k: string) => (store.has(k) ? (store.get(k) as string) : null),
+  setItem: (k: string, v: string) => {
+    store.set(k, String(v));
+  },
+  removeItem: (k: string) => {
+    store.delete(k);
+  },
+  clear: () => {
+    store.clear();
+  },
+};
+
+const win = (globalThis as unknown as { window?: Record<string, unknown> }).window ?? {};
+Object.assign(win, { localStorage: localStorageShim, scrollTo: jest.fn() });
+(globalThis as unknown as { window: Record<string, unknown> }).window = win;
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function walk(node: DomNode): DomNode[] {
+  return [node, ...node.childNodes.flatMap((child) => walk(child))];
+}
+
+function byTestId(container: DomNode, testId: string): DomNode | undefined {
+  return walk(container).find((node) => node["data-testid"] === testId);
+}
+
+async function settle(rounds = 3): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+async function tap(container: DomNode, testId: string): Promise<void> {
+  const node = byTestId(container, testId);
+  expect({ testId, found: node !== undefined }).toEqual({ testId, found: true });
+  const propsKey = Object.keys(node as DomNode).find((k) => k.startsWith("__reactProps$"));
+  const onClick = propsKey ? ((node as DomNode)[propsKey] as { onClick?: () => void }).onClick : undefined;
+  expect({ testId, tappable: typeof onClick }).toEqual({ testId, tappable: "function" });
+  await act(async () => {
+    onClick?.();
+  });
+  await settle();
+}
+
+let host: DomNode;
+let root: Root | null = null;
+
+async function mount(page: React.ReactElement, before?: () => void): Promise<void> {
+  localStorageShim.clear();
+  before?.();
+  host = minimalDoc.createElement("div");
+  minimalDoc.body.appendChild(host);
+  await act(async () => {
+    root = createRoot(host as unknown as Element);
+    root.render(page);
+  });
+  await settle();
+}
+
+afterEach(async () => {
+  if (root) {
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+  }
+  host?.parentNode?.removeChild?.(host);
+});
+
+const FRONTEND = path.resolve(__dirname, "../..");
+const read = (relative: string) => fs.readFileSync(path.join(FRONTEND, relative), "utf8");
+
+const MONTH =
+  /\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/;
+const YEAR = /\b20\d\d\b/;
+
+describe("the starter bank, after every card was read", () => {
+  it("names the year on every card that names a month", () => {
+    for (const card of RODEO_BANK) {
+      if (!MONTH.test(card.prompt)) continue;
+      expect({ id: card.id, prompt: card.prompt, hasYear: YEAR.test(card.prompt) }).toEqual({
+        id: card.id,
+        prompt: card.prompt,
+        hasYear: true,
+      });
+    }
+    // The four that were written without one.
+    const prompts = RODEO_BANK.map((c) => c.prompt);
+    expect(prompts).toContain("The U.S. government shuts down by December 12, 2026");
+    expect(prompts).toContain("NVIDIA stock closes above $140 at the end of December 2026");
+    expect(prompts).toContain("The Bank of England leaves rates alone in March 2027");
+    expect(prompts).toContain("The Bank of Canada raises rates a quarter point in December 2026");
+  });
+
+  it("never dates a card from where the reader stands: no \"this year\", \"this season\" or \"this month\"", () => {
+    for (const card of RODEO_BANK) {
+      expect({ id: card.id, relative: /\bthis (year|season|month|week)\b/i.test(`${card.prompt} ${card.sub}`) }).toEqual({
+        id: card.id,
+        relative: false,
+      });
+    }
+  });
+
+  it("names the edition of a title game, and the season of a league table", () => {
+    const superBowl = RODEO_BANK.filter((c) => /win.*Super Bowl/.test(c.prompt));
+    expect(superBowl.length).toBeGreaterThanOrEqual(3);
+    for (const card of superBowl) {
+      expect({ id: card.id, edition: /Super Bowl [LXVI]+\b/.test(card.prompt) }).toEqual({ id: card.id, edition: true });
+    }
+    const leaguePhase = RODEO_BANK.filter((c) => /league phase/.test(c.prompt));
+    expect(leaguePhase.length).toBeGreaterThanOrEqual(3);
+    for (const card of leaguePhase) {
+      expect({ id: card.id, season: /2026-27 season/.test(card.sub) }).toEqual({ id: card.id, season: true });
+    }
+  });
+
+  it("keeps a card that was taken out, out: an id is never used twice", () => {
+    const takenOut = [
+      "r056", "r058", "r060", // before the first merge
+      "r020", "r021", "r033", "r036", "r052", "r053", "r059", "r067", "r069", "r074", // after the read
+    ];
+    const ids = new Set(RODEO_BANK.map((c) => c.id));
+    for (const id of takenOut) expect({ id, dealt: ids.has(id) }).toEqual({ id, dealt: false });
+    expect(RODEO_BANK).toHaveLength(65);
+  });
+
+  it("still passes the site's copy bans on every card", () => {
+    for (const card of RODEO_BANK) {
+      expect({ id: card.id, hits: findBannedCopy(`${card.prompt}. ${card.sub}.`, ALL_COPY_BANS) }).toEqual({ id: card.id, hits: [] });
+    }
+  });
+});
+
+describe("a page that counts plays says so", () => {
+  // The fault: Showdown printed "Nothing here leaves this device" and the Rodeo
+  // "Your runs and your handicap stay on this device" after counting went in.
+  // Names and guesses do stay; a count of plays, a run's length and a handicap
+  // are sent with no name on them.
+  const pagesThatCount = ["app/guess/rodeo/page.tsx", "app/guess/showdown/page.tsx", "app/guess/start/page.tsx"].filter((file) =>
+    /from "@\/lib\/guess\/analytics"/.test(read(file)),
+  );
+
+  it("covers the Rodeo and Showdown, which both count", () => {
+    expect(pagesThatCount).toEqual(expect.arrayContaining(["app/guess/rodeo/page.tsx", "app/guess/showdown/page.tsx"]));
+  });
+
+  it("never prints that nothing leaves the device on a page that counts", () => {
+    for (const file of pagesThatCount) {
+      const code = read(file);
+      expect({ file, saysNothingLeaves: /nothing (here )?leaves (this|the|your) device/i.test(code.replace(/^\s*\/\/.*$/gm, "")) }).toEqual({
+        file,
+        saysNothingLeaves: false,
+      });
+    }
+  });
+
+  it("the Rodeo says what is saved on the device and that plays are counted", async () => {
+    await mount(<RodeoPage />);
+    expect(host.textContent).toContain("Your runs and your handicap are saved on this device, with no account.");
+    expect(host.textContent).toContain("Plays are counted with no name on them.");
+    expect(host.textContent).not.toContain("stay on this device");
+  });
+
+  it("Showdown says the names and guesses stay and that games are counted", async () => {
+    await mount(<ShowdownPage />);
+    expect(host.textContent).toContain("The names and the guesses stay on this device.");
+    expect(host.textContent).toContain("Games are counted with no name on them.");
+  });
+});
+
+describe("Showdown: ten new cards means ten new cards", () => {
+  const ids = RODEO_BANK.map((c) => c.id);
+
+  it("deals a round from the cards the table has not seen, for as long as there are ten", () => {
+    const first = dealRound(ids, []).map((i) => ids[i]);
+    expect(new Set(first).size).toBe(SHOWDOWN_CARDS);
+    const second = dealRound(ids, first).map((i) => ids[i]);
+    expect(second.filter((id) => first.includes(id))).toEqual([]);
+    expect(unseenCount(ids, [...first, ...second])).toBe(ids.length - 2 * SHOWDOWN_CARDS);
+  });
+
+  it("when fewer than ten are left unseen, deals those first and fills from the rest", () => {
+    const unseen = ids.slice(0, 4);
+    const seen = ids.slice(4);
+    const round = dealRound(ids, seen).map((i) => ids[i]);
+    expect(round).toHaveLength(SHOWDOWN_CARDS);
+    expect([...round.slice(0, 4)].sort()).toEqual([...unseen].sort());
+    expect(unseenCount(ids, seen)).toBe(4);
+  });
+
+  it("the button says \"new\" only while that is true", () => {
+    const code = read("app/guess/showdown/page.tsx");
+    expect(code).toContain('unseenCount(BANK_IDS, seen) >= SHOWDOWN_CARDS ? "Same players, ten new cards" : "Same players, ten more cards"');
+    // The round is dealt through the one function that knows what was seen.
+    expect(code).toContain("dealRound(BANK_IDS, seen)");
+    expect(code).not.toMatch(/dealOrder\(/);
+  });
+
+  it("played twice in a row on the real page, the second ten share no card with the first", async () => {
+    await mount(<ShowdownPage />);
+    const cardOnScreen = (): string => {
+      const text = byTestId(host, "showdown-card")?.textContent ?? "";
+      const matches = RODEO_BANK.filter((c) => text.includes(c.prompt));
+      expect({ text: text.slice(0, 60), matches: matches.length }).toEqual({ text: text.slice(0, 60), matches: 1 });
+      return matches[0].id;
+    };
+    const playRound = async (): Promise<string[]> => {
+      const dealt: string[] = [];
+      for (let card = 0; card < SHOWDOWN_CARDS; card += 1) {
+        dealt.push(cardOnScreen());
+        await tap(host, "showdown-show");
+        await tap(host, "showdown-next");
+      }
+      return dealt;
+    };
+
+    await tap(host, "showdown-start");
+    const first = await playRound();
+    expect(byTestId(host, "showdown-again")?.textContent).toBe("Same players, ten new cards");
+    // The board names its number: an average of what, said in the header.
+    expect(host.textContent).toContain("Average miss");
+
+    await tap(host, "showdown-again");
+    const second = await playRound();
+    expect(new Set([...first, ...second]).size).toBe(2 * SHOWDOWN_CARDS);
+  });
+});
+
+describe("a miss carries its unit, and the front door says what a handicap is", () => {
+  it("the front door's Rodeo row says 20 points and what the handicap is", async () => {
+    await mount(<StartPage />);
+    await tap(host, "start-open-more");
+    const row = byTestId(host, "start-way-rodeo")?.textContent ?? "";
+    expect(row).toContain("Stay within 20 points of the world's number");
+    expect(row).toContain("Your handicap is your average miss: lower is better.");
+  });
+
+  it("the Rodeo says points in its rule and in its verdict, and names what starting over clears", async () => {
+    await mount(<RodeoPage />);
+    expect(host.textContent).toContain("Stay within 20 points of what the world thinks");
+    await tap(host, "rodeo-lock");
+    expect(byTestId(host, "rodeo-verdict")?.textContent).toMatch(/^(Safe\. )?Off by \d+ points?\./);
+    expect(byTestId(host, "rodeo-start-over")?.textContent).toBe("Start over: clear my runs and handicap");
+  });
+
+  it("the Rodeo's share words carry the unit too", () => {
+    expect(read("app/guess/rodeo/layout.tsx")).toContain("Stay within 20 points of what the world thinks");
+  });
+});
+
+describe("the lines under the handicap", () => {
+  const play = (topic: RodeoTopic, answer: number, guess: number): RodeoPlay => ({ cardId: `t-${topic}-${answer}-${guess}`, topic, answer, guess });
+
+  it("promises a line only when it can keep the promise", async () => {
+    // Before enough cards: says how many it takes, and "can", not "will".
+    await mount(<RodeoPage />);
+    await tap(host, "rodeo-lock");
+    expect(byTestId(host, "rodeo-no-insight")?.textContent).toBe(
+      `After ${MIN_CARDS_FOR_A_LEAN} cards this card can start saying what you do well and what costs you.`,
+    );
+  });
+
+  it("with enough cards and nothing worth a sentence, says that, and does not repeat the promise", async () => {
+    // Five cards in one topic, each guessed exactly: no lean, no second topic.
+    const even: RodeoPlay[] = [30, 40, 50, 60, 70].map((answer) => play("Sports", answer, answer));
+    expect(even).toHaveLength(MIN_CARDS_FOR_A_LEAN);
+    expect(insightLines(even)).toEqual([]);
+    await mount(<RodeoPage />, () => saveRodeo({ plays: even, best: 5 }));
+    expect(byTestId(host, "rodeo-insights")).toBeUndefined();
+    expect(byTestId(host, "rodeo-no-insight")?.textContent).toBe(
+      "Nothing stands out yet. Keep playing and this card says so when something does.",
+    );
+  });
+
+  it("says a lean in plain words, not a bettor's", () => {
+    const high = insightLines(Array.from({ length: 3 }, () => play("Sports", 10, 40)));
+    expect(high).toContain("You overrate unlikely things: when the world gives 20% or less, you guess 30.0 points too high.");
+    const low = insightLines(Array.from({ length: 3 }, () => play("Sports", 90, 60)));
+    expect(low).toContain("You underrate likely things: when the world gives 80% or more, you guess 30.0 points too low.");
+    for (const line of [...high, ...low]) {
+      expect({ line, bettorsWord: /long shot|favorite|underdog|sure thing/i.test(line) }).toEqual({ line, bettorsWord: false });
+      expect(findBannedCopy(line, ALL_COPY_BANS)).toEqual([]);
+    }
+  });
+});

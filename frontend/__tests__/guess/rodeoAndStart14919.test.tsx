@@ -163,7 +163,7 @@ describe("the Rodeo's rules", () => {
     expect(lines[0]).toBe("Your best topic is Sports: off by 5.0 on average over 3 cards.");
     expect(lines[1]).toBe("World and money costs you the most: off by 30.0 on average over 3 cards.");
     expect(lines).toContain("You guess high: 17.5 points over the world on average. Try sliding a little lower.");
-    expect(lines).toContain("Long shots catch you: on things the world gives 20% or less, you guess 30.0 points too high.");
+    expect(lines).toContain("You overrate unlikely things: when the world gives 20% or less, you guess 30.0 points too high.");
     for (const line of lines) expect(findBannedCopy(line, ALL_COPY_BANS)).toEqual([]);
   });
 
@@ -360,7 +360,7 @@ describe("what a first visit prints", () => {
     expect(text).toContain("50%");
     expect(text).toContain(NOT_BETTING);
     expect(text).toContain(`read at ${RODEO_BANK_READ} and do not update`);
-    expect(text).toContain("stay on this device");
+    expect(text).toContain("saved on this device");
     expect(html).toContain('data-testid="rodeo-lock"');
     expect(html).not.toContain('data-testid="rodeo-verdict"');
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
