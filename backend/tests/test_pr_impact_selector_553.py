@@ -94,6 +94,22 @@ def test_models_or_migration_requires_all_database_groups_before_merge(tmp_path)
         assert out["run_db_groups"] is True
 
 
+def test_db_group_manifest_or_runner_change_requires_all_database_groups_before_merge(tmp_path):
+    root = _plant_repo(tmp_path)
+    for path in (
+        ".github/ci-postgres-groups.json",
+        ".github/scripts/provision-pg-trgm.py",
+        ".github/scripts/run-pg-junit-gate.sh",
+    ):
+        out = pr_impact.analyze_pr_impact(root, [path], scope="full")
+        assert out["pr_mode"] == "full_pr", (path, out)
+        assert out["run_db_groups"] is True, (path, out)
+
+    unrelated = pr_impact.analyze_pr_impact(root, [".github/workflows/ci.yml"], scope="full")
+    assert unrelated["pr_mode"] == "full_pr"
+    assert unrelated["run_db_groups"] is False
+
+
 def test_native_ios_only_skips_shards_while_mixed_falls_back_to_full(tmp_path):
     repo = tmp_path / "gitrepo"
     repo.mkdir()

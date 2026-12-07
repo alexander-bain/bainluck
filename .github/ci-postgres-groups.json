@@ -14,7 +14,10 @@
     "Matchup last-meeting typeahead contract (real Postgres)",
     "Search settled-recency contract (real Postgres)",
     "Search split-terms sink (real Postgres)",
-    "Search club-schedule date order (real Postgres)",
+    "Search club-schedule date order (real Postgres)"
+  ],
+  "shared-2": [
+    "#10717 shared 2 \u2014 provision pg_trgm on the fresh database",
     "Search finished games newest-day first over the card leader (real Postgres)",
     "Search today's final right behind the next game (real Postgres)",
     "mnf / monday night football finds Monday night's NFL game (real Postgres)",

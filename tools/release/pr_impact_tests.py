@@ -9,9 +9,11 @@ Given a base..head commit range (`git diff --name-only --no-renames`):
    `docs/**`, `alex-inbox/**`, and root `*.md` consult the path-literal graph and
    return `none` only when no backend test references them; `.claude/` and
    `.Codex/` fail closed to `pr_mode=full_pr`.
-2. Any migration (`alembic` / `migrations`) or `backend/app/models/*` edit sets
-   `run_db_groups=true` and `pr_mode=full_pr` (runs every `database-integration`
-   group and all backend shards before merge).
+2. Any migration (`alembic` / `migrations`), `backend/app/models/*`,
+   `.github/ci-postgres-groups.json`, `.github/scripts/provision-pg-trgm.py`,
+   or `.github/scripts/run-pg-junit-gate.sh` edit sets `run_db_groups=true` and
+   `pr_mode=full_pr` (runs every `database-integration` group and all backend
+   shards before merge).
 3. Any change under `.github/`, `requirements*.txt`, `Procfile`, `runtime.txt`,
    `app.json`, any `conftest.py`, `*/__init__.py` under `backend/`,
    `backend/app/config/`, or global hubs (`main.py`, `database.py`, `celery_app.py`)
@@ -447,7 +449,12 @@ def analyze_pr_impact(
         return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": True}
 
     run_db_groups = any(
-        _is_test_module(p) and is_pg_only_test(p.removeprefix("backend/"))
+        p in (
+            ".github/ci-postgres-groups.json",
+            ".github/scripts/provision-pg-trgm.py",
+            ".github/scripts/run-pg-junit-gate.sh",
+        )
+        or (_is_test_module(p) and is_pg_only_test(p.removeprefix("backend/")))
         for p in clean_changed
     )
     force_full_pr = any(_forces_full_pr(p) for p in clean_changed)

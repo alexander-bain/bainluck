@@ -713,7 +713,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [shared, shared-middle, shared-middle-2, shared-tail, isolated, shared-suffix, shared-tail-2, shared-tail-3]
+        group: [shared, shared-2, shared-middle, shared-middle-2, shared-tail, isolated, shared-suffix, shared-tail-2, shared-tail-3]
     # #5007 — the recall rail exercises backend search. A candidate confined to
     # `frontend/` and touching no cross-tier path cannot change what it measures.
     needs: change-scope
@@ -907,13 +907,17 @@ jobs:
         # reads the route's teams statement, so it needs the route and Postgres.
         if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_club_schedule_date_order_pg_8942.py \\\n  -v -rs 2>&1 | tee /tmp/clubschedule.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/clubschedule.txt; then\n  echo \"::error::search club-schedule contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
+      - name: "#10717 shared 2 — provision pg_trgm on the fresh database"
+        id: db_015b_10717_shared_2_provision_pg_trgm
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
+        run: python ../.github/scripts/provision-pg-trgm.py
       - name: Search finished games newest-day first over the card leader (real Postgres)
         id: db_016_search_finished_games_newest_day_first_o
         # #9040. `q=texas` on the night Texas beat Tennessee put 27 Texas Rangers
         # finals (the TEAMS card's leader, #8738) above that result — page 3.
         # Finished games now order by Eastern day first, the leader within it;
         # the upcoming tier still follows the leader (the control).
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_settled_day_over_lead_club_pg_9040.py \\\n  -v -rs 2>&1 | tee /tmp/settledday.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/settledday.txt; then\n  echo \"::error::search settled-day contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: Search today's final right behind the next game (real Postgres)
         id: db_017_search_today_s_final_right_behind_the_ne
@@ -923,43 +927,43 @@ jobs:
         # the #8738 leader case (a namesake tomorrow is not "next"), and a
         # namesake with NO Team row (#8697's teamless key sinks it, so it cannot
         # hold the next game's slot; production `chiefs` 2026-09-27 23:20Z).
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_todays_final_behind_next_pg_9211.py \\\n  -v -rs 2>&1 | tee /tmp/todaysfinal.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/todaysfinal.txt; then\n  echo \"::error::search today's-final contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "mnf / monday night football finds Monday night's NFL game (real Postgres)"
         id: db_018_mnf_monday_night_football_finds_monday_n
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label slot --junit /tmp/slot-junit.xml --log /tmp/slot.txt --expected 15 -- tests/integration/test_search_broadcast_slot_pg.py -v -rs -p no:cacheprovider
       - name: Proven-duplicate search BRIDGE contract (real Postgres)
         id: db_019_proven_duplicate_search_bridge_contract_
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_proven_duplicate_bridge_pg_5821.py \\\n  -v -rs 2>&1 | tee /tmp/dupbridge.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/dupbridge.txt; then\n  echo \"::error::proven-duplicate search BRIDGE contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "playoffs leads with the postseason in progress (real Postgres)"
         id: db_020_playoffs_leads_with_the_postseason_in_pr
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label playoffsnow --junit /tmp/playoffsnow-junit.xml --log /tmp/playoffsnow.txt --expected 9 -- tests/integration/test_search_playoffs_now_pg.py -v -rs -p no:cacheprovider
       - name: "wild card finds this week's MLB Wild Card games (real Postgres)"
         id: db_021_wild_card_finds_this_week_s_mlb_wild_car
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label round --junit /tmp/round-junit.xml --log /tmp/round.txt --expected 24 -- tests/integration/test_search_postseason_round_pg.py -v -rs -p no:cacheprovider
       - name: "division series finds the ALDS/NLDS markets, never Byron Donalds (real Postgres)"
         id: db_022_division_series_finds_the_alds_nlds_mark
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label divseries --junit /tmp/divseries-junit.xml --log /tmp/divseries.txt --expected 8 -- tests/integration/test_search_division_series_pg.py -v -rs -p no:cacheprovider
       - name: "championship series leads with the ALCS/NLCS markets, not NFL season-series boards (real Postgres)"
         id: db_023_championship_series_leads_with_the_alcs_
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label lcslead --junit /tmp/lcslead-junit.xml --log /tmp/lcslead.txt --expected 8 -- tests/integration/test_search_championship_series_lead_pg.py -v -rs -p no:cacheprovider
       - name: "#9587 a club's World Series card leads search when it is already on the page (real Postgres)"
         id: db_024_9587_a_club_s_world_series_card_leads_se
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label hoist9587 --junit /tmp/hoist9587-junit.xml --log /tmp/hoist9587.txt --expected 9 -- tests/integration/test_search_contender_on_page_hoist_9587_pg.py -v -rs -p no:cacheprovider
       - name: "#9597 a playoff club's search shows its pennant, not a column of one game's props (real Postgres)"
         id: db_025_9597_a_playoff_club_s_search_shows_its_p
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label sunkslot9597 --junit /tmp/sunkslot9597-junit.xml --log /tmp/sunkslot9597.txt --expected 12 -- tests/integration/test_search_sunk_slot_outcome_arm_9597_pg.py tests/integration/test_search_sunk_slot_identity_10803_pg.py -v -rs -p no:cacheprovider
       - name: "#9632 a bye club's search keeps its latest finals, pennant odds up top (real Postgres)"
         id: db_026_9632_a_bye_club_s_search_keeps_its_lates
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label byefinals9632 --junit /tmp/byefinals9632-junit.xml --log /tmp/byefinals9632.txt --expected 9 -- tests/integration/test_search_bye_team_finals_cap_pg_9632.py -v -rs -p no:cacheprovider
       - name: "#5030 a game being played stays in the search dropdown (real Postgres)"
         id: db_027_5030_a_game_being_played_stays_in_the_se
@@ -970,7 +974,7 @@ jobs:
         # database can observe it. The file's strawman case puts the old flat
         # `now - 1h` floor back and asserts the live rows disappear. Three
         # refusals: a skip, a zero count, and a short count.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label live5030 --junit /tmp/live5030-junit.xml --log /tmp/live5030.txt --expected 5 -- tests/integration/test_typeahead_live_game_stays_5030_pg.py -v -rs -p no:cacheprovider
       - name: "#9493 the search dropdown offers today's suspended match (real Postgres)"
         id: db_028_9493_the_search_dropdown_offers_today_s_
@@ -981,11 +985,11 @@ jobs:
         # can observe it. Two strawmen: the old live/scheduled window (specimen
         # gone, its market back), and no sort term (a suspended row takes a full
         # pool's slot). Three refusals: a skip, a zero count, and a short count.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label ta9493 --junit /tmp/ta9493-junit.xml --log /tmp/ta9493.txt --expected 8 -- tests/integration/test_typeahead_offers_todays_suspended_match_9493_pg.py -v -rs -p no:cacheprovider
       - name: "#9550 the search dropdown says 'Settled · Pereira wins' (real Postgres)"
         id: db_029_9550_the_search_dropdown_says_settled_pe
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label ta9550 --junit /tmp/ta9550-junit.xml --log /tmp/ta9550.txt --expected 7 -- tests/integration/test_typeahead_venue_settled_pg_9550.py -v -rs -p no:cacheprovider
       - name: "#9527/#9522 'red sox vs yankees' finds the game; a tennis row reads 'v' (real Postgres)"
         id: db_030_9527_9522_red_sox_vs_yankees_finds_the_g
@@ -996,11 +1000,11 @@ jobs:
         # Both routes' term filters and the dropdown's row text, so only a real
         # database can observe it. Strawman: the connector set emptied (search
         # finds no game). Three refusals: a skip, a zero count, a short count.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label ta9527 --junit /tmp/ta9527-junit.xml --log /tmp/ta9527.txt --expected 30 -- tests/integration/test_typeahead_individual_sport_v_pg_9522.py -v -rs -p no:cacheprovider
       - name: "#9211 the search dropdown offers today's final beside the next game (real Postgres)"
         id: db_031_9211_the_search_dropdown_offers_today_s_
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label ta9211 --junit /tmp/ta9211-junit.xml --log /tmp/ta9211.txt --expected 6 -- tests/integration/test_typeahead_todays_final_pg_9211.py -v -rs -p no:cacheprovider
       - name: "#9226 the search dropdown's finished game carries its score (real Postgres)"
         id: db_032_9226_the_search_dropdown_s_finished_game
@@ -1011,7 +1015,7 @@ jobs:
         # a real database can observe the score riding it. The strawman case
         # swaps the rule for an empty one and asserts production's bare row.
         # Three refusals: a skip, a zero count, and a short count.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label ta9226 --junit /tmp/ta9226-junit.xml --log /tmp/ta9226.txt --expected 4 -- tests/integration/test_typeahead_final_score_pg_9226.py -v -rs -p no:cacheprovider
       - name: "#9208 the search dropdown's called-off game says Canceled (real Postgres)"
         id: db_033_9208_the_search_dropdown_s_called_off_ga
@@ -1022,7 +1026,7 @@ jobs:
         # clause, so only a real database can observe the word riding it. The
         # strawman case swaps the rule for an empty one and asserts production's
         # bare row. Three refusals: a skip, a zero count, and a short count.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label ta9208 --junit /tmp/ta9208-junit.xml --log /tmp/ta9208.txt --expected 4 -- tests/integration/test_typeahead_stoppage_pg_9208.py -v -rs -p no:cacheprovider
       - name: search shows one award race once, dropdown and /search (real Postgres, #9439)
         id: db_034_search_shows_one_award_race_once_dropdow
@@ -1031,15 +1035,15 @@ jobs:
         # rule is pinned on production rows by the #9439 unit file; this drives
         # both routes, with NBA MVP beside NFL MVP as the control. Same skip
         # detection as the gates around it.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_one_award_race_one_row_9439_pg.py \\\n  -v -s -rs 2>&1 | tee /tmp/search_one_award_race_9439.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/search_one_award_race_9439.txt; then\n  echo \"::error::#9439 one-award-race control SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#9306 typing alds shows the ALDS markets, not Byron Donalds (real Postgres)"
         id: db_035_9306_typing_alds_shows_the_alds_markets_
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label rw9306 --junit /tmp/rw9306-junit.xml --log /tmp/rw9306.txt --expected 13 -- tests/integration/test_search_round_word_outcome_arm_pg_9306.py -v -rs -p no:cacheprovider
       - name: "#9609 typing rays or mets shows the club's markets, not Grayson or Kimetsu (real Postgres)"
         id: db_036_9609_typing_rays_or_mets_shows_the_club_
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label cw9609 --junit /tmp/cw9609-junit.xml --log /tmp/cw9609.txt --expected 5 -- tests/integration/test_search_finished_club_word_outcome_arm_pg_9609.py -v -rs -p no:cacheprovider
       - name: typeahead folds one question asked by two venues, the search page's #8851 fold (real Postgres, #9444)
         id: db_037_typeahead_folds_one_question_asked_by_tw
@@ -1048,15 +1052,15 @@ jobs:
         # Picture`, both 49% — while /search folded the pair as a post-pass the
         # dropdown never reached. Real Postgres because the claim is that the
         # ROUTE asks the fold; the fold itself is pinned by the #8851 unit file.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_typeahead_same_question_fold_9444_pg.py \\\n  -v -s -rs 2>&1 | tee /tmp/typeahead_same_question_9444.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/typeahead_same_question_9444.txt; then\n  echo \"::error::#9444 typeahead same-question fold control SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#6354 the Browse list serves no answer-less row (real Postgres)"
         id: db_038_6354_the_browse_list_serves_no_answer_le
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label faceted6354 --junit /tmp/faceted6354-junit.xml --log /tmp/faceted6354.txt --min-tests 8 -- tests/integration/test_faceted_answerless_rows_6354_real_postgres.py -v -rs -p no:cacheprovider
       - name: "#5531 a hook's stamps survive the ingest poll's metadata replace (real Postgres)"
         id: db_039_5531_a_hook_s_stamps_survive_the_ingest_
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label hookstamp5531 --junit /tmp/hookstamp5531-junit.xml --log /tmp/hookstamp5531.txt --min-tests 13 -- tests/integration/test_hook_stamp_survives_ingest_poll_5531_pg.py tests/integration/test_refused_book_stamp_198b_pg.py -v -rs -p no:cacheprovider
       - name: "#8265 a board keeps its shape across the ingest poll's metadata replace (real Postgres)"
         id: db_040_8265_a_board_keeps_its_shape_across_the_
@@ -1069,7 +1073,7 @@ jobs:
         # pre-#8265 expression as a strawman, and the merged row handed to the
         # real route helper. Same three refusals: a skip, nothing collected, a
         # short count.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label shape8265 --junit /tmp/shape8265-junit.xml --log /tmp/shape8265.txt --min-tests 12 -- tests/integration/test_the_poll_keeps_the_market_shape_8265_pg.py -v -rs -p no:cacheprovider
       - name: "#2077 the route supplies the fleet stamp (real Postgres)"
         id: db_041_2077_the_route_supplies_the_fleet_stamp_
@@ -1096,7 +1100,7 @@ jobs:
         # `create_all` is a syntax error on the 14.x Homebrew default).
         #
         # Three refusals, not one: a skip, a zero count, and a short count.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label route2077 --junit /tmp/route2077-junit.xml --log /tmp/route2077.txt --min-tests 9 -- tests/integration/test_the_route_supplies_the_fleet_stamp_2077_pg.py -v -rs -p no:cacheprovider
       - name: Tennis twin sweep write/undo contract (real Postgres)
         id: db_042_tennis_twin_sweep_write_undo_contract_re
@@ -1113,7 +1117,7 @@ jobs:
         # Same skip detection as every gate in this job: pytest exits 0 when
         # each test skips, and a gate that silently did not run reads exactly
         # like one that passed.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_tennis_twin_sweep_pg.py \\\n  -v -rs 2>&1 | tee /tmp/twinsweep.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/twinsweep.txt; then\n  echo \"::error::tennis twin sweep contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#8308 a merge moves the duplicate-of tag, and the repair round-trips (real Postgres)"
         id: db_043_8308_a_merge_moves_the_duplicate_of_tag_
@@ -1121,7 +1125,7 @@ jobs:
         # retargets it elsewhere; both are JSONB `-` / `||` / `@>` arithmetic that
         # only a server runs (`duplicate-of:2` vs `duplicate-of:20` is the case a
         # substring would get wrong). Same skip detection as every gate here.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_dangling_duplicate_tag_8308_pg.py \\\n  -v -rs 2>&1 | tee /tmp/duptag8308.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/duptag8308.txt; then\n  echo \"::error::#8308 duplicate-tag gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#9187 a ghost label never lands on a row that changed between read and write (real Postgres)"
         id: db_044_9187_a_ghost_label_never_lands_on_a_row_
@@ -1129,7 +1133,7 @@ jobs:
         # adjacent-day sweep's UPDATE re-asserts what the plan read — no ESPN id
         # (NULLIF), the same scores and status (IS NOT DISTINCT FROM). SQL only a
         # server runs; named here because a `*_pg.py` nobody adds runs nowhere.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_ghost_label_refuses_a_row_that_changed_9187_pg.py \\\n  -v -rs 2>&1 | tee /tmp/ghostcas9187.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/ghostcas9187.txt; then\n  echo \"::error::#9187 ghost-label write-guard gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#11152 an unplayed series game is voided only while unchanged, undone only while still voided, and never by a table the sweep made (real Postgres)"
         id: db_045_11152_an_unplayed_series_game_is_voided_
@@ -1137,27 +1141,27 @@ jobs:
         # UPDATE re-asserts status / no ESPN id / scores / start, the undo
         # re-asserts voided + its tag, and the sweep runs no DDL (notice 47(c)).
         # SQL only a server runs; named here because a `*_pg.py` nobody adds runs nowhere.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_unplayed_series_game_sweep_11152_pg.py \\\n  -v -rs 2>&1 | tee /tmp/unplayed11152.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/unplayed11152.txt; then\n  echo \"::error::#11152 unplayed-series-game write/undo gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#7345 a listing both of whose teams played someone else at that kick-off stops printing (real Postgres)"
         id: db_046_7345_a_listing_both_of_whose_teams_playe
         # Two LATERAL joins on exact `commence_time` equality with NULL-false
         # team-id `<>` — SQL only a server runs. Same skip detection.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_same_instant_refutation_7345_pg.py \\\n  -v -rs 2>&1 | tee /tmp/refute7345.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/refute7345.txt; then\n  echo \"::error::#7345 same-instant refutation gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#8440 a Polymarket game reaches the sportsbook row its names extend (real Postgres)"
         id: db_047_8440_a_polymarket_game_reaches_the_sport
         # "Lukko Rauma" must reach our "Lukko" and never "Rauma" or "Luk": a
         # folded, space-terminated `strpos` plus `translate` for the accents,
         # windowed on the venue stamp — SQL only a server runs. Same skip detection.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_pm_venue_name_extension_8440_pg.py \\\n  -v -rs 2>&1 | tee /tmp/pmext8440.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/pmext8440.txt; then\n  echo \"::error::#8440 venue-name-extension gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#9120 a moved MLB game keeps the Kalshi ticker Kalshi kept (real Postgres)"
         id: db_048_9120_a_moved_mlb_game_keeps_the_kalshi_t
         # The carry's fences are SQL: same-matchup rows on the ticker's
         # Eastern day, and the venue's own game tickers for the later row.
         # Same skip detection.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_kalshi_postponed_carry_9120_pg.py \\\n  -v -rs 2>&1 | tee /tmp/carry9120.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/carry9120.txt; then\n  echo \"::error::#9120 postponed-ticker carry gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#2772 illegal settled tennis score recall (real Postgres)"
         id: db_049_2772_illegal_settled_tennis_score_recall
@@ -1178,7 +1182,7 @@ jobs:
         # Same skip detection as every gate in this job: pytest exits 0 when
         # each test skips, and a gate that silently did not run reads exactly
         # like one that passed.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_illegal_settled_tennis_score_recall_2772_pg.py \\\n  -v -s -rs 2>&1 | tee /tmp/tennisscore.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/tennisscore.txt; then\n  echo \"::error::#2772 illegal tennis score recall SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -E \"^#2772 RECALL\" /tmp/tennisscore.txt || {\n  echo \"::error::no #2772 RECALL summary line \u2014 cannot quote the result\"\n  exit 1\n}\n"
       - name: "#5779 duplicate-sweep look-back reach (real Postgres)"
         id: db_050_5779_duplicate_sweep_look_back_reach_rea
@@ -1197,7 +1201,7 @@ jobs:
         # Same skip detection as every gate in this job: pytest exits 0 when
         # each test skips, and a gate that silently did not run reads exactly
         # like one that passed.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_reconcile_lookback_reach_5779_pg.py \\\n  -v -rs 2>&1 | tee /tmp/dupreach.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/dupreach.txt; then\n  echo \"::error::#5779 look-back reach gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#10529 linked_unsourced accuses only priced markets (real Postgres)"
         id: db_051_10529_linked_unsourced_accuses_only_pric
@@ -1209,7 +1213,7 @@ jobs:
         # must stay RED: that is the failure the alert exists for.
         #
         # Same skip detection as every gate in this job.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_linked_unsourced_priced_10529_pg.py \\\n  -v -rs 2>&1 | tee /tmp/unsourcedpriced.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/unsourcedpriced.txt; then\n  echo \"::error::#10529 linked_unsourced priced gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#3672 repair bind contract (real asyncpg)"
         id: db_052_3672_repair_bind_contract_real_asyncpg
@@ -1225,7 +1229,7 @@ jobs:
         # protection turns out to be a statement, not a codebase.
         #
         # Same skip detection as every gate in this job.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_repair_3672_bind_contract.py \\\n  -v -rs 2>&1 | tee /tmp/bind3672.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/bind3672.txt; then\n  echo \"::error::#3672 repair bind contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#6215 backup/restore round trip (real Postgres)"
         id: db_053_6215_backup_restore_round_trip_real_post
@@ -1248,7 +1252,7 @@ jobs:
         # from CI, and reads green in both places.
         #
         # Same skip detection as every gate in this job.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_backup_round_trip_jsonb_6215_pg.py \\\n  -v -rs 2>&1 | tee /tmp/backup6215.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/backup6215.txt; then\n  echo \"::error::#6215 backup/restore round trip SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#9017 repair apply CAS (real Postgres)"
         id: db_054_9017_repair_apply_cas_real_postgres
@@ -1257,7 +1261,7 @@ jobs:
         # judged. ESPN sync writes `teams` on the same app, so a row re-enriched
         # between read and write must be left alone. That is a claim about an
         # `UPDATE ... FROM unnest(...)` on a real server; this step is its reach.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_foreign_espn_id_apply_cas_9017_pg.py \\\n  -v -rs 2>&1 | tee /tmp/cas9017.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/cas9017.txt; then\n  echo \"::error::#9017 apply CAS SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#7501 team slug fill (real Postgres)"
         id: db_055_7501_team_slug_fill_real_postgres
@@ -1276,7 +1280,7 @@ jobs:
         # Same skip detection as every gate in this job — and the same reason
         # the #6215 step gives for existing at all: this job names each PG file
         # explicitly, so a `*_pg.py` nobody adds here runs nowhere.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_team_slug_fill_7501_pg.py \\\n  -v -rs 2>&1 | tee /tmp/slugfill7501.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/slugfill7501.txt; then\n  echo \"::error::#7501 team slug fill SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#5531 the hook queue reaches what its gate allows (real Postgres)"
         id: db_056_5531_the_hook_queue_reaches_what_its_gat
@@ -1288,7 +1292,7 @@ jobs:
         #
         # Same skip detection as every gate in this job; this job names each PG
         # file explicitly, so a `*_pg.py` nobody adds here runs nowhere.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_hook_queue_reaches_what_its_gate_allows_5531_pg.py \\\n  tests/integration/test_enrich_llm_tasks_hold_no_transaction_across_llm_calls_10090_pg.py \\\n  -v -rs 2>&1 | tee /tmp/hookqueue5531.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/hookqueue5531.txt; then\n  echo \"::error::#5531 hook queue window SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#7807 the durable venue-history tier (real Postgres)"
         id: db_057_7807_the_durable_venue_history_tier_real
@@ -1317,7 +1321,7 @@ jobs:
         # Postgres 14 (the full schema needs 15+ for `NULLS NOT DISTINCT`).
         #
         # Same skip detection as every gate in this job.
-        if: ${{ !cancelled() && (matrix.group == 'shared' && needs.change-scope.outputs.reuse != 'true') }}
+        if: ${{ !cancelled() && (matrix.group == 'shared-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_durable_venue_history_7807_pg.py \\\n  -v -rs 2>&1 | tee /tmp/durable7807.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/durable7807.txt; then\n  echo \"::error::#7807 durable venue-history tier SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#10717 shared middle — provision pg_trgm on the fresh database"
         id: db_058_10717_shared_middle_provision_pg_trgm_on
