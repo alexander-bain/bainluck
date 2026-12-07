@@ -7,10 +7,13 @@ dated facts to support the lines on the cards. For the repeat check, pass the
 fingerprints from days earlier than the day being scored. An optional candidate
 outcome list lets the scorer replay the writer's candidate boundaries.
 
-The judge receives one card, its resolved answer, its market details, and the
-questions for the judge. Its `judge(prompt, payload)` method returns the
-decoded JSON object described by `card_quality_judge_prompt.txt`. The writer's door,
-statement form, slider bounds and repeated subjects are checked in code.
+The judge receives one card, its resolved answer, the market record, and the
+questions. Include the title, named outcome, close time and rules in the record.
+Use `writer_inputs_by_card` to pass the saved inputs to each machine-written card.
+The `judge(prompt, payload)` method returns the decoded JSON object described by
+`card_quality_judge_prompt.txt`. It uses `null` for Not judged. The writer's door,
+statement form, slider bounds, repeated subjects and ladder rungs are checked
+in code.
 The `unique_subject` fixed check detects repeated exact proper names of two
 or more words. A shared single word or venue series label is allowed by this
 check. The writer's set-level judge handles wider subject and league overlap.
@@ -19,8 +22,10 @@ The set number is the percentage of all fifteen cards that pass the fixed
 checks and every trusted judge question. The writer's door is a separate yield
 report with its refusal reasons. Each result lists the counted questions
 and the pass rate, yes count and answer count for every question, including
-ones that still need calibration. With an empty counted list the number covers
-the fixed checks. When a counted answer or a market snapshot is missing, the
+ones that still need calibration. Rubric v3 prints the share of cards judged for
+each question and requires at least 80% coverage to print the question's pass
+rate. Suitability is a report-only question. With an empty counted list the
+number covers the fixed checks. When a counted answer or a market snapshot is missing, the
 other cards still get their results and the set has no number. Use
 `render_score` to print the set number and the full breakdown.
 
@@ -87,12 +92,14 @@ keeps its existing imports and uses the same scorer as the nightly writer.
    returns the decoded answer object. It owns the model call and budget.
 2. To judge a candidate before filling the teacher set, call
    `judge_written_card(card, client, step=step, day=day,
-   reference_time=reference_time, market_details=market_details, rubric=rubric)`.
+   reference_time=reference_time, market_details=market_details, rubric=rubric,
+   writer_inputs=writer_inputs)`.
    The result maps rubric IDs to `Answer(yes, reason)`. Keep those answers
    by the card's ID. Use the same day, timestamp, markets and rubric when
    reusing them. Missing market evidence raises before the judge call.
 3. Call `score_day(day_entry, client, day=day, reference_time=reference_time,
    market_details=market_details, rubric=rubric, calibration=calibration,
+   writer_inputs_by_card=writer_inputs_by_card,
    prejudged=answers_by_card_id)`. The `day_entry` holds five primaries for each
    step in `step_cards`. `calibration` maps question IDs to held-out
    `QuestionAgreement` results. With an empty mapping all judge questions are
@@ -122,7 +129,8 @@ questions.
 `read_set_reports(lines)` deduplicates identical records and flags conflicting
 reruns. To check promotion, give `should_promote_candidate` the reports for
 three consecutive PT days of the same brief comparison. The candidate needs a
-higher number every night and no lower pooled rate on any judge question.
+higher number every night and comparable pooled rates across the judge questions
+with no drop. A v3 question needs 80% judged coverage for that comparison.
 The set number includes the fixed checks. The writer's door is diagnostic.
 
 For the weekly proposal, use `load_weekly_brief_prompt()` with
@@ -151,7 +159,15 @@ The first 16 hex digits identify the statement. A repeated rating for the same
 statement and verdict counts once and keeps all explicitly tapped reasons.
 
 Use `owner_agreement_from_gold(judged_by_hash)` and `render_owner_agreement` to
-report the judge against the owner's labels. The owner's good rating is a yes
+report the judge against the owner's held-out labels. Hashes starting with
+0–9 are for tuning and a–f are held out. The owner's good rating is a yes
 on all four taste questions. A meh or bad rating contributes a no on each
 question represented by a tapped reason. The report uses only joined cards with
-both answers and shows the twenty-card, 90% trust threshold for each question.
+both answers. It prints separate matched No and matched Yes rates and shows the
+twenty-card, 90% trust threshold for each question.
+
+To compare saved verdicts from the same judge and archived evidence, run
+`python3 -m scripts.evals.guess_card_judge_comparison v2.json v3.json` from
+`backend/`. Both files have `rubric_version`, `owner` keyed by statement hash,
+and `checker` keyed by day/card ID. Each record maps question IDs to objects
+with `yes` and `reason`. The table uses held-out labels for both readers.
