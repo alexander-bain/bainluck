@@ -162,13 +162,13 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     const step1 = host.querySelector('[data-testid="step-end"]') as HTMLElement | null;
     expect(step1?.getAttribute("data-step")).toBe("1");
-    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toContain("10 cards to go.");
     const roundBtn1 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     expect(roundBtn1.textContent).toBe("On to Medium");
-    expect(step1?.querySelectorAll("button")).toHaveLength(1);
-    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
-    expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
-    expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
+    const good1 = host.querySelector('[data-testid="good-cards"]') as HTMLElement;
+    const stepTable1 = host.querySelector('[data-testid="step-table"]') as HTMLElement;
+    expect(stepTable1).toBeTruthy();
+    expect(Boolean(roundBtn1.compareDocumentPosition(stepTable1) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(roundBtn1.compareDocumentPosition(good1) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     await act(async () => {
       roundBtn1.click();
@@ -187,13 +187,13 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     const step2 = host.querySelector('[data-testid="step-end"]') as HTMLElement | null;
     expect(step2?.getAttribute("data-step")).toBe("2");
-    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toContain("5 cards to go.");
     const roundBtn2 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     expect(roundBtn2.textContent).toBe("On to Hard");
-    expect(step2?.querySelectorAll("button")).toHaveLength(1);
-    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
-    expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
-    expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
+    const good2 = host.querySelector('[data-testid="good-cards"]') as HTMLElement;
+    const stepTable2 = host.querySelector('[data-testid="step-table"]') as HTMLElement;
+    expect(stepTable2).toBeTruthy();
+    expect(Boolean(roundBtn2.compareDocumentPosition(stepTable2) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(roundBtn2.compareDocumentPosition(good2) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     await act(async () => {
       roundBtn2.click();

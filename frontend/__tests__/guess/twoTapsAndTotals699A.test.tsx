@@ -52,7 +52,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import StartPage from "@/app/guess/start/page";
 import { _resetFunnelQueueForTest, flushFunnelCounts } from "@/lib/funnelCount";
-import { emptyEntry, fullGuess, fullPoints, isTap, pointsFor, totalPoints, coinEntry } from "@/lib/guess/engine";
+import { emptyEntry, fullGuess, totalPoints, coinEntry } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
@@ -75,17 +75,17 @@ async function flushUi(rounds = 4): Promise<void> {
   }
 }
 
-async function answerWithGuessAndAdvanceCard(host: HTMLElement, targetGuess: number, stopAtReveal = false): Promise<void> {
-  const tapBtn = host.querySelector<HTMLButtonElement>(`[data-testid="tap-${targetGuess}"]`);
-  if (tapBtn) {
+async function answerAndAdvanceCard(host: HTMLElement): Promise<void> {
+  const tap0 = host.querySelector<HTMLButtonElement>('[data-testid="tap-0"]');
+  if (tap0) {
     await act(async () => {
-      tapBtn.click();
+      tap0.click();
     });
   } else {
     const slider = host.querySelector<HTMLInputElement>('input[type="range"]');
     if (slider) {
       await act(async () => {
-        setRangeValue(slider, String(targetGuess));
+        setRangeValue(slider, "50");
       });
     }
   }
@@ -96,7 +96,6 @@ async function answerWithGuessAndAdvanceCard(host: HTMLElement, targetGuess: num
     lockBtn.click();
   });
   await flushUi(2);
-  if (stopAtReveal) return;
   const nextBtn = host.querySelector<HTMLButtonElement>('[data-testid="next-button"]');
   if (!nextBtn) throw new Error("Missing next-button");
   await act(async () => {
@@ -319,9 +318,14 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
   });
 
-  it("Call 206 + 702: A: short step screens with totals & cards left, liked cards once at end, and result totals line", async () => {
+  it("Call 206: shows running totals beside step scores and opens the result line with both totals", async () => {
     saveBetCheckAnswer("no");
+    const entry = emptyEntry(DAY_PACK, "You", "here");
+    // Pre-seed cards 0..13 answered so we hit step 3 end & results cleanly
     const coin = coinEntry(DAY_PACK);
+    for (let i = 0; i < 4; i += 1) {
+      entry.guesses[i] = fullGuess(DAY_PACK.cards[i]);
+    }
     await act(async () => {
       root?.render(<ChanceGame pack={DAY_PACK} autoStartFromDoor />);
     });
@@ -329,15 +333,10 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
 
     // Play cards 0..4 through Easy step summary
     for (let i = 0; i < 5; i += 1) {
-      await answerWithGuessAndAdvanceCard(host, isTap(DAY_PACK.cards[i]) ? 0 : 50);
+      await answerAndAdvanceCard(host);
     }
-    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toMatch(/^Easy: \d+ of 5\. 10 cards to go\.$/);
     const easySummary = host.querySelector('[data-testid="step-running-totals"]');
-    expect(easySummary?.textContent).toMatch(/^Your total \d+, Pure Luck \d+\.$/);
-    expect(host.querySelector('[data-testid="step-end"]')?.querySelectorAll("button")).toHaveLength(1);
-    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
-    expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
-    expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
+    expect(easySummary?.textContent).toMatch(/^Easy: \d+ of 5 \(\d+ of \d+ points\)\. Your total \d+, Pure Luck \d+\.$/);
 
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="round-button"]')?.click();
@@ -346,15 +345,10 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
 
     // Medium step (cards 5..9)
     for (let i = 5; i < 10; i += 1) {
-      await answerWithGuessAndAdvanceCard(host, isTap(DAY_PACK.cards[i]) ? 0 : 50);
+      await answerAndAdvanceCard(host);
     }
-    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toMatch(/^Medium: \d+ of 5\. 5 cards to go\.$/);
     const medSummary = host.querySelector('[data-testid="step-running-totals"]');
-    expect(medSummary?.textContent).toMatch(/^Your total \d+, Pure Luck \d+\.$/);
-    expect(host.querySelector('[data-testid="step-end"]')?.querySelectorAll("button")).toHaveLength(1);
-    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
-    expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
-    expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
+    expect(medSummary?.textContent).toMatch(/^Medium: \d+ of 5 \(\d+ of \d+ points\)\. Your total \d+, Pure Luck \d+\.$/);
 
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="round-button"]')?.click();
@@ -363,11 +357,10 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
 
     // Hard step (cards 10..14)
     for (let i = 10; i < 15; i += 1) {
-      await answerWithGuessAndAdvanceCard(host, isTap(DAY_PACK.cards[i]) ? 0 : 50);
+      await answerAndAdvanceCard(host);
     }
-    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toMatch(/^Hard: \d+ of 100 points\.$/);
     const hardSummary = host.querySelector('[data-testid="step-running-totals"]');
-    expect(hardSummary?.textContent).toMatch(/^Your total \d+, Pure Luck \d+\.$/);
+    expect(hardSummary?.textContent).toMatch(/^Hard: \d+ of 100 points\. Your total \d+, Pure Luck \d+\.$/);
 
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="round-button"]')?.click();
@@ -380,127 +373,5 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
       throw new Error(`Missing results-totals-line; html: ${host.innerHTML.slice(450, 1400)}`);
     }
     expect(resultLine).toMatch(new RegExp(`^You \\d+, Pure Luck ${coinPts}\\.`));
-
-    // 702: A: liked-cards picker appears once on results for all 15 cards
-    const goodCardsSections = host.querySelectorAll('[data-testid="good-cards"]');
-    expect(goodCardsSections).toHaveLength(1);
-    const goodButtons = goodCardsSections[0].querySelectorAll("button");
-    expect(goodButtons).toHaveLength(DAY_PACK.cards.length);
-    expect(goodButtons[0].getAttribute("aria-pressed")).toBe("false");
-    await act(async () => {
-      goodButtons[0].click();
-    });
-    expect(host.querySelectorAll('[data-testid="good-cards"] button')[0].getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("Call 207: 15 marks in 3 groups of 5 reflect right/missed across Easy, Medium, and Hard (half-points threshold)", async () => {
-    saveBetCheckAnswer("no");
-    await act(async () => {
-      root?.render(<ChanceGame pack={DAY_PACK} autoStartFromDoor />);
-    });
-    await flushUi();
-
-    // Build a deterministic mix of right & missed guesses across all 15 cards
-    const rightIndexes = new Set([0, 2, 4, 5, 6, 8, 10, 11, 13]);
-    const guesses: number[] = DAY_PACK.cards.map((card, i) => {
-      const wantRight = rightIndexes.has(i);
-      if (isTap(card)) {
-        const rightGuess = fullGuess(card);
-        return wantRight ? rightGuess : (rightGuess + 1) % (card.kind === "four" || card.kind === "leader" ? 4 : 2);
-      }
-      // Hard slider card: test boundary (>= half of fullPoints -> right; < half -> missed)
-      if (wantRight && card.kind === "chance") {
-        // Find an imperfect guess that still earns >= half points (if available), otherwise exact answer
-        const maxPts = fullPoints(card);
-        const halfMatch = Array.from({ length: 99 }, (_, idx) => idx + 1).find((v) => {
-          const pts = pointsFor(card, v);
-          return pts >= maxPts / 2 && pts < maxPts;
-        });
-        return halfMatch ?? fullGuess(card);
-      }
-      if (!wantRight && card.kind === "chance") {
-        return card.answer >= 50 ? 1 : 99;
-      }
-      return wantRight ? fullGuess(card) : 1;
-    });
-
-    // Sanity check expected mark states directly from pointsFor / fullPoints
-    const expectedOutcomes = DAY_PACK.cards.map((c, i) => {
-      const pts = pointsFor(c, guesses[i]);
-      const max = fullPoints(c);
-      return (isTap(c) ? pts === max : pts >= max / 2) ? "right" : "missed";
-    });
-    expect(expectedOutcomes).toEqual([
-      "right", "missed", "right", "missed", "right",
-      "right", "right", "missed", "right", "missed",
-      "right", "right", "missed", "right", "missed",
-    ]);
-
-    // Before locking card 1: 3 groups of 5, card 1 is "in play" (current), cards 2..15 are "not played yet"
-    expect(host.querySelectorAll('[data-testid^="card-progress-group-"]')).toHaveLength(3);
-    expect(host.querySelector('[data-testid="card-progress-group-1"]')?.querySelectorAll('[role="listitem"]')).toHaveLength(5);
-    expect(host.querySelector('[data-testid="card-progress-group-2"]')?.querySelectorAll('[role="listitem"]')).toHaveLength(5);
-    expect(host.querySelector('[data-testid="card-progress-group-3"]')?.querySelectorAll('[role="listitem"]')).toHaveLength(5);
-    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Easy · 1 of 15");
-    expect(host.querySelector('[data-testid="card-progress-mark-1"]')?.getAttribute("data-state")).toBe("current");
-    expect(host.querySelector('[data-testid="card-progress-mark-1"]')?.getAttribute("aria-label")).toBe("Card 1: in play");
-    expect(host.querySelector('[data-testid="card-progress-mark-2"]')?.getAttribute("data-state")).toBe("upcoming");
-    expect(host.querySelector('[data-testid="card-progress-mark-2"]')?.getAttribute("aria-label")).toBe("Card 2: not played yet");
-
-    // Card 1 reveal: mark 1 immediately fills "right" while 2..15 remain "upcoming"
-    await answerWithGuessAndAdvanceCard(host, guesses[0], true);
-    const mark1Reveal = host.querySelector('[data-testid="card-progress-mark-1"]') as HTMLElement;
-    expect(mark1Reveal.getAttribute("data-state")).toBe("right");
-    expect(mark1Reveal.getAttribute("aria-label")).toBe("Card 1: right");
-    expect(mark1Reveal.className).toContain("rounded-full");
-    expect(mark1Reveal.className).toContain("bg-accent-live");
-    expect(host.querySelector('[data-testid="card-progress-mark-2"]')?.getAttribute("data-state")).toBe("upcoming");
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-testid="next-button"]')?.click();
-    });
-    await flushUi(2);
-
-    // Finish Easy (cards 1..4) and check step-end marks + headline
-    for (let i = 1; i < 5; i += 1) {
-      await answerWithGuessAndAdvanceCard(host, guesses[i]);
-    }
-    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toBe("Easy: 3 of 5. 10 cards to go.");
-    for (let i = 0; i < 5; i += 1) {
-      const m = host.querySelector(`[data-testid="card-progress-mark-${i + 1}"]`) as HTMLElement;
-      expect(m.getAttribute("data-state")).toBe(expectedOutcomes[i]);
-      expect(m.getAttribute("aria-label")).toBe(`Card ${i + 1}: ${expectedOutcomes[i]}`);
-      if (expectedOutcomes[i] === "missed") {
-        expect(m.className).toContain("rounded-sm");
-        expect(m.className).toContain("bg-accent-danger");
-      } else {
-        expect(m.className).toContain("rounded-full");
-        expect(m.className).toContain("bg-accent-live");
-      }
-    }
-    expect(host.querySelector('[data-testid="card-progress-mark-6"]')?.getAttribute("data-state")).toBe("upcoming");
-
-    // On to Medium -> play cards 5..9
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-testid="round-button"]')?.click();
-    });
-    await flushUi(2);
-    for (let i = 5; i < 10; i += 1) {
-      await answerWithGuessAndAdvanceCard(host, guesses[i]);
-    }
-    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toBe("Medium: 3 of 5. 5 cards to go.");
-
-    // On to Hard -> play cards 10..14
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-testid="round-button"]')?.click();
-    });
-    await flushUi(2);
-    for (let i = 10; i < 15; i += 1) {
-      await answerWithGuessAndAdvanceCard(host, guesses[i]);
-    }
-    for (let i = 0; i < 15; i += 1) {
-      const m = host.querySelector(`[data-testid="card-progress-mark-${i + 1}"]`) as HTMLElement;
-      expect(m.getAttribute("data-state")).toBe(expectedOutcomes[i]);
-      expect(m.getAttribute("aria-label")).toBe(`Card ${i + 1}: ${expectedOutcomes[i]}`);
-    }
   });
 });

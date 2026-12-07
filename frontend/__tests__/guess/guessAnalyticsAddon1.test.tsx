@@ -304,7 +304,7 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
     expect(trackedEventsOf("guess_game_finish")).toHaveLength(0);
   });
 
-  it("tracks reveal copy and native share failures vs successes and omits step-share on step-end", async () => {
+  it("tracks step-end copy and native share failures vs successes", async () => {
     const mockWriteText = jest.fn(async () => undefined);
     const mockShare = jest.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -324,7 +324,7 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
       packId: DAILY_PACK.id,
       groupCode: "",
       joinedGroups: [],
-      phase: "reveal",
+      phase: "round",
       index: DAILY_PACK.perRound - 1,
       turn: 0,
       here: [alex, sam],
@@ -349,45 +349,37 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
     // Rejected clipboard/share must NOT emit guess_link_share
     mockWriteText.mockRejectedValueOnce(new Error("blocked"));
     mockShare.mockRejectedValueOnce(new Error("AbortError"));
-    const revealCopy = host.querySelector('[data-testid="reveal-send-game-panel-copy"]') as HTMLButtonElement;
-    const revealShare = host.querySelector('[data-testid="reveal-send-game-panel-share"]') as HTMLButtonElement;
+    const stepCopy = host.querySelector('[data-testid="step-share-panel-copy"]') as HTMLButtonElement;
+    const stepShare = host.querySelector('[data-testid="step-share-panel-share"]') as HTMLButtonElement;
     await act(async () => {
-      revealCopy.click();
-      revealShare.click();
+      stepCopy.click();
+      stepShare.click();
     });
     await flushUi(1);
     expect(trackedEventsOf("guess_link_share")).toHaveLength(0);
 
-    // Resolved copy & share emit once each with card_reveal
+    // Resolved copy & share emit once each with step_end
     await act(async () => {
-      revealCopy.click();
-      revealShare.click();
+      stepCopy.click();
+      stepShare.click();
     });
     await flushUi(1);
     expect(trackedEventsOf("guess_link_share")).toEqual([
       {
         guess_day: "2026-11-28",
         share_method: "copy",
-        share_surface: "card_reveal",
+        share_surface: "step_end",
         has_group: false,
         is_legacy_pack: false,
       },
       {
         guess_day: "2026-11-28",
         share_method: "native_share",
-        share_surface: "card_reveal",
+        share_surface: "step_end",
         has_group: false,
         is_legacy_pack: false,
       },
     ]);
-
-    const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement;
-    await act(async () => {
-      nextBtn.click();
-    });
-    await flushUi(1);
-    expect(host.querySelector('[data-testid="step-end"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
 
     const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     await act(async () => {
