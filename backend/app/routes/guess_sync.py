@@ -11,12 +11,13 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 import json
+import logging
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
-from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies.auth import get_current_user
@@ -34,6 +35,7 @@ from app.services.database import get_db, get_db_rw
 from app.utils.guess_daily import today_pt
 
 router = APIRouter(prefix="/api/guess/me", tags=["guess"])
+logger = logging.getLogger(__name__)
 
 _MIN_DAY_PT = date(2025, 1, 1)
 _MAX_META_JSON_BYTES = 2000
@@ -41,6 +43,8 @@ _MAX_RUNS_PER_DAY = 200
 _MAX_CATEGORIES_SNAPSHOT_ITEMS = 24
 _MAX_CATEGORIES_SNAPSHOT_ITEM_LEN = 64
 _MAX_CATEGORIES_SNAPSHOT_BYTES = 1024
+_SNAPSHOT_UNAVAILABLE_TOKEN = "snapshot:unavailable"
+_SNAPSHOT_UNKNOWN_MARKET_TOKEN = "snapshot:unknown_market"
 
 
 class GuessUserAnswerIn(BaseModel):
@@ -144,6 +148,10 @@ async def _build_server_categories_snapshots(
     outcome_ids = sorted({int(ans.outcome_id) for ans in answers if ans.outcome_id is not None})
 
     markets_by_id: dict[int, FuturesMarket] = {}
+    market_lookup_failed = False
+    outcome_lookup_failed = False
+    container_lookup_failed = False
+    failed_stages: list[str] = []
     try:
         async with db.begin_nested():
             m_rows = (
@@ -152,11 +160,13 @@ async def _build_server_categories_snapshots(
                 )
             ).all()
             markets_by_id = {int(m.id): m for m in m_rows}
-    except (OperationalError, DBAPIError):
+    except Exception as exc:
         markets_by_id = {}
+        market_lookup_failed = True
+        failed_stages.append(f"market:{type(exc).__name__}")
 
     outcomes_by_id: dict[int, FuturesOutcome] = {}
-    if outcome_ids and markets_by_id:
+    if outcome_ids and markets_by_id and not market_lookup_failed:
         try:
             async with db.begin_nested():
                 o_rows = (
@@ -165,11 +175,13 @@ async def _build_server_categories_snapshots(
                     )
                 ).all()
                 outcomes_by_id = {int(o.id): o for o in o_rows}
-        except (OperationalError, DBAPIError):
+        except Exception as exc:
             outcomes_by_id = {}
+            outcome_lookup_failed = True
+            failed_stages.append(f"outcome:{type(exc).__name__}")
 
     containers_by_market: dict[int, list[Container]] = {}
-    if markets_by_id:
+    if markets_by_id and not market_lookup_failed:
         try:
             async with db.begin_nested():
                 c_rows = (
@@ -187,17 +199,28 @@ async def _build_server_categories_snapshots(
                 ).all()
                 for child_id, container in c_rows:
                     containers_by_market.setdefault(int(child_id), []).append(container)
-        except (OperationalError, DBAPIError):
+        except Exception as exc:
             containers_by_market = {}
+            container_lookup_failed = True
+            failed_stages.append(f"container:{type(exc).__name__}")
 
+    affected_unavailable = 0
     out: list[list[str]] = []
     for ans in answers:
         if ans.market_id is None:
             out.append([])
             continue
+        if (
+            market_lookup_failed
+            or (outcome_lookup_failed and ans.outcome_id is not None)
+            or container_lookup_failed
+        ):
+            affected_unavailable += 1
+            out.append([_SNAPSHOT_UNAVAILABLE_TOKEN])
+            continue
         market = markets_by_id.get(int(ans.market_id))
         if market is None:
-            out.append([])
+            out.append([_SNAPSHOT_UNKNOWN_MARKET_TOKEN])
             continue
         tokens: list[str] = []
         seen: set[str] = set()
@@ -226,6 +249,12 @@ async def _build_server_categories_snapshots(
             if outcome is not None and int(outcome.market_id) == int(market.id):
                 _append_snapshot_token(tokens, seen, outcome.name, prefix="outcome")
         out.append(tokens)
+    if affected_unavailable > 0:
+        logger.warning(
+            "guess_sync categories_snapshot lookup failed (%s): affected_answers=%d",
+            ",".join(failed_stages),
+            affected_unavailable,
+        )
     return out
 
 

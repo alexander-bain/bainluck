@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from datetime import date, datetime, timezone
+import logging
 
 import httpx
 import pytest
@@ -692,6 +693,153 @@ async def test_guess_me_games_bounds_daily_run_cap_and_server_categories(monkeyp
                     json=body_ok,
                 )
                 assert r_other.status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_guess_me_games_snapshot_unknown_market_and_lookup_unavailable(
+    monkeypatch, caplog
+):
+    engine, db_sess, async_db = _setup_db()
+    day = date(2025, 11, 15)
+    db_sess.add(
+        User(id=101, firebase_uid="uid-u1", email="u1@example.com", access_level="user")
+    )
+    db_sess.commit()
+
+    async def _override():
+        yield async_db
+
+    app.dependency_overrides[get_db] = _override
+    app.dependency_overrides[get_db_rw] = _override
+    monkeypatch.setattr(guess_sync_routes, "today_pt", lambda now=None: day)
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-u1"} if token == "tok-u1" else None,
+    )
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Unknown market_id -> ["snapshot:unknown_market"]; no market_id -> []
+            r_unknown = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-u1"},
+                json={
+                    "game_kind": "rodeo",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "unknown-mkt-check",
+                    "answers": [
+                        {
+                            "card_index": 0,
+                            "card_id": "unk-1",
+                            "card_kind": "chance",
+                            "market_id": 999999,
+                            "topic": "Sports",
+                            "categories_snapshot": ["spoofed:tag"],
+                            "guess_value": 45,
+                            "answer_value": 50,
+                            "points": 80,
+                        },
+                        {
+                            "card_index": 1,
+                            "card_id": "no-mkt-1",
+                            "card_kind": "side",
+                            "market_id": None,
+                            "topic": "Tech",
+                            "categories_snapshot": ["spoofed:nomkt"],
+                            "guess_value": 60,
+                            "answer_value": 55,
+                            "points": 90,
+                        },
+                    ],
+                },
+            )
+            assert r_unknown.status_code == 200
+            unk_gid = r_unknown.json()["game"]["id"]
+            r_unk_read = await client.get(
+                f"/api/guess/me/games/{unk_gid}",
+                headers={"Authorization": "Bearer tok-u1"},
+            )
+            assert r_unk_read.status_code == 200
+            unk_answers = r_unk_read.json()["game"]["answers"]
+            assert unk_answers[0]["categories_snapshot"] == ["snapshot:unknown_market"]
+            assert unk_answers[1]["categories_snapshot"] == []
+
+            # 2. Failed market lookup -> warning log + ["snapshot:unavailable"] on affected answers, save still 200
+            orig_scalars = async_db.scalars
+
+            async def _failing_market_scalars(statement):
+                if "FROM futures_markets" in str(statement):
+                    raise RuntimeError("simulated market lookup outage")
+                return await orig_scalars(statement)
+
+            monkeypatch.setattr(async_db, "scalars", _failing_market_scalars)
+            caplog.clear()
+            with caplog.at_level(logging.WARNING, logger="app.routes.guess_sync"):
+                r_unavail = await client.post(
+                    "/api/guess/me/games",
+                    headers={"Authorization": "Bearer tok-u1"},
+                    json={
+                        "game_kind": "rodeo",
+                        "day_pt": day.isoformat(),
+                        "client_game_id": "lookup-failed-check",
+                        "answers": [
+                            {
+                                "card_index": 0,
+                                "card_id": "fail-1",
+                                "card_kind": "chance",
+                                "market_id": 441,
+                                "topic": "Sports",
+                                "guess_value": 40,
+                                "answer_value": 50,
+                                "points": 70,
+                            },
+                            {
+                                "card_index": 1,
+                                "card_id": "fail-2",
+                                "card_kind": "chance",
+                                "market_id": 442,
+                                "topic": "Sports",
+                                "guess_value": 55,
+                                "answer_value": 50,
+                                "points": 85,
+                            },
+                            {
+                                "card_index": 2,
+                                "card_id": "no-mkt-2",
+                                "card_kind": "side",
+                                "market_id": None,
+                                "topic": "Tech",
+                                "guess_value": 70,
+                                "answer_value": 60,
+                                "points": 95,
+                            },
+                        ],
+                    },
+                )
+            assert r_unavail.status_code == 200
+            unavail_gid = r_unavail.json()["game"]["id"]
+            warnings = [
+                rec.getMessage()
+                for rec in caplog.records
+                if rec.name == "app.routes.guess_sync" and rec.levelno >= logging.WARNING
+            ]
+            assert len(warnings) == 1
+            assert "affected_answers=2" in warnings[0]
+
+            r_unavail_read = await client.get(
+                f"/api/guess/me/games/{unavail_gid}",
+                headers={"Authorization": "Bearer tok-u1"},
+            )
+            assert r_unavail_read.status_code == 200
+            unavail_answers = r_unavail_read.json()["game"]["answers"]
+            assert unavail_answers[0]["categories_snapshot"] == ["snapshot:unavailable"]
+            assert unavail_answers[1]["categories_snapshot"] == ["snapshot:unavailable"]
+            assert unavail_answers[2]["categories_snapshot"] == []
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
