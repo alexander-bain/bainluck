@@ -14,6 +14,7 @@ struct DailyGameView12619: View {
     let onRequestReminder: (() async -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
     @StateObject private var publicBoardVM: DailyGamePublicBoardViewModel12619
+    @StateObject private var cardRatingController: DailyGameCardRatingController15018
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
 
@@ -60,7 +61,8 @@ struct DailyGameView12619: View {
         groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
         groupStore: DailyGameGroupStore12619 = .shared,
         crownSwitch: DailyGameWinnerCrownSwitch640A = .shared,
-        publicBoardVM: DailyGamePublicBoardViewModel12619? = nil
+        publicBoardVM: DailyGamePublicBoardViewModel12619? = nil,
+        cardRatingController: DailyGameCardRatingController15018? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -70,6 +72,7 @@ struct DailyGameView12619: View {
         self.onRequestReminder = onRequestReminder
         self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
         self._publicBoardVM = StateObject(wrappedValue: publicBoardVM ?? DailyGamePublicBoardViewModel12619())
+        self._cardRatingController = StateObject(wrappedValue: cardRatingController ?? DailyGameCardRatingController15018())
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
@@ -957,6 +960,12 @@ struct DailyGameView12619: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("dailyGame.nextAfterReveal")
             }
+
+            DailyGameCardRatingBar15018(
+                controller: cardRatingController,
+                day: vm.edition?.day ?? pack.id,
+                cardId: card.id
+            )
         }
         .padding(14)
         .background(DS.cardBg)
