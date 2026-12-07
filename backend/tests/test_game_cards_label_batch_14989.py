@@ -103,8 +103,11 @@ def _ended_daily_pack(day_iso: str) -> dict:
                 "prompt": "Metro Tigers win the fictional Bay Cup",
                 "sub": "Seasonal championship check",
                 "answer": 64,
-                "extras": ["Yes 64%", "Field 36%"],
-                "context": "Bay Cup market closed at 64 percent.",
+                "extras": [
+                    "Long extra fact one about Metro Tigers playoff seeding across ten fictional divisions and regional tiebreakers that must never be cut off at eighty characters END_OF_LONG_EXTRAS_LINE",
+                    "Field 36%",
+                ],
+                "context": "Bay Cup market closed at 64 percent after the full nine-round regional bracket settled late last night with every tally verified END_OF_LONG_CONTEXT.",
             },
             {
                 "id": "e2",
@@ -149,8 +152,8 @@ def _ended_daily_pack(day_iso: str) -> dict:
                 "prompt": "Harbor Central cuts rates in fictional November meeting",
                 "sub": "Slider probability with roast lines",
                 "answer": 72,
-                "roastHigh": "Way too certain on an open vote.",
-                "roastLow": "Market priced it nearly three-in-four.",
+                "roastHigh": "{n} think{s} it {is} locked in at {g}% and {has} pushed the slider way above every desk desk-note we can fit on one short box END_OF_LONG_HIGH_LINE.",
+                "roastLow": "{n} {is} skeptical at {g}% and {has} barely left any odds on the board even though this long sentence keeps going past ninety chars END_OF_LONG_LOW_LINE.",
                 "context": "Desk contracts closed at 72 percent.",
             },
         ],
@@ -312,7 +315,7 @@ def game_cards_env(monkeypatch):
                         }
                     ],
                 ),
-                # Ended draft-only edition (2025-11-13 < today_pt)
+                # Ended draft-only edition (2025-11-13 < today_pt) with a w_ machine card
                 GuessDailyEdition(
                     day_pt=date(2025, 11, 13),
                     edition_code="DRF13",
@@ -323,7 +326,7 @@ def game_cards_env(monkeypatch):
                             "step_cards": {
                                 "easy": [
                                     {
-                                        "id": "ed1",
+                                        "id": "w_ed1",
                                         "kind": "chance",
                                         "topic": "Tech",
                                         "prompt": "Unserved Fictional Chip Factory draft",
@@ -334,6 +337,44 @@ def game_cards_env(monkeypatch):
                             },
                             "spares": {},
                         },
+                    },
+                    source_snapshot=[],
+                ),
+                # Older ended edition (2025-11-12) with both a w_ machine card and a hand-written card
+                GuessDailyEdition(
+                    day_pt=date(2025, 11, 12),
+                    edition_code="OLD12",
+                    frozen_at=datetime(2025, 11, 12, 12, 0, tzinfo=timezone.utc),
+                    pack_json={
+                        "id": "2025-11-12",
+                        "code": "OLD12",
+                        "asOf": "2025-11-12",
+                        "perRound": 2,
+                        "steps": [],
+                        "coinTaps": [],
+                        "topics": ["Tech"],
+                        "cards": [
+                            {
+                                "id": "w_c1",
+                                "kind": "side",
+                                "topic": "Tech",
+                                "prompt": "Machine-written Fictional Battery milestone",
+                                "sub": "Machine candidate from older day.",
+                                "answer": 58,
+                                "extras": ["Yes 58%", "No 42%"],
+                                "context": "Closed at 58 percent.",
+                            },
+                            {
+                                "id": "c2",
+                                "kind": "side",
+                                "topic": "Tech",
+                                "prompt": "Hand-written Fictional Solar milestone",
+                                "sub": "Older hand-written day.",
+                                "answer": 41,
+                                "extras": ["Yes 41%", "No 59%"],
+                                "context": "Closed at 41 percent.",
+                            },
+                        ],
                     },
                     source_snapshot=[],
                 ),
@@ -502,7 +543,7 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
     assert "rodeo:srv-504" not in by_key
     assert "rodeo:srv-505" not in by_key
 
-    # Ended Daily 5 kinds + unserved kept spare + ended draft + active & inactive Rodeo machine candidates included.
+    # Ended Daily 5 kinds + unserved kept spare + ended draft + older day + active & inactive Rodeo machine candidates included.
     expected_keys = {
         "daily:2025-11-14:e1",
         "daily:2025-11-14:e2",
@@ -510,20 +551,69 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
         "daily:2025-11-14:h1",
         "daily:2025-11-14:h5",
         "daily-draft:2025-11-14:sp1",
-        "daily-draft:2025-11-13:ed1",
+        "daily-draft:2025-11-13:w_ed1",
+        "daily:2025-11-12:w_c1",
+        "daily:2025-11-12:c2",
         "rodeo:srv-501",
         "rodeo:srv-502",
     }
     assert set(by_key.keys()) == expected_keys
 
-    # Cards drawn whole: before answering + reveal + context line; empty sub falls back to prompt in title.
+    # Item 4: machine-written cards (w_ Daily newest-first + Rodeo machine candidates newest-first)
+    # come strictly BEFORE all hand-written Daily cards (newest-first).
+    keys_in_order = [it["item_key"] for it in items]
+    assert keys_in_order == [
+        "daily-draft:2025-11-13:w_ed1",
+        "daily:2025-11-12:w_c1",
+        "rodeo:srv-502",
+        "rodeo:srv-501",
+        "daily:2025-11-14:e1",
+        "daily:2025-11-14:e2",
+        "daily:2025-11-14:m1",
+        "daily:2025-11-14:h1",
+        "daily:2025-11-14:h5",
+        "daily-draft:2025-11-14:sp1",
+        "daily:2025-11-12:c2",
+    ]
+
+    # Item 1 & Item 3: whole lines with zero cutoff and plain row/copy labels.
+    assert "stale" not in spec["intro"].lower()
+    assert "stale" not in str(spec["instructions"]).lower()
+    assert spec["intro"] == (
+        "Cards from days that have ended, and stored cards nobody has been dealt. "
+        "Your answers are what the card writers learn from."
+    )
+    assert [c["hint"] for c in spec["choices"]] == [
+        "Good as it is.",
+        "Good subject, wrong words. Say what to change in the note.",
+        "Not worth fixing.",
+    ]
+
     side_card = by_key["daily:2025-11-14:e1"]["card"]
     assert side_card["headline"] == "Metro Tigers win the fictional Bay Cup"
     assert side_card["title"] == "Seasonal championship check"
-    assert any(r["percent"] == 64 for r in side_card["preview_rows"])
-    assert "Bay Cup market closed at 64 percent." in side_card["footer_note"]
+    assert [r["label"] for r in side_card["preview_rows"]] == [
+        "What the player does",
+        "The answer",
+    ]
+    assert side_card["preview_rows"][1]["percent"] == 64
+    assert "At the reveal:" in side_card["footer_note"]
+    assert "END_OF_LONG_CONTEXT" in side_card["footer_note"]
+    assert "END_OF_LONG_EXTRAS_LINE" in side_card["footer_note"]
+    assert side_card["what_to_check"] == [
+        "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+    ]
 
-    draft_no_sub = by_key["daily-draft:2025-11-13:ed1"]["card"]
+    # Item 1 & Item 2: whole roastHigh/roastLow lines filled with Maya / 80 / 20 and verb tokens, zero braces left.
+    chance_card = by_key["daily:2025-11-14:h5"]["card"]
+    chance_note = chance_card["footer_note"]
+    assert "{" not in chance_note and "}" not in chance_note
+    assert "If the guess was too high: Maya thinks it is locked in at 80% and has" in chance_note
+    assert "END_OF_LONG_HIGH_LINE" in chance_note
+    assert "If the guess was too low: Maya is skeptical at 20% and has" in chance_note
+    assert "END_OF_LONG_LOW_LINE" in chance_note
+
+    draft_no_sub = by_key["daily-draft:2025-11-13:w_ed1"]["card"]
     assert draft_no_sub["headline"] is None
     assert draft_no_sub["title"] == "Unserved Fictional Chip Factory draft"
 
@@ -531,6 +621,20 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
     assert rodeo_card["headline"] == "Harbor Falcons win the Metro Cup"
     assert any(r["percent"] == 63 for r in rodeo_card["preview_rows"])
     assert "srv-501" in rodeo_card["footer_note"]
+
+    # Limit stops from the prioritized front (machine items survive small limits).
+    with SessionLocal() as sync_s:
+        limited_spec = await load_game_cards_triage_spec(
+            _AsyncSessionAdapter(sync_s),
+            now_utc=datetime(2025, 11, 15, 18, 0, tzinfo=timezone.utc),
+            limit=3,
+            machine_cards_cleared=False,
+        )
+    assert [it["item_key"] for it in limited_spec["real_items"]] == [
+        "daily-draft:2025-11-13:w_ed1",
+        "daily:2025-11-12:w_c1",
+        "rodeo:srv-502",
+    ]
 
 
 @pytest.mark.asyncio
@@ -611,7 +715,7 @@ async def test_game_cards_batch_owner_admin_only_and_ios_compatible_round_trip(g
             assert key in gc_option
         assert gc_option["title"] == "Game cards: keep, fix or drop"
         assert gc_option["question_kind"] == "keep_fix_drop"
-        assert gc_option["total_items"] == 9
+        assert gc_option["total_items"] == 11
         assert gc_option["completed_count"] == 0
 
         r_detail = await client.get(
@@ -621,8 +725,8 @@ async def test_game_cards_batch_owner_admin_only_and_ios_compatible_round_trip(g
         assert r_detail.status_code == 200, r_detail.text
         detail = r_detail.json()
         assert detail["question_kind"] == "keep_fix_drop"
-        assert detail["total_items"] == 9
-        assert len(detail["items"]) == 9
+        assert detail["total_items"] == 11
+        assert len(detail["items"]) == 11
 
         rodeo_item = next(it for it in detail["items"] if it["item_key"] == "rodeo:srv-501")
         r_post = await client.post(
