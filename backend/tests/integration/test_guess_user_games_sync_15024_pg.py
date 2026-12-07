@@ -21,7 +21,7 @@ import os
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.dependencies import auth as auth_deps
@@ -95,50 +95,67 @@ async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypa
 
     engine = create_async_engine(DB_URL, future=True)
     async with engine.begin() as conn:
-        for table in reversed(_TABLES):
-            await conn.run_sync(lambda c, t=table: t.drop(bind=c, checkfirst=True))
         for table in _TABLES:
-            await conn.run_sync(lambda c, t=table: t.create(bind=c, checkfirst=False))
+            await conn.run_sync(lambda c, t=table: t.create(bind=c, checkfirst=True))
 
     session_factory = async_sessionmaker(
         engine, class_=AsyncSession, expire_on_commit=False
     )
 
-    async with session_factory() as seed_sess:
-        seed_sess.add_all(
-            [
-                User(
-                    id=1,
-                    firebase_uid="uid-acct-a",
-                    email="acct-a@example.com",
-                    access_level="user",
-                ),
-                User(
-                    id=2,
-                    firebase_uid="uid-acct-b",
-                    email="acct-b@example.com",
-                    access_level="user",
-                ),
-                GuessGroupEntry(
-                    id=10,
-                    day_pt=day,
-                    group_code="PUBLIC",
-                    nickname="AlexA",
-                    nickname_lower="alexa",
-                    answers=[{"card_id": "d1-c1", "guess": 72}],
-                    step_times=[1.5, 2.0],
-                ),
-                GuessGroupEntry(
-                    id=11,
-                    day_pt=day,
-                    group_code="PUBLIC",
-                    nickname="DeviceDup",
-                    nickname_lower="devicedup",
-                    answers=[{"card_id": "d2-c1", "guess": 18}],
-                    step_times=[4.2, 3.1],
-                ),
-            ]
+    test_uids = ("uid-acct-a-15024", "uid-acct-b-15024")
+    async with session_factory() as prep_sess:
+        stale_user_ids = list(
+            (await prep_sess.scalars(select(User.id).where(User.firebase_uid.in_(test_uids)))).all()
         )
+        if stale_user_ids:
+            await prep_sess.execute(
+                delete(GuessUserAnswer).where(GuessUserAnswer.user_id.in_(stale_user_ids))
+            )
+            await prep_sess.execute(
+                delete(GuessUserGame).where(GuessUserGame.user_id.in_(stale_user_ids))
+            )
+            await prep_sess.execute(delete(User).where(User.id.in_(stale_user_ids)))
+        await prep_sess.execute(
+            delete(GuessGroupEntry).where(
+                GuessGroupEntry.day_pt == day,
+                GuessGroupEntry.group_code == "PUB15024",
+            )
+        )
+        await prep_sess.commit()
+
+    async with session_factory() as seed_sess:
+        user_a = User(
+            firebase_uid="uid-acct-a-15024",
+            email="acct-a-15024@example.com",
+            access_level="user",
+        )
+        user_b = User(
+            firebase_uid="uid-acct-b-15024",
+            email="acct-b-15024@example.com",
+            access_level="user",
+        )
+        entry_a = GuessGroupEntry(
+            day_pt=day,
+            group_code="PUB15024",
+            nickname="AlexA",
+            nickname_lower="alexa",
+            answers=[{"card_id": "d1-c1", "guess": 72}],
+            step_times=[1.5, 2.0],
+        )
+        entry_dev = GuessGroupEntry(
+            day_pt=day,
+            group_code="PUB15024",
+            nickname="DeviceDup",
+            nickname_lower="devicedup",
+            answers=[{"card_id": "d2-c1", "guess": 18}],
+            step_times=[4.2, 3.1],
+        )
+        seed_sess.add_all([user_a, user_b, entry_a, entry_dev])
+        await seed_sess.flush()
+        user_a_id = int(user_a.id)
+        user_b_id = int(user_b.id)
+        entry_a_id = int(entry_a.id)
+        entry_dev_id = int(entry_dev.id)
         await seed_sess.commit()
 
     async def _override_db():
@@ -152,8 +169,8 @@ async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypa
         auth_deps,
         "verify_id_token",
         lambda token: {
-            "tok-a": {"uid": "uid-acct-a"},
-            "tok-b": {"uid": "uid-acct-b"},
+            "tok-a": {"uid": "uid-acct-a-15024"},
+            "tok-b": {"uid": "uid-acct-b-15024"},
         }.get(token),
     )
 
@@ -166,7 +183,7 @@ async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypa
                 "day_pt": day.isoformat(),
                 "client_game_id": "shared-client-id-1",
                 "edition_code": "DEC692",
-                "board_entry_id": 10,
+                "board_entry_id": entry_a_id,
                 "score": 910,
                 "correct_count": 2,
                 "cards_count": 2,
@@ -207,7 +224,7 @@ async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypa
                             "game_kind": "daily",
                             "day_pt": day.isoformat(),
                             "client_game_id": "second-browser-daily",
-                            "board_entry_id": 11,
+                            "board_entry_id": entry_dev_id,
                             "score": 250,
                             "correct_count": 1,
                             "cards_count": 2,
@@ -249,7 +266,7 @@ async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypa
             r_b_spoof = await client.post(
                 "/api/guess/me/games",
                 headers={"Authorization": "Bearer tok-b"},
-                json={**payload_a1, "user_id": 1},
+                json={**payload_a1, "user_id": user_a_id},
             )
             assert r_b_spoof.status_code == 422
 
@@ -297,7 +314,7 @@ async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypa
             a_game_count = await check_sess.scalar(
                 select(func.count())
                 .select_from(GuessUserGame)
-                .where(GuessUserGame.user_id == 1)
+                .where(GuessUserGame.user_id == user_a_id)
             )
             assert a_game_count == 2  # `day` + `prev_day` only
             a_today_answers = await check_sess.scalar(
@@ -306,15 +323,32 @@ async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypa
                 .where(GuessUserAnswer.game_id == game_a_id)
             )
             assert a_today_answers == 2  # twice was stored once
-            board_row_11 = await check_sess.scalar(
-                select(GuessGroupEntry).where(GuessGroupEntry.id == 11)
+            board_row_dev = await check_sess.scalar(
+                select(GuessGroupEntry).where(GuessGroupEntry.id == entry_dev_id)
             )
-            assert board_row_11 is not None
-            assert board_row_11.nickname == "DeviceDup"
-            assert board_row_11.hidden_at is None
+            assert board_row_dev is not None
+            assert board_row_dev.nickname == "DeviceDup"
+            assert board_row_dev.hidden_at is None
     finally:
         app.dependency_overrides.clear()
-        async with engine.begin() as conn:
-            for table in reversed(_TABLES):
-                await conn.run_sync(lambda c, t=table: t.drop(bind=c, checkfirst=True))
+        async with session_factory() as clean_sess:
+            await clean_sess.execute(
+                delete(GuessUserAnswer).where(
+                    GuessUserAnswer.user_id.in_([user_a_id, user_b_id])
+                )
+            )
+            await clean_sess.execute(
+                delete(GuessUserGame).where(
+                    GuessUserGame.user_id.in_([user_a_id, user_b_id])
+                )
+            )
+            await clean_sess.execute(
+                delete(GuessGroupEntry).where(
+                    GuessGroupEntry.id.in_([entry_a_id, entry_dev_id])
+                )
+            )
+            await clean_sess.execute(
+                delete(User).where(User.id.in_([user_a_id, user_b_id]))
+            )
+            await clean_sess.commit()
         await engine.dispose()

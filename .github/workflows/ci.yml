@@ -5134,6 +5134,10 @@ jobs:
         id: db_14919_guess_rodeo_history_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label rodeohist14919 --junit /tmp/rodeohist14919-junit.xml --log /tmp/rodeohist14919.txt --expected 9 -- tests/integration/test_guess_rodeo_history_14919_pg.py -v -rs -p no:cacheprovider
+      - name: "#15024 signed-in game sync idempotency, Rule 2 carry-in, and isolation (real Postgres)"
+        id: db_15024_guess_user_games_sync_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-pg-junit-gate.sh --label guesssync15024 --junit /tmp/guesssync15024-junit.xml --log /tmp/guesssync15024.txt --expected 1 -- tests/integration/test_guess_user_games_sync_15024_pg.py -v -rs -p no:cacheprovider
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.
