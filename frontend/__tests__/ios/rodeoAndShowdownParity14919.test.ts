@@ -25,33 +25,6 @@ function makeRng(seed: number): () => number {
   };
 }
 
-function computeLuckHandicap(plays: rodeo.RodeoPlay[]): number | null {
-  const fn = (rodeo as unknown as { luckHandicap?: (p: rodeo.RodeoPlay[]) => number | null }).luckHandicap;
-  if (typeof fn === "function") return fn(plays);
-  const recent = plays.slice(-rodeo.HANDICAP_CARDS);
-  if (recent.length === 0) return null;
-  return recent.reduce((sum, p) => sum + Math.abs(50 - p.answer), 0) / recent.length;
-}
-
-function computeYardstickLine(plays: rodeo.RodeoPlay[]): string | null {
-  const fn = (rodeo as unknown as { yardstickLine?: (p: rodeo.RodeoPlay[]) => string | null }).yardstickLine;
-  if (typeof fn === "function") return fn(plays);
-  const mine = rodeo.handicap(plays);
-  const luck = computeLuckHandicap(plays);
-  if (mine === null || luck === null) return null;
-  const counted = Math.min(rodeo.HANDICAP_CARDS, plays.length);
-  const cards = counted === 1 ? "the same card" : "the same cards";
-  const average = counted === 1 ? "" : " on average";
-  const gap = Number(rodeo.oneDecimal(luck)) - Number(rodeo.oneDecimal(mine));
-  const verdict =
-    Math.abs(gap) < 0.05
-      ? "You are level."
-      : gap > 0
-        ? `You are ahead by ${rodeo.oneDecimal(gap)}.`
-        : `You are behind by ${rodeo.oneDecimal(Math.abs(gap))}.`;
-  return `${COIN_NAME}, who always says 50%, missed ${cards} by ${rodeo.oneDecimal(luck)}${average}. ${verdict}`;
-}
-
 interface ParityFixture {
   missAndSafeCases: Array<{ answer: number; guess: number; expectedMiss: number; expectedSafe: boolean }>;
   oneDecimalCases: Array<{ input: number; expected: string }>;
@@ -199,8 +172,8 @@ export function buildRodeoAndShowdownParityFixture(): ParityFixture {
       savedBest: def.savedBest,
       rngSeed: def.rngSeed,
       expectedHandicap: rodeo.handicap(def.plays),
-      expectedLuckHandicap: computeLuckHandicap(def.plays),
-      expectedYardstickLine: computeYardstickLine(def.plays),
+      expectedLuckHandicap: rodeo.luckHandicap(def.plays),
+      expectedYardstickLine: rodeo.yardstickLine(def.plays),
       expectedByTopic: rodeo.byTopic(def.plays),
       expectedLean: rodeo.leanOf(def.plays),
       expectedByRange: rodeo.byRange(def.plays),

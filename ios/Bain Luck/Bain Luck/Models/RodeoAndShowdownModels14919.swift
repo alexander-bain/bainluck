@@ -112,6 +112,7 @@ nonisolated struct RodeoCard14919: Codable, Equatable, Hashable, Identifiable, S
 }
 
 /// Response payload from `GET /api/guess/rodeo/cards` (#14919).
+/// Decodes `cards` element-by-element so one unreadable card never breaks the whole deck.
 nonisolated struct RodeoCardsResponse14919: Codable, Equatable, Sendable {
     let cards: [RodeoCard14919]
     let readAt: String
@@ -129,6 +130,45 @@ nonisolated struct RodeoCardsResponse14919: Codable, Equatable, Sendable {
         case minPercent = "min_percent"
         case maxPercent = "max_percent"
         case readyForSwitch = "ready_for_switch"
+    }
+
+    init(
+        cards: [RodeoCard14919],
+        readAt: String,
+        count: Int,
+        byTopic: [String: Int],
+        minPercent: Int,
+        maxPercent: Int,
+        readyForSwitch: Bool
+    ) {
+        self.cards = cards
+        self.readAt = readAt
+        self.count = count
+        self.byTopic = byTopic
+        self.minPercent = minPercent
+        self.maxPercent = maxPercent
+        self.readyForSwitch = readyForSwitch
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        var cardsContainer = try container.nestedUnkeyedContainer(forKey: .cards)
+        var decodedCards: [RodeoCard14919] = []
+        while !cardsContainer.isAtEnd {
+            do {
+                decodedCards.append(try cardsContainer.decode(RodeoCard14919.self))
+            } catch {
+                // Skip malformed or unknown-topic cards rather than dropping the whole deck (#14980 / #14973).
+                _ = try? cardsContainer.decode(RodeoTagValue14919.self)
+            }
+        }
+        self.cards = decodedCards
+        self.readAt = try container.decode(String.self, forKey: .readAt)
+        self.count = try container.decode(Int.self, forKey: .count)
+        self.byTopic = try container.decode([String: Int].self, forKey: .byTopic)
+        self.minPercent = try container.decode(Int.self, forKey: .minPercent)
+        self.maxPercent = try container.decode(Int.self, forKey: .maxPercent)
+        self.readyForSwitch = try container.decode(Bool.self, forKey: .readyForSwitch)
     }
 }
 

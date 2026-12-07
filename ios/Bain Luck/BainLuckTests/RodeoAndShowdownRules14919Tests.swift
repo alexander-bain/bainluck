@@ -362,4 +362,51 @@ final class RodeoAndShowdownRules14919Tests: XCTestCase {
             XCTAssertTrue(body?.contains("Rodeo card bank unavailable.") == true)
         }
     }
+
+    func testFetchRodeoCards14919SkipsMalformedOrUnknownTopicCardInsteadOfFailingDeck() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubRodeoURLProtocol.self]
+        let client = APIClient(session: URLSession(configuration: config))
+
+        let payload = """
+        {
+          "cards": [
+            {
+              "id": "srv-bad-topic",
+              "topic": "Unknown future topic",
+              "prompt": "Bad card should be skipped.",
+              "sub": "Malformed context",
+              "answer": 40
+            },
+            {
+              "id": "srv-bad-shape",
+              "prompt": 123
+            },
+            {
+              "id": "srv-good-1",
+              "topic": "Sports",
+              "prompt": "Team A reaches the final.",
+              "sub": "Good card stays readable.",
+              "answer": 55
+            }
+          ],
+          "read_at": "2026-12-07T06:00:00+00:00",
+          "count": 3,
+          "by_topic": {"Sports": 1},
+          "min_percent": 5,
+          "max_percent": 95,
+          "ready_for_switch": true
+        }
+        """.data(using: .utf8)!
+
+        StubRodeoURLProtocol.setNext(.init(
+            statusCode: 200,
+            headers: ["Content-Type": "application/json"],
+            body: payload
+        ))
+
+        let decoded = try await client.fetchRodeoCards14919()
+        XCTAssertEqual(decoded.cards.map(\.id), ["srv-good-1"])
+        XCTAssertEqual(decoded.cards.first?.topic, .sports)
+    }
 }
