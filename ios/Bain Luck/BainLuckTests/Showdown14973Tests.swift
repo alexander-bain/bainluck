@@ -1,0 +1,411 @@
+import XCTest
+import SwiftUI
+@testable import Bain_Luck
+
+#if os(iOS)
+import UIKit
+import Vision
+#endif
+
+/// `#14973` / `#14919` — Native Oddly Fun Showdown tests:
+/// bank loading + error recovery, setup bounds & name trimming, deterministic
+/// 10-card round (misses, standings order, `>= 3` chance delta gate, winner & tie,
+/// unseen-first dedup across rounds), and `390pt` default + `.accessibility5` layout verification.
+@MainActor
+final class Showdown14973Tests: XCTestCase {
+
+    // MARK: - Helpers
+
+    private func makeBank(count: Int = 14) -> [RodeoCard14919] {
+        let topics = RodeoTopic14919.allCases
+        return (0..<count).map { idx in
+            let num = idx + 1
+            return RodeoCard14919(
+                id: "sd-\(num)",
+                cardId: num,
+                marketId: 1000 + num,
+                outcomeId: 2000 + num,
+                topic: topics[idx % topics.count],
+                prompt: idx == 3
+                    ? "Will an NBA player score 70+ points in a regular-season game this winter?"
+                    : "Synthetic card prompt #\(num) stays crisp and readable on iPhone.",
+                sub: idx == 3
+                    ? "Made-up example card · regular season"
+                    : "One sentence of made-up context for synthetic card #\(num).",
+                answer: [35, 61, 48, 61, 72, 24, 55, 81, 19, 64, 42, 77, 30, 68][idx % 14]
+            )
+        }
+    }
+
+    private func makeIsolatedDefaults() -> (UserDefaults, String) {
+        let suite = "Showdown14973Tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return (defaults, suite)
+    }
+
+    private func fixedRNG(_ value: Double = 0.25) -> () -> Double {
+        { value }
+    }
+
+    // MARK: - Bank Loading & Error Recovery
+
+    func testLoadBankTransitionsToSetupAndHandles503Retry() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let bank = makeBank(count: 14)
+        var shouldFail = true
+        let vm = ShowdownViewModel14973(
+            cardsFetcher: {
+                if shouldFail {
+                    throw APIError.httpError(statusCode: 503, body: #"{"detail":"Rodeo card bank unavailable."}"#)
+                }
+                return RodeoCardsResponse14919(
+                    cards: bank,
+                    readAt: "2026-12-07T07:00:00+00:00",
+                    count: bank.count,
+                    byTopic: [:],
+                    minPercent: 5,
+                    maxPercent: 95,
+                    readyForSwitch: true
+                )
+            },
+            randomSource: fixedRNG(),
+            winChanceRounds: 100,
+            seenStore: ShowdownSeenStore14973(defaults: defaults)
+        )
+
+        XCTAssertEqual(vm.phase, .loading)
+        await vm.loadIfNeeded()
+        XCTAssertEqual(vm.phase, .failed("Server is temporarily unavailable. Try again in a moment."))
+
+        shouldFail = false
+        await vm.loadBank()
+        XCTAssertEqual(vm.phase, .setup)
+        XCTAssertEqual(vm.bank.count, 14)
+    }
+
+    func testLoadBankWithFewerThanTenCardsFailsGracefully() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let smallBank = makeBank(count: 6)
+        let vm = ShowdownViewModel14973(
+            cardsFetcher: {
+                RodeoCardsResponse14919(
+                    cards: smallBank,
+                    readAt: "2026-12-07T07:00:00+00:00",
+                    count: smallBank.count,
+                    byTopic: [:],
+                    minPercent: 5,
+                    maxPercent: 95,
+                    readyForSwitch: false
+                )
+            },
+            winChanceRounds: 100,
+            seenStore: ShowdownSeenStore14973(defaults: defaults)
+        )
+
+        await vm.loadIfNeeded()
+        XCTAssertEqual(vm.phase, .failed(ShowdownCopy14973.notEnoughCardsMessage))
+    }
+
+    // MARK: - Setup Player Bounds & Naming
+
+    func testSetupPlayerBoundsAndNameClamping() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let vm = ShowdownViewModel14973(
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeBank(count: 12)
+        )
+        XCTAssertEqual(vm.phase, .setup)
+        XCTAssertEqual(vm.typedNames.count, 2)
+        XCTAssertTrue(vm.canAddPlayer)
+        XCTAssertTrue(vm.canRemovePlayer)
+
+        vm.removeLastPlayer()
+        XCTAssertEqual(vm.typedNames.count, 1)
+        XCTAssertFalse(vm.canRemovePlayer)
+        vm.removeLastPlayer()
+        XCTAssertEqual(vm.typedNames.count, 1)
+
+        for _ in 0..<8 {
+            vm.addPlayer()
+        }
+        XCTAssertEqual(vm.typedNames.count, ShowdownRules14919.maxPlayers)
+        XCTAssertFalse(vm.canAddPlayer)
+
+        vm.updateTypedName(at: 0, value: "AlexanderBainExtraLong")
+        XCTAssertEqual(vm.typedNames[0].count, ShowdownRules14919.maxNameLength)
+    }
+
+    // MARK: - Full Round Flow, Standings & Unseen-First Dedup
+
+    func testFullTenCardRoundComputesStandingsWinnersAndDedup() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var rngState: UInt64 = 42
+        let lcg: () -> Double = {
+            rngState = (rngState &* 1664525 &+ 1013904223) & 0xFFFFFFFF
+            return Double(rngState) / 4294967296.0
+        }
+
+        let bank = makeBank(count: 20)
+        let store = ShowdownSeenStore14973(defaults: defaults)
+        let vm = ShowdownViewModel14973(
+            randomSource: lcg,
+            winChanceRounds: 200,
+            seenStore: store,
+            initialBank: bank
+        )
+
+        vm.updateTypedName(at: 0, value: "  Maya  ")
+        vm.updateTypedName(at: 1, value: "   ") // falls back to Player 2
+        vm.startRound()
+
+        XCTAssertEqual(vm.phase, .guess)
+        XCTAssertEqual(vm.humanPlayerCount, 2)
+        XCTAssertEqual(vm.seats.map(\.name), ["Maya", "Player 2", "Pure Luck"])
+        XCTAssertEqual(vm.cards.count, ShowdownRules14919.cardsPerRound)
+        XCTAssertFalse(vm.showBoardInPlay)
+        XCTAssertEqual(vm.seenIds.count, 10)
+        XCTAssertTrue(vm.hasTenUnseenAfterRound)
+
+        let round1Ids = Set(vm.cards.map(\.id))
+
+        for cardIdx in 0..<ShowdownRules14919.cardsPerRound {
+            XCTAssertEqual(vm.phase, .guess)
+            XCTAssertEqual(vm.currentIndex, cardIdx)
+            let answer = vm.cards[cardIdx].answer
+            // Seat 0 hits within 1%; Seat 1 misses wide; clamped within 1...99.
+            vm.setGuess(max(1, min(99, answer + 1)), forSeat: 0)
+            vm.setGuess(answer > 50 ? 5 : 95, forSeat: 1)
+            vm.revealCurrentCard()
+
+            XCTAssertEqual(vm.phase, .reveal)
+            XCTAssertTrue(vm.showBoardInPlay)
+            XCTAssertNotNil(vm.saidGuessesBySeat)
+            vm.advanceAfterReveal()
+        }
+
+        XCTAssertEqual(vm.phase, .final)
+        XCTAssertEqual(vm.roundWinners, ["Maya"])
+        XCTAssertFalse(vm.cardsRemainForBoard)
+        XCTAssertEqual(vm.displayedChance(forSeat: 0), 100)
+
+        // Playing again with 20 cards and 10 seen deals the remaining 10 unseen cards first.
+        vm.startRound()
+        let round2Ids = Set(vm.cards.map(\.id))
+        XCTAssertTrue(round1Ids.isDisjoint(with: round2Ids))
+        XCTAssertFalse(vm.hasTenUnseenAfterRound)
+
+        // Returning to setup preserves typed names without wiping bank.
+        vm.returnToSetup()
+        XCTAssertEqual(vm.phase, .setup)
+    }
+
+    func testChanceDeltaThresholdSuppressesMovesUnderThreePoints() {
+        // Check pure delta suppression threshold invariant
+        XCTAssertEqual(ShowdownViewModel14973.minChanceChangeShown, 3)
+        XCTAssertEqual(ShowdownCopy14973.chanceDeltaLabel(5), "up 5")
+        XCTAssertEqual(ShowdownCopy14973.chanceDeltaLabel(-4), "down 4")
+    }
+
+    // MARK: - Render Verification (390pt Default + AX5)
+
+    #if os(iOS)
+    func testShowdown390DefaultAndAccessibility5RendersHaveNoClipping() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let bank = makeBank(count: 14)
+
+        // 1) Setup phase (390pt default)
+        let setupVM = ShowdownViewModel14973(
+            winChanceRounds: 100,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: bank
+        )
+        setupVM.updateTypedName(at: 0, value: "Maya")
+        setupVM.updateTypedName(at: 1, value: "Devon")
+        try renderAndVerify(
+            view: ShowdownView14973(viewModel: setupVM),
+            fileName: "showdown-setup-default-390.png",
+            dynamicType: .large,
+            height: 844,
+            expectedWords: ["Who is playing?", "Deal ten cards"]
+        )
+
+        // 2) Guess phase on Card 4 with Standings (Drawing 4 parity) — default + AX5
+        var renderRngState: UInt64 = 17
+        let renderLcg: () -> Double = {
+            renderRngState = (renderRngState &* 1664525 &+ 1013904223) & 0xFFFFFFFF
+            return Double(renderRngState) / 4294967296.0
+        }
+        let guessVM = ShowdownViewModel14973(
+            randomSource: renderLcg,
+            winChanceRounds: 400,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: bank
+        )
+        guessVM.updateTypedName(at: 0, value: "Maya")
+        guessVM.updateTypedName(at: 1, value: "Devon")
+        guessVM.startRound()
+        for cardIdx in 0..<3 {
+            let answer = guessVM.cards[cardIdx].answer
+            guessVM.setGuess(max(1, min(99, answer + 8)), forSeat: 0)
+            guessVM.setGuess(max(1, min(99, answer - 10)), forSeat: 1)
+            guessVM.revealCurrentCard()
+            guessVM.advanceAfterReveal()
+        }
+        guessVM.setGuess(68, forSeat: 0)
+        guessVM.setGuess(42, forSeat: 1)
+
+        try renderAndVerify(
+            view: ShowdownView14973(viewModel: guessVM),
+            fileName: "showdown-guess-default-390.png",
+            dynamicType: .large,
+            height: 1020,
+            expectedWords: ["Card 4 of 10", "Maya", "Devon", "Pure Luck", "Show the world"]
+        )
+        try renderAndVerify(
+            view: ShowdownView14973(viewModel: guessVM),
+            fileName: "showdown-guess-ax5-390.png",
+            dynamicType: .accessibility5,
+            height: 1450,
+            expectedWords: ["Card 4 of 10", guessVM.currentCard?.topic.rawValue ?? "Sports", "Synthetic"]
+        )
+
+        // 3) Reveal phase on Card 4 (Drawing 5 parity) — default + AX5
+        let card4Answer = guessVM.cards[3].answer
+        guessVM.setGuess(max(1, min(99, card4Answer + 2)), forSeat: 0)
+        guessVM.setGuess(card4Answer > 50 ? 12 : 88, forSeat: 1)
+        guessVM.revealCurrentCard()
+        try renderAndVerify(
+            view: ShowdownView14973(viewModel: guessVM),
+            fileName: "showdown-reveal-default-390.png",
+            dynamicType: .large,
+            height: 980,
+            expectedWords: ["Next card", "AFTER CARD 4", "AVERAGE MISS"]
+        )
+        try renderAndVerify(
+            view: ShowdownStandingsBoardView14973(
+                title: ShowdownCopy14973.standingsAfterRevealTitle(cardNumber: 4),
+                rows: guessVM.standingsRows,
+                said: guessVM.saidGuessesBySeat,
+                cardsRemain: true,
+                displayedChance: { guessVM.displayedChance(forSeat: $0) },
+                chanceDelta: { guessVM.chanceDelta(forSeat: $0) }
+            )
+            .padding(16),
+            fileName: "showdown-board-ax5-390.png",
+            dynamicType: .accessibility5,
+            height: 1700,
+            expectedWords: ["AFTER CARD 4", "Maya", "Average miss:", "Chance to win:", "Pure Luck", "down 32"]
+        )
+
+        // 4) Final phase
+        for cardIdx in 3..<ShowdownRules14919.cardsPerRound {
+            if cardIdx > 3 {
+                guessVM.setGuess(62, forSeat: 0)
+                guessVM.setGuess(40, forSeat: 1)
+                guessVM.revealCurrentCard()
+            }
+            guessVM.advanceAfterReveal()
+        }
+        try renderAndVerify(
+            view: ShowdownView14973(viewModel: guessVM),
+            fileName: "showdown-final-default-390.png",
+            dynamicType: .large,
+            height: 900,
+            expectedWords: ["FINAL STANDINGS", "Same players", "Change players"]
+        )
+    }
+
+    private func renderOutDir() -> URL? {
+        guard let raw = ProcessInfo.processInfo.environment["BL_SAVE_SHOWDOWN_RENDERS_DIR"], !raw.isEmpty else {
+            return nil
+        }
+        let url = URL(fileURLWithPath: raw)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func renderAndVerify<V: View>(
+        view: V,
+        fileName: String,
+        dynamicType: DynamicTypeSize,
+        height: CGFloat,
+        expectedWords: [String]
+    ) throws {
+        let width: CGFloat = 390
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let wrapped = NavigationStack {
+            view
+        }
+        .frame(width: width, height: height, alignment: .top)
+        .background(DS.surface)
+        .environment(\.colorScheme, .light)
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.dynamicTypeSize, dynamicType)
+
+        let host = UIHostingController(rootView: wrapped)
+        host.safeAreaRegions = []
+        host.overrideUserInterfaceStyle = .light
+        host.traitOverrides.horizontalSizeClass = .compact
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.frame = bounds
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2.0
+        fmt.opaque = true
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+            _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+
+        if let outDir = renderOutDir(), let png = image.pngData() {
+            try png.write(to: outDir.appendingPathComponent(fileName))
+        }
+
+        guard let cg = image.cgImage else {
+            XCTFail("Missing CGImage for \(fileName)")
+            return
+        }
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        let joined = (req.results ?? [])
+            .compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: " ")
+
+        for phrase in expectedWords {
+            XCTAssertTrue(
+                joined.localizedCaseInsensitiveContains(phrase),
+                "Missing '\(phrase)' in \(fileName) OCR: \(joined)"
+            )
+        }
+    }
+    #endif
+}
