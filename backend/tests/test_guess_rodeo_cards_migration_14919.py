@@ -104,7 +104,7 @@ def test_alembic_single_head_includes_guess_rodeo_cards_14919():
     )
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["guess_rodeo_card_kinds_14919"]
+    assert len(heads) == 1
     history_revs = {
         rev.revision for rev in script.walk_revisions(base="base", head=heads[0])
     }
