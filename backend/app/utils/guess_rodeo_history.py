@@ -40,6 +40,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Any, Collection, Mapping, Optional, Sequence
 
 from sqlalchemy import bindparam, select, text
@@ -62,10 +63,7 @@ from app.utils.futures_history_basis import (
     carry_forward_quotes,
     devigged_consensus_by_time,
 )
-from app.utils.futures_price_screen import (
-    free_per_leg_withheld_outcome_ids,
-    withheld_price_outcome_ids_for_markets,
-)
+from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
 from app.utils.futures_unsupported_price import (
     market_is_proved_exclusive_field,
     row_carries_a_verdict,
@@ -89,6 +87,8 @@ HISTORY_WINDOW_MAX_DAYS: int = 35
 DEFAULT_CHART_DAYS: int = 35
 DEFAULT_CHART_MAX_POINTS: int = 32
 DEFAULT_BUCKET_SECONDS: int = 21600
+
+logger = logging.getLogger(__name__)
 
 _OUTCOME_MARKET_SQL = text(
     """
@@ -679,6 +679,7 @@ async def load_rodeo_outcome_history(
     # Optional Queries 6-7 (0 when caller supplies withheld_ids_by_market, or 0-2
     # batched trade queries across all candidate markets): page-parity price screen.
     resolved_withheld_by_market: dict[int, set[int]] = {}
+    failed_withheld_markets: set[int] = set()
     missing_views: list[_MarketView] = []
     for mid, m_view in market_views_by_id.items():
         if withheld_ids_by_market is not None and mid in withheld_ids_by_market:
@@ -697,8 +698,11 @@ async def load_rodeo_outcome_history(
             if m_view.id in computed_withheld:
                 resolved_withheld_by_market[m_view.id] = set(computed_withheld[m_view.id])
             else:
-                resolved_withheld_by_market[m_view.id] = free_per_leg_withheld_outcome_ids(
-                    m_view
+                failed_withheld_markets.add(m_view.id)
+                logger.warning(
+                    "rodeo_history_withheld_screen_failed market_id=%s; omitting "
+                    "history rather than falling back to partial refusals",
+                    m_view.id,
                 )
 
     # Query 4: bounded snapshot fetch across all field outcomes in window.
@@ -784,15 +788,18 @@ async def load_rodeo_outcome_history(
         m_view = market_views_by_id.get(mid)
         if m_view is None:
             continue
-        series_by_oid = _build_market_outcome_series(
-            m_view,
-            rows_by_market.get(mid, ()),
-            req_oids,
-            market_withheld_ids=resolved_withheld_by_market.get(mid, ()),
-            now=now,
-            window_start=window_start,
-            bucket_seconds=bucket_seconds,
-        )
+        if mid in failed_withheld_markets:
+            series_by_oid = {}
+        else:
+            series_by_oid = _build_market_outcome_series(
+                m_view,
+                rows_by_market.get(mid, ()),
+                req_oids,
+                market_withheld_ids=resolved_withheld_by_market.get(mid, ()),
+                now=now,
+                window_start=window_start,
+                bucket_seconds=bucket_seconds,
+            )
         for oid in req_oids:
             series = series_by_oid.get(oid, [])
             then_pt = _select_then_point(

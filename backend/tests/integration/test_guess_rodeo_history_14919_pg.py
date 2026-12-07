@@ -24,11 +24,16 @@ Proves against real PostgreSQL:
      + un-squeezed ``field_complete=False`` parity).
   8. Loading a ``FuturesMarket`` into ``db`` beforehand never mutates the
      caller's loaded ``market.outcomes`` list.
+  9. If ``withheld_price_outcome_ids_for_markets`` raises for one market, that
+     market gets no history (``then_percent is None``, ``chart_points == []``)
+     plus a warning naming its ``market_id``, while healthy sibling markets stay
+     intact.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import logging
 import os
 
 import pytest
@@ -1001,4 +1006,156 @@ async def test_caller_loaded_market_outcomes_not_mutated_in_session():
         assert after_ids == before_ids
     finally:
         await _cleanup_markets(maker, [mid])
+        await engine.dispose()
+
+
+async def test_withheld_screen_error_omits_failed_market_history_and_warns(
+    monkeypatch, caplog
+):
+    """If the withheld screen raises for one market, omit its history and warn."""
+    from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+    from app.utils import futures_price_screen as _screen_mod
+    from app.utils.guess_rodeo_history import load_rodeo_outcome_history
+
+    engine = create_async_engine(DB_URL)
+    await _ensure_schema(engine)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    mid_good = _MID_BASE + 80
+    mid_bad = _MID_BASE + 81
+    await _cleanup_markets(maker, [mid_good, mid_bad])
+
+    try:
+        oid_good = _MID_BASE + 8001
+        oid_good_other = _MID_BASE + 8002
+        oid_bad = _MID_BASE + 8101
+        oid_bad_other = _MID_BASE + 8102
+        ts_30d = _NOW - timedelta(days=30)
+        ts_now = _NOW - timedelta(minutes=10)
+
+        async with maker() as db:
+            db.add_all(
+                [
+                    FuturesMarket(
+                        id=mid_good,
+                        source="polymarket",
+                        external_id=f"PM-GOOD-{mid_good}",
+                        name="Healthy withheld-screen market",
+                        mutually_exclusive=True,
+                        status="open",
+                    ),
+                    FuturesMarket(
+                        id=mid_bad,
+                        source="polymarket",
+                        external_id=f"PM-BAD-{mid_bad}",
+                        name="Broken withheld-screen market",
+                        mutually_exclusive=True,
+                        status="open",
+                    ),
+                ]
+            )
+            await db.flush()
+            db.add_all(
+                [
+                    FuturesOutcome(
+                        id=oid_good,
+                        market_id=mid_good,
+                        external_id="PM-G-1",
+                        name="Good A",
+                        current_probability=0.60,
+                        last_updated=ts_now,
+                    ),
+                    FuturesOutcome(
+                        id=oid_good_other,
+                        market_id=mid_good,
+                        external_id="PM-G-2",
+                        name="Good B",
+                        current_probability=0.40,
+                        last_updated=ts_now,
+                    ),
+                    FuturesOutcome(
+                        id=oid_bad,
+                        market_id=mid_bad,
+                        external_id="PM-B-1",
+                        name="Bad A",
+                        current_probability=0.55,
+                        last_updated=ts_now,
+                    ),
+                    FuturesOutcome(
+                        id=oid_bad_other,
+                        market_id=mid_bad,
+                        external_id="PM-B-2",
+                        name="Bad B",
+                        current_probability=0.45,
+                        last_updated=ts_now,
+                    ),
+                ]
+            )
+            await db.flush()
+            for ts, p_good, p_bad in ((ts_30d, 0.35, 0.30), (ts_now, 0.60, 0.55)):
+                db.add_all(
+                    [
+                        FuturesOddsSnapshot(
+                            outcome_id=oid_good,
+                            bookmaker="polymarket",
+                            probability=p_good,
+                            captured_at=ts,
+                        ),
+                        FuturesOddsSnapshot(
+                            outcome_id=oid_good_other,
+                            bookmaker="polymarket",
+                            probability=round(1.0 - p_good, 4),
+                            captured_at=ts,
+                        ),
+                        FuturesOddsSnapshot(
+                            outcome_id=oid_bad,
+                            bookmaker="polymarket",
+                            probability=p_bad,
+                            captured_at=ts,
+                        ),
+                        FuturesOddsSnapshot(
+                            outcome_id=oid_bad_other,
+                            bookmaker="polymarket",
+                            probability=round(1.0 - p_bad, 4),
+                            captured_at=ts,
+                        ),
+                    ]
+                )
+            await db.commit()
+
+        real_unlocated = _screen_mod._unlocated_in_broken_field_outcome_ids
+
+        def _boom_on_bad(market, ids):
+            if int(market.id) == mid_bad:
+                raise RuntimeError("boom on broken screen")
+            return real_unlocated(market, ids)
+
+        monkeypatch.setattr(
+            _screen_mod, "_unlocated_in_broken_field_outcome_ids", _boom_on_bad
+        )
+
+        with caplog.at_level(logging.WARNING, logger="app.utils.guess_rodeo_history"):
+            async with maker() as db:
+                res = await load_rodeo_outcome_history(
+                    db, [oid_good, oid_bad], now_utc=_NOW
+                )
+
+        assert res[oid_good]["then_percent"] == 35
+        assert len(res[oid_good]["chart_points"]) >= 2
+
+        assert res[oid_bad]["then_percent"] is None
+        assert res[oid_bad]["then_at"] is None
+        assert res[oid_bad]["then_probability"] is None
+        assert res[oid_bad]["chart_points"] == []
+
+        history_warnings = [
+            rec.getMessage()
+            for rec in caplog.records
+            if rec.name == "app.utils.guess_rodeo_history"
+            and rec.levelno == logging.WARNING
+        ]
+        assert len(history_warnings) == 1
+        assert str(mid_bad) in history_warnings[0]
+        assert str(mid_good) not in history_warnings[0]
+    finally:
+        await _cleanup_markets(maker, [mid_good, mid_bad])
         await engine.dispose()
