@@ -938,6 +938,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.grade_guess_return_forecast",
     # #14919 / 671: A: Stage 2 Rodeo cards bank refresh.
     "app.tasks.refresh_guess_rodeo_cards",
+    # #15015 / 684: A item 6: weekly Anthropic model list watch (lightweight REST + DB dedup).
+    "app.tasks.check_strongest_model_updates",
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
@@ -8624,6 +8626,13 @@ def refresh_guess_rodeo_cards(self):
     return _tracked_run("refresh_guess_rodeo_cards", run_refresh_guess_rodeo_cards())
 
 
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.check_strongest_model_updates")
+def check_strongest_model_updates(self):
+    """Weekly Anthropic model-list watch opening one non-repeating issue per newer release (#15015, 684: A)."""
+    from app.tasks.check_strongest_model import run_check_strongest_model_updates
+    return _tracked_run("check_strongest_model_updates", run_check_strongest_model_updates())
+
+
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precompute_admin_matured_linkage")
 def precompute_admin_matured_linkage(self):
     """Precompute the matured-linkage metric into Redis (Queue #220/221 Item 2)."""
@@ -11475,6 +11484,12 @@ celery_app.conf.beat_schedule = {
     "refresh-guess-rodeo-cards": {
         "task": "app.tasks.refresh_guess_rodeo_cards",
         "schedule": crontab(minute=20, hour="*/2"),
+        "options": {"queue": "background"},
+    },
+    # #15015 / 684: A item 6 — weekly Anthropic model list watch (Mondays 15:15 UTC).
+    "check-strongest-model-updates-weekly": {
+        "task": "app.tasks.check_strongest_model_updates",
+        "schedule": crontab(minute=15, hour=15, day_of_week=1),
         "options": {"queue": "background"},
     },
 }
