@@ -27,6 +27,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption) private var badgeHorizontalPadding: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var badgeVerticalPadding: CGFloat = 4
+    @State private var showQuietSignInSheet = false
 
     init(
         isPlayedToday: Bool,
@@ -58,6 +59,10 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 VStack(alignment: .leading, spacing: 16) {
                     heroHeader
                     todayCard
+
+                    if !isPlayedToday && !isSignedIn {
+                        quietSignInButton
+                    }
 
                     if isPlayedToday {
                         moreWaysSection(scrollProxy: proxy)
@@ -91,6 +96,43 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .onAppear {
             AnalyticsService.trackScreen(name: "play_door", type: "guess_start")
         }
+        .onChange(of: isSignedIn) { _, signedIn in
+            if signedIn {
+                showQuietSignInSheet = false
+            }
+        }
+        .sheet(isPresented: $showQuietSignInSheet) {
+            NavigationStack {
+                ScrollView {
+                    signInCard
+                        .padding(16)
+                }
+                .background(DS.surface.ignoresSafeArea())
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(PlayDoorCopy14973.signInSheetCancel) {
+                            showQuietSignInSheet = false
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var quietSignInButton: some View {
+        Button {
+            showQuietSignInSheet = true
+        } label: {
+            Text(PlayDoorCopy14973.alreadyHaveAccountSignInLine)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DS.blueReadable)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("playDoor14973.quietSignIn")
     }
 
     // MARK: - Sections

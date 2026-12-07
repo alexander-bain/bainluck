@@ -191,6 +191,7 @@
     "#10090 a live game's prop publishes while an unrelated future is locked (real Postgres)",
     "#14829 skipped-lock sibling rerank tracking and quiet-book convergence (real Postgres)",
     "#14977 Rodeo bank refresh and served load eager-load sport (real Postgres)",
+    "#676 scheduled Daily overrides writer/fallback edition when empty (real Postgres)",
     "#4079 numeric movement acceptance \u2014 provision the disposable database",
     "#4079 the served movement NUMBERS are dated or unavailable (real Postgres)",
     "#7284 chart-route real-session guard \u2014 provision the disposable database",

@@ -33,6 +33,7 @@ import Worker from "./Worker";
 import EventScene from "./EventScene";
 import BuilderNamePanel from "./BuilderNamePanel";
 import BuilderWaitLamp from "./BuilderWaitLamp";
+import PreviewAuthorityLamp from "./PreviewAuthorityLamp";
 import ReadingTime from "./ReadingTime";
 import CrewCard from "./CrewCard";
 import DailyPictures from "./DailyPictures";
@@ -444,6 +445,7 @@ export default function FactoryFloor(initial: {
         <StackLight verdict={verdict} names={names} now={now}>
           <FactoryMascot level={verdict.level} pose="asleep" />
         </StackLight>
+        <PreviewAuthorityLamp now={now} />
         <section className={styles.unavailable}>
           <h2>{"The floor can't be read right now"}</h2>
           <p>
@@ -755,6 +757,7 @@ export default function FactoryFloor(initial: {
             {(floorNote || Object.keys(notes?.stations ?? {}).length > 0) && <small>{noteCredit}</small>}
           </div>
         </aside>
+        <PreviewAuthorityLamp now={now} />
       </div>
       {replay.session && (
         <div className={styles.replayBar}>
@@ -939,6 +942,7 @@ export default function FactoryFloor(initial: {
                   <div className={styles.machines}>
                     {stations.map((station) => {
                       const Icon = stationIcons[station];
+                      const stationCrew = crewHere.filter(person => person.position?.station === station);
                       const changes = bayCrates(visible, line, station);
                       const crates = changes.slice(0, bayLimit);
                       const more = changes.length - crates.length;
@@ -1038,16 +1042,19 @@ export default function FactoryFloor(initial: {
                               </span>
                             </span>
                           </div>
-                          <div className={styles.crates}>
-                            {crates.map(crate)}
-                            {!changes.length && (
-                              <span className={styles.emptySlot}>
-                                {station === "Live" ? (
-                                  <Check size={19} />
-                                ) : (
-                                  <span />
-                                )}
-                              </span>
+                          <div className={styles.bayWork}>
+                            <div className={styles.crates}>
+                              {crates.map(crate)}
+                              {!changes.length && (
+                                <span className={styles.emptySlot}>
+                                  {station === "Live" ? <Check size={19} /> : <span />}
+                                </span>
+                              )}
+                            </div>
+                            {stationCrew.length > 0 && (
+                              <div className={styles.bayCrew} data-crew-station={station}>
+                                {stationCrew.map(workerFigure)}
+                              </div>
                             )}
                           </div>
                           <div className={styles.machineCaption}>
@@ -1079,27 +1086,19 @@ export default function FactoryFloor(initial: {
                             {inspection?.approvals?.bot && <span>Bot approved #{inspection.number}</span>}
                             {inspection?.approvals?.fable && <span>{names.Fable} cleared #{inspection.number}</span>}
                           </div>
-                          {crewHere.filter(person => person.position?.station === station)
-                            .map(person => waitLampFor(person.identity))}
+                          {stationCrew.map(person => waitLampFor(person.identity))}
                           {factoryBay?.line === line && factoryBay.station === station && waitLampFor("Factory")}
                         </div>
                       );
                     })}
-                    <div className={styles.crewStrip} data-crew-strip={line} data-occupied={Boolean(crewHere.length || eventHere)}>
-                      <div className={styles.crewStops}>
-                        {stations.map(station => (
-                          <div key={station} className={styles.crewStop} data-crew-station={station}>
-                            {crewHere.filter(person => person.position?.station === station).map(workerFigure)}
-                          </div>
-                        ))}
-                      </div>
-                      {eventHere && (
+                    {eventHere && (
+                      <div className={styles.crewStrip} data-crew-strip={line}>
                         <EventScene key={eventHere.event.id} {...eventHere} foreman={names.Fable} />
-                      )}
-                      {mascotMove && eventHere && (
-                        <MascotMove key={`mascot-${eventHere.event.id}`} {...eventHere} pose={mascotMove} alongside={Boolean(sceneActor)} />
-                      )}
-                    </div>
+                        {mascotMove && (
+                          <MascotMove key={`mascot-${eventHere.event.id}`} {...eventHere} pose={mascotMove} alongside={Boolean(sceneActor)} />
+                        )}
+                      </div>
+                    )}
                     <div
                       className={styles.belts}
                       data-belts="true"
