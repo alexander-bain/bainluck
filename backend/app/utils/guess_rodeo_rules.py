@@ -58,15 +58,18 @@ _TOPIC_MAP: dict[str, str] = {
 
 _PERCENT_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b)", re.I)
 _DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
+_VERSION_BEARING_NOUNS = (
+    "Opus|Sonnet|Haiku|Claude|GPT|Gemini|Llama|Grok|Qwen|Mistral|DeepSeek|"
+    "Sora|Veo|iOS|iPadOS|macOS|watchOS|visionOS|Android|Windows|Linux|Python|"
+    "Swift|Starship|Falcon|FSD"
+)
 _VERSION_WORD_DECIMAL_RE = re.compile(
     r"\b(?:v|version\s+|numbered\s+|release\s+)\d+\.\d+\b"
     r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
     re.I,
 )
 _MODEL_VERSION_DECIMAL_RE = re.compile(
-    r"\b(?:Opus|Sonnet|Haiku|Claude|GPT|Gemini|Llama|Grok|Qwen|Mistral|DeepSeek|"
-    r"Sora|Veo|iOS|iPadOS|macOS|watchOS|visionOS|Android|Windows|Linux|Python|"
-    r"Swift|Starship|Falcon|FSD)[\s-]+\d+\.\d+\b"
+    rf"\b(?:{_VERSION_BEARING_NOUNS})[\s-]+\d+\.\d+\b"
     r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
     re.I,
 )
@@ -87,12 +90,18 @@ _RELATIVE_TIME_RE = re.compile(
 )
 _NOMINEE_MARKET_RE = re.compile(r"\bnominees?\b|\bnominated\b", re.I)
 _ORDER_WORD_RE = re.compile(r"\b(first|again|another|only)\b", re.I)
-_PAREN_NARROWING_NUM_RE = re.compile(
-    r"\(\s*(?:v\d+(?:\.\d+)?|\d+\.\d+\+?|\d+\+)\s*\)", re.I
+_PAREN_NARROWING_INT_OR_V_RE = re.compile(
+    r"\(\s*(?:(v\d+(?:\.\d+)?)|(\d+)\+)\s*\)", re.I
 )
-_SQUARE_BRACKET_NUM_RE = re.compile(r"\[\s*(?:v?\d+(?:\.\d+)?\+?)\s*\]", re.I)
-_NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
-_VERSION_TOKEN_RE = re.compile(r"\b(v\d+(?:\.\d+)?|\d+\.\d+)\b", re.I)
+_SQUARE_BRACKET_INT_OR_V_RE = re.compile(
+    r"\[\s*(?:(v\d+(?:\.\d+)?)|(\d+))\+?\s*\]", re.I
+)
+_MARKET_VERSION_WORD_RE = re.compile(
+    r"\b(?:(v\d+(?:\.\d+)?)|(?:version|numbered|release)\s+(\d+(?:\.\d+)?))\b", re.I
+)
+_MARKET_MODEL_VERSION_RE = re.compile(
+    rf"\b(?:{_VERSION_BEARING_NOUNS})(?:[\s-]+|\s*[\(\[]\s*)(\d+\.\d+)\b", re.I
+)
 _WINNER_MARKET_RE = re.compile(r"\bwins?\b|\bwinner\b", re.I)
 _STAGE_PLAYOFFS_RE = re.compile(r"\bplayoffs?\b", re.I)
 _STAGE_FINAL_RE = re.compile(r"\bfinals?\b", re.I)
@@ -427,16 +436,21 @@ def statement_market_faults(
             faults.append("missing_order_word")
             break
 
-    # 9. Preserve named version numbers or bracketed threshold/version numbers.
+    # 9. Preserve named version numbers or integer/v-prefixed narrowing brackets.
+    # Symmetric with statement_faults: non-version decimals (e.g. "Over 3.5 goals")
+    # stay exempt here so statements can express them without decimals ("at least 4 goals").
     required_version_or_bracketed: list[str] = []
-    for bracket_re in (_PAREN_NARROWING_NUM_RE, _SQUARE_BRACKET_NUM_RE):
-        for matched in bracket_re.findall(market_name or ""):
-            for num in _NUMBER_TOKEN_RE.findall(matched):
-                if num not in required_version_or_bracketed:
-                    required_version_or_bracketed.append(num)
-    for ver in _VERSION_TOKEN_RE.findall(market_name or ""):
-        if ver not in required_version_or_bracketed:
-            required_version_or_bracketed.append(ver)
+    market_text = market_name or ""
+    for pat in (
+        _PAREN_NARROWING_INT_OR_V_RE,
+        _SQUARE_BRACKET_INT_OR_V_RE,
+        _MARKET_VERSION_WORD_RE,
+        _MARKET_MODEL_VERSION_RE,
+    ):
+        for m in pat.finditer(market_text):
+            tok = next((g for g in m.groups() if g), "")
+            if tok and tok not in required_version_or_bracketed:
+                required_version_or_bracketed.append(tok)
     for tok in required_version_or_bracketed:
         if tok.lower().startswith("v"):
             has_tok = bool(

@@ -305,15 +305,29 @@ def test_statement_market_faults_preserves_order_words_and_bracketed_versions():
         opus_bad, market_name=opus_market, outcome_name="Yes"
     )
 
-    # Non-version decimal thresholds & rates still fail statement_faults even with capitalized nouns.
+    # Non-version decimal thresholds & rates still fail statement_faults even with capitalized nouns,
+    # while decimal totals expressed cleanly without decimals ("At least 4 goals") pass both checks.
     goals_market = "Team goals (3.5+) in Arsenal vs Chelsea"
     assert "percent_or_decimal" in statement_faults("Arsenal scores 3.5 or more goals", "Premier League")
     assert "percent_or_decimal" in statement_faults("Team Total 2.5 hits", "Premier League")
     assert "percent_or_decimal" in statement_faults("Spread 3.5 is covered", "NFL")
     assert "percent_or_decimal" in statement_faults("Fed Rate 4.5 holds", "Macro outlook")
     assert "percent_or_decimal" in statement_faults("Tesla stock closes above Apple 150.5", "Equities")
-    assert "missing_version_or_bracketed_number" in statement_market_faults(
-        "Arsenal scores more goals", market_name=goals_market, outcome_name="Yes"
+    assert statement_faults("Arsenal scores at least 4 goals", "Premier League") == []
+    assert (
+        statement_market_faults(
+            "Arsenal scores at least 4 goals", market_name=goals_market, outcome_name="Yes"
+        )
+        == []
+    )
+    assert statement_faults("At least 4 goals are scored in Game 1", "Premier League") == []
+    assert (
+        statement_market_faults(
+            "At least 4 goals are scored in Game 1",
+            market_name="Over 3.5 goals in Game 1",
+            outcome_name="Yes",
+        )
+        == []
     )
 
     assert "missing_version_or_bracketed_number" in statement_market_faults(
