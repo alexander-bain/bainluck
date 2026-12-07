@@ -15,6 +15,8 @@ from typing import Any, Mapping, Optional
 RODEO_MIN_PERCENT = 5
 RODEO_MAX_PERCENT = 95
 RODEO_STATEMENT_MAX_CHARS = 90
+RODEO_SUB_MAX_CHARS = 200
+RODEO_SUB_MAX_SENTENCES = 2
 RODEO_MIN_LIVE_CARDS = 60
 RODEO_MIN_PER_TOPIC = 10
 RODEO_MAX_PER_TOPIC = 50
@@ -299,6 +301,8 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
 
     if len(prompt_clean) > RODEO_STATEMENT_MAX_CHARS:
         faults.append("prompt_too_long")
+    if sub_clean and len(sub_clean) > RODEO_SUB_MAX_CHARS:
+        faults.append("sub_too_long")
 
     combined = f"{prompt_clean} {sub_clean}".strip() if sub_clean else prompt_clean
     if "?" in combined:
@@ -306,7 +310,10 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
 
     if "\n" in prompt.strip() or _SENTENCE_SPLIT_RE.search(prompt_clean):
         faults.append("multiple_sentences")
-    elif sub_clean and _SENTENCE_SPLIT_RE.search(sub_clean):
+    elif sub_clean and (
+        "\n" in sub.strip()
+        or len(_SENTENCE_SPLIT_RE.findall(sub_clean)) >= RODEO_SUB_MAX_SENTENCES
+    ):
         faults.append("multiple_sentences")
 
     if _has_disallowed_percent_or_decimal(combined):

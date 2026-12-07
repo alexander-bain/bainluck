@@ -22,6 +22,7 @@ from app.models.models import (
     FuturesMarket,
     FuturesOddsSnapshot,
     FuturesOutcome,
+    GuessDailyEdition,
     GuessRodeoCard,
     Sport,
     Team,
@@ -65,6 +66,7 @@ async def pg_engine():
         FuturesMarket.__table__,
         FuturesOutcome.__table__,
         FuturesOddsSnapshot.__table__,
+        GuessDailyEdition.__table__,
         GuessRodeoCard.__table__,
     ]
     while pending:

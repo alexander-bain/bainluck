@@ -22,6 +22,7 @@ from app.models.models import (
     FuturesMarket,
     FuturesOddsSnapshot,
     FuturesOutcome,
+    GuessDailyEdition,
     GuessRodeoCard,
     Sport,
     Team,
@@ -81,6 +82,7 @@ def _make_session():
             FuturesMarket.__table__,
             FuturesOutcome.__table__,
             FuturesOddsSnapshot.__table__,
+            GuessDailyEdition.__table__,
             GuessRodeoCard.__table__,
         ],
     )
@@ -1064,3 +1066,241 @@ async def test_door_drops_existing_cards_missing_order_word_or_bracketed_version
         assert "Keep every word that narrows the claim" in writer_prompt
     finally:
         sync_db.close()
+
+
+def test_14962_market_route_fallback_matches_format_probability_percent_table():
+    """Pin fallback rounding and edge refusals against frontend/lib/probabilityDisplay.ts."""
+    # Exact table mirroring formatProbabilityPercent(p) -> whole int or refused (None for <1% / >99%).
+    parity_rows = [
+        (0.145, 15, True),
+        (0.205, 21, True),
+        (0.875, 88, True),
+        (0.985, 99, False),  # 99% rounds half-up cleanly, refused only by 5..95 dealable band
+        (0.005, 1, False),   # 1% rounds half-up cleanly, refused only by 5..95 dealable band
+        (0.004, None, False),  # <1% refused (never 0)
+        (0.996, None, False),  # >99% refused (never 100)
+    ]
+    for idx, (prob, expected_whole, expected_dealable) in enumerate(parity_rows, start=1):
+        row = {"id": idx, "probability": prob, "rendered_percent": None, "kalshi_no_bid": False}
+        assert bank_mod._market_row_whole_percent(
+            row, withheld_ids=set(), lone_id=None
+        ) == expected_whole
+
+        # Now run through _market_route_outcome_percents on a single-outcome open market
+        # where normalize_display_probs omits rendered_percent.
+        now = datetime(2026, 12, 6, 22, 0, tzinfo=timezone.utc)
+        market = FuturesMarket(
+            id=8000 + idx,
+            source="kalshi",
+            external_id=f"one-{idx}",
+            name="Single-outcome market?",
+            status="open",
+            mutually_exclusive=True,
+        )
+        out = FuturesOutcome(
+            id=80000 + idx,
+            market_id=8000 + idx,
+            external_id=f"out-{idx}",
+            name="Yes",
+            current_probability=prob,
+            last_updated=now,
+        )
+        percents = bank_mod._market_route_outcome_percents(market, [out], now=now)
+        if expected_dealable:
+            assert percents == {int(out.id): expected_whole}
+        else:
+            assert percents == {}
+
+    # Withheld, lone-quote-withheld, and kalshi_no_bid must still be refused even with valid probability.
+    assert bank_mod._market_row_whole_percent(
+        {"id": 10, "probability": 0.25, "rendered_percent": None, "kalshi_no_bid": False},
+        withheld_ids={10},
+        lone_id=None,
+    ) is None
+    assert bank_mod._market_row_whole_percent(
+        {"id": 11, "probability": 0.25, "rendered_percent": None, "kalshi_no_bid": False},
+        withheld_ids=set(),
+        lone_id=11,
+    ) is None
+    assert bank_mod._market_row_whole_percent(
+        {"id": 12, "probability": 0.25, "rendered_percent": None, "kalshi_no_bid": True},
+        withheld_ids=set(),
+        lone_id=None,
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_daily_stock_cards_sync_without_llm_and_hide_on_pt_daily_edition():
+    now = datetime(2026, 12, 6, 22, 0, tzinfo=timezone.utc)  # 2026-12-06 14:00 PT
+    today_pt = now.astimezone(bank_mod.PT_TZ).date()
+    yesterday_pt = today_pt - timedelta(days=1)
+    tomorrow_pt = today_pt + timedelta(days=1)
+
+    db, sync_db = _make_session()
+    try:
+        # 1. Eligible open single-outcome stock market with low volume (outside small
+        #    market_scan_limit) where normalize_display_probs omits rendered_percent (#14962).
+        sync_db.add_all(
+            [
+                FuturesMarket(
+                    id=7101,
+                    source="kalshi",
+                    external_id="ext-7101",
+                    name="Jake Paul runs for public office in 2026?",
+                    status="open",
+                    volume_24h=1.0,
+                    resolution_date=now + timedelta(days=25),
+                    mutually_exclusive=True,
+                ),
+                FuturesOutcome(
+                    id=71011,
+                    market_id=7101,
+                    external_id="out-7101",
+                    name="Yes",
+                    current_probability=0.205,
+                    last_updated=now,
+                ),
+            ]
+        )
+        # 2. Eligible open 2-sentence-sub stock market in Daily schedule
+        _seed_market(
+            sync_db,
+            market_id=7102,
+            name="Megan Thee Stallion releases a new album in 2026?",
+            probability=0.145,
+            no_probability=0.855,
+            metadata=_profile("culture"),
+            outcome_name="Megan Thee Stallion",
+            last_updated=now,
+            volume=500.0,
+            resolution_date=now + timedelta(days=25),
+        )
+        # 3. Stock market rejected by door rule (decimal dollar amount in copy)
+        _seed_market(
+            sync_db,
+            market_id=7103,
+            name="New Jersey gas price?",
+            probability=0.24,
+            no_probability=0.76,
+            metadata=None,
+            outcome_name="Above 3.7000",
+            last_updated=now,
+            volume=500.0,
+            resolution_date=now + timedelta(days=25),
+        )
+        # 4. Out-of-band stock market (1% < 5%)
+        _seed_market(
+            sync_db,
+            market_id=7104,
+            name="A person lands on the moon in 2026?",
+            probability=0.005,
+            no_probability=0.995,
+            metadata=None,
+            outcome_name="Yes",
+            last_updated=now,
+            volume=500.0,
+            resolution_date=now + timedelta(days=25),
+        )
+        sync_db.commit()
+
+        stock_templates = [
+            {
+                "market_id": 7101,
+                "outcome_name": "Yes",
+                "prompt": "Jake Paul announces a run for public office in 2026",
+                "sub": "The year has about a month left.",
+                "daily_topic": "Odd stuff",
+            },
+            {
+                "market_id": 7102,
+                "outcome_name": "Megan Thee Stallion",
+                "prompt": "Megan Thee Stallion releases a new album in 2026",
+                "sub": "Her last album came out in 2024. The year has about a month left.",
+                "daily_topic": "Stars",
+            },
+            {
+                "market_id": 7103,
+                "outcome_name": "Above 3.7000",
+                "prompt": "A gallon of gas in New Jersey costs more than $3.70 in 2026",
+                "sub": "The year has about a month left.",
+                "daily_topic": "Odd stuff",
+            },
+            {
+                "market_id": 7104,
+                "outcome_name": "Yes",
+                "prompt": "A person lands on the moon in 2026",
+                "sub": "The last people on the moon left in December 1972.",
+                "daily_topic": "Odd stuff",
+            },
+        ]
+
+        summary = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=None,
+            market_scan_limit=1,
+            stock_cards=stock_templates,
+        )
+        assert summary["stock_cards_synced"] == 2
+        assert summary["llm_calls"] == 0
+
+        synced = {
+            int(c.market_id): c
+            for c in sync_db.scalars(select(GuessRodeoCard)).all()
+        }
+        assert set(synced) == {7101, 7102}
+        assert synced[7101].tags["source"] == bank_mod.DAILY_STOCK_TAG_SOURCE
+        assert synced[7102].tags["source"] == bank_mod.DAILY_STOCK_TAG_SOURCE
+        assert synced[7102].topic == "Screen and music"
+        assert synced[7102].sub.endswith("The year has about a month left.")
+
+        # Yesterday's edition and tomorrow's draft edition must NOT block today's stock cards.
+        sync_db.add_all(
+            [
+                GuessDailyEdition(
+                    day_pt=yesterday_pt,
+                    edition_code="YST001",
+                    frozen_at=now - timedelta(days=1),
+                    pack_json={"cards": []},
+                    source_snapshot=[{"market_id": 7101, "outcome_id": 71011}],
+                ),
+                GuessDailyEdition(
+                    day_pt=tomorrow_pt,
+                    edition_code="DRF002",
+                    frozen_at=now,
+                    pack_json={"status": "draft", "cards": []},
+                    source_snapshot=[{"market_id": 7102, "outcome_id": 71021}],
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        served_before = await load_served_rodeo_cards(db, now_utc=now)
+        assert {c["market_id"]: c["answer"] for c in served_before["cards"]} == {
+            7101: 21,
+            7102: 15,
+        }
+
+        # Same-PT-day non-draft GuessDailyEdition with (7101, 71011) must hide stock card 7101.
+        sync_db.add(
+            GuessDailyEdition(
+                day_pt=today_pt,
+                edition_code="TOD003",
+                frozen_at=now,
+                pack_json={"cards": []},
+                source_snapshot=[{"market_id": 7101, "outcome_id": 71011}],
+            )
+        )
+        sync_db.commit()
+
+        served_today = await load_served_rodeo_cards(db, now_utc=now)
+        assert [c["market_id"] for c in served_today["cards"]] == [7102]
+    finally:
+        sync_db.close()
+
+
+def test_real_daily_schedule_chance_stock_loader():
+    cards = bank_mod._load_daily_stock_chance_cards()
+    assert len(cards) == 48
+    assert all(len(c["prompt"]) <= 90 for c in cards)
+    assert all(len(c["sub"]) <= 200 for c in cards)
