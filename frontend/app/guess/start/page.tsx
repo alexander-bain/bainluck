@@ -37,7 +37,7 @@ const MORE_WAYS: Way[] = [
     door: "rodeo",
     href: "/guess/rodeo",
     title: "Keep going: the Rodeo",
-    line: "Sliders, one after another. Stay within 20 of the world and the run goes on. It keeps your handicap.",
+    line: "Sliders, one after another. Stay within 20 points of the world's number and the run goes on. Your handicap is your average miss: lower is better.",
     testId: "start-way-rodeo",
   },
   {

@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { guessShare } from "@/lib/guess/shareMeta";
 
 const TITLE = "Oddly Fun Rodeo";
-const DESCRIPTION = "Sliders, one after another. Stay within 20 of what the world thinks and keep the run going.";
+const DESCRIPTION = "Sliders, one after another. Stay within 20 points of what the world thinks and keep the run going.";
 
 export const metadata: Metadata = {
   title: TITLE,

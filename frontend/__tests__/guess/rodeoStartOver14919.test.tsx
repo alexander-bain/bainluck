@@ -123,7 +123,7 @@ describe("the Rodeo: starting over while an answer is showing", () => {
 
   it("locking a card shows its verdict and offers to start over", async () => {
     await tap(host, "rodeo-lock");
-    expect(byTestId(host, "rodeo-verdict")?.textContent).toMatch(/^(Safe\. Off by \d+\.|Off by \d+\.)/);
+    expect(byTestId(host, "rodeo-verdict")?.textContent).toMatch(/^(Safe\. )?Off by \d+ points?\./);
     expect(byTestId(host, "rodeo-start-over")).toBeDefined();
     expect(byTestId(host, "rodeo-lock")).toBeUndefined();
   });
@@ -155,7 +155,7 @@ describe("the Rodeo: starting over while an answer is showing", () => {
     await tap(host, "rodeo-lock");
     await tap(host, "rodeo-start-over");
     await tap(host, "rodeo-lock");
-    expect(byTestId(host, "rodeo-verdict")?.textContent).toMatch(/Off by \d+\./);
+    expect(byTestId(host, "rodeo-verdict")?.textContent).toMatch(/Off by \d+ points?\./);
     expect(host.textContent).toContain("Average miss over your last card");
     expect(host.textContent).not.toMatch(/null|undefined|NaN/);
   });

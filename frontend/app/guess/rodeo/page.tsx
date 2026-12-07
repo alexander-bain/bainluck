@@ -45,6 +45,11 @@ const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 
 type Phase = "guess" | "reveal";
 
+/** A miss, said with its unit: the sliders are in percent, so a miss is in points. */
+function points(miss: number | null): string {
+  return miss === 1 ? "1 point" : `${miss} points`;
+}
+
 function Stat({ label, value, testId }: { label: string; value: string; testId: string }) {
   return (
     <div className="min-w-0 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2">
@@ -181,7 +186,7 @@ export default function RodeoPage() {
         <div className="pt-4 text-center">
           <h1 className="text-3xl font-black text-text-primary">Oddly Fun Rodeo</h1>
           <p className="mt-1 text-base text-text-secondary">
-            One slider after another. Stay within {RODEO_WINDOW} of what the world thinks and the run goes on.
+            One slider after another. Stay within {RODEO_WINDOW} points of what the world thinks and the run goes on.
           </p>
           <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
         </div>
@@ -237,8 +242,8 @@ export default function RodeoPage() {
                 role="status"
               >
                 {safe
-                  ? `Safe. Off by ${lastMiss}. The run is ${run}.`
-                  : `Off by ${lastMiss}. That is outside ${RODEO_WINDOW}, so the run ends at ${run}.`}
+                  ? `Safe. Off by ${points(lastMiss)}. The run is ${run}.`
+                  : `Off by ${points(lastMiss)}. That is outside ${RODEO_WINDOW}, so the run ends at ${run}.`}
               </p>
               <button type="button" className={PRIMARY} onClick={next} data-testid="rodeo-next">
                 {safe ? "Next card" : "Ride again"}
@@ -268,8 +273,10 @@ export default function RodeoPage() {
                   ))}
                 </ul>
               ) : (
-                <p className="text-base text-text-secondary">
-                  Play at least {MIN_CARDS_FOR_A_LEAN} cards and this card starts saying what you do well and what costs you.
+                <p className="text-base text-text-secondary" data-testid="rodeo-no-insight">
+                  {plays.length < MIN_CARDS_FOR_A_LEAN
+                    ? `After ${MIN_CARDS_FOR_A_LEAN} cards this card can start saying what you do well and what costs you.`
+                    : "Nothing stands out yet. Keep playing and this card says so when something does."}
                 </p>
               )}
               <table className="w-full text-left text-base tabular-nums text-text-primary">
@@ -291,14 +298,14 @@ export default function RodeoPage() {
                 </tbody>
               </table>
               <button type="button" className={QUIET} onClick={startOver} data-testid="rodeo-start-over">
-                Start my handicap over
+                Start over: clear my runs and handicap
               </button>
             </>
           )}
         </div>
 
         <p className="text-sm text-text-secondary">
-          A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. Your runs and your handicap stay on this device.
+          A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. Your runs and your handicap are saved on this device, with no account. Plays are counted with no name on them.
         </p>
         <p className="text-center">
           <Link href="/guess/start" className="text-base font-bold text-text-primary underline">

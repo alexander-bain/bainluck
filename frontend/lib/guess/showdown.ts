@@ -19,6 +19,7 @@
 // the one kept, it moves onto that.
 
 import { COIN_NAME } from "./engine";
+import { dealUnplayedFirst } from "./rodeo";
 
 export const SHOWDOWN_CARDS = 10;
 /** The same name the daily game gives its coin, so the two never drift. */
@@ -75,6 +76,21 @@ export function winners(seats: Seat[]): string[] {
   if (played.length === 0) return [];
   const best = Math.min(...played);
   return seats.filter((_, i) => averages[i] !== null && Math.abs((averages[i] as number) - best) < 1e-9).map((s) => s.name);
+}
+
+/**
+ * The cards for one round: the ones this table has not been dealt come first,
+ * so "ten new cards" is true for as long as the bank has ten it has not shown.
+ * `random` is injected so a test can fix it.
+ */
+export function dealRound(bankIds: string[], seenIds: string[], random: () => number = Math.random): number[] {
+  return dealUnplayedFirst(bankIds, seenIds, random).slice(0, SHOWDOWN_CARDS);
+}
+
+/** How many cards of the bank this table has not been dealt yet. */
+export function unseenCount(bankIds: string[], seenIds: string[]): number {
+  const seen = new Set(seenIds);
+  return bankIds.filter((id) => !seen.has(id)).length;
 }
 
 /** What saying 50% costs on each card of a bank: Pure Luck's coming misses are drawn from this. */

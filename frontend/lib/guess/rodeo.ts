@@ -169,13 +169,13 @@ export function insightLines(plays: RodeoPlay[]): string[] {
   const longShots = byRange(plays).find((r) => r.range === "long shots");
   if (longShots && longShots.cards >= MIN_CARDS_FOR_A_LINE && longShots.signed >= RODEO_WINDOW / 2) {
     lines.push(
-      `Long shots catch you: on things the world gives 20% or less, you guess ${oneDecimal(longShots.signed)} points too high.`,
+      `You overrate unlikely things: when the world gives 20% or less, you guess ${oneDecimal(longShots.signed)} points too high.`,
     );
   }
   const favorites = byRange(plays).find((r) => r.range === "favorites");
   if (favorites && favorites.cards >= MIN_CARDS_FOR_A_LINE && favorites.signed <= -RODEO_WINDOW / 2) {
     lines.push(
-      `You doubt the favorites: on things the world gives 80% or more, you guess ${oneDecimal(Math.abs(favorites.signed))} points too low.`,
+      `You underrate likely things: when the world gives 80% or more, you guess ${oneDecimal(Math.abs(favorites.signed))} points too low.`,
     );
   }
   return lines;
