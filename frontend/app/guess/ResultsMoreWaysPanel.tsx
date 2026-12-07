@@ -58,7 +58,14 @@ export default function ResultsMoreWaysPanel({
 
       {showAsk && auth && (
         <div className="space-y-2 border-t border-surface-border pt-3" data-testid="results-sign-in-ask">
-          <p className="text-sm font-bold text-text-primary">Add today&apos;s answers to your profile.</p>
+          <div className="space-y-0.5">
+            <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-play-line">
+              Sign in to play. Free.
+            </p>
+            <p className="text-sm text-text-primary" data-testid="results-sign-in-profile-line">
+              Add today&apos;s answers to your profile.
+            </p>
+          </div>
           {!choicesOpen ? (
             <button
               type="button"
@@ -105,7 +112,6 @@ export default function ResultsMoreWaysPanel({
               ) : null}
             </div>
           )}
-          <p className="text-center text-sm text-text-secondary">Free.</p>
         </div>
       )}
     </section>
