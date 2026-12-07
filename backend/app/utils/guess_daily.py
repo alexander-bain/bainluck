@@ -1946,38 +1946,28 @@ async def _recent_frozen_bank_fps(db: AsyncSession, day: date) -> set[str]:
     return fps
 
 
-async def stage_written_daily_draft(
+async def _upsert_draft_row(
     db: AsyncSession,
     target_day: date,
-    day_entry: Mapping[str, Any],
     *,
-    written_at: Optional[datetime] = None,
-    writer_metrics: Optional[Mapping[str, Any]] = None,
+    now: datetime,
+    draft_pack: dict[str, Any],
+    draft_snap: list[dict[str, Any]],
+    preserve_valid_draft: bool = False,
 ) -> GuessDailyEdition:
-    """Stage tomorrow's evening-written /guess draft in `GuessDailyEdition` (470: A/574: A)."""
-    now = written_at or datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
+    """Insert or update a status='draft' edition row without touching frozen editions."""
     code = edition_code_for_day(target_day)
-    draft_pack = {
-        "status": "draft",
-        "day_pt": target_day.isoformat(),
-        "draft_day_entry": copy.deepcopy(dict(day_entry)),
-        "writer_metrics": dict(writer_metrics or {}),
-        "cards": [],
-    }
-    draft_snap = [
-        {
-            "_writer_meta": True,
-            "status": "draft",
-            "written_at": now.isoformat(),
-        }
-    ]
     existing = await db.scalar(
         select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
     )
     if existing is not None:
         if not _is_draft_edition(existing):
+            return existing
+        if (
+            preserve_valid_draft
+            and isinstance(existing.pack_json, Mapping)
+            and isinstance(existing.pack_json.get("draft_day_entry"), Mapping)
+        ):
             return existing
         existing.edition_code = code
         existing.frozen_at = now
@@ -2021,6 +2011,78 @@ async def stage_written_daily_draft(
     )
     assert edition is not None
     return edition
+
+
+async def stage_written_daily_draft(
+    db: AsyncSession,
+    target_day: date,
+    day_entry: Mapping[str, Any],
+    *,
+    written_at: Optional[datetime] = None,
+    writer_metrics: Optional[Mapping[str, Any]] = None,
+) -> GuessDailyEdition:
+    """Stage tomorrow's evening-written /guess draft in `GuessDailyEdition` (470: A/574: A)."""
+    now = written_at or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    draft_pack = {
+        "status": "draft",
+        "day_pt": target_day.isoformat(),
+        "draft_day_entry": copy.deepcopy(dict(day_entry)),
+        "writer_metrics": dict(writer_metrics or {}),
+        "cards": [],
+    }
+    draft_snap = [
+        {
+            "_writer_meta": True,
+            "status": "draft",
+            "written_at": now.isoformat(),
+        }
+    ]
+    return await _upsert_draft_row(
+        db, target_day, now=now, draft_pack=draft_pack, draft_snap=draft_snap
+    )
+
+
+async def stage_written_daily_failure(
+    db: AsyncSession,
+    target_day: date,
+    *,
+    reason: str,
+    written_at: Optional[datetime] = None,
+    writer_metrics: Optional[Mapping[str, Any]] = None,
+) -> Optional[GuessDailyEdition]:
+    """Record why the nightly writer missed `target_day` without clobbering any valid draft or frozen day (#14970)."""
+    if not callable(getattr(db, "scalar", None)):
+        return None
+    now = written_at or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    clean_reason = str(reason or "insufficient_valid_cards").strip() or "insufficient_valid_cards"
+    draft_pack = {
+        "status": "draft",
+        "day_pt": target_day.isoformat(),
+        "draft_day_entry": None,
+        "writer_failure_reason": clean_reason,
+        "writer_metrics": dict(writer_metrics or {}),
+        "cards": [],
+    }
+    draft_snap = [
+        {
+            "_writer_meta": True,
+            "status": "draft_failed",
+            "writer_failure_reason": clean_reason,
+            "written_at": now.isoformat(),
+        }
+    ]
+    return await _upsert_draft_row(
+        db,
+        target_day,
+        now=now,
+        draft_pack=draft_pack,
+        draft_snap=draft_snap,
+        preserve_valid_draft=True,
+    )
 
 
 async def get_or_freeze_daily_edition(
@@ -2069,6 +2131,7 @@ async def get_or_freeze_daily_edition(
     fallback_used = False
     fallback_reason: Optional[str] = None
     writer_metrics: Optional[dict[str, Any]] = None
+    writer_failure_reason: Optional[str] = None
     kept_draft_entry: Optional[dict[str, Any]] = None
 
     if existing is not None and _is_draft_edition(existing):
@@ -2078,6 +2141,11 @@ async def get_or_freeze_daily_edition(
             kept_draft_entry = copy.deepcopy(dict(raw_draft_entry))
         raw_wm = draft_payload.get("writer_metrics")
         writer_metrics = dict(raw_wm) if isinstance(raw_wm, Mapping) else None
+        raw_wfr = draft_payload.get("writer_failure_reason") or (
+            writer_metrics.get("stopped_reason") if isinstance(writer_metrics, Mapping) else None
+        )
+        if kept_draft_entry is None and isinstance(raw_wfr, str) and raw_wfr.strip():
+            writer_failure_reason = raw_wfr.strip()
 
     # Call 117: a day the schedule already holds is served as scheduled; keep the
     # evening draft readable in metadata without replacing the scheduled set.
@@ -2139,10 +2207,15 @@ async def get_or_freeze_daily_edition(
         )
         if not fallback_used:
             fallback_used = True
-            fallback_reason = fallback_reason or "no_written_draft"
+            fallback_reason = fallback_reason or (
+                f"writer_failed:{writer_failure_reason}"
+                if writer_failure_reason
+                else "no_written_draft"
+            )
             logger.error(
-                "Guess nightly writer missed %s PT; serving Call 116 bank fallback.",
+                "Guess nightly writer missed %s PT; serving Call 116 stock fallback (reason=%s).",
                 day.isoformat(),
+                fallback_reason,
             )
         if not isinstance(day_entry, Mapping):
             logger.warning(

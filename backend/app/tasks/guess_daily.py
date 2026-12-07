@@ -20,6 +20,7 @@ from app.utils.guess_daily import (
     extract_edition_writer_meta,
     get_or_freeze_daily_edition,
     stage_written_daily_draft,
+    stage_written_daily_failure,
     sweep_expired_guess_data,
     today_pt,
 )
@@ -129,6 +130,14 @@ async def run_write_guess_daily_cards(
             reason,
             metrics,
         )
+        async with get_task_session() as db:
+            await stage_written_daily_failure(
+                db,
+                day,
+                reason=str(reason),
+                written_at=now,
+                writer_metrics=metrics,
+            )
         return {
             "terminal": "failed",
             "reason": reason,
@@ -180,6 +189,12 @@ async def run_guess_daily_maintenance(
             logger.warning("guess_daily_maintenance could not freeze %s: %s", today, exc)
 
     if edition_frozen:
+        if fallback_used:
+            logger.error(
+                "guess_daily_maintenance frozen %s PT from stock cards (reason=%s); game is playable and heartbeat stays green.",
+                today.isoformat(),
+                fallback_reason or "no_written_draft",
+            )
         from app.utils.heartbeat import ping_heartbeat_async
 
         await ping_heartbeat_async("HEARTBEAT_URL_GUESS_DAILY")

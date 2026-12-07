@@ -51,6 +51,12 @@ MAX_WRITER_CALLS_PER_NIGHT = 5
 MAX_WRITER_TOKENS_PER_NIGHT = 48_000
 MAX_WRITER_COST_USD_PER_NIGHT = 1.00
 WRITER_MAX_OUTPUT_TOKENS = 6000
+WRITER_STEP_MAX_OUTPUT_TOKENS: dict[str, int] = {
+    "easy": 6000,
+    "medium": 10_000,
+    "hard": 6000,
+}
+WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS = 10_000
 WRITER_TEMPERATURE = 0.4
 MAX_CANDIDATES_PER_TOPIC = 12
 SECOND_LOOK_MAX_OUTPUT_TOKENS = 900
@@ -1275,6 +1281,8 @@ def _build_writer_messages(
     candidates: Sequence[Mapping[str, Any]],
     already_accepted_market_ids: Sequence[int] = (),
     recent_rejections: Optional[Mapping[str, int]] = None,
+    retry_missing_only: bool = False,
+    existing_step_count: int = 0,
 ) -> list[dict[str, str]]:
     step_guidance = {
         "easy": (
@@ -1315,6 +1323,12 @@ def _build_writer_messages(
         "   - NEVER write two cards of the same day that share a market or a named subject.\n"
         "10. NEVER use the `price` word family (`price`/`prices`/`priced`/`pricing`) anywhere in any card field."
     )
+    if retry_missing_only:
+        system_prompt += (
+            f"\n11. CUT-OFF RETRY: The previous answer for `{target_step}` was cut off; "
+            f"{int(existing_step_count)} valid card(s) already exist. Write ONLY the remaining "
+            f"{int(needed_count)} missing card(s) for `{target_step}` and keep wording tight."
+        )
     primaries_remaining = max(0, int(needed_count) - 2) if int(needed_count) > 2 else 0
     spares_remaining = int(needed_count) - primaries_remaining
     user_payload: dict[str, Any] = {
@@ -1325,6 +1339,9 @@ def _build_writer_messages(
         "spares_needed": spares_remaining,
         "candidates": list(candidates),
     }
+    if retry_missing_only:
+        user_payload["retry_missing_only"] = True
+        user_payload["existing_step_cards"] = int(existing_step_count)
     if already_accepted_market_ids:
         user_payload["already_accepted_market_ids"] = sorted({int(m) for m in already_accepted_market_ids})
     if recent_rejections:
@@ -2045,6 +2062,7 @@ async def write_guess_daily_day(
     stopped_reason: Optional[str] = None
     built_day_entry: Optional[dict[str, Any]] = None
     builder_retry_step: Optional[str] = None
+    truncated_steps: set[str] = set()
     budget = JobBudget(max_cost_usd)
     call_day = today or reference_time.date()
     step_cycle = ("easy", "medium", "hard")
@@ -2076,28 +2094,48 @@ async def write_guess_daily_day(
         elif attempt_idx < len(step_cycle) and needed[step_cycle[attempt_idx]] > 0:
             target_step = step_cycle[attempt_idx]
         else:
+            cutoff_incomplete = [s for s in step_cycle if s in truncated_steps and len(validated_by_step[s]) < 5]
             incomplete_primaries = [s for s in step_cycle if len(validated_by_step[s]) < 5]
-            if incomplete_primaries:
+            if cutoff_incomplete:
+                target_step = max(cutoff_incomplete, key=lambda s: needed[s])
+            elif incomplete_primaries:
                 target_step = max(incomplete_primaries, key=lambda s: needed[s])
             else:
                 target_step = max(step_cycle, key=lambda s: needed[s])
         if needed[target_step] == 0 and builder_retry_step != target_step:
             target_step = min(step_cycle, key=lambda s: len(validated_by_step[s]))
 
+        step_was_cutoff = target_step in truncated_steps
+        step_existing = len(validated_by_step[target_step])
+        if step_was_cutoff or step_existing > 0:
+            needed_count = max(1, needed[target_step])
+        else:
+            needed_count = max(5, needed[target_step])
+
+        step_max_output_tokens = (
+            WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS
+            if step_was_cutoff
+            else WRITER_STEP_MAX_OUTPUT_TOKENS.get(target_step, WRITER_MAX_OUTPUT_TOKENS)
+        )
+        remaining_token_budget = max(1, max_tokens - total_tokens)
+        step_max_output_tokens = min(step_max_output_tokens, remaining_token_budget)
+
         messages = _build_writer_messages(
             target_day=target_day,
             target_step=target_step,
-            needed_count=max(5, needed[target_step]),
+            needed_count=needed_count,
             candidates=candidates,
             already_accepted_market_ids=sorted(accepted_market_ids),
             recent_rejections=rejection_counts if attempt_idx > 0 else None,
+            retry_missing_only=step_was_cutoff,
+            existing_step_count=step_existing,
         )
         try:
             chat_res = complete_chat_detailed(
                 "guess_daily_writer",
                 client,
                 messages=messages,
-                max_output_tokens=WRITER_MAX_OUTPUT_TOKENS,
+                max_output_tokens=step_max_output_tokens,
                 temperature=WRITER_TEMPERATURE,
                 max_retries=0,
                 job_budget=budget,
@@ -2138,6 +2176,7 @@ async def write_guess_daily_day(
         truncated = _is_response_truncated(resp)
         if truncated:
             truncated_calls += 1
+            truncated_steps.add(target_step)
             logger.warning(
                 "guess_daily_writer_answer_cut_off day=%s step=%s stop_reason=%s output_tokens=%d",
                 target_day.isoformat(),

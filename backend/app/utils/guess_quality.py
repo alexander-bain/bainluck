@@ -211,12 +211,21 @@ def build_guess_quality_table(
 
         fallback_used = bool(meta.get("fallback_used"))
         fallback_reason = meta.get("fallback_reason")
-        draft_used = bool(meta.get("draft_used")) or status == "draft"
+        draft_failed_reason: Optional[str] = None
+        if status == "draft" and isinstance(pack, Mapping) and not isinstance(pack.get("draft_day_entry"), Mapping):
+            raw_fail = pack.get("writer_failure_reason") or meta.get("writer_failure_reason")
+            if isinstance(raw_fail, str) and raw_fail.strip():
+                draft_failed_reason = f"writer_failed:{raw_fail.strip()}"
+            draft_used = False
+        else:
+            draft_used = bool(meta.get("draft_used")) or status == "draft"
+        if not fallback_reason and draft_failed_reason:
+            fallback_reason = draft_failed_reason
 
         if fallback_used:
             source_kind = "bank_fallback"
             agg_fallback_days += 1
-        elif draft_used or writer_metrics:
+        elif draft_used or (writer_metrics and not draft_failed_reason):
             source_kind = "writer"
             agg_writer_days += 1
         elif status == "frozen":
