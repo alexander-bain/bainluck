@@ -14,6 +14,7 @@ struct DailyGameView12619: View {
     let onRequestReminder: (() async -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
     @StateObject private var publicBoardVM: DailyGamePublicBoardViewModel12619
+    @StateObject private var boardReportController: DailyGameBoardReportController15010
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
 
@@ -57,7 +58,8 @@ struct DailyGameView12619: View {
         groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
         groupStore: DailyGameGroupStore12619 = .shared,
         crownSwitch: DailyGameWinnerCrownSwitch640A = .shared,
-        publicBoardVM: DailyGamePublicBoardViewModel12619? = nil
+        publicBoardVM: DailyGamePublicBoardViewModel12619? = nil,
+        boardReportController: DailyGameBoardReportController15010? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -67,6 +69,7 @@ struct DailyGameView12619: View {
         self.onRequestReminder = onRequestReminder
         self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
         self._publicBoardVM = StateObject(wrappedValue: publicBoardVM ?? DailyGamePublicBoardViewModel12619())
+        self._boardReportController = StateObject(wrappedValue: boardReportController ?? .shared)
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
@@ -1192,7 +1195,8 @@ struct DailyGameView12619: View {
                     day: effectiveGroupDay,
                     currentPlayerNickname: savedBoardNameState ?? groupStore.boardName,
                     addScoreTitle: boardAddScoreTitle(for: activeGroupCode),
-                    onAddScore: boardAddScoreAction(for: activeGroupCode)
+                    onAddScore: boardAddScoreAction(for: activeGroupCode),
+                    reportController: boardReportController
                 )
                 .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
                     await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
@@ -1229,7 +1233,8 @@ struct DailyGameView12619: View {
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
-                }
+                },
+                reportController: boardReportController
             )
             .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
                 await publicBoardVM.load(
@@ -1423,7 +1428,8 @@ struct DailyGameView12619: View {
                                 entryId: nil
                             )
                         }
-                    }
+                    },
+                    reportController: boardReportController
                 )
                 .task(id: currentBoardDayPT ?? "") {
                     await publicBoardVM.load(day: currentBoardDayPT, page: 1, entryId: nil)
@@ -1471,7 +1477,8 @@ struct DailyGameView12619: View {
                                 entryId: nil
                             )
                         }
-                    }
+                    },
+                    reportController: boardReportController
                 )
                 .padding(DailyChallengeLayout.pagePadding)
             }
