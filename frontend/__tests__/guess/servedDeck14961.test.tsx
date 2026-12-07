@@ -27,6 +27,23 @@ import { RODEO_TOPICS } from "@/lib/guess/rodeo";
 import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
 import { decodeServedDeck, readAtLabel, SERVED_MIN_CARDS, SERVED_WAIT_MS } from "@/lib/guess/rodeoServed";
 
+// The dates in this file are fixed inputs and outputs: the time the server said
+// it read the numbers, and the label the page prints for it. The clock is pinned
+// so the file reads the same on any day it runs (#14091). Only the date is
+// pinned; the timers stay real except in the two tests that move them by hand.
+const PINNED_NOW = new Date("2026-12-07T20:00:00Z");
+const REAL_TIMERS = [
+  "nextTick",
+  "setImmediate",
+  "clearImmediate",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "queueMicrotask",
+  "performance",
+] as const;
+
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
   useScrollDepth: jest.fn(),
@@ -252,6 +269,7 @@ describe("the pages on the served deck", () => {
   const realFetch = (globalThis as unknown as { fetch?: unknown }).fetch;
 
   beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: [...REAL_TIMERS] }).setSystemTime(PINNED_NOW);
     localStorageShim.clear();
     mockAuth = auth();
     host = minimalDoc.createElement("div");
@@ -327,7 +345,7 @@ describe("the pages on the served deck", () => {
   });
 
   it("nothing is dealt while the served cards are awaited, and the wait has an end", async () => {
-    jest.useFakeTimers();
+    jest.useFakeTimers({ now: PINNED_NOW });
     (globalThis as unknown as { fetch: unknown }).fetch = jest.fn(() => new Promise(() => undefined));
     await mount(<RodeoPage />);
 
@@ -350,7 +368,7 @@ describe("the pages on the served deck", () => {
   });
 
   it("a late answer does not change the deck under a person", async () => {
-    jest.useFakeTimers();
+    jest.useFakeTimers({ now: PINNED_NOW });
     let answer: (value: unknown) => void = () => undefined;
     (globalThis as unknown as { fetch: unknown }).fetch = jest.fn(
       () =>
