@@ -87,9 +87,9 @@ def test_writer_and_second_look_default_to_strongest_and_budget_683a():
     assert spec.output_per_m == 40.00
     assert spec.effort == "max"
     assert spec.supports_sampling is False
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 200_000
-    assert MAX_WRITER_CALLS_PER_NIGHT == 5
-    assert MAX_WRITER_COST_USD_PER_NIGHT == 6.00
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 400_000
+    assert MAX_WRITER_CALLS_PER_NIGHT == 8
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 12.00
     assert WRITER_MAX_OUTPUT_TOKENS == 24_000
     assert WRITER_STEP_MAX_OUTPUT_TOKENS == {"easy": 24_000, "medium": 28_000, "hard": 24_000}
     assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 32_000

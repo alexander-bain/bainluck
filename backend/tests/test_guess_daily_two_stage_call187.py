@@ -89,7 +89,7 @@ async def test_two_stage_writer_end_to_end_scopes_write_to_plan_and_logs_calls_c
     assert CHOOSE_MAX_OUTPUT_TOKENS == 64_000
     assert SECOND_LOOK_EFFORT == "high"
     assert WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS >= 900.0
-    assert MAX_WRITER_COST_USD_PER_NIGHT == 6.00
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 12.00
 
     @compiles(JSONB, "sqlite")
     def _compile_jsonb_sqlite(_type, _compiler, **_kw):

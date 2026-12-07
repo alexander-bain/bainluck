@@ -1304,9 +1304,9 @@ def test_writer_token_ceiling_matches_ruling_610a_and_call_132():
         MAX_WRITER_TOKENS_PER_NIGHT,
     )
 
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 200_000
-    assert MAX_WRITER_COST_USD_PER_NIGHT == 6.00
-    assert MAX_WRITER_CALLS_PER_NIGHT == 5
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 400_000
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 12.00
+    assert MAX_WRITER_CALLS_PER_NIGHT == 8
 
 
 @pytest.mark.asyncio
