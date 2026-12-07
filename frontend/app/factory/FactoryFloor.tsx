@@ -334,7 +334,10 @@ export default function FactoryFloor(initial: {
   );
   const playing = replay.session ? replay.playing : transfer ?? livePlaying;
   const sceneVisible = motion && !selectedCrate && !selectedGroup && !selectedCrew;
-  const sceneActor = sceneVisible && playing ? crewAction(playing.event)?.identity : undefined;
+  const sceneCrew = sceneVisible && playing
+    ? crewAction(playing.event, replay.session ? undefined : data ?? undefined)
+    : undefined;
+  const sceneActor = sceneCrew?.identity;
   const mascotMove = sceneVisible && playing ? mascotAction(playing.event) : undefined;
   const quiet = Boolean(data && !behind && !data.changes.some(change =>
     onActiveFloor(change) && (change.checks_running || recentlyActive(change.last_activity, now))) &&
@@ -1093,7 +1096,7 @@ export default function FactoryFloor(initial: {
                     })}
                     {eventHere && (
                       <div className={styles.crewStrip} data-crew-strip={line}>
-                        <EventScene key={eventHere.event.id} {...eventHere} foreman={names.Fable} />
+                        <EventScene key={eventHere.event.id} {...eventHere} crew={sceneCrew} foreman={names.Fable} />
                         {mascotMove && (
                           <MascotMove key={`mascot-${eventHere.event.id}`} {...eventHere} pose={mascotMove} alongside={Boolean(sceneActor)} />
                         )}

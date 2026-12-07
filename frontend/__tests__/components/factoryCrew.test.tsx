@@ -6,6 +6,7 @@ import postcss, { type AtRule, type ChildNode } from "postcss";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import BuilderWaitLamp from "@/app/factory/BuilderWaitLamp";
+import EventScene from "@/app/factory/EventScene";
 import FactoryFloor from "@/app/factory/FactoryFloor";
 import {
   beltFlowing,
@@ -314,13 +315,61 @@ it("uses recorded transfers, failed checks and live events for distinct crew mov
   const event = { ...change, id: transferId(change) };
   expect(crewAction(event)?.move).toBe("cartwheel");
   expect(crewAction({ ...event, builder: "E" })?.move).toBe("slide");
-  expect(crewAction({ ...event, kind: "check", builder: "B", outcome: "failed" })?.move).toBe("slump");
+  expect(crewAction({ ...event, builder: "W" })?.move).toBe("hoist");
+  expect(crewAction({ ...event, kind: "check", builder: "B", from: undefined, outcome: "failed" }))
+    .toEqual({ identity: "B", state: "stuck", move: "sign" });
+  expect(crewAction({ ...event, kind: "check", builder: "E", from: undefined, outcome: "failed" })?.move)
+    .toBe("slump");
+  expect(crewAction({ ...event, kind: "fable", from: undefined })?.move).toBe("clipboard");
+  expect(crewAction({ ...event, kind: "commit", builder: "B", from: undefined })?.move).toBe("work");
   expect(crewAction({ ...event, kind: "live", builder: "S" })?.move).toBe("fist-pump");
   expect(crewAction({ ...event, kind: "live", builder: "D" })?.move).toBe("flex");
   expect(crewAction({ ...event, kind: "deploy", from: undefined })).toBeUndefined();
   const checks = { ...snapshot, transitions: [] };
   expect(crewPose(checks, "B", now, [checks.changes[0]]).pose).toBe("waiting");
   expect(crewPose(checks, "C", now, []).pose).toBe("asleep");
+});
+
+it("settles Builder C only when the same reading records the bench clearing", () => {
+  const departure: FloorEvent = {
+    id: "bench-departure", kind: "move", number: base.number, line: "Server",
+    builder: "C", from: "Write", station: "Test", at: now, observed_at: now,
+  };
+  const moved: Change = { ...base, builder: "C" };
+  const reading = { ...snapshot, changes: [moved], events: [departure] };
+  expect(crewAction(departure, reading)).toEqual({ identity: "C", state: "asleep", move: "settle" });
+  expect(crewAction(departure)?.move).toBe("walk");
+  expect(crewAction(departure, { ...reading, generated_at: "2026-11-18T18:01:00Z" })?.move).toBe("walk");
+  expect(crewAction(departure, { ...reading, changes: [moved, { ...moved, number: 13042, station: "Write" }] })?.move)
+    .toBe("walk");
+  expect(crewAction(departure, { ...reading, events: [departure, { ...departure, number: 13042 }] })?.move)
+    .toBe("walk");
+});
+
+it("shows the recorded outcome on the raised sign and preserves the crate and check count", async () => {
+  const check: FloorEvent = {
+    id: "finished-check", kind: "check", number: base.number, line: "Server",
+    builder: "B", station: "Test", at: now, observed_at: now, outcome: "failed", done: 2, total: 3,
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const draw = (event: FloorEvent) => act(async () => root.render(
+    <EventScene event={event} clipMs={1200} crew={crewAction(event)} foreman="Fable" />,
+  ));
+  try {
+    await draw(check);
+    expect(container.querySelector('[data-gesture="sign"]')?.textContent).toContain("Check failed");
+    expect(container.textContent).toContain(`#${base.number}`);
+    expect(container.textContent).toContain("2 of 3");
+    await draw({ ...check, outcome: "passed" });
+    expect(container.querySelector('[data-gesture="sign"]')?.textContent).toContain("Check passed");
+    await draw({ ...check, kind: "fable", station: "Review", outcome: undefined });
+    expect(container.querySelector('[data-gesture="clipboard"]')?.textContent).toContain("Review recorded");
+    await draw({ ...check, kind: "commit", station: "Write", outcome: undefined });
+    expect(container.textContent).not.toMatch(/Check (passed|failed)|Review recorded/);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 it("keeps each named figure at one supported station or on a rest bench", () => {
