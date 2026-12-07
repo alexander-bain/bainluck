@@ -7,8 +7,10 @@
 // clock. The handicap (average miss over the last 20 cards) and the lines under
 // it say what a person is doing well and what is costing them.
 //
-// Stage one, on purpose: the cards come from a fixed starter bank and everything
-// a person does stays on their device. The page says both on its face.
+// The cards: the served ones when the server hands them out (the Daily's
+// hand-written slider cards, with numbers read at that moment; #14961), and the
+// page's own starter bank when it does not. Everything a person does stays on
+// their device. The page says both on its face.
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -35,7 +37,7 @@ import {
   type RodeoPlay,
   yardstickLine,
 } from "@/lib/guess/rodeo";
-import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
+import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { clearRodeo, loadRodeo, loadShowdownSeen, saveRodeo } from "@/lib/guess/rodeoStorage";
 
 import SignInGate from "../SignInGate";
@@ -89,12 +91,9 @@ function WindowTrack({ answer, guess }: { answer: number; guess: number }) {
   );
 }
 
-export default function RodeoPage() {
-  usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun Rodeo" });
-  useScrollDepth({ pageType: "guess" });
-  useEngagementTime({ pageType: "guess" });
-
-  const [order, setOrder] = useState<number[]>(() => RODEO_BANK.map((_, i) => i));
+/** The game itself, on one deck for the whole visit. */
+function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
+  const [order, setOrder] = useState<number[]>(() => bank.map((_, i) => i));
   const [position, setPosition] = useState(0);
   const [guess, setGuess] = useState(50);
   const [phase, setPhase] = useState<Phase>("guess");
@@ -111,7 +110,7 @@ export default function RodeoPage() {
     const resumed = resumeRodeo(
       saved.plays,
       saved.best,
-      RODEO_BANK.map((c) => c.id),
+      bank.map((c) => c.id),
       Math.random,
       loadShowdownSeen(),
     );
@@ -119,9 +118,9 @@ export default function RodeoPage() {
     setBest(resumed.best);
     setRun(resumed.run);
     setOrder(resumed.order);
-  }, []);
+  }, [bank]);
 
-  const card: RodeoCard = RODEO_BANK[order[position % order.length]];
+  const card: RodeoCard = bank[order[position % order.length]];
   // A reveal is drawn from the play behind it, and only when there is one.
   const lastMiss = phase === "reveal" && plays.length > 0 ? missOf(plays[plays.length - 1]) : null;
   const revealing = lastMiss !== null;
@@ -158,12 +157,12 @@ export default function RodeoPage() {
   const next = useCallback(() => {
     if (!safe) setRun(0);
     const nextPosition = position + 1;
-    if (nextPosition % order.length === 0) setOrder(dealOrder(RODEO_BANK.length));
+    if (nextPosition % order.length === 0) setOrder(dealOrder(bank.length));
     setPosition(nextPosition);
     setGuess(50);
     setPhase("guess");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [order.length, position, safe]);
+  }, [bank.length, order.length, position, safe]);
 
   const startOver = useCallback(() => {
     const cardsPlayed = plays.length;
@@ -187,17 +186,7 @@ export default function RodeoPage() {
   const counted = Math.min(HANDICAP_CARDS, plays.length);
 
   return (
-    <div className="px-1 pb-8">
-      <div className="mx-auto max-w-md space-y-4">
-        <div className="pt-4 text-center">
-          <h1 className="text-3xl font-black text-text-primary">Oddly Fun Rodeo</h1>
-          <p className="mt-1 text-base text-text-secondary">
-            One slider after another. Stay within {RODEO_WINDOW} points of what the world thinks and the run goes on.
-          </p>
-          <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
-        </div>
-
-        <SignInGate game="rodeo">
+    <>
         <div className="grid grid-cols-3 gap-2">
           <Stat label="This run" value={String(run)} testId="rodeo-run" />
           <Stat label="Best run" value={String(best)} testId="rodeo-best" />
@@ -316,9 +305,47 @@ export default function RodeoPage() {
           )}
         </div>
 
-        <p className="text-sm text-text-secondary">
-          A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. Your runs and your handicap are saved on this device. Plays are counted with no name on them.
+        <p className="text-sm text-text-secondary" data-testid="rodeo-footnote">
+          {served
+            ? `A prototype. The numbers on these cards were read at ${readLabel}.`
+            : `A prototype. The numbers on these cards were read at ${readLabel} and do not update.`}{" "}
+          Your runs and your handicap are saved on this device. Plays are counted with no name on them.
         </p>
+    </>
+  );
+}
+
+/** Nothing is dealt until the page knows which cards it deals: the served ones, or its own. */
+function RodeoTable() {
+  const deck = useRodeoDeck();
+  if (!deck.ready) {
+    return (
+      <p className={`${PANEL} text-center text-base font-bold text-text-primary`} data-testid="guess-deck-opening" role="status">
+        Opening.
+      </p>
+    );
+  }
+  return <RodeoGame bank={deck.cards} readLabel={deck.readLabel} served={deck.served} />;
+}
+
+export default function RodeoPage() {
+  usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun Rodeo" });
+  useScrollDepth({ pageType: "guess" });
+  useEngagementTime({ pageType: "guess" });
+
+  return (
+    <div className="px-1 pb-8">
+      <div className="mx-auto max-w-md space-y-4">
+        <div className="pt-4 text-center">
+          <h1 className="text-3xl font-black text-text-primary">Oddly Fun Rodeo</h1>
+          <p className="mt-1 text-base text-text-secondary">
+            One slider after another. Stay within {RODEO_WINDOW} points of what the world thinks and the run goes on.
+          </p>
+          <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
+        </div>
+
+        <SignInGate game="rodeo">
+          <RodeoTable />
         </SignInGate>
         <p className="text-center">
           <Link href="/guess/start" className="text-base font-bold text-text-primary underline">
