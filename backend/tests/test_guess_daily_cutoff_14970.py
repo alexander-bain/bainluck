@@ -61,7 +61,7 @@ class _SyncAsyncSession:
 async def test_cutoff_step_gets_10k_tokens_and_retries_only_missing_cards():
     set_ledger(MemoryBudgetLedger())
     assert MAX_WRITER_CALLS_PER_NIGHT == 5
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 48_000
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 80_000
     assert WRITER_STEP_MAX_OUTPUT_TOKENS["medium"] == 10_000
     assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 10_000
 

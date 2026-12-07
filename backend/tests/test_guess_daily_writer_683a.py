@@ -1,0 +1,411 @@
+"""Tests for Decision 683: A — nightly writer Opus upgrade, examples, statement gate, judge checks, context log, retry subjects."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from app.services.llm_models import CLAUDE_OPUS_MODEL, MODELS, default_model_for_task, resolve_model
+from app.services.llm_request import MemoryBudgetLedger, set_ledger
+from app.utils.guess_daily import load_daily_schedule
+from app.utils.guess_daily_writer import (
+    MAX_WRITER_CALLS_PER_NIGHT,
+    MAX_WRITER_COST_USD_PER_NIGHT,
+    MAX_WRITER_TOKENS_PER_NIGHT,
+    _build_writer_messages,
+    _card_subject_keys,
+    _log_writer_card,
+    _prompt_is_question,
+    _select_schedule_examples,
+    validate_written_card,
+    write_guess_daily_day,
+)
+from tests.test_guess_daily_writer_14482 import _detail_for, _fake_openai_client, _sample_written_cards
+
+
+def _past_now() -> datetime:
+    return datetime(2025, 6, 15, 3, 0, tzinfo=timezone.utc)
+
+
+def _past_details(base_mid: int = 900000) -> dict[int, dict]:
+    now = _past_now()
+    stamp = (now - timedelta(hours=1)).isoformat()
+    future_iso = (now + timedelta(days=90)).isoformat()
+    may_iso = datetime(2026, 5, 15, 0, 0, tzinfo=timezone.utc).isoformat()
+    july_iso = datetime(2025, 7, 15, 0, 0, tzinfo=timezone.utc).isoformat()
+    august_iso = datetime(2025, 8, 15, 0, 0, tzinfo=timezone.utc).isoformat()
+    details: dict[int, dict] = {
+        base_mid + 1: _detail_for(base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"),
+        base_mid + 2: _detail_for(base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune win Best Sound?"),
+        base_mid + 3: _detail_for(base_mid + 3, [("Yes", 0.44), ("No", 0.56)], stamp=stamp, name="Will Severance win Best Drama Series?"),
+        base_mid + 4: _detail_for(base_mid + 4, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Starship complete orbital refuel test by May?", resolution_date=may_iso),
+        base_mid + 5: _detail_for(base_mid + 5, [("Yes", 0.64), ("No", 0.36)], stamp=stamp, name="Will Edmonton reach the Western Conference Final?"),
+        base_mid + 6: _detail_for(base_mid + 6, [("Yes", 0.46), ("No", 0.54)], stamp=stamp, name="Will Florida win the Eastern Conference again?"),
+        base_mid + 7: _detail_for(base_mid + 7, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Taylor Swift announce a fall stadium residency?"),
+        base_mid + 11: _detail_for(base_mid + 11, [("Yes", 0.42), ("No", 0.58)], stamp=stamp, name="Will nuclear fusion startup sign a utility deal by July?", resolution_date=july_iso),
+        base_mid + 12: _detail_for(base_mid + 12, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="Will Denver finish with twelve regular wins?"),
+        base_mid + 13: _detail_for(base_mid + 13, [("Yes", 0.55), ("No", 0.45)], stamp=stamp, name="Will Wicked finish top two at the weekend box office?"),
+        base_mid + 20: _detail_for(base_mid + 20, [("AlphaCell", 0.42), ("BetaVolt", 0.28), ("GammaGrid", 0.18), ("DeltaIon", 0.12)], stamp=stamp, name="Who leads next quarter's battery cost race?"),
+        base_mid + 21: _detail_for(base_mid + 21, [("FilmOne", 0.40), ("FilmTwo", 0.30), ("FilmThree", 0.18), ("FilmFour", 0.12)], stamp=stamp, name="Who leads best picture frontrunners this week?"),
+    }
+    for offset, (name, res_iso) in enumerate(
+        [
+            ("Will Portland finish above Seattle in the division standings?", future_iso),
+            ("Will The Bear win another best comedy acting trophy?", future_iso),
+            ("Will robotaxi permits clear Austin city council vote by August?", august_iso),
+            ("Will Kansas claim a top-four tournament seed on Selection Sunday?", future_iso),
+            ("Will high-speed rail clear Nevada environmental review in spring?", future_iso),
+        ],
+        start=31,
+    ):
+        details[base_mid + offset] = _detail_for(base_mid + offset, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name=name, resolution_date=res_iso)
+    return details
+
+
+def test_writer_and_second_look_default_to_opus_and_80k_budget_683a():
+    assert default_model_for_task("guess_daily_writer") == CLAUDE_OPUS_MODEL
+    assert default_model_for_task("guess_daily_second_look") == CLAUDE_OPUS_MODEL
+    assert resolve_model("guess_daily_writer", today=date(2025, 6, 15)) == CLAUDE_OPUS_MODEL
+    assert resolve_model("guess_daily_second_look", today=date(2025, 6, 15)) == CLAUDE_OPUS_MODEL
+    assert MODELS[CLAUDE_OPUS_MODEL].provider == "anthropic"
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 80_000
+    assert MAX_WRITER_CALLS_PER_NIGHT == 5
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 1.00
+
+
+@pytest.mark.asyncio
+async def test_writer_and_second_look_share_single_night_budget_cap_683a():
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+    cards = _sample_written_cards()
+    writer_client = _fake_openai_client([cards[0]], p_tok=500, c_tok=5800)
+
+    sl_called = {"count": 0}
+
+    def _sl_create(**kwargs):
+        sl_called["count"] += 1
+        return SimpleNamespace(
+            content=[
+                SimpleNamespace(
+                    type="text",
+                    text=json.dumps({"verdicts": [{"idx": 0, "ok": True, "context_leans": False, "casual_fan_knows": True, "reason": "ok"}]}),
+                )
+            ],
+            usage=SimpleNamespace(input_tokens=200, output_tokens=50),
+        )
+
+    sl_client = SimpleNamespace(messages=SimpleNamespace(create=_sl_create))
+
+    # Tight budget lets writer reserve, then blocks second look sharing the same JobBudget.
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=date(2025, 6, 16),
+        candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=writer_client,
+        second_look_client=sl_client,
+        max_calls=1,
+        max_cost_usd=0.14,
+        today=date(2025, 6, 15),
+    )
+    assert day_entry is None
+    assert sl_called["count"] == 0
+    assert metrics["second_look_errors"] == 1
+    assert metrics["rejections"].get("second_look_unverified") == 1
+
+
+def test_select_schedule_examples_returns_four_older_cards_for_form_only_683a(monkeypatch):
+    # Real daily_schedule.json gives 4 cards of the step's kinds when target_day is >=7 days after earliest day.
+    schedule = load_daily_schedule()
+    earliest_day = date.fromisoformat(min(schedule["days"].keys()))
+    qualified_target = earliest_day + timedelta(days=10)
+
+    easy_ex = _select_schedule_examples(qualified_target, "easy")
+    medium_ex = _select_schedule_examples(qualified_target, "medium")
+    hard_ex = _select_schedule_examples(qualified_target, "hard")
+
+    assert len(easy_ex) == 4
+    assert [c["kind"] for c in easy_ex].count("side") == 2
+    assert [c["kind"] for c in easy_ex].count("versus") == 2
+    assert len(medium_ex) == 4
+    assert [c["kind"] for c in medium_ex].count("four") == 2
+    assert [c["kind"] for c in medium_ex].count("leader") == 2
+    assert len(hard_ex) == 4
+    assert all(c["kind"] == "chance" for c in hard_ex)
+
+    for card in easy_ex + medium_ex + hard_ex:
+        assert "id" not in card
+        assert "source" not in card
+        assert "market_id" not in card
+        for opt in card.get("options") or ():
+            assert "market_id" not in opt
+
+    # Cutoff boundary: a schedule day 6 days old must NOT leak; 7 days old IS eligible.
+    fake_schedule = {
+        "days": {
+            "2025-06-08": {
+                "step_cards": {
+                    "hard": [
+                        {
+                            "id": "old1",
+                            "kind": "chance",
+                            "topic": "Sports",
+                            "emoji": "🏀",
+                            "extras": ["🔥", "🏆"],
+                            "prompt": f"Old team {i} wins championship",
+                            "short": f"Old team {i}",
+                            "context": "Neutral context line.",
+                            "roastHigh": "{n} said {g}% on Old.",
+                            "roastLow": "{n} said {g}% on Old.",
+                            "source": {"market_id": i, "outcome_name": "Yes"},
+                        }
+                        for i in range(1, 6)
+                    ]
+                }
+            },
+            "2025-06-09": {
+                "step_cards": {
+                    "hard": [
+                        {
+                            "id": "too_recent",
+                            "kind": "chance",
+                            "topic": "Stars",
+                            "emoji": "🎬",
+                            "extras": ["🎥", "⭐"],
+                            "prompt": "Too recent movie breaks record",
+                            "short": "Too recent movie",
+                            "context": "Should not appear on 2025-06-15.",
+                            "roastHigh": "{n} said {g}% on Too.",
+                            "roastLow": "{n} said {g}% on Too.",
+                            "source": {"market_id": 99, "outcome_name": "Yes"},
+                        }
+                    ]
+                }
+            },
+        }
+    }
+    monkeypatch.setattr("app.utils.guess_daily_writer.load_daily_schedule", lambda: fake_schedule)
+
+    picked = _select_schedule_examples(date(2025, 6, 15), "hard")
+    assert len(picked) == 4
+    assert all("Old team" in c["prompt"] for c in picked)
+    assert not any("Too recent" in c["prompt"] for c in picked)
+
+    msgs = _build_writer_messages(
+        target_day=date(2025, 6, 15),
+        target_step="hard",
+        needed_count=7,
+        candidates=[{"id": 1, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 70]]}],
+    )
+    sys_prompt = msgs[0]["content"]
+    user_payload = json.loads(msgs[1]["content"])
+    assert "FORM EXAMPLES ONLY" in sys_prompt
+    assert "NEVER copy, paraphrase, or reuse" in sys_prompt
+    assert len(user_payload["form_examples_do_not_reuse"]) == 4
+
+
+def test_statement_not_question_gate_for_side_four_and_chance_683a():
+    now = _past_now()
+    details = _past_details()
+    cards = _sample_written_cards()
+    side_card = next(c for c in cards if c["kind"] == "side")
+    four_card = next(c for c in cards if c["kind"] == "four")
+    chance_card = next(c for c in cards if c["kind"] == "chance")
+    versus_card = next(c for c in cards if c["kind"] == "versus")
+    leader_card = next(c for c in cards if c["kind"] == "leader")
+
+    question_prompts = [
+        "Will Boston finish top two in the East?",
+        "Will Boston finish top two in the East",
+        "How likely is Boston to finish top two?",
+        "What are the odds Boston finishes top two",
+        "Do the Celtics reach the Finals this season",
+    ]
+    for q_prompt in question_prompts:
+        for step_key, base in (("easy", side_card), ("medium", four_card), ("hard", chance_card)):
+            reasons: list[str] = []
+            bad = dict(base, prompt=q_prompt)
+            assert not validate_written_card(
+                bad,
+                expected_step=step_key,
+                market_details=details,
+                reference_time=now,
+                day_seed="2025-06-16",
+                played_fps=set(),
+                reasons_out=reasons,
+            )
+            assert reasons == ["statement_is_a_question"]
+
+    # Versus and leader prompts MUST keep working as questions.
+    assert validate_written_card(
+        versus_card,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+    )
+    assert validate_written_card(
+        leader_card,
+        expected_step="medium",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+    )
+
+    # Proper name "Will Smith..." is a statement, not a question.
+    assert not _prompt_is_question("Will Smith wins another trophy this season")
+
+    # Every hand-written side, four, and chance prompt in daily_schedule.json must pass.
+    schedule = load_daily_schedule()
+    for day_key, day_entry in schedule["days"].items():
+        for step_key in ("easy", "medium", "hard"):
+            for card in day_entry["step_cards"][step_key]:
+                if card["kind"] in ("side", "four", "chance"):
+                    assert not _prompt_is_question(card["prompt"]), (
+                        f"{day_key} {step_key} {card['id']} falsely flagged: {card['prompt']!r}"
+                    )
+
+
+@pytest.mark.asyncio
+async def test_second_look_judge_checks_context_leans_and_casual_fan_and_logs_context_683a(caplog):
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+    cards = _sample_written_cards()
+
+    easy_cards = [c for c in cards if c["kind"] in ("side", "versus")]
+    sl_messages_seen: list[dict] = []
+
+    def _sl_judge(**kwargs):
+        sl_messages_seen.append(kwargs)
+        payload = {
+            "verdicts": [
+                {"idx": 0, "ok": True, "context_leans": False, "casual_fan_knows": True, "reason": "ok"},
+                {"idx": 1, "ok": True, "context_leans": True, "casual_fan_knows": True, "reason": "hint gives away favorite"},
+                {"idx": 2, "ok": True, "context_leans": False, "casual_fan_knows": False, "reason": "niche subject"},
+                {"idx": 3, "ok": False, "context_leans": False, "casual_fan_knows": True, "reason": "inverted outcome"},
+                {"idx": 4, "ok": True, "context_leans": False, "casual_fan_knows": True, "reason": "ok"},
+            ]
+        }
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=json.dumps(payload))],
+            usage=SimpleNamespace(input_tokens=300, output_tokens=90),
+        )
+
+    writer_client = _fake_openai_client(easy_cards, p_tok=400, c_tok=600)
+    sl_client = SimpleNamespace(messages=SimpleNamespace(create=_sl_judge))
+
+    with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
+        _entry, metrics = await write_guess_daily_day(
+            target_day=date(2025, 6, 16),
+            candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+            market_details=details,
+            played_fps=set(),
+            reference_time=now,
+            client=writer_client,
+            second_look_client=sl_client,
+            max_calls=1,
+            today=date(2025, 6, 15),
+        )
+
+    assert len(sl_messages_seen) == 1
+    judge_sys = sl_messages_seen[0]["system"]
+    judge_user = json.loads(sl_messages_seen[0]["messages"][0]["content"])
+    assert "context_leans" in judge_sys
+    assert "casual_fan_knows" in judge_sys
+    assert judge_user["cards"][0]["context"] == easy_cards[0]["context"]
+    assert "%" not in json.dumps(judge_user)
+
+    assert metrics["second_look_checked"] == 5
+    assert metrics["second_look_refused"] == 3
+    assert metrics["rejections"]["second_look_context_leans"] == 1
+    assert metrics["rejections"]["second_look_obscure_subject"] == 1
+    assert metrics["rejections"]["second_look_mismatch"] == 1
+    assert metrics["cards_written"] == 2
+
+    card_logs = [rec.getMessage() for rec in caplog.records if "guess_daily_writer_card" in rec.getMessage()]
+    assert len(card_logs) >= 5
+    for line in card_logs:
+        assert "context=" in line
+        assert "%" not in line
+    assert any("status=accepted" in line and "Two wins currently separate" in line for line in card_logs)
+    assert any("reason=second_look_context_leans" in line for line in card_logs)
+    assert any("reason=second_look_obscure_subject" in line for line in card_logs)
+
+    # Direct _log_writer_card check preserves existing fields + emits sanitized context.
+    caplog.clear()
+    with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
+        _log_writer_card(
+            date(2025, 6, 16),
+            status="refused",
+            step="easy",
+            card=dict(cards[0], context="Top team holds a 65% record."),
+            reason="custom_reason",
+        )
+    logged = [rec.getMessage() for rec in caplog.records if "guess_daily_writer_card" in rec.getMessage()][0]
+    assert "context='Top team holds a 65pct record.'" in logged
+    assert "%" not in logged
+    assert re.search(r"market_id=900001\b", logged)
+
+
+@pytest.mark.asyncio
+async def test_retry_calls_receive_already_accepted_subjects_683a():
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+    cards = _sample_written_cards()
+    payloads_seen: list[dict] = []
+
+    def _step_writer(**kwargs):
+        payload = json.loads(kwargs["messages"][0]["content"])
+        payloads_seen.append(payload)
+        step = payload["step"]
+        batch = (
+            cards[0:5]
+            if step == "easy"
+            else (cards[5:10] if step == "medium" else cards[10:15])
+        )
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=json.dumps({"cards": batch}))],
+            usage=SimpleNamespace(input_tokens=500, output_tokens=700),
+        )
+
+    writer_client = SimpleNamespace(messages=SimpleNamespace(create=_step_writer))
+    cands = [
+        {
+            "id": mid,
+            "t": "Sports",
+            "q": d["name"],
+            "end": None,
+            "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]],
+        }
+        for mid, d in sorted(details.items())
+    ]
+
+    await write_guess_daily_day(
+        target_day=date(2025, 6, 16),
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=writer_client,
+        second_look_enabled=False,
+        max_calls=3,
+        today=date(2025, 6, 15),
+    )
+
+    assert len(payloads_seen) == 3
+    assert "already_accepted_subjects" not in payloads_seen[0]
+    expected_from_easy = sorted(
+        subj for card in cards[0:5] for subj in _card_subject_keys(card, details)
+    )
+    assert payloads_seen[1]["already_accepted_subjects"] == expected_from_easy
+    assert len(payloads_seen[2]["already_accepted_subjects"]) > len(expected_from_easy)
