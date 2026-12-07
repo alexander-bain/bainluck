@@ -15,6 +15,7 @@ from app.utils.guess_rodeo_rules import (
     RODEO_MAX_PER_TOPIC,
     RODEO_MIN_PERCENT,
     RODEO_STATEMENT_MAX_CHARS,
+    RODEO_SUB_MAX_CHARS,
     RODEO_TOPICS,
     is_dealable,
     rodeo_topic,
@@ -376,4 +377,53 @@ def test_statement_market_faults_preserves_order_words_and_bracketed_versions():
             outcome_name="Boston Celtics",
         )
         == []
+    )
+
+
+def test_sub_allows_up_to_two_sentences_within_limit_and_keeps_every_ban():
+    # Two short sentences inside 200 chars pass when copy is clean.
+    assert (
+        statement_faults(
+            "Rory McIlroy wins the 2027 Open Championship",
+            "The 2027 Open is at St Andrews, the home of golf. McIlroy won the Open in 2014.",
+        )
+        == []
+    )
+
+    # Prompt stays strictly one sentence even when sub is empty or two sentences.
+    assert "multiple_sentences" in statement_faults("First claim. Second claim", "")
+    assert "multiple_sentences" in statement_faults(
+        "First claim. Second claim", "Single clean context."
+    )
+
+    # Three sentences in sub still fail; over 200 chars in sub still fails.
+    assert "multiple_sentences" in statement_faults(
+        "Megan Thee Stallion releases a new album",
+        "First fact. Second fact. Third fact.",
+    )
+    assert "sub_too_long" in statement_faults(
+        "Megan Thee Stallion releases a new album",
+        "x" * (RODEO_SUB_MAX_CHARS + 1),
+    )
+
+    # Every other sub ban still applies across two-sentence subs.
+    assert "question_mark" in statement_faults(
+        "Megan Thee Stallion releases a new album",
+        "Her last album came out in 2024. Ready for another?",
+    )
+    assert "percent_or_decimal" in statement_faults(
+        "Megan Thee Stallion releases a new album",
+        "Her last album came out in 2024. Odds moved past 50%.",
+    )
+    assert "venue-kalshi" in statement_faults(
+        "Megan Thee Stallion releases a new album",
+        "Her last album came out in 2024. Kalshi carries this market.",
+    )
+    assert "dash_joiner" in statement_faults(
+        "Megan Thee Stallion releases a new album",
+        "Her last album came out in 2024. Texas — big tour ahead.",
+    )
+    assert "copy-price-family" in statement_faults(
+        "Megan Thee Stallion releases a new album",
+        "Her last album came out in 2024. The market priced a summer drop.",
     )

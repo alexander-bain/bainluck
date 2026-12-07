@@ -1775,11 +1775,12 @@ async def get_guess_admin_return_counts(
 async def get_guess_rodeo_cards(
     response: Response,
     limit: int = Query(120, ge=1, le=200),
+    include_all: bool = Query(False, alias="all"),
     db: AsyncSession = Depends(get_db),
 ):
     """Serve live-priced Stage 2 Rodeo cards (`5..95`) from ``guess_rodeo_cards`` (#14919, 671: A)."""
     try:
-        payload = await load_served_rodeo_cards(db, limit=limit)
+        payload = await load_served_rodeo_cards(db, limit=limit, include_all=include_all)
     except RodeoBankUnavailableError as exc:
         logger.info("GET /api/guess/rodeo/cards unavailable: %s", exc)
         return JSONResponse(
