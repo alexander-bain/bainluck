@@ -104,6 +104,9 @@ final class DailyGameCardRating15018Tests: XCTestCase {
     }
 
     func testCopyContainsNoLongDash() {
+        XCTAssertEqual(DailyGameCopy12619.cardRatingPrompt, "Was this a good card?")
+        XCTAssertEqual(DailyGameCopy12619.cardRatingUpAccessibilityLabel, "Good card")
+        XCTAssertEqual(DailyGameCopy12619.cardRatingDownAccessibilityLabel, "Not a good card")
         XCTAssertFalse(DailyGameCopy12619.cardRatingPrompt.contains("—"))
         XCTAssertFalse(DailyGameCopy12619.cardRatingUpAccessibilityLabel.contains("—"))
         XCTAssertFalse(DailyGameCopy12619.cardRatingDownAccessibilityLabel.contains("—"))

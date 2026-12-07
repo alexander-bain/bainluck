@@ -287,6 +287,6 @@ enum DailyGameCopy12619 {
 
     // MARK: - Daily Reveal Card Rating (`#15018`)
     static let cardRatingPrompt = "Was this a good card?"
-    static let cardRatingUpAccessibilityLabel = "Thumbs up card"
-    static let cardRatingDownAccessibilityLabel = "Thumbs down card"
+    static let cardRatingUpAccessibilityLabel = "Good card"
+    static let cardRatingDownAccessibilityLabel = "Not a good card"
 }
