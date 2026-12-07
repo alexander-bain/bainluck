@@ -79,14 +79,14 @@ describe("#15020 website thumb-down one-tap reasons", () => {
   it("keeps the exact four reason labels and codes in one place and uses light-mode tokens only", () => {
     expect(CARD_DOWN_REASONS).toEqual([
       { code: "unknown_subject", label: "Didn't know the subject" },
-      { code: "too_obvious", label: "Too obvious" },
+      { code: "too_hard", label: "Too hard to guess" },
       { code: "confusing", label: "Confusing" },
       { code: "not_interesting", label: "Not interesting" },
     ]);
 
     const barSrc = fs.readFileSync(path.join(process.cwd(), "app/guess/CardRatingBar.tsx"), "utf-8");
     expect(barSrc).not.toContain("Didn't know the subject");
-    expect(barSrc).not.toContain("Too obvious");
+    expect(barSrc).not.toContain("Too hard to guess");
     expect(barSrc).not.toContain("Not interesting");
     expect(barSrc).not.toMatch(/\bdark:/);
     expect(barSrc).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
@@ -218,7 +218,7 @@ describe("#15020 website thumb-down one-tap reasons", () => {
     await flushUi();
 
     await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-testid="rate-card-down-reason-too_obvious"]')!.click();
+      container!.querySelector<HTMLButtonElement>('[data-testid="rate-card-down-reason-too_hard"]')!.click();
     });
     await flushUi();
 

@@ -366,7 +366,7 @@ export type CardRatingTarget = "card" | "roast";
 export type CardVote = "up" | "down";
 export type CardDownReason =
   | "unknown_subject"
-  | "too_obvious"
+  | "too_hard"
   | "confusing"
   | "not_interesting";
 export type RoastFaceVote = "no" | "okay" | "good" | "funny" | "too_good";
@@ -377,7 +377,7 @@ export const CARD_DOWN_REASONS: ReadonlyArray<{
   label: string;
 }> = [
   { code: "unknown_subject", label: "Didn't know the subject" },
-  { code: "too_obvious", label: "Too obvious" },
+  { code: "too_hard", label: "Too hard to guess" },
   { code: "confusing", label: "Confusing" },
   { code: "not_interesting", label: "Not interesting" },
 ];
