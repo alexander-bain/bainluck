@@ -3388,14 +3388,6 @@ async def _compute_helper_daily_streak(
     )
 
 
-def _is_owner_or_admin_caller(request: Request) -> bool:
-    """Return True when the caller is owner/admin (or uses the admin machine token)."""
-    from app.routes.admin_utils import account_access_level
-
-    acct_level = account_access_level(request)
-    return acct_level is None or acct_level in ("admin", "owner")
-
-
 async def _resolve_label_batch_spec(
     db: AsyncSession,
     batch_id: str,
@@ -3403,15 +3395,9 @@ async def _resolve_label_batch_spec(
     clean_grader: str,
     allowed_categories: list[str] | None,
     owner_kept_cards: list[dict[str, Any]] | None = None,
-    allow_admin_only_batches: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
     if batch_id == BATCH_GAME_CARDS_TRIAGE:
-        if not allow_admin_only_batches:
-            raise HTTPException(
-                status_code=403,
-                detail="Admin or owner access required for game card labeling",
-            )
         game_spec = await load_game_cards_triage_spec(db)
         return game_spec, game_spec
 
@@ -3537,10 +3523,9 @@ async def list_unified_label_batches(
     )
 
     extra_specs: list[dict[str, Any]] = []
-    if _is_owner_or_admin_caller(request):
-        game_cards_spec = await load_game_cards_triage_spec(db)
-        if game_cards_spec.get("real_items"):
-            extra_specs.append(game_cards_spec)
+    game_cards_spec = await load_game_cards_triage_spec(db)
+    if game_cards_spec.get("real_items"):
+        extra_specs.append(game_cards_spec)
 
     return {
         "grader": clean_grader or None,
@@ -3578,7 +3563,6 @@ async def get_unified_label_batch(
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
-        allow_admin_only_batches=_is_owner_or_admin_caller(request),
     )
 
     mixed = get_mixed_batch_items(
@@ -3666,7 +3650,6 @@ async def post_unified_label_answer(
         clean_grader=grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
-        allow_admin_only_batches=_is_owner_or_admin_caller(request),
     )
 
     answer = body.answer.strip().lower()
@@ -3780,7 +3763,6 @@ async def get_unified_label_summary(
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
-        allow_admin_only_batches=_is_owner_or_admin_caller(request),
     )
 
     acct_level = account_access_level(request)
