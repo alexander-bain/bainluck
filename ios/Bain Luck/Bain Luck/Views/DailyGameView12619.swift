@@ -77,7 +77,7 @@ struct DailyGameView12619: View {
         self.crownSwitch = crownSwitch
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
-        self._activeBoardNicknameState = State(initialValue: groupStore.boardName ?? DailyGameChallengeLink639A.cleanNickname(playerName))
+        self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
     }
 
     var body: some View {
@@ -1204,7 +1204,7 @@ struct DailyGameView12619: View {
                     onChangeName: {
                         groupBoardVM.clearSubmissionError()
                         boardNameSavedNote = nil
-                        draftBoardName = savedBoardNameState ?? groupStore.boardName ?? playerName ?? ""
+                        draftBoardName = groupStore.prefilledChangeName(signedInGivenName: playerName)
                         boardNamePromptPurpose = .changeName
                     },
                     nameSavedNote: boardNameSavedNote,
@@ -1240,7 +1240,7 @@ struct DailyGameView12619: View {
             }
             Color.clear
                 .frame(height: 0)
-                .task(id: "\(pack.id)|\(vm.edition?.day ?? "")|\(vm.totalPoints)") {
+                .task(id: "\(pack.id)|\(vm.edition?.day ?? "")") {
                     await autoSyncFinishedBoard(pack: pack)
                 }
 
@@ -1416,7 +1416,6 @@ struct DailyGameView12619: View {
         return activeBoardNicknameState
             ?? savedBoardNameState
             ?? groupStore.boardName
-            ?? DailyGameChallengeLink639A.cleanNickname(playerName)
     }
 
     private var currentPlayerPublicBoardEntryId: Int? {
@@ -1778,7 +1777,7 @@ struct DailyGameView12619: View {
     private func challengeShareControl(fillWidth: Bool) -> some View {
         Button {
             let shareName = activeBoardDisplayNickname()
-                ?? groupStore.effectiveBoardName(signedInGivenName: playerName)
+                ?? groupStore.effectiveBoardName()
             Task { await runChallengeSend(usingName: shareName, persistExplicitName: groupStore.hasExplicitBoardName) }
         } label: {
             Text(DailyGameCopy12619.challengeShareCTA)
@@ -1868,7 +1867,6 @@ struct DailyGameView12619: View {
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
             incomingGroupCode: incoming,
-            signedInGivenName: playerName,
             store: groupStore
         )
         keptGroupCodeState = result.groupCode
@@ -1896,7 +1894,6 @@ struct DailyGameView12619: View {
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
             incomingGroupCode: parsed.groupCode,
-            signedInGivenName: playerName,
             store: groupStore
         )
         activeBoardNicknameState = result.nickname
@@ -1967,7 +1964,6 @@ struct DailyGameView12619: View {
                 answers: cleanAnswers,
                 stepTimes: vm.submissionStepTimes,
                 incomingGroupCode: incoming,
-                signedInGivenName: playerName,
                 store: groupStore
             )
             keptGroupCodeState = result.groupCode

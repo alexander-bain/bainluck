@@ -69,16 +69,21 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
     }
 
     func effectiveBoardName(
-        signedInGivenName: String?,
         generator: () -> Int = { Int.random(in: 1000...9999) }
     ) -> String {
         if let explicit = boardName {
             return explicit
         }
-        if let given = DailyGameChallengeLink639A.cleanNickname(signedInGivenName) {
-            return given
-        }
         return ensureDefaultPlayerName(generator: generator)
+    }
+
+    /// Pre-filled text when "Change name" opens (`boardName`, else signed-in account given name).
+    /// Call 186: account given names are never posted automatically without confirmation.
+    func prefilledChangeName(signedInGivenName: String?) -> String {
+        if let explicit = boardName {
+            return explicit
+        }
+        return DailyGameChallengeLink639A.cleanNickname(signedInGivenName) ?? ""
     }
 
     private static func formatPlayerName(number: Int) -> String {

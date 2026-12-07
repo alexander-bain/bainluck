@@ -233,6 +233,7 @@ struct DailyGameGroupBoardCard12619: View {
             .padding(.vertical, 2)
             .background(DS.blueReadable.opacity(0.12))
             .clipShape(Capsule())
+            .accessibilityLabel(DailyGameCopy12619.boardSenderBadge)
             .accessibilityIdentifier("dailyGame12619.groupBoard.senderBadge")
     }
 

@@ -255,7 +255,7 @@ enum DailyGameCopy12619 {
     static let boardTryAgainCTA = "Try again"
     static let boardChangeNameCTA = "Change name"
     static let boardSaveNameCTA = "Save name"
-    static let boardSenderBadge = "Sender"
+    static let boardSenderBadge = "sent the link"
     static let boardJoinHeading = "Join a friend's board"
     static let boardJoinPlaceholder = "Paste friend's link or code"
     static let boardJoinCTA = "Join"
