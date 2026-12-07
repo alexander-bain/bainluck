@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Quiet reveal rating bar (`"Was this a good card?"` + thumb up/down) shown on every Daily
-/// card reveal (`#15018`). Meets 44x44pt hit targets, DS light/dark contrast, and AX5 stacking.
+/// Quiet reveal rating bar (`"Was this a good card?"` + thumb up/down, `#15018`) and optional
+/// one-tap reasons after a thumb down (`#15020`, Decision `686: A`).
+/// Meets 44pt tap targets, DS light/dark contrast tokens, and AX5 vertical stacking.
 struct DailyGameCardRatingBar15018: View {
     @ObservedObject var controller: DailyGameCardRatingController15018
     let day: String
@@ -17,19 +18,29 @@ struct DailyGameCardRatingBar15018: View {
         controller.isLocked(day: day, cardId: cardId)
     }
 
+    var selectedReason: DailyGameCardDownvoteReason15020? {
+        controller.reason(forDay: day, cardId: cardId)
+    }
+
     var body: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    promptText
-                    thumbButtons
+        VStack(alignment: .leading, spacing: 10) {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        promptText
+                        thumbButtons
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        promptText
+                        Spacer(minLength: 8)
+                        thumbButtons
+                    }
                 }
-            } else {
-                HStack(spacing: 10) {
-                    promptText
-                    Spacer(minLength: 8)
-                    thumbButtons
-                }
+            }
+
+            if selectedVote == .down {
+                downvoteReasonsSection
             }
         }
         .padding(.horizontal, 12)
@@ -97,5 +108,64 @@ struct DailyGameCardRatingBar15018: View {
         .accessibilityValue(isSelected ? "Selected" : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(vote == .up ? "dailyGame.cardRating.up" : "dailyGame.cardRating.down")
+    }
+
+    @ViewBuilder
+    private var downvoteReasonsSection: some View {
+        if selectedReason != nil {
+            Text(DailyGameCopy12619.cardRatingReasonThanks)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dailyGame.cardRating.reasonThanks")
+        } else if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(DailyGameCardDownvoteReason15020.allCases) { reason in
+                    reasonButton(reason)
+                }
+            }
+        } else {
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 8),
+                    GridItem(.flexible(), spacing: 8),
+                ],
+                alignment: .leading,
+                spacing: 8
+            ) {
+                ForEach(DailyGameCardDownvoteReason15020.allCases) { reason in
+                    reasonButton(reason)
+                }
+            }
+        }
+    }
+
+    private func reasonButton(_ reason: DailyGameCardDownvoteReason15020) -> some View {
+        let title = DailyGameCopy12619.cardRatingReasonTitle(reason)
+        let isSending = controller.isSendingReason(day: day, cardId: cardId)
+
+        return Button {
+            Task {
+                await controller.submitReason(day: day, cardId: cardId, reason: reason)
+            }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(isSending)
+        .accessibilityIdentifier("dailyGame.cardRating.reason.\(reason.rawValue)")
     }
 }
