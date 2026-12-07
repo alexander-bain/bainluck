@@ -836,3 +836,226 @@ async def test_provider_refusal_logs_redacted_error_once_and_returns_failed_reas
     assert "temperature is not supported" in refusal_logs[0]
     assert "[REDACTED]" in refusal_logs[0]
     assert "sk-ant-api03-TOPSECRET999" not in refusal_logs[0]
+
+
+def test_date_rule_allows_market_word_edition_684a():
+    now = _past_now()
+    details = _past_details()
+    details[900001] = _detail_for(
+        900001,
+        [("Yes", 0.38), ("No", 0.62)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name="Will Brooks Koepka win a major in 2025?",
+        resolution_date="2026-01-14T00:00:00+00:00",
+    )
+    card = {
+        "kind": "side",
+        "topic": "Sports",
+        "prompt": "Brooks Koepka wins a major in 2025",
+        "short": "Koepka wins a 2025 major",
+        "context": "Four men's golf majors are played each year.",
+        "emoji": "⛳",
+        "extras": ["🏆", "⛳"],
+        "source": {"market_id": 900001, "outcome_name": "Yes"},
+    }
+    reasons: list[str] = []
+    assert validate_written_card(
+        card,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+        reasons_out=reasons,
+    ), f"unexpected rejection: {reasons}"
+
+
+def test_date_rule_allows_market_word_month_over_jan1_resolution_684a():
+    now = _past_now()
+    details = _past_details()
+    details[900001] = _detail_for(
+        900001,
+        [("Yes", 0.34), ("No", 0.66)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name="Chicago gets more than four inches of snow",
+        resolution_date="2026-01-01T06:00:00+00:00",
+    )
+    details[900001]["rules"] = "Measures official O'Hare snowfall during December 2025."
+    card = {
+        "kind": "side",
+        "topic": "Odd stuff",
+        "prompt": "Chicago gets over four inches of snow in December",
+        "short": "Chicago December snow",
+        "context": "O'Hare Airport records official winter totals for the city.",
+        "emoji": "❄️",
+        "extras": ["🌨️", "❄️"],
+        "source": {"market_id": 900001, "outcome_name": "Yes"},
+    }
+    reasons: list[str] = []
+    assert validate_written_card(
+        card,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+        reasons_out=reasons,
+    ), f"unexpected rejection: {reasons}"
+
+
+def test_date_rule_allows_day_before_resolution_date_684a():
+    now = _past_now()
+    details = _past_details()
+    details[900001] = _detail_for(
+        900001,
+        [("Yes", 0.41), ("No", 0.59)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name="SpaceX shares start public trading",
+        resolution_date="2025-07-01T00:00:00+00:00",
+    )
+    card = {
+        "kind": "side",
+        "topic": "Odd stuff",
+        "prompt": "SpaceX shares start trading by June 30, 2025",
+        "short": "SpaceX trades by June 30, 2025",
+        "context": "Shares must list on a major exchange before the deadline.",
+        "emoji": "🚀",
+        "extras": ["📈", "🚀"],
+        "source": {"market_id": 900001, "outcome_name": "Yes"},
+    }
+    reasons: list[str] = []
+    assert validate_written_card(
+        card,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+        reasons_out=reasons,
+    ), f"unexpected rejection: {reasons}"
+
+
+def test_date_rule_refuses_wrong_year_on_2027_market_684a():
+    now = _past_now()
+    details = _past_details()
+    details[900001] = _detail_for(
+        900001,
+        [("Yes", 0.38), ("No", 0.62)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name="Will Brooks Koepka win a major in 2025?",
+        resolution_date="2025-06-30T23:59:00+00:00",
+    )
+    card = {
+        "kind": "side",
+        "topic": "Sports",
+        "prompt": "Brooks Koepka wins a major in 2024",
+        "short": "Koepka wins a 2024 major",
+        "context": "Four men's golf majors are played each year.",
+        "emoji": "⛳",
+        "extras": ["🏆", "⛳"],
+        "source": {"market_id": 900001, "outcome_name": "Yes"},
+    }
+    reasons: list[str] = []
+    assert not validate_written_card(
+        card,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+        reasons_out=reasons,
+    )
+    assert reasons == ["deadline_mismatch_end_date"]
+
+
+def test_date_rule_refuses_wrong_month_on_july_market_684a():
+    now = _past_now()
+    details = _past_details()
+    details[900001] = _detail_for(
+        900001,
+        [("Yes", 0.41), ("No", 0.59)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name="Will commercial fusion power reach the grid?",
+        resolution_date="2025-07-15T00:00:00+00:00",
+    )
+    card = {
+        "kind": "side",
+        "topic": "Odd stuff",
+        "prompt": "Commercial fusion power reaches the grid by March 2025",
+        "short": "Fusion by March 2025",
+        "context": "Covers commercial electricity delivery to a regional grid.",
+        "emoji": "⚡",
+        "extras": ["🔌", "⚡"],
+        "source": {"market_id": 900001, "outcome_name": "Yes"},
+    }
+    reasons: list[str] = []
+    assert not validate_written_card(
+        card,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+        reasons_out=reasons,
+    )
+    assert reasons == ["deadline_mismatch_end_date"]
+
+
+def test_writer_brief_loaded_from_markdown_file_684a():
+    from app.utils.guess_daily_writer import WRITER_BRIEF_PATH
+
+    assert WRITER_BRIEF_PATH.is_file()
+    brief_text = WRITER_BRIEF_PATH.read_text(encoding="utf-8").strip()
+    assert brief_text.startswith("# The Daily's writer: the brief (v1)")
+    msgs = _build_writer_messages(
+        target_day=date(2025, 6, 16),
+        target_step="easy",
+        needed_count=7,
+        candidates=[],
+    )
+    sys_prompt = msgs[0]["content"]
+    assert sys_prompt.startswith(brief_text)
+    assert "## Step JSON shape (code-enforced)" in sys_prompt
+
+
+def test_candidate_pool_carries_category_desc_rules_and_60_per_topic_684a():
+    from app.utils.guess_daily_writer import MAX_CANDIDATES_PER_TOPIC
+
+    assert MAX_CANDIDATES_PER_TOPIC == 60
+    now = _past_now()
+    details = _past_details()
+    details[900001]["llm_sport_category"] = "NBA"
+    details[900001]["description"] = "A" * 400
+    details[900001]["market_metadata"] = {"rules_primary": "R" * 400}
+    filtered = filter_candidate_pool_for_day(
+        [{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+        market_details=details,
+        target_day=date(2025, 6, 16),
+        reference_time=now,
+        played_fps=set(),
+    )
+    assert len(filtered) == 1
+    cand = filtered[0]
+    assert cand["cat"] == "NBA"
+    assert len(cand["desc"]) == 300
+    assert len(cand["rules"]) == 300
+
+
+def test_second_look_receives_desc_rules_and_enforces_edition_rule_684a():
+    from app.utils.guess_daily_writer import _build_second_look_messages
+
+    details = _past_details()
+    details[900001]["description"] = "Settles 50% on official box office receipts through 2025."
+    details[900001]["market_metadata"] = {"rules_primary": "Applies only to the 2025 Oscars ceremony 100%."}
+    cards = _sample_written_cards()[:1]
+    msgs = _build_second_look_messages(cards, details)
+    sys_prompt = msgs[0]["content"]
+    user_json = msgs[1]["content"]
+    payload = json.loads(user_json)
+    target = payload["cards"][0]["target"]
+    assert "edition" in sys_prompt.lower()
+    assert "rules" in sys_prompt.lower()
+    assert "description" in sys_prompt.lower()
+    assert "%" not in user_json
+    assert "description" in target and "official box office" in target["description"]
+    assert "rules" in target and "2025 Oscars ceremony" in target["rules"]

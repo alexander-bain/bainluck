@@ -23,6 +23,7 @@ import json
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from sqlalchemy import select
@@ -46,6 +47,9 @@ from app.utils.guess_daily import (
 
 logger = logging.getLogger(__name__)
 
+WRITER_BRIEF_PATH = Path(__file__).resolve().parents[2] / "data" / "guess" / "writer_brief.md"
+_WRITER_BRIEF_TEXT = WRITER_BRIEF_PATH.read_text(encoding="utf-8").strip()
+
 WRITER_TASK_NAME = "guess_daily_writer"
 MAX_WRITER_CALLS_PER_NIGHT = 5
 MAX_WRITER_TOKENS_PER_NIGHT = 200_000
@@ -58,7 +62,7 @@ WRITER_STEP_MAX_OUTPUT_TOKENS: dict[str, int] = {
 }
 WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS = 32_000
 WRITER_TEMPERATURE = 0.4
-MAX_CANDIDATES_PER_TOPIC = 12
+MAX_CANDIDATES_PER_TOPIC = 60
 SECOND_LOOK_MAX_OUTPUT_TOKENS = 8_000
 
 ALLOWED_TOPICS: tuple[str, ...] = ("Sports", "Stars", "Odd stuff")
@@ -863,6 +867,11 @@ _FULL_AND_ABBR_MONTH_RE = re.compile(
     r"august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b",
     re.IGNORECASE,
 )
+_MONTH_DAY_RE = re.compile(
+    r"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|"
+    r"august|aug|september|sept|sep|october|oct|november|nov|december|dec)\.?\s+(\d{1,2})\b",
+    re.IGNORECASE,
+)
 _YEAR_MENTION_RE = re.compile(r"\b(20\d{2})\b")
 _YES_NO_OUTCOMES: frozenset[str] = frozenset({"yes", "no"})
 
@@ -882,6 +891,82 @@ def _extract_mentioned_months_and_years(text: str) -> tuple[set[int], set[int]]:
         months.add(5)
     years = {int(y) for y in _YEAR_MENTION_RE.findall(src)}
     return months, years
+
+
+def _extract_mentioned_month_days(text: str) -> dict[int, set[int]]:
+    """Return `{month_num: {day_num, ...}}` for explicit `<Month> <day>` mentions."""
+    out: dict[int, set[int]] = {}
+    for m_tok, day_tok in _MONTH_DAY_RE.findall(str(text or "")):
+        m_num = 5 if m_tok.casefold() == "may" else _MONTH_TOKEN_TO_NUM.get(m_tok.casefold())
+        try:
+            d_num = int(day_tok)
+        except ValueError:
+            continue
+        if m_num and 1 <= d_num <= 31:
+            out.setdefault(m_num, set()).add(d_num)
+    return out
+
+
+def _extract_market_rules_text(detail: Mapping[str, Any]) -> str:
+    """Collect distinct market rules text from detail dict or nested market_metadata."""
+    parts: list[str] = []
+    seen: set[str] = set()
+    meta = detail.get("market_metadata")
+    candidates: list[Any] = [
+        detail.get("rules"),
+        detail.get("rules_primary"),
+        detail.get("rules_secondary"),
+    ]
+    if isinstance(meta, Mapping):
+        candidates.extend(
+            [
+                meta.get("rules_primary"),
+                meta.get("rules"),
+                meta.get("rules_secondary"),
+            ]
+        )
+    for raw in candidates:
+        cleaned = " ".join(str(raw or "").split())
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            parts.append(cleaned)
+    return " ".join(parts)
+
+
+def _market_supported_dates(
+    detail: Mapping[str, Any], *, outcome_name: str = ""
+) -> tuple[set[int], set[int], set[tuple[int, int]], Optional[date]]:
+    """Collect supported months, years, `(month, day)` deadlines, and resolution date."""
+    meta = detail.get("market_metadata")
+    text_blobs: list[str] = [
+        str(detail.get("name") or ""),
+        str(detail.get("description") or ""),
+        _extract_market_rules_text(detail),
+        str(detail.get("group_title") or ""),
+        str(outcome_name or ""),
+    ]
+    if isinstance(meta, Mapping):
+        for k in ("event_title", "title", "subtitle"):
+            if meta.get(k):
+                text_blobs.append(str(meta[k]))
+    combined_market_text = " ".join(b for b in text_blobs if b)
+    supported_months, supported_years = _extract_mentioned_months_and_years(combined_market_text)
+    market_month_days = _extract_mentioned_month_days(combined_market_text)
+    supported_month_days: set[tuple[int, int]] = {
+        (m, d) for m, ds in market_month_days.items() for d in ds
+    }
+
+    end_d = _market_end_date(detail)
+    if end_d is not None:
+        supported_months.add(end_d.month)
+        supported_years.add(end_d.year)
+        supported_month_days.add((end_d.month, end_d.day))
+        # Midnight UTC/next-day resolution (e.g. "by June 30, 2027" vs resolution_date 2027-07-01)
+        prev_d = end_d - timedelta(days=1)
+        supported_months.add(prev_d.month)
+        supported_years.add(prev_d.year)
+        supported_month_days.add((prev_d.month, prev_d.day))
+    return supported_months, supported_years, supported_month_days, end_d
 
 
 def _referenced_market_ids(template: Mapping[str, Any]) -> list[int]:
@@ -949,6 +1034,60 @@ def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> b
     return any(w in text_words for w in mkt_words)
 
 
+def _check_date_grounding_for_text(
+    text: str,
+    *,
+    detail: Mapping[str, Any],
+    outcome_name: str = "",
+) -> Optional[str]:
+    """Verify every month/year in `text` is supported by market words, end_date, or end_date - 1 day."""
+    months, years = _extract_mentioned_months_and_years(text)
+    if not (months or years):
+        return None
+    supported_months, supported_years, supported_month_days, end_d = _market_supported_dates(
+        detail, outcome_name=outcome_name
+    )
+    has_any_anchor = end_d is not None or bool(supported_months or supported_years)
+    if not has_any_anchor:
+        return "deadline_unverified_no_end_date"
+
+    mentioned_month_days = _extract_mentioned_month_days(text)
+    if end_d is None:
+        if any(y not in supported_years for y in years) or any(m not in supported_months for m in months):
+            return "deadline_unverified_no_end_date"
+    else:
+        if any(y not in supported_years for y in years) or any(m not in supported_months for m in months):
+            return "deadline_mismatch_end_date"
+
+    prev_d = (end_d - timedelta(days=1)) if end_d is not None else None
+    text_only_months, _ = _extract_mentioned_months_and_years(
+        " ".join(
+            str(x or "")
+            for x in (
+                detail.get("name"),
+                detail.get("description"),
+                _extract_market_rules_text(detail),
+                detail.get("group_title"),
+                outcome_name,
+                (detail.get("market_metadata") or {}).get("event_title")
+                if isinstance(detail.get("market_metadata"), Mapping)
+                else "",
+            )
+            if x
+        )
+    )
+    for m, days in mentioned_month_days.items():
+        if m in text_only_months:
+            continue
+        if end_d is not None and m == end_d.month:
+            continue
+        # Only matched via day-before resolution date (e.g. June 30 vs July 1): require exact day.
+        if prev_d is not None and m == prev_d.month:
+            if any((m, d) not in supported_month_days for d in days):
+                return "deadline_mismatch_end_date"
+    return None
+
+
 def _check_truth_grounding(
     template: Mapping[str, Any],
     *,
@@ -957,19 +1096,31 @@ def _check_truth_grounding(
     market_details: Mapping[int, Mapping[str, Any]],
 ) -> Optional[str]:
     """Point 1 (TRUTH): tie prompt dates and outcome words to the underlying market."""
-    months, years = _extract_mentioned_months_and_years(f"{prompt} {short}")
-    mids = _referenced_market_ids(template)
-    if (months or years) and mids:
-        for mid in mids:
-            detail = market_details.get(mid) or {}
-            end_d = _market_end_date(detail)
-            if end_d is None:
-                return "deadline_unverified_no_end_date"
-            if any(m != end_d.month for m in months) or any(y != end_d.year for y in years):
-                return "deadline_mismatch_end_date"
-
     kind = str(template.get("kind") or "")
     combined_copy = f"{prompt} {short}"
+    pairs: list[tuple[int, str, str]] = []
+    if kind in ("side", "four", "chance"):
+        src = template.get("source")
+        if isinstance(src, Mapping) and src.get("market_id") is not None:
+            pairs.append((int(src["market_id"]), str(src.get("outcome_name") or ""), combined_copy))
+    elif kind == "versus":
+        for opt in template.get("options") or ():
+            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
+                opt_copy = f"{combined_copy} {opt.get('label') or ''} {opt.get('short') or ''}"
+                pairs.append((int(opt["market_id"]), str(opt.get("outcome_name") or ""), opt_copy))
+    elif kind == "leader" and template.get("market_id") is not None:
+        mid = int(template["market_id"])
+        for opt in template.get("options") or ():
+            if isinstance(opt, Mapping):
+                opt_copy = f"{combined_copy} {opt.get('label') or ''} {opt.get('short') or ''}"
+                pairs.append((mid, str(opt.get("outcome_name") or ""), opt_copy))
+
+    for mid, oname, date_text in pairs:
+        detail = market_details.get(mid) or {}
+        date_err = _check_date_grounding_for_text(date_text, detail=detail, outcome_name=oname)
+        if date_err:
+            return date_err
+
     if kind in ("side", "four", "chance"):
         src = template.get("source")
         if isinstance(src, Mapping) and src.get("market_id") is not None:
@@ -1540,31 +1691,19 @@ def _build_writer_messages(
         ),
     }[target_step]
     system_prompt = (
-        "You write original, witty, plain-English prediction cards for Bain Luck's daily /guess game.\n"
-        'Return compact strict JSON ONLY (no markdown fences, no commentary): {"cards":[...]}.\n'
-        "Rules:\n"
-        f"1. Step focus: {step_guidance}"
-        + '\n2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n3. Balance across all 3 topics using candidate field `t`. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market title), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n4. TRUTH rules (strictly enforced in code):\n   - Every `outcome_name` MUST copy an EXACT verbatim outcome string from that market\'s `o` list — never paraphrase or invent an outcome name.\n   - Use the named `outcome_name`\'s own words in `prompt`/`short` (or option `label`/`short` for versus/leader), or key words from `q` for Yes/No.\n   - NEVER invent a month or year deadline; mention a month or year ONLY if `end` is non-null and matches that exact month and year.\n5. NO jargon (never use: implied probability, american odds, moneyline, vig, juice, parlay, kalshi, polymarket, sportsbook, betting market, prediction market, futures market).\n6. Roast rules for `chance`: BOTH `roastHigh` AND `roastLow` MUST each repeat at least one exact 4+ letter keyword from `prompt`/`short`, include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n7. Include original comparison (`versus` / `leader`) cards; do not repeat `already_accepted_market_ids`.'
-        + "\n8. CONTEXT rules (line under card — strictly enforced in code):\n"
-        "   - Give ONE factual clue a person can guess with (who, when, how the rule works) and NEVER say which way the answer leans.\n"
-        "   - NEVER use lean words in `context` (favorite, favored, front-runner, frontrunner, likely, unlikely, expected, leads, leading, top pick, long shot, few think, most think, most expect, a lock).\n"
-        "   - On `leader` and `versus` cards, NEVER name one option in `context` without naming all options.\n"
-        "9. SUBJECT & NAMING rules (Call 179 — strictly enforced in code):\n"
-        "   - Choose subjects a casual fan knows by name; use the well-known name people use for an event (e.g., \"Super Bowl LXI\", not a stadium/venue stand-in).\n"
-        "   - NEVER select markets about who wins an election/nomination, a war or attack, a ceasefire, a death, or a disaster.\n"
-        "   - NEVER write two cards of the same day that share a market or a named subject.\n"
-        "10. NEVER use the `price` word family (`price`/`prices`/`priced`/`pricing`) anywhere in any card field."
+        _WRITER_BRIEF_TEXT
+        + "\n\n## Step JSON shape (code-enforced)\n\n"
+        + 'Return compact strict JSON ONLY (no markdown fences, no commentary): {"cards":[...]}.\n'
+        + f"1. Step focus: {step_guidance}\n"
+        + '2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n'
+        + "3. Candidate keys: `id` (market_id), `t` (topic), `cat` (stored category), `q` (market title), `desc` (first 300 chars of description), `rules` (first 300 chars of rules), `end` (YYYY-MM-DD end date or null), `o` (`[[outcome_name, pct], ...]`). Balance across all 3 topics using `t`.\n"
+        + "4. Code-door grounding checks: every `outcome_name` MUST copy an EXACT verbatim outcome string from that market's `o` list; use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for `versus`/`leader`), or key words from `q` for Yes/No; keep the market's exact edition/year/month/deadline as written in `q`/`desc`/`rules`/`end`.\n"
+        + '5. Roast code checks for `"chance"`: BOTH `roastHigh` AND `roastLow` MUST each repeat at least one exact 4+ letter keyword from `prompt`/`short`, include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n'
+        + "6. Pool & history fields: do not repeat `already_accepted_market_ids` or `already_accepted_subjects`; when `form_examples_do_not_reuse` is included, treat those 4 cards as FORM EXAMPLES ONLY (voice, sentence rhythm, form, and length) and NEVER copy, paraphrase, or reuse any of their subjects, phrasing, or markets."
     )
-    extra_rules = (
-        '\n11. STATEMENT FORM (strictly enforced in code): for `side`, `four`, and `chance`, `prompt` MUST be a declarative statement — NEVER a question (never `"Will ...?"`, `"How likely ...?"`, `"What are the odds ...?"`, no `?`). Keep `versus` and `leader` prompts as questions.',
-        "\n12. NEVER reuse any subject listed in `already_accepted_subjects` on later calls or retries.",
-        "\n13. FORM EXAMPLES ONLY: When `form_examples_do_not_reuse` is included, those four past hand-written cards show voice, sentence rhythm, form, and length ONLY — NEVER copy, paraphrase, or reuse any of their subjects, phrasing, or markets.",
-        "\n14. LADDER SLICES, ESPORTS & CONTESTANT PLACING: Never write a card on one middle numeric bracket of a count ladder (e.g. `340-359`; open thresholds like `more than 140` are fine). Never choose esports markets or markets asking which place a talent-show contestant finishes in.",
-    )
-    system_prompt += "".join(extra_rules)
     if retry_missing_only:
         system_prompt += (
-            f"\n15. CUT-OFF RETRY: The previous answer for `{target_step}` was cut off; "
+            f"\n7. CUT-OFF RETRY: The previous answer for `{target_step}` was cut off; "
             f"{int(existing_step_count)} valid card(s) already exist. Write ONLY the remaining "
             f"{int(needed_count)} missing card(s) for `{target_step}` and keep wording tight."
         )
@@ -1772,6 +1911,24 @@ def filter_candidate_pool_for_day(
                 str(detail.get("category") or ""),
                 str(detail.get("llm_sport_category") or detail.get("sport_category") or ""),
             )
+        raw_cat = (
+            cand_out.get("cat")
+            or detail.get("llm_sport_category")
+            or detail.get("sport_category")
+            or detail.get("category")
+            or ""
+        )
+        cat_clean = " ".join(str(raw_cat).split())[:60]
+        if cat_clean:
+            cand_out["cat"] = cat_clean
+        raw_desc = cand_out.get("desc") or detail.get("description") or ""
+        desc_clean = " ".join(str(raw_desc).split())[:300]
+        if desc_clean:
+            cand_out["desc"] = desc_clean
+        raw_rules = cand_out.get("rules") or _extract_market_rules_text(detail)
+        rules_clean = " ".join(str(raw_rules).split())[:300]
+        if rules_clean:
+            cand_out["rules"] = rules_clean
         cand_out["end"] = _detail_end_date_iso(detail)
         cand_out["o"] = [[name, pct] for name, pct in valid_outcomes[:8]]
         filtered.append(cand_out)
@@ -1783,7 +1940,7 @@ async def load_candidate_markets_for_writer(
     *,
     reference_time: datetime,
     target_day: Optional[date] = None,
-    limit: int = 300,
+    limit: int = 900,
     played_fps: Optional[Mapping[str, Any] | set[str]] = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
     """Load topic-balanced, validator-verified candidate markets + end dates for `target_day`."""
@@ -1808,6 +1965,8 @@ async def load_candidate_markets_for_writer(
                 FuturesMarket.market_type,
                 FuturesMarket.resolution_date,
                 FuturesMarket.volume_24h,
+                FuturesMarket.description,
+                FuturesMarket.market_metadata,
             )
             .where(FuturesMarket.status == "open")
             .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.asc())
@@ -1875,13 +2034,14 @@ async def load_candidate_markets_for_writer(
     details: dict[int, dict[str, Any]] = {}
     topic_cursors = {t: 0 for t in ALLOWED_TOPICS}
     inspected = 0
-    max_detail_checks = min(limit, 144)
+    max_detail_checks = min(limit, 420)
 
     while inspected < max_detail_checks and not all(
         len(per_topic[t]) >= MAX_CANDIDATES_PER_TOPIC for t in ALLOWED_TOPICS
     ):
         batch_stubs: list[dict[str, Any]] = []
         batch_res_dt: dict[int, Any] = {}
+        batch_extra: dict[int, dict[str, Any]] = {}
         while len(batch_stubs) < 24 and inspected < max_detail_checks:
             progressed = False
             for topic in ALLOWED_TOPICS:
@@ -1903,15 +2063,32 @@ async def load_candidate_markets_for_writer(
                     else (res_dt.date().isoformat() if res_dt is not None else None)
                 )
                 batch_res_dt[mid] = res_dt
-                batch_stubs.append(
-                    {
-                        "id": mid,
-                        "t": topic,
-                        "q": str(r.name or "")[:120],
-                        "end": end_iso,
-                        "o": [[item["outcome_name"], item["pct"]] for item in outs[:8]],
-                    }
-                )
+                row_meta = getattr(r, "market_metadata", None)
+                row_desc = getattr(r, "description", None)
+                row_rules = _extract_market_rules_text({"market_metadata": row_meta})
+                row_cat = " ".join(
+                    str(getattr(r, "llm_sport_category", None) or getattr(r, "category", None) or "").split()
+                )[:60]
+                batch_extra[mid] = {
+                    "description": row_desc,
+                    "market_metadata": row_meta,
+                    "rules": row_rules,
+                }
+                stub: dict[str, Any] = {
+                    "id": mid,
+                    "t": topic,
+                    "q": str(r.name or "")[:120],
+                    "end": end_iso,
+                    "o": [[item["outcome_name"], item["pct"]] for item in outs[:8]],
+                }
+                if row_cat:
+                    stub["cat"] = row_cat
+                desc_clean = " ".join(str(row_desc or "").split())[:300]
+                if desc_clean:
+                    stub["desc"] = desc_clean
+                if row_rules:
+                    stub["rules"] = row_rules[:300]
+                batch_stubs.append(stub)
                 if len(batch_stubs) >= 24 or inspected >= max_detail_checks:
                     break
             if not progressed:
@@ -1923,6 +2100,19 @@ async def load_candidate_markets_for_writer(
         for mid, res_dt in batch_res_dt.items():
             if mid in batch_details and res_dt is not None and not batch_details[mid].get("resolution_date"):
                 batch_details[mid]["resolution_date"] = res_dt.isoformat()
+        for mid, extra in batch_extra.items():
+            detail_row = batch_details.get(mid)
+            if not isinstance(detail_row, dict):
+                continue
+            if extra.get("description") and not detail_row.get("description"):
+                detail_row["description"] = extra["description"]
+            if extra.get("market_metadata") and not detail_row.get("market_metadata"):
+                detail_row["market_metadata"] = extra["market_metadata"]
+            if extra.get("rules") and not detail_row.get("rules"):
+                detail_row["rules"] = extra["rules"]
+            meta = extra.get("market_metadata")
+            if isinstance(meta, Mapping) and meta.get("event_title") and not detail_row.get("group_title"):
+                detail_row["group_title"] = meta["event_title"]
         verified_batch = filter_candidate_pool_for_day(
             batch_stubs,
             market_details=batch_details,
@@ -2144,6 +2334,8 @@ def _build_second_look_card_summary(
         summary["target"] = {
             "market_id": mid,
             "market_name": detail.get("name"),
+            "description": _sanitize_log_text(detail.get("description"))[:300],
+            "rules": _sanitize_log_text(_extract_market_rules_text(detail))[:300],
             "outcome_name": src.get("outcome_name"),
             "end_date": detail.get("resolution_date"),
         }
@@ -2167,6 +2359,8 @@ def _build_second_look_card_summary(
                         "short": opt.get("short"),
                         "market_id": opt_mid,
                         "market_name": detail.get("name"),
+                        "description": _sanitize_log_text(detail.get("description"))[:300],
+                        "rules": _sanitize_log_text(_extract_market_rules_text(detail))[:300],
                         "outcome_name": opt.get("outcome_name"),
                         "end_date": detail.get("resolution_date"),
                     }
@@ -2181,12 +2375,14 @@ def _build_second_look_messages(
 ) -> list[dict[str, str]]:
     """Build prompt-vs-outcome grounding, context-lean, and casual-fan check messages (zero percentages sent)."""
     system_prompt = (
-        "You verify factual grounding, clue neutrality, and casual-fan recognition of /guess prediction cards "
-        "against their underlying market titles, outcome names, and end dates.\n"
+        "You verify factual grounding, edition/condition completeness, clue neutrality, and casual-fan recognition of "
+        "/guess prediction cards against their underlying market titles, descriptions, rules, outcome names, and end dates.\n"
         "For each item in `cards`, answer all three checks:\n"
         "1. `ok` (boolean): true iff `prompt`, `short`, any option `label`/`short`, mentioned dates, and any "
-        "`roast_high`/`roast_low` accurately match `outcome_name`, `market_name`, and `end_date` without inverting Yes/No, "
-        "swapping winners/teams, or adding unsupported facts.\n"
+        "`roast_high`/`roast_low` accurately match `outcome_name`, `market_name`, `description`, `rules`, and `end_date` "
+        "without inverting Yes/No, swapping winners/teams, or adding unsupported facts. Set `ok`: false if the market "
+        "carries an edition (year, season, or deadline) that the statement leaves out, or drops/changes a condition "
+        "(such as `at least`, `more than`, `before`, or `by`).\n"
         "2. `context_leans` (boolean): true if `context` (or `sub`) gives away, hints at, or leans toward the "
         "answer, favorite, or underdog rather than giving neutral background; false when neutral.\n"
         "3. `casual_fan_knows` (boolean): true if a casual fan knows what the main subject/person/event is without "
