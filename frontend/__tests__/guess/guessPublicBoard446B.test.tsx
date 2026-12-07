@@ -148,7 +148,8 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
 
     const input = host.querySelector('[data-testid="name-input"]') as HTMLInputElement;
     const notice = host.querySelector('[data-testid="name-board-notice"]');
-    expect(notice?.textContent).toContain("public board");
+    expect(notice?.textContent).toContain("today's board");
+    expect(notice?.textContent).not.toContain("Add one to be on");
     expect(notice?.textContent).not.toContain("30 days");
     expect(notice?.textContent).toContain("nickname is fine");
 

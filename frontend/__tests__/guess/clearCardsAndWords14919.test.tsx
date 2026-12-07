@@ -153,9 +153,9 @@ describe("the starter bank, after every card was read", () => {
         hasYear: true,
       });
     }
-    // The four that were written without one, by id: a test file does not spell
+    // Of the four that were written without one, the one still in the bank, by id: a test file does not spell
     // a calendar date of its own (`wallClockDatedFixtures14091` holds that).
-    for (const id of ["r068", "r070", "r073", "r077"]) {
+    for (const id of ["r068"]) {
       const card = RODEO_BANK.find((c) => c.id === id);
       expect({ id, namesMonth: card !== undefined && MONTH.test(card.prompt), hasYear: card !== undefined && YEAR.test(card.prompt) }).toEqual({
         id,
@@ -176,12 +176,12 @@ describe("the starter bank, after every card was read", () => {
 
   it("names the edition of a title game, and the season of a league table", () => {
     const superBowl = RODEO_BANK.filter((c) => /win.*Super Bowl/.test(c.prompt));
-    expect(superBowl.length).toBeGreaterThanOrEqual(3);
+    expect(superBowl.length).toBeGreaterThanOrEqual(1);
     for (const card of superBowl) {
       expect({ id: card.id, edition: /Super Bowl [LXVI]+\b/.test(card.prompt) }).toEqual({ id: card.id, edition: true });
     }
+    // The league-phase cards came out with the owner's rating; the rule stays for any that come back.
     const leaguePhase = RODEO_BANK.filter((c) => /league phase/.test(c.prompt));
-    expect(leaguePhase.length).toBeGreaterThanOrEqual(3);
     for (const card of leaguePhase) {
       expect({ id: card.id, season: /2026-27 season/.test(card.sub) }).toEqual({ id: card.id, season: true });
     }
@@ -191,10 +191,14 @@ describe("the starter bank, after every card was read", () => {
     const takenOut = [
       "r056", "r058", "r060", // before the first merge
       "r020", "r021", "r033", "r036", "r052", "r053", "r059", "r067", "r069", "r074", // after the read
+      // rated so-so or bad by the owner (#14971, Call 189)
+      "r001", "r002", "r004", "r005", "r006", "r007", "r008", "r009", "r010", "r011", "r012",
+      "r013", "r014", "r015", "r016", "r017", "r018", "r019", "r022", "r023", "r024", "r026",
+      "r027", "r028", "r035", "r037", "r039", "r042", "r064", "r070", "r071", "r073", "r077",
     ];
     const ids = new Set(RODEO_BANK.map((c) => c.id));
     for (const id of takenOut) expect({ id, dealt: ids.has(id) }).toEqual({ id, dealt: false });
-    expect(RODEO_BANK).toHaveLength(65);
+    expect(RODEO_BANK).toHaveLength(32);
   });
 
   it("still passes the site's copy bans on every card", () => {

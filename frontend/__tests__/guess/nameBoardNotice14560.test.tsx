@@ -62,7 +62,7 @@ describe("#14560 start screen name-board-notice copy (613: A)", () => {
     jest.useRealTimers();
   });
 
-  it("renders Fable's exact No-name-needed notice on today's daily pack", async () => {
+  it("renders updated #15024 No-name-needed notice on today's daily pack and removes the old public-board sentence", async () => {
     const todayPack: GamePack = { ...GUESS_PACK, id: "2026-12-04", code: "p145" };
     await act(async () => {
       root?.render(<ChanceGame pack={todayPack} />);
@@ -71,8 +71,10 @@ describe("#14560 start screen name-board-notice copy (613: A)", () => {
 
     const notice = host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim();
     expect(notice).toBe(
-      "No name needed. Add one to be on today's public board, or add several to pass one phone around. A nickname is fine.",
+      "No name needed. Add one to see it on today's board, or add several to pass one phone around. A nickname is fine.",
     );
+    expect(notice).not.toContain("Add one to be on today's public board");
+    expect(notice).not.toContain("Add one to be on");
   });
 
   it("substitutes dayPossessive for non-today daily packs", async () => {
@@ -84,7 +86,37 @@ describe("#14560 start screen name-board-notice copy (613: A)", () => {
 
     const notice = host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim() ?? "";
     expect(notice).toBe(
-      "No name needed. Add one to be on Dec 3's public board, or add several to pass one phone around. A nickname is fine.",
+      "No name needed. Add one to see it on Dec 3's board, or add several to pass one phone around. A nickname is fine.",
     );
+    expect(notice).not.toContain("Add one to be on");
+  });
+
+  it("uses take turns on desktop while keeping the updated board wording", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: query === "(min-width: 1024px)",
+      media: query,
+      onchange: null,
+      addListener: jest.fn(),
+      removeListener: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const todayPack: GamePack = { ...GUESS_PACK, id: "2026-12-04", code: "p145" };
+      await act(async () => {
+        root?.render(<ChanceGame pack={todayPack} />);
+      });
+      await flushUi();
+
+      const notice = host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim() ?? "";
+      expect(notice).toBe(
+        "No name needed. Add one to see it on today's board, or add several to take turns. A nickname is fine.",
+      );
+      expect(notice).not.toContain("Add one to be on");
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
   });
 });

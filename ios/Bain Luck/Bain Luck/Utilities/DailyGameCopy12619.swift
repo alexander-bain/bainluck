@@ -308,6 +308,16 @@ enum DailyGameCopy12619 {
         "Page \(page) of \(totalPages)"
     }
 
+    // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
+    static let boardReportButton = "Report"
+    static let boardReportConfirmPrompt = "Report this name?"
+    static let boardReportConfirmAction = "Report name"
+    static let boardReportCancel = "Cancel"
+    static let boardReportSending = "Sending…"
+    static let boardReportConfirmed = "Reported. Thank you."
+    static let boardReportError = "Could not send that report right now. Try again."
+    static let boardReportRetry = "Try again"
+
     // MARK: - Daily Reveal Card Rating (`#15018`, `#15020`)
     static let cardRatingPrompt = "Was this a good card?"
     static let cardRatingUpAccessibilityLabel = "Good card"
