@@ -1941,3 +1941,21 @@ def test_writer_brief_has_no_percent_figures_or_leaky_bad_examples_684a():
                 assert not re.search(r"\b[A-Z][a-z]{2,}\b", cleaned_for_lean), (
                     f"Leaky named subject in Bad line: {line!r}"
                 )
+
+
+def test_writer_brief_allows_gov_money_with_daily_cap_693b():
+    from app.utils.guess_daily_writer import WRITER_BRIEF_PATH
+
+    text = WRITER_BRIEF_PATH.read_text(encoding="utf-8")
+    assert "interest-rate decisions and economic releases" not in text
+    assert "No more than two government-and-money cards in a day." in text
+    assert "Government-and-money stories everyone has heard of are welcome, two a day at most" in text
+    assert "Not a foreign central bank, not a vote count in Congress, not a named politician's fate." in text
+    for kept in (
+        "wars, ceasefires and attacks",
+        "elections, nominations and people who hold political office",
+        "criminal charges and trials",
+        "deaths, illness and disasters",
+        "foreign politicians and central banks",
+    ):
+        assert kept in text

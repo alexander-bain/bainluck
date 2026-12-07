@@ -25,10 +25,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import AccountPitchCard from "@/components/AccountPitchCard";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import BainLuckMark from "@/components/BainLuckMark";
-import { dismissMoment, isMomentDismissed } from "@/lib/accountPitchMoments";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { BACKEND_AUTH_KEY } from "@/lib/firebase";
@@ -95,6 +93,7 @@ import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, stepShareMessage
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
+import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import {
   trackGuessBoardOpen,
   trackGuessDailyPrompt,
@@ -459,12 +458,15 @@ function StepTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <tr
-              key={row.name}
-              data-sender={row.isSender ? "yes" : undefined}
-              className="border-t border-surface-border align-top"
-            >
+          {rows.map((row) => {
+            const isMineRow = !row.earlier && row.name !== COIN_NAME;
+            return (
+              <tr
+                key={row.name}
+                data-testid={isMineRow ? "step-table-row-me" : undefined}
+                data-sender={row.isSender ? "yes" : undefined}
+                className={`border-t border-surface-border align-top ${isMineRow ? "bg-surface-elevated" : ""}`}
+              >
               <td className="py-1.5 pr-1">
                 <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                   <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
@@ -503,7 +505,8 @@ function StepTable({
               ))}
               {shown > 1 && <td className="py-1.5 pl-1 text-right text-xs min-[390px]:text-sm font-black tabular-nums text-text-primary">{row.total}</td>}
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
       <p className="mt-2 text-sm text-text-secondary">
@@ -1040,6 +1043,7 @@ export default function ChanceGame({
   const [publicPage, setPublicPage] = useState(1);
   const [publicRefreshTick, setPublicRefreshTick] = useState(0);
   const [showStartBoard, setShowStartBoard] = useState(false);
+  const [inviteSenderFromUrl, setInviteSenderFromUrl] = useState<string | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [hiddenEntries, setHiddenEntries] = useState<AdminHiddenEntry[]>([]);
   const [pendingHide, setPendingHide] = useState<AdminHideTarget | null>(null);
@@ -1078,9 +1082,6 @@ export default function ChanceGame({
   const dailyCheckIn = useMemo(() => dailyCheckInForPack(pack.id), [pack.id]);
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
   const auth = useOptionalAuthContext();
-  const [pitchDismissed, setPitchDismissed] = useState<boolean>(() =>
-    isMomentDismissed("first_guess_finish"),
-  );
   const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask" | "replied">("hidden");
   const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
 
@@ -1279,14 +1280,14 @@ export default function ChanceGame({
   useEffect(() => {
     const decoded = decodeGroup(pack, window.location.hash);
     const fromLink = decoded.ok ? decoded.players : [];
-    if (!decoded.ok && decoded.reason !== "none") setLinkNote(decoded.reason);
     const searchParams = new URLSearchParams(window.location.search);
     const rawSender = searchParams.get("n");
     const cleanedSender = rawSender ? cleanDailyNickname(rawSender) : "";
-    const urlSender =
-      initialGroupCode && cleanedSender && cleanedSender.toLowerCase() !== "you"
-        ? cleanedSender
-        : null;
+    const validSender =
+      cleanedSender && cleanedSender.toLowerCase() !== "you" ? cleanedSender : null;
+    setInviteSenderFromUrl(validSender);
+    if (!decoded.ok && decoded.reason !== "none") setLinkNote(decoded.reason);
+    const urlSender = initialGroupCode ? validSender : null;
     const local = loadGame(pack);
     const priorJoined = Array.from(new Set(local?.joinedGroups ?? []));
     setJoinedGroups(priorJoined);
@@ -2175,10 +2176,15 @@ export default function ChanceGame({
               <BainLuckMark size={44} />
             </div>
             <h1 className="text-3xl font-black text-text-primary lg:text-4xl">Oddly Fun</h1>
-            <p className="mt-1 text-base text-text-secondary">
-              {total} cards in {pack.steps.length} steps. Guess what the world thinks will happen.
+            <p className="mt-1 text-sm text-text-secondary">
+              {total} cards in {pack.steps.length} steps.
             </p>
-            <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
+            <p className="mt-1 text-base text-text-primary" data-testid="home-tagline">
+              <strong className="font-black">Just for fun</strong>: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.
+            </p>
+            <p className="mt-1 text-base font-bold text-text-primary" data-testid="home-not-betting">
+              Nothing to bet, nothing to buy.
+            </p>
           </div>
 
           {boardError && (
@@ -2262,78 +2268,80 @@ export default function ChanceGame({
 
               {!saved && (
                 <div className={PANEL} data-testid="start-panel">
-                  <label htmlFor="guess-name" className="text-sm font-black text-text-primary">
-                    {isDesktop ? "Who is playing?" : "Who is playing on this phone?"}
-                  </label>
-                  {names.length > 0 && (
-                    <ul className="mt-2 flex flex-wrap gap-2">
-                      {names.map((n) => (
-                        <li key={n} className="flex items-center gap-1 rounded-full bg-surface-elevated py-1 pl-3 pr-1 text-sm font-bold text-text-primary">
-                          {n}
-                          <button
-                            type="button"
-                            aria-label={`Remove ${n}`}
-                            onClick={() => setNames((all) => all.filter((x) => x !== n))}
-                            className="flex h-7 w-7 items-center justify-center rounded-full text-text-secondary"
-                          >
-                            ✕
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <input
-                      id="guess-name"
-                      data-testid="name-input"
-                      value={nameDraft}
-                      onChange={(e) => setNameDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") addName();
-                      }}
-                      maxLength={12}
-                      autoComplete="given-name"
-                      placeholder={names.length === 0 ? "Your first name" : "Add a second player (optional)"}
-                      className="min-h-[48px] min-w-[132px] flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-bold text-text-primary placeholder:text-sm placeholder:text-text-secondary"
-                    />
-                    {firstNameSuggestion && (
-                      <button
-                        type="button"
-                        onClick={acceptFirstNameSuggestion}
-                        data-testid="name-suggestion-chip"
-                        aria-label={`Use ${firstNameSuggestion}`}
-                        className="min-h-[44px] shrink-0 rounded-full border-2 border-surface-border bg-surface-elevated px-3.5 text-sm font-bold text-text-primary active:scale-95"
-                      >
-                        Use {firstNameSuggestion}
-                      </button>
-                    )}
-                    <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || names.length >= MAX_HERE} data-testid="add-name-button">
-                      Add
-                    </button>
-                  </div>
-                  <p className="mt-2 text-sm text-text-secondary" data-testid="name-board-notice">
-                    {isLegacyPack
-                      ? isDesktop
-                        ? "One name to play alone. Add more to take turns. Names stay on this device and in the link you send."
-                        : "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
-                      : isDesktop
-                        ? `No name needed. Add one to see it on ${dayPossessive} board, or add several to take turns. A nickname is fine.`
-                        : `No name needed. Add one to see it on ${dayPossessive} board, or add several to pass one phone around. A nickname is fine.`}
-                  </p>
-                  {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
-                    <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
-                      Letters, numbers, spaces, periods, apostrophes, and hyphens only.
-                    </p>
-                  )}
                   <button
                     type="button"
-                    className={`${PRIMARY} mt-3`}
+                    className={PRIMARY}
                     onClick={start}
                     disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
                     data-testid="start-button"
                   >
                     Start
                   </button>
+                  <div className="mt-3 border-t border-surface-border pt-3">
+                    <label htmlFor="guess-name" className="block text-sm font-bold text-text-secondary">
+                      Your name on the board (optional)
+                    </label>
+                    {names.length > 0 && (
+                      <ul className="mt-2 flex flex-wrap gap-2">
+                        {names.map((n) => (
+                          <li key={n} className="flex items-center gap-1 rounded-full bg-surface-elevated py-1 pl-3 pr-1 text-sm font-bold text-text-primary">
+                            {n}
+                            <button
+                              type="button"
+                              aria-label={`Remove ${n}`}
+                              onClick={() => setNames((all) => all.filter((x) => x !== n))}
+                              className="flex h-7 w-7 items-center justify-center rounded-full text-text-secondary"
+                            >
+                              ✕
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <input
+                        id="guess-name"
+                        data-testid="name-input"
+                        value={nameDraft}
+                        onChange={(e) => setNameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") addName();
+                        }}
+                        maxLength={12}
+                        autoComplete="given-name"
+                        placeholder={names.length === 0 ? "Your first name" : "Add a second player (optional)"}
+                        className="min-h-[48px] min-w-[132px] flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-bold text-text-primary placeholder:text-sm placeholder:text-text-secondary"
+                      />
+                      {firstNameSuggestion && (
+                        <button
+                          type="button"
+                          onClick={acceptFirstNameSuggestion}
+                          data-testid="name-suggestion-chip"
+                          aria-label={`Use ${firstNameSuggestion}`}
+                          className="min-h-[44px] shrink-0 rounded-full border-2 border-surface-border bg-surface-elevated px-3.5 text-sm font-bold text-text-primary active:scale-95"
+                        >
+                          Use {firstNameSuggestion}
+                        </button>
+                      )}
+                      <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || names.length >= MAX_HERE} data-testid="add-name-button">
+                        Add
+                      </button>
+                    </div>
+                    <p className="mt-2 text-sm text-text-primary" data-testid="name-board-notice">
+                      {isLegacyPack
+                        ? isDesktop
+                          ? "One name to play alone. Add more to take turns. Names stay on this device and in the link you send."
+                          : "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
+                        : isDesktop
+                          ? "A nickname is fine. Add more names to take turns."
+                          : "A nickname is fine. Add more names to pass one phone around."}
+                    </p>
+                    {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
+                      <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
+                        Letters, numbers, spaces, periods, apostrophes, and hyphens only.
+                      </p>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -2929,6 +2937,14 @@ export default function ChanceGame({
       }`
     : "";
 
+    const inviteSenderName =
+      people.filter((p) => p.from !== "here").map((p) => p.name)[0] ?? inviteSenderFromUrl;
+    const boardContextLine = inviteSenderName
+      ? `See how you and ${inviteSenderName} did.`
+      : isToday
+        ? "Your score is on today's board."
+        : `Your score is on ${dayPossessive} board.`;
+
   return (
     <div className="px-1 pb-4">
       <div className="mx-auto max-w-md space-y-4" data-testid="results">
@@ -3081,6 +3097,10 @@ export default function ChanceGame({
           />
         </section>
 
+        <p className="px-1 text-sm font-black text-text-primary" data-testid="results-board-context">
+          {boardContextLine}
+        </p>
+
         <StepTable
           pack={pack}
           rows={stepRows}
@@ -3163,24 +3183,7 @@ export default function ChanceGame({
           />
         )}
 
-        {auth && !auth.isLoading && !auth.isAuthenticated && !pitchDismissed && (
-          <AccountPitchCard
-            moment="first_guess_finish"
-            testId="guess-account-pitch"
-            onSignInGoogle={() => {
-              acceptReturnAsk("account");
-              void auth.signInWithGoogle();
-            }}
-            onSignInApple={() => {
-              acceptReturnAsk("account");
-              void auth.signInWithApple();
-            }}
-            onDismiss={() => {
-              dismissMoment("first_guess_finish");
-              setPitchDismissed(true);
-            }}
-          />
-        )}
+        <ResultsMoreWaysPanel onBeforeSignIn={() => acceptReturnAsk("account")} />
 
         <section className={PANEL} data-testid="fun-vote">
           <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>

@@ -37,13 +37,27 @@ other cards still get their results and the set has no number. Use
   sides of a revision together when setting aside cards to check the judge.
   The owner's ratings can supply more examples when handed over. A thumb is an
   overall rating. Attach a yes or no only where the reviewer judged that question.
-- Use `judge_card` for a single example with its dated evidence. Give
-  `agreement_by_question` the human and judge answers keyed by example ID.
-  For each question the report gives gold yes, agreed yes, gold no and agreed no,
-  plus missed faults, incorrect flags and missing answers. The scorer trusts a
-  question after at least ten held-out gold answers in each direction and at
-  least 90% agreement in each direction. Use the same judge and the same counted
-  questions for the reference bar and candidate sets.
+- The Checker's 56 labels come from the machine-written set review, the Dec 3
+  Daily and the Dec 4 Daily. `checker_review.labels` joins them by
+  `YYYY-MM-DD/card-id`. Fable's labels come from the existing writer reviews and
+  revisions. A missing label and `Cannot tell` are distinct.
+- `split.cards` records the partition for each gold card. The first byte of the
+  SHA-256 of its UTF-8 day/card ID assigns bytes below 64 to tune and the rest
+  to held out. Both versions of a revision share that assignment. Use the tune
+  cards to change the brief and the held-out cards to check it.
+- Use `judge_card` for each example with its dated evidence. Key results by the
+  same day/card ID and append `/before` for the earlier version of a revision.
+  `agreement_from_gold(judged)` joins the labels. `render_agreement(report)`
+  prints reader agreement, judge agreement with each reader, the untrusted
+  questions, and IDs where the judge disagreed with both readers. Reader
+  agreement shows all pairs of explicit labels and the number with an
+  abstention. Judge comparisons use definite yes/no labels and show
+  abstentions and missing judge answers alongside them.
+- A question counts after there are twenty held-out cards with the same
+  definite label from both readers, and the judge matches at least 90% of that
+  consensus. Missing judge answers reduce that rate. Pass each row's
+  `held_out_consensus` to `score_day` under its question ID. Use the same judge
+  and the same counted questions for the reference bar and candidate sets.
 
 ## Player reasons
 
@@ -85,10 +99,14 @@ keeps its existing imports and uses the same scorer as the nightly writer.
    diagnostic. Omit `prejudged` for a set that still needs all of its calls.
 4. For each line from `score_log_lines(set_name, score, brief_revision=revision)`
    call `logger.info("%s", line)`. Use `teacher`, `student`, or
-   `student_candidate`. Use a stable hash of the exact brief text for `revision`.
+   `student_candidate` for the brief comparison. Use the model and effort as the
+   set name for the levels pass and `hand_written` for a reference day. Use a
+   stable hash of the brief text or the pinned reference revision for `revision`.
    The function emits `guess_card_eval_card {…}` lines with the answers and
    reasons and one `guess_card_eval_set {…}` line with the percentage and
    pass counts. Student failures also carry the card words for the weekly read.
+   Pass the writer's wider set-level judgment as `subject_variety=Answer(yes, reason)`
+   when it is available. It appears beside the card dimensions.
 
 Turn saved log files into one table from `backend/`.
 
@@ -96,9 +114,11 @@ Turn saved log files into one table from `backend/`.
 python3 -m scripts.evals.guess_cards_report night-1.log night-2.log night-3.log
 ```
 
-Pass logs that use the same rubric and counted questions. Each column's mean
-uses the available set numbers. Its question rates pool the yes and answered
-counts, and the table shows how many nights each column covers.
+The default table compares one column per PT day and set name on the same
+rubric. Use `--dimensions` to print each set's question and fixed-check rates
+with the number of cards behind each line. Use `--nightly-summary` to pool the
+teacher, student, and candidate runs across nights with the same counted
+questions.
 `read_set_reports(lines)` deduplicates identical records and flags conflicting
 reruns. To check promotion, give `should_promote_candidate` the reports for
 three consecutive PT days of the same brief comparison. The candidate needs a
@@ -109,3 +129,9 @@ For the weekly proposal, use `load_weekly_brief_prompt()` with
 `build_weekly_brief_payload(lines, week_ending=day)`. It reads the current
 `backend/data/guess/writer_brief.md` and takes seven PT days of judged student
 failures from saved logs. The caller sends the prompt and handles its answer.
+
+For a blind paired comparison, call `head_to_head(first_cards, second_cards,
+client, rng=Random(seed))` from `scripts.evals.guess_card_comparison`. Pass the
+two sets' card templates. The judge sees the playable copy of each shared
+single-market pair in seeded random order. The first set's win rate gives a
+tie half credit and reports unjudged markets separately.
