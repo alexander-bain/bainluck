@@ -7,30 +7,44 @@ nonisolated enum DailyGameCardRatingVote15018: String, Codable, Sendable, Equata
     case down
 }
 
+/// Optional one-tap reason sent after a thumb down on a Daily card (`#15020`, Decision `686: A`).
+nonisolated enum DailyGameCardDownvoteReason15020: String, CaseIterable, Codable, Sendable, Equatable, Identifiable {
+    case unknownSubject = "unknown_subject"
+    case tooObvious = "too_obvious"
+    case confusing = "confusing"
+    case notInteresting = "not_interesting"
+
+    var id: String { rawValue }
+}
+
 /// Exact payload accepted by `POST /api/guess/rate` (`GuessCardRatingRequest`, `extra="forbid"`).
 nonisolated struct DailyGameCardRatingRequest15018: Encodable, Sendable, Equatable {
     let day: String
     let cardId: String
     let target: String
     let vote: DailyGameCardRatingVote15018
+    let reason: DailyGameCardDownvoteReason15020?
 
     enum CodingKeys: String, CodingKey {
         case day
         case cardId = "card_id"
         case target
         case vote
+        case reason
     }
 
     init(
         day: String,
         cardId: String,
         target: String = "card",
-        vote: DailyGameCardRatingVote15018
+        vote: DailyGameCardRatingVote15018,
+        reason: DailyGameCardDownvoteReason15020? = nil
     ) {
         self.day = day.trimmingCharacters(in: .whitespacesAndNewlines)
         self.cardId = cardId.trimmingCharacters(in: .whitespacesAndNewlines)
         self.target = target
         self.vote = vote
+        self.reason = reason
     }
 }
 
@@ -59,11 +73,13 @@ nonisolated struct DailyGameCardRatingResponse15018: Decodable, Sendable, Equata
     }
 }
 
-/// Device-local per-day cache of confirmed card ratings so a voted card stays marked and locked.
+/// Device-local per-day cache of confirmed card ratings and downvote reasons so voted controls
+/// stay marked and locked across revisits on the same device.
 final class DailyGameCardRatingStore15018: @unchecked Sendable {
     static let shared = DailyGameCardRatingStore15018()
 
-    private static let keyPrefix = "bainluck_guess_card_rating_v1:"
+    private static let voteKeyPrefix = "bainluck_guess_card_rating_v1:"
+    private static let reasonKeyPrefix = "bainluck_guess_card_reason_v1:"
     private let defaults: UserDefaults
     private let lock = NSLock()
 
@@ -71,15 +87,16 @@ final class DailyGameCardRatingStore15018: @unchecked Sendable {
         self.defaults = defaults
     }
 
-    private static func storageKey(for day: String) -> String? {
+    private static func storageKey(prefix: String, day: String) -> String? {
         let clean = day.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
-        return "\(keyPrefix)\(clean)"
+        return "\(prefix)\(clean)"
     }
 
     func vote(forDay day: String, cardId: String) -> DailyGameCardRatingVote15018? {
         let cleanCardId = cardId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanCardId.isEmpty, let key = Self.storageKey(for: day) else { return nil }
+        guard !cleanCardId.isEmpty,
+              let key = Self.storageKey(prefix: Self.voteKeyPrefix, day: day) else { return nil }
         lock.lock()
         let dict = defaults.dictionary(forKey: key) as? [String: String]
         let raw = dict?[cleanCardId]
@@ -90,24 +107,50 @@ final class DailyGameCardRatingStore15018: @unchecked Sendable {
 
     func saveVote(_ vote: DailyGameCardRatingVote15018, day: String, cardId: String) {
         let cleanCardId = cardId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanCardId.isEmpty, let key = Self.storageKey(for: day) else { return }
+        guard !cleanCardId.isEmpty,
+              let key = Self.storageKey(prefix: Self.voteKeyPrefix, day: day) else { return }
         lock.lock()
         var dict = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
         dict[cleanCardId] = vote.rawValue
         defaults.set(dict, forKey: key)
         lock.unlock()
     }
+
+    func reason(forDay day: String, cardId: String) -> DailyGameCardDownvoteReason15020? {
+        let cleanCardId = cardId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCardId.isEmpty,
+              let key = Self.storageKey(prefix: Self.reasonKeyPrefix, day: day) else { return nil }
+        lock.lock()
+        let dict = defaults.dictionary(forKey: key) as? [String: String]
+        let raw = dict?[cleanCardId]
+        lock.unlock()
+        guard let raw else { return nil }
+        return DailyGameCardDownvoteReason15020(rawValue: raw)
+    }
+
+    func saveReason(_ reason: DailyGameCardDownvoteReason15020, day: String, cardId: String) {
+        let cleanCardId = cardId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCardId.isEmpty,
+              let key = Self.storageKey(prefix: Self.reasonKeyPrefix, day: day) else { return }
+        lock.lock()
+        var dict = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        dict[cleanCardId] = reason.rawValue
+        defaults.set(dict, forKey: key)
+        lock.unlock()
+    }
 }
 
-/// Coordinates `"Was this a good card?"` voting on each Daily reveal (`#15018`).
+/// Coordinates `"Was this a good card?"` voting and follow-up thumb-down reasons (`#15018`, `#15020`).
 ///
-/// One tap sends `POST /api/guess/rate` in the background without blocking `"Next card"`.
-/// On success, the chosen thumb stays marked and both thumbs lock for that card.
-/// On failure, no error is shown over the game and the thumb stays unmarked so it can be tapped again.
+/// Both taps send `POST /api/guess/rate` in the background without blocking `"Next card"`.
+/// On failure, no error is shown over the game and the control stays unmarked/untapped so the
+/// player can try again.
 @MainActor
 final class DailyGameCardRatingController15018: ObservableObject {
     @Published private(set) var votesByKey: [String: DailyGameCardRatingVote15018] = [:]
     @Published private(set) var sendingKeys: Set<String> = []
+    @Published private(set) var reasonsByKey: [String: DailyGameCardDownvoteReason15020] = [:]
+    @Published private(set) var sendingReasonKeys: Set<String> = []
 
     private let store: DailyGameCardRatingStore15018
     private let submitter: @MainActor (DailyGameCardRatingRequest15018) async throws -> DailyGameCardRatingResponse15018
@@ -146,6 +189,19 @@ final class DailyGameCardRatingController15018: ObservableObject {
         vote(forDay: day, cardId: cardId) != nil || isSending(day: day, cardId: cardId)
     }
 
+    func reason(forDay day: String, cardId: String) -> DailyGameCardDownvoteReason15020? {
+        guard let k = Self.key(day: day, cardId: cardId) else { return nil }
+        if let cached = reasonsByKey[k] {
+            return cached
+        }
+        return store.reason(forDay: day, cardId: cardId)
+    }
+
+    func isSendingReason(day: String, cardId: String) -> Bool {
+        guard let k = Self.key(day: day, cardId: cardId) else { return false }
+        return sendingReasonKeys.contains(k)
+    }
+
     func submitVote(
         day: String,
         cardId: String,
@@ -170,6 +226,37 @@ final class DailyGameCardRatingController15018: ObservableObject {
         } catch {
             // Acceptance 2 (#15018): a failed send shows no error over the game;
             // the thumb stays unmarked and can be tapped again.
+        }
+    }
+
+    func submitReason(
+        day: String,
+        cardId: String,
+        reason: DailyGameCardDownvoteReason15020
+    ) async {
+        guard let k = Self.key(day: day, cardId: cardId) else { return }
+        guard vote(forDay: day, cardId: cardId) == .down,
+              self.reason(forDay: day, cardId: cardId) == nil,
+              !sendingReasonKeys.contains(k) else {
+            return
+        }
+
+        sendingReasonKeys.insert(k)
+        defer { sendingReasonKeys.remove(k) }
+
+        let request = DailyGameCardRatingRequest15018(
+            day: day,
+            cardId: cardId,
+            target: "card",
+            vote: .down,
+            reason: reason
+        )
+        do {
+            _ = try await submitter(request)
+            store.saveReason(reason, day: day, cardId: cardId)
+            reasonsByKey[k] = reason
+        } catch {
+            // Failed reason send leaves choices unmarked and tappable with no error over the game.
         }
     }
 }
