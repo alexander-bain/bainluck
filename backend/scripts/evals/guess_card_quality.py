@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from statistics import fmean
-from typing import Any
+from typing import Any, Literal
 
 from app.utils.guess_daily import load_daily_schedule
 from app.utils.guess_card_quality import (
@@ -32,15 +34,43 @@ __all__ = [
     "QuestionAgreement",
     "SetScore",
     "agreement_by_question",
+    "agreement_from_gold",
+    "gold_partition",
     "hand_written_bar",
     "judge_card",
     "load_gold",
     "load_hand_written_days",
+    "render_agreement",
     "render_score",
     "score_day",
 ]
 
 ARTIFACTS = Path(__file__).with_name("guess_cards")
+GoldLabel = bool | Literal["Cannot tell"]
+GoldLabels = Mapping[str, Mapping[str, GoldLabel]]
+
+
+@dataclass(frozen=True)
+class LabelAgreement:
+    compared: int
+    agreed: int
+    cannot_tell: int = 0
+    missing_judge: int = 0
+
+
+@dataclass(frozen=True)
+class GoldQuestionAgreement:
+    fable_checker: LabelAgreement
+    judge_fable: LabelAgreement
+    judge_checker: LabelAgreement
+    held_out_consensus: QuestionAgreement
+    held_out_missing_judge: int
+    odd_one_out: tuple[str, ...]
+
+
+def gold_partition(card_id: str) -> Literal["tune", "held_out"]:
+    """Assign the stable day/card ID to one partition, including all its revisions."""
+    return "tune" if hashlib.sha256(card_id.encode()).digest()[0] < 64 else "held_out"
 
 
 def render_score(score: SetScore) -> str:
@@ -93,6 +123,11 @@ def load_gold() -> dict[str, Any]:
         raise ValueError("The retired writer batch is outside the gold archive")
     if any(entry["day"] != retired["day"] for entry in retired["cases"]):
         raise ValueError("A card in the retired batch has the wrong day")
+    split = manifest["split"]["cards"]
+    if any(gold_partition(card_id) != part for card_id, part in split.items()):
+        raise ValueError("Gold split disagrees with the card IDs")
+    if manifest["checker_review"]["labels"].keys() - split.keys():
+        raise ValueError("A Checker card is absent from the gold split")
     return manifest
 
 
@@ -117,7 +152,7 @@ def load_hand_written_days(
             raise ValueError(
                 f"Hand-written cards changed for {day}; use the pinned schedule"
             )
-        days[day] = entry
+        days[day] = deepcopy(entry)
     return days
 
 
@@ -143,34 +178,150 @@ def hand_written_bar(scores: Iterable[SetScore]) -> float | None:
     return fmean(bar_values) if bar_values else None
 
 
+def _judge_agreement(
+    labels: Mapping[str, GoldLabel], answers: Mapping[str, bool]
+) -> LabelAgreement:
+    definite = {
+        card: label for card, label in labels.items() if isinstance(label, bool)
+    }
+    shared = definite.keys() & answers.keys()
+    return LabelAgreement(
+        compared=len(shared),
+        agreed=sum(definite[card] == answers[card] for card in shared),
+        cannot_tell=len(labels) - len(definite),
+        missing_judge=len(definite) - len(shared),
+    )
+
+
 def agreement_by_question(
-    held_out_labels: Mapping[str, Mapping[str, bool]],
+    fable: GoldLabels,
+    checker: GoldLabels,
     judged: Mapping[str, Mapping[str, Answer] | None],
-) -> dict[str, QuestionAgreement]:
-    """Compare only the questions that a reviewer labeled on held-out cards."""
+    *,
+    held_out: Collection[str],
+) -> dict[str, GoldQuestionAgreement]:
+    """Compare both readers and count judge trust on held-out yes/no consensus."""
     report = {}
     for key in load_judge_rubric().questions:
-        pairs = []
-        for example_id, expected in held_out_labels.items():
-            if key in expected:
-                answers = judged.get(example_id)
-                actual = (
-                    answers[key].yes if answers is not None and key in answers else None
+        left = {card: labels[key] for card, labels in fable.items() if key in labels}
+        right = {card: labels[key] for card, labels in checker.items() if key in labels}
+        answers = {
+            card: verdicts[key].yes
+            for card, verdicts in judged.items()
+            if verdicts is not None and key in verdicts
+        }
+        shared = left.keys() & right.keys()
+        consensus = {
+            card
+            for card in shared
+            if isinstance(left[card], bool) and left[card] == right[card]
+        }
+        eligible = consensus.intersection(held_out)
+        report[key] = GoldQuestionAgreement(
+            fable_checker=LabelAgreement(
+                compared=len(shared),
+                agreed=sum(left[card] == right[card] for card in shared),
+                cannot_tell=sum(
+                    "Cannot tell" in (left[card], right[card]) for card in shared
+                ),
+            ),
+            judge_fable=_judge_agreement(left, answers),
+            judge_checker=_judge_agreement(right, answers),
+            held_out_consensus=QuestionAgreement(
+                consensus_cards=len(eligible),
+                judge_matches=sum(answers.get(card) is left[card] for card in eligible),
+            ),
+            held_out_missing_judge=len(eligible - answers.keys()),
+            odd_one_out=tuple(
+                sorted(
+                    card
+                    for card in consensus & answers.keys()
+                    if answers[card] != left[card]
                 )
-                pairs.append((expected[key], actual))
-        report[key] = QuestionAgreement(
-            gold_yes=sum(expected for expected, _ in pairs),
-            agreed_yes=sum(expected and actual is True for expected, actual in pairs),
-            gold_no=sum(not expected for expected, _ in pairs),
-            agreed_no=sum(
-                not expected and actual is False for expected, actual in pairs
             ),
-            missed_faults=sum(
-                not expected and actual is True for expected, actual in pairs
-            ),
-            incorrect_flags=sum(
-                expected and actual is False for expected, actual in pairs
-            ),
-            missing=sum(actual is None for _, actual in pairs),
         )
     return report
+
+
+def agreement_from_gold(
+    judged: Mapping[str, Mapping[str, Answer] | None],
+) -> dict[str, GoldQuestionAgreement]:
+    """Join archived labels to results keyed by day/card ID or day/card ID/before."""
+    gold = load_gold()
+    split = gold["split"]["cards"]
+    fable = {
+        f"{card['day']}/{card['id']}": card["expected"]
+        for group in ("writer_review", "retired_writer_review")
+        for card in gold[group]["cases"]
+    }
+    held_out = {card for card, part in split.items() if part == "held_out"}
+    for revision in gold["hand_written_edits"]["pairs"]:
+        before, after = revision["before"], revision["after"]
+        card = f"{revision['day']}/{before['card']['id']}"
+        fable[f"{card}/before"] = before["expected"]
+        if card in held_out:
+            held_out.add(f"{card}/before")
+        if after is not None:
+            fable[card] = after["expected"]
+    return agreement_by_question(
+        fable, gold["checker_review"]["labels"], judged, held_out=held_out
+    )
+
+
+def _agreement_reading(agreed: int, compared: int) -> str:
+    if not compared:
+        return "0/0 (no comparison)"
+    return f"{agreed}/{compared} ({100 * agreed / compared:.1f}%)"
+
+
+def _label_reading(reading: LabelAgreement) -> str:
+    parts = [_agreement_reading(reading.agreed, reading.compared)]
+    if reading.cannot_tell:
+        parts.append(f"{reading.cannot_tell} Cannot tell")
+    if reading.missing_judge:
+        parts.append(f"{reading.missing_judge} missing judge")
+    return ", ".join(parts)
+
+
+def render_agreement(report: Mapping[str, GoldQuestionAgreement]) -> str:
+    lines = [
+        "| Question | Fable and Checker | Judge and Fable | Judge and Checker | Judge and both on held-out consensus |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    untrusted = []
+    odd = []
+    for key, row in report.items():
+        consensus = row.held_out_consensus
+        lines.append(
+            "| "
+            + " | ".join(
+                (
+                    key,
+                    _label_reading(row.fable_checker),
+                    _label_reading(row.judge_fable),
+                    _label_reading(row.judge_checker),
+                    _label_reading(
+                        LabelAgreement(
+                            consensus.consensus_cards,
+                            consensus.judge_matches,
+                            missing_judge=row.held_out_missing_judge,
+                        )
+                    ),
+                )
+            )
+            + " |"
+        )
+        if not consensus.trusted:
+            untrusted.append(key)
+        if row.odd_one_out:
+            odd.append(f"- {key} · {', '.join(row.odd_one_out)}")
+    lines.extend(("", "Questions still untrusted", "", ", ".join(untrusted) or "None"))
+    lines.extend(
+        (
+            "",
+            "Cards where the judge disagrees with both readers",
+            "",
+            *(odd or ["None"]),
+        )
+    )
+    return "\n".join(lines)
