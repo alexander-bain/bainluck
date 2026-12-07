@@ -23,6 +23,11 @@
         },
         {
           "path": "backend/scripts/evals/guess_cards/gold.json",
+          "selector": ["retired_writer_review", "cases"],
+          "unit": "labeled cards"
+        },
+        {
+          "path": "backend/scripts/evals/guess_cards/gold.json",
           "selector": ["hand_written_edits", "pairs"],
           "unit": "copy reviews"
         },

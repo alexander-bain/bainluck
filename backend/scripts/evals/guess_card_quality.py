@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -92,9 +93,9 @@ class CardScore:
     def passes(self, counted_questions: tuple[str, ...]) -> bool | None:
         if self.missing_markets:
             return None
-        if self.fixed_failure or False in self.fixed_checks.values():
+        if False in self.fixed_checks.values():
             return False
-        if None in self.fixed_checks.values():
+        if not self.fixed_checks or None in self.fixed_checks.values():
             return None
         if not counted_questions:
             return True
@@ -362,6 +363,9 @@ def render_score(score: SetScore) -> str:
     judge_ids = {row["id"] for row in rubric["questions"]}
     percent = f"{score.percent:.1f}%" if score.percent is not None else "incomplete"
     lines = [f"Set score {percent}"]
+    refusals = Counter(
+        card.fixed_failure for card in score.cards if card.fixed_failure is not None
+    )
     for key, counts in score.pass_rates.items():
         rate = counts["percent"]
         reading = (
@@ -371,12 +375,16 @@ def render_score(score: SetScore) -> str:
         )
         if key in judge_ids and key not in score.counted_questions:
             reading += " (calibration only)"
+        if key == "writer_door" and refusals:
+            reading += " · Refused " + ", ".join(
+                f"{count} {reason}" for reason, count in sorted(refusals.items())
+            )
         lines.append(f"{labels[key]}  {reading}")
     return "\n".join(lines)
 
 
 def load_gold() -> dict[str, Any]:
-    """Load the reference days and annotations from earlier days."""
+    """Load the past reference days and released writer reviews."""
     manifest = _read_json("gold.json")
     cutoff = date.fromisoformat(manifest["archive_before_pt"])
     groups = (
@@ -389,6 +397,12 @@ def load_gold() -> dict[str, Any]:
         for entry in group:
             if date.fromisoformat(entry["day"]) >= cutoff:
                 raise ValueError(f"{entry['day']} is outside the gold archive")
+    retired = manifest["retired_writer_review"]
+    retired_day = date.fromisoformat(retired["day"])
+    if retired["status"] != "retired" or retired_day > cutoff:
+        raise ValueError("The retired writer batch is outside the gold archive")
+    if any(entry["day"] != retired["day"] for entry in retired["cases"]):
+        raise ValueError("A card in the retired batch has the wrong day")
     return manifest
 
 

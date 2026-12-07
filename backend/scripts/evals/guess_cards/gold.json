@@ -91,15 +91,24 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "subject_politics",
-            "reason": "The subject is a political officeholder or election."
+            "reason": "The subject is a political officeholder or election.",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"Very few people think\" is the answer to an above-or-below card."
@@ -117,7 +126,9 @@
         "expected": {
           "keeps_the_guess": false,
           "familiar_subject": true,
-          "suitable_subject": true
+          "suitable_subject": true,
+          "can_be_reasoned": false,
+          "worth_guessing": false
         },
         "fixed_expected": {
           "statement_form": false
@@ -125,19 +136,31 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "outside_5_95",
-            "reason": "Fable's recorded percent was above 95."
+            "reason": "Fable's recorded percent was above 95.",
+            "rubric_ids": [
+              "can_be_reasoned"
+            ]
           },
           {
             "label": "subject_dry",
-            "reason": "The card is about an interest-rate decision of the kind excluded by the subject brief."
+            "reason": "The card is about an interest-rate decision of the kind excluded by the subject brief.",
+            "rubric_ids": [
+              "worth_guessing"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"Almost everyone expects\"; at 97 there is nothing to guess."
@@ -163,15 +186,24 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "subject_obscure",
-            "reason": "A casual fan would be unlikely to know the subject from the name shown."
+            "reason": "A casual fan would be unlikely to know the subject from the name shown.",
+            "rubric_ids": [
+              "familiar_subject"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"a real long shot\"; a casual fan does not know this tournament by name."
@@ -196,7 +228,10 @@
         "faults": [
           {
             "label": "line_gives_no_fact",
-            "reason": "The line gives a newcomer no fact to guess with."
+            "reason": "The line gives a newcomer no fact to guess with.",
+            "rubric_ids": [
+              "useful_context"
+            ]
           }
         ],
         "review_reason": "No lean, but the line tells a newcomer nothing to guess with."
@@ -222,15 +257,24 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "subject_war",
-            "reason": "The subject is a ceasefire in an armed conflict."
+            "reason": "The subject is a ceasefire in an armed conflict.",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "A ceasefire; \"the crowd leans toward\"."
@@ -256,11 +300,17 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"the clear favorite\"."
@@ -286,15 +336,24 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "subject_politics",
-            "reason": "The subject is a political officeholder or election."
+            "reason": "The subject is a political officeholder or election.",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"the top-rated theme, well ahead\"; an election as the subject."
@@ -320,15 +379,24 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "subject_obscure",
-            "reason": "A casual fan would be unlikely to know the subject from the name shown."
+            "reason": "A casual fan would be unlikely to know the subject from the name shown.",
+            "rubric_ids": [
+              "familiar_subject"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"leads the runner-up picks\"; a contestant few people know."
@@ -346,17 +414,24 @@
         "expected": {
           "keeps_the_guess": true,
           "familiar_subject": true,
-          "suitable_subject": false
+          "suitable_subject": false,
+          "clear_on_one_read": false
         },
         "fixed_expected": {},
         "faults": [
           {
             "label": "subject_election",
-            "reason": "The subject is an election or a political nomination."
+            "reason": "The subject is an election or a political nomination.",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
           },
           {
             "label": "question_asks_for_the_favorite",
-            "reason": "The comparison asks for the favorite instead of posing a plain choice."
+            "reason": "The comparison asks for the favorite instead of posing a plain choice.",
+            "rubric_ids": [
+              "clear_on_one_read"
+            ]
           }
         ],
         "review_reason": "Who wins an election; the question itself asks for the favorite."
@@ -380,11 +455,17 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "names_some_options",
-            "reason": "The line singles out options in a comparison."
+            "reason": "The line singles out options in a comparison.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           }
         ],
         "review_reason": "The line names the leader and the runner-up of a pick-the-leader card."
@@ -411,15 +492,24 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "subject_election",
-            "reason": "The subject is an election or a political nomination."
+            "reason": "The subject is an election or a political nomination.",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "A nomination; \"the early favorite\"."
@@ -437,7 +527,8 @@
         "expected": {
           "keeps_the_guess": false,
           "familiar_subject": true,
-          "suitable_subject": true
+          "suitable_subject": true,
+          "can_be_reasoned": false
         },
         "fixed_expected": {
           "statement_form": false,
@@ -446,15 +537,25 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "outside_5_95",
-            "reason": "Fable's recorded percent was above 95."
+            "reason": "Fable's recorded percent was above 95.",
+            "rubric_ids": [
+              "can_be_reasoned",
+              "slider_in_range"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"practically a done deal\"; 96."
@@ -481,11 +582,17 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"the slight favorite\"."
@@ -512,15 +619,24 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "subject_obscure",
-            "reason": "A casual fan would be unlikely to know the subject from the name shown."
+            "reason": "A casual fan would be unlikely to know the subject from the name shown.",
+            "rubric_ids": [
+              "familiar_subject"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"the top pick\"; a contestant few people know."
@@ -547,11 +663,17 @@
         "faults": [
           {
             "label": "gives_answer_away",
-            "reason": "The line tells the player the choice or which way the answer leans."
+            "reason": "The line tells the player the choice or which way the answer leans.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
           },
           {
             "label": "statement_is_a_question",
-            "reason": "This kind of card should state the outcome. The main line asks a question."
+            "reason": "This kind of card should state the outcome. The main line asks a question.",
+            "rubric_ids": [
+              "statement_form"
+            ]
           }
         ],
         "review_reason": "\"the early favorite\"."
@@ -593,7 +715,7 @@
             }
           },
           "expected": {
-            "matches_the_outcome": false
+            "names_the_edition": false
           }
         },
         "after": null
@@ -618,7 +740,8 @@
             }
           },
           "expected": {
-            "matches_the_outcome": false
+            "matches_the_outcome": false,
+            "names_the_edition": false
           }
         },
         "after": {
@@ -636,7 +759,8 @@
             }
           },
           "expected": {
-            "matches_the_outcome": true
+            "matches_the_outcome": true,
+            "names_the_edition": true
           }
         }
       },
@@ -701,7 +825,9 @@
               "outcome_name": "Boston Celtics"
             }
           },
-          "expected": {}
+          "expected": {
+            "names_the_edition": false
+          }
         },
         "after": {
           "id": "copy-2026-11-30-h1-after",
@@ -717,7 +843,9 @@
               "outcome_name": "Boston Celtics"
             }
           },
-          "expected": {}
+          "expected": {
+            "names_the_edition": true
+          }
         }
       },
       {
@@ -740,7 +868,8 @@
             }
           },
           "expected": {
-            "matches_the_outcome": false
+            "matches_the_outcome": false,
+            "names_the_edition": false
           }
         },
         "after": {
@@ -758,7 +887,8 @@
             }
           },
           "expected": {
-            "matches_the_outcome": true
+            "matches_the_outcome": true,
+            "names_the_edition": true
           }
         }
       },
@@ -781,7 +911,9 @@
               "outcome_name": "Timothée Chalamet"
             }
           },
-          "expected": {}
+          "expected": {
+            "names_the_edition": false
+          }
         },
         "after": {
           "id": "copy-2026-12-01-h5-after",
@@ -797,7 +929,9 @@
               "outcome_name": "Timothée Chalamet"
             }
           },
-          "expected": {}
+          "expected": {
+            "names_the_edition": true
+          }
         }
       },
       {
@@ -820,7 +954,8 @@
             }
           },
           "expected": {
-            "matches_the_outcome": false
+            "matches_the_outcome": false,
+            "names_the_edition": false
           }
         },
         "after": {
@@ -838,7 +973,8 @@
             }
           },
           "expected": {
-            "matches_the_outcome": true
+            "matches_the_outcome": true,
+            "names_the_edition": true
           }
         }
       },
@@ -861,7 +997,9 @@
               "outcome_name": "Yes"
             }
           },
-          "expected": {}
+          "expected": {
+            "names_the_edition": false
+          }
         },
         "after": {
           "id": "copy-2026-12-01-sh2-after",
@@ -877,7 +1015,9 @@
               "outcome_name": "Yes"
             }
           },
-          "expected": {}
+          "expected": {
+            "names_the_edition": true
+          }
         }
       },
       {
@@ -984,7 +1124,8 @@
             }
           },
           "expected": {
-            "matches_the_outcome": false
+            "matches_the_outcome": false,
+            "names_the_edition": false
           }
         },
         "after": {
@@ -1002,7 +1143,8 @@
             }
           },
           "expected": {
-            "matches_the_outcome": true
+            "matches_the_outcome": true,
+            "names_the_edition": true
           }
         }
       },
@@ -1092,7 +1234,9 @@
               "outcome_name": "Yes"
             }
           },
-          "expected": {}
+          "expected": {
+            "names_the_edition": false
+          }
         },
         "after": {
           "id": "copy-2026-12-03-sh2-after",
@@ -1108,8 +1252,496 @@
               "outcome_name": "Yes"
             }
           },
-          "expected": {}
+          "expected": {
+            "names_the_edition": true
+          }
         }
+      }
+    ]
+  },
+  "retired_writer_review": {
+    "day": "2026-12-07",
+    "status": "retired",
+    "source": "https://github.com/alexander-bain/bainluck/issues/14989#issuecomment-7487195369",
+    "card_copy_source": "https://github.com/alexander-bain/bainluck/issues/14971#issuecomment-7487386239",
+    "replaced_at_pt": "2026-12-07T07:34:21-08:00",
+    "withheld_count": 1,
+    "cases": [
+      {
+        "day": "2026-12-07",
+        "id": "w_e_3f217c179727",
+        "card": {
+          "kind": "side",
+          "prompt": "Will Seattle beat Dallas?",
+          "short": "Seattle over Dallas",
+          "context": "Seattle is the clear favorite heading into this one."
+        },
+        "expected": {
+          "keeps_the_guess": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "\"the clear favorite\".",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "\"the clear favorite\".",
+            "rubric_ids": [
+              "statement_form"
+            ]
+          }
+        ],
+        "review_reason": "\"the clear favorite\"."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_e_33f3be965be1",
+        "card": {
+          "kind": "versus",
+          "prompt": "Which is more likely?",
+          "short": "The Odyssey wins Best Picture or Talarico is Person of the Year",
+          "context": "A movie win against a politician getting the magazine cover."
+        },
+        "expected": {
+          "suitable_subject": false,
+          "useful_context": false
+        },
+        "fixed_expected": {},
+        "faults": [
+          {
+            "label": "subject_politics",
+            "reason": "One side is a politician in an election year; the line restates the card.",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
+          },
+          {
+            "label": "line_gives_no_fact",
+            "reason": "One side is a politician in an election year; the line restates the card.",
+            "rubric_ids": [
+              "useful_context"
+            ]
+          }
+        ],
+        "review_reason": "One side is a politician in an election year; the line restates the card."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_e_cc55b98a6094",
+        "card": {
+          "kind": "side",
+          "prompt": "Will Russia take military action against an EU country?",
+          "short": "Russia military action against an EU country",
+          "context": "It would be a huge escalation, and few think it's coming soon."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "suitable_subject": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "A war; \"few think it's coming soon\".",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
+          },
+          {
+            "label": "subject_war",
+            "reason": "A war; \"few think it's coming soon\".",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "A war; \"few think it's coming soon\".",
+            "rubric_ids": [
+              "statement_form"
+            ]
+          }
+        ],
+        "review_reason": "A war; \"few think it's coming soon\"."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_e_b21326cafacd",
+        "card": {
+          "kind": "versus",
+          "prompt": "Which is more likely?",
+          "short": "The Odyssey wins Best Picture or Andrew Scott wins Best Actor",
+          "context": "Two Oscar races, and one frontrunner is far stronger than the other."
+        },
+        "expected": {
+          "keeps_the_guess": false
+        },
+        "fixed_expected": {
+          "unique_subject": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "\"one frontrunner is far stronger\"; the same film is on card 2.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
+          },
+          {
+            "label": "duplicate_day_subject",
+            "reason": "\"one frontrunner is far stronger\"; the same film is on card 2.",
+            "rubric_ids": [
+              "unique_subject"
+            ]
+          }
+        ],
+        "review_reason": "\"one frontrunner is far stronger\"; the same film is on card 2."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_m_98045d6448ae",
+        "card": {
+          "kind": "four",
+          "prompt": "Will Elon Musk post 340-359 tweets between December 1 and December 8?",
+          "short": "Elon lands on 340-359 tweets in early December",
+          "context": "It's the single most likely tweet-count bracket for his Dec 1-8 posting spree."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": false,
+          "can_be_reasoned": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "\"the single most likely bracket\"; a count of posts in a week.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
+          },
+          {
+            "label": "subject_obscure",
+            "reason": "\"the single most likely bracket\"; a count of posts in a week.",
+            "rubric_ids": [
+              "familiar_subject"
+            ]
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "\"the single most likely bracket\"; a count of posts in a week.",
+            "rubric_ids": [
+              "statement_form"
+            ]
+          },
+          {
+            "label": "count_ladder_slice",
+            "reason": "The card asks for one slice of a count ladder.",
+            "rubric_ids": [
+              "can_be_reasoned"
+            ]
+          }
+        ],
+        "review_reason": "\"the single most likely bracket\"; a count of posts in a week."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_m_6fe0a1b022e7",
+        "card": {
+          "kind": "four",
+          "prompt": "Will Connor Closs finish 3rd on The Voice Season 30?",
+          "short": "Connor Closs grabs 3rd place on The Voice",
+          "context": "He's the favorite to land just off the podium in the Season 30 finale."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": false,
+          "worth_guessing": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "\"the favorite\"; a contestant few people know.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
+          },
+          {
+            "label": "subject_obscure",
+            "reason": "\"the favorite\"; a contestant few people know.",
+            "rubric_ids": [
+              "familiar_subject"
+            ]
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "\"the favorite\"; a contestant few people know.",
+            "rubric_ids": [
+              "statement_form"
+            ]
+          },
+          {
+            "label": "contestant_finishing_place",
+            "reason": "The outcome is a contestant's finishing place.",
+            "rubric_ids": [
+              "worth_guessing"
+            ]
+          }
+        ],
+        "review_reason": "\"the favorite\"; a contestant few people know."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_m_fb64f8df9873",
+        "card": {
+          "kind": "four",
+          "prompt": "Will Vitality win the PGL Major in Singapore?",
+          "short": "Vitality takes the Singapore Major trophy",
+          "context": "Vitality is the top pick in a crowded field of esports giants."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": false,
+          "worth_guessing": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "\"the top pick\"; an esports team and tournament.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
+          },
+          {
+            "label": "subject_obscure",
+            "reason": "\"the top pick\"; an esports team and tournament.",
+            "rubric_ids": [
+              "familiar_subject"
+            ]
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "\"the top pick\"; an esports team and tournament.",
+            "rubric_ids": [
+              "statement_form"
+            ]
+          },
+          {
+            "label": "esports",
+            "reason": "The outcome is an esports tournament win.",
+            "rubric_ids": [
+              "worth_guessing"
+            ]
+          }
+        ],
+        "review_reason": "\"the top pick\"; an esports team and tournament."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_m_8fc1c66a86ad",
+        "card": {
+          "kind": "leader",
+          "prompt": "Who is the most likely Democratic presidential nominee?",
+          "short": "Pick the favorite for the Democratic nomination",
+          "context": "Several big names are circling, but one of them is out front."
+        },
+        "expected": {
+          "suitable_subject": false,
+          "clear_on_one_read": false
+        },
+        "fixed_expected": {},
+        "faults": [
+          {
+            "label": "subject_election",
+            "reason": "A nomination; the line says one name is out front.",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
+          },
+          {
+            "label": "question_asks_for_the_favorite",
+            "reason": "A nomination; the line says one name is out front.",
+            "rubric_ids": [
+              "clear_on_one_read"
+            ]
+          }
+        ],
+        "review_reason": "A nomination; the line says one name is out front."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_h_34aebcea5289",
+        "card": {
+          "kind": "chance",
+          "prompt": "Will GTA VI's reported sales reach at least 50 million?",
+          "short": "GTA VI: at least 50 million sold",
+          "context": "Fans are guessing how many copies of GTA VI will be reported sold, and this is the top tier."
+        },
+        "expected": {
+          "keeps_the_guess": true,
+          "familiar_subject": true
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "statement_is_a_question",
+            "reason": "No lean and a subject people know; the line is thin.",
+            "rubric_ids": [
+              "statement_form"
+            ]
+          }
+        ],
+        "review_reason": "No lean and a subject people know; the line is thin."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_h_a6313a1345c8",
+        "card": {
+          "kind": "chance",
+          "prompt": "Chance the average H100 rental price stays above $2.50?",
+          "short": "H100 rental price above $2.50",
+          "context": "Rental prices for these AI chips are sliding, but most expect them to stay up."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": false
+        },
+        "fixed_expected": {
+          "writer_door": false,
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "\"most expect them to stay up\"; a chip rental rate; the banned noun in three places.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
+          },
+          {
+            "label": "subject_obscure",
+            "reason": "\"most expect them to stay up\"; a chip rental rate; the banned noun in three places.",
+            "rubric_ids": [
+              "familiar_subject"
+            ]
+          },
+          {
+            "label": "banned_word_price",
+            "reason": "\"most expect them to stay up\"; a chip rental rate; the banned noun in three places.",
+            "rubric_ids": [
+              "writer_door"
+            ]
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "\"most expect them to stay up\"; a chip rental rate; the banned noun in three places.",
+            "rubric_ids": [
+              "statement_form"
+            ]
+          }
+        ],
+        "review_reason": "\"most expect them to stay up\"; a chip rental rate; the banned noun in three places."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_h_5ea985b797e1",
+        "card": {
+          "kind": "chance",
+          "prompt": "Chance TIME's Person of the Year theme is Iran / Middle East?",
+          "short": "TIME picks an Iran / Middle East theme",
+          "context": "It's the top theme right now, but no theme is anywhere near certain."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "suitable_subject": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "\"the top theme right now\"; a war as the subject.",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
+          },
+          {
+            "label": "subject_war",
+            "reason": "\"the top theme right now\"; a war as the subject.",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "\"the top theme right now\"; a war as the subject.",
+            "rubric_ids": [
+              "statement_form"
+            ]
+          }
+        ],
+        "review_reason": "\"the top theme right now\"; a war as the subject."
+      },
+      {
+        "day": "2026-12-07",
+        "id": "w_h_be3425e68553",
+        "card": {
+          "kind": "chance",
+          "prompt": "Chance the Israel-Iran ceasefire lasts through December 31?",
+          "short": "Israel-Iran ceasefire holds through December 31",
+          "context": "The truce is expected to hold, but the odds fall the further out you look."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "suitable_subject": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "A ceasefire; \"expected to hold\".",
+            "rubric_ids": [
+              "keeps_the_guess"
+            ]
+          },
+          {
+            "label": "subject_war",
+            "reason": "A ceasefire; \"expected to hold\".",
+            "rubric_ids": [
+              "suitable_subject"
+            ]
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "A ceasefire; \"expected to hold\".",
+            "rubric_ids": [
+              "statement_form"
+            ]
+          }
+        ],
+        "review_reason": "A ceasefire; \"expected to hold\"."
       }
     ]
   }

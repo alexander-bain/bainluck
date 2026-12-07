@@ -1,5 +1,5 @@
 {
-  "version": "guess-card-quality/v1",
+  "version": "guess-card-quality/v2",
   "questions": [
     {
       "id": "keeps_the_guess",
@@ -22,7 +22,7 @@
     {
       "id": "matches_the_outcome",
       "question": "Does the statement say what the market and the named outcome say?",
-      "definition": "Preserve the outcome, date, cutoff, and every condition of the claim. Check every choice in a comparison.",
+      "definition": "Preserve the named outcome, measure, threshold, and other conditions. Check every choice in a comparison. Grade the edition and deadline separately.",
       "refusal_reason": "The card changes or leaves out part of the named outcome."
     },
     {
@@ -36,6 +36,30 @@
       "question": "Is this a subject for a fun game, free of war, elections, criminal charges, and death?",
       "definition": "Exclude wars and ceasefires, elections and political nominations, political officeholders as the subject, criminal charges, and deaths.",
       "refusal_reason": "The card is about a subject the game leaves out."
+    },
+    {
+      "id": "names_the_edition",
+      "question": "Does the statement name its year, season or deadline as the market does?",
+      "definition": "Name the market's edition or window when it identifies the claim. Use the time in the outcome's terms, which can differ from the settlement date.",
+      "refusal_reason": "The statement changes or leaves out the year, season or deadline."
+    },
+    {
+      "id": "can_be_reasoned",
+      "question": "Could a casual player reason their way to a guess?",
+      "definition": "A threshold the player can picture gives them a way to reason. A single slice of a count ladder, or a virtually certain answer, leaves little to work out.",
+      "refusal_reason": "The player has no reasonable way to work toward a guess."
+    },
+    {
+      "id": "worth_guessing",
+      "question": "Would a casual fan care how this turns out?",
+      "definition": "Choose a result a casual fan would care about. Esports, a contestant's finishing place and a dry economic release fail this check.",
+      "refusal_reason": "The outcome gives a casual fan too little reason to care."
+    },
+    {
+      "id": "clear_on_one_read",
+      "question": "Is the card understood on one read?",
+      "definition": "The statement, choices, and context make one clear task in plain words. A player can tell what is being guessed without rereading.",
+      "refusal_reason": "The wording or framing takes another read to understand."
     }
   ],
   "fixed_checks": [

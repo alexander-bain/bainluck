@@ -124,6 +124,7 @@ def test_scores_the_whole_set_with_card_words_and_dated_evidence(example_day):
     result = score(example_day, judge, facts_by_card={"made-up-1": notes})
 
     assert result.percent == 100
+    assert result.rubric_version == "guess-card-quality/v2"
     assert len(result.cards) == len(judge.calls) == 15
     assert all(card.passes(result.counted_questions) for card in result.cards)
     prompt, payload = judge.calls[0]
@@ -139,6 +140,13 @@ def test_scores_the_whole_set_with_card_words_and_dated_evidence(example_day):
         for question in payload["questions"].values()
     )
     assert "statement_form" not in payload["questions"]
+    assert len(payload["questions"]) == 10
+    assert {
+        "names_the_edition",
+        "can_be_reasoned",
+        "worth_guessing",
+        "clear_on_one_read",
+    } <= payload["questions"].keys()
     assert result.pass_rates["statement_form"] == {
         "yes": 15,
         "answered": 15,
@@ -151,7 +159,7 @@ def test_scores_the_whole_set_with_card_words_and_dated_evidence(example_day):
     }
 
 
-def test_fixed_refusal_and_a_judges_no_each_cost_a_card(example_day):
+def test_writer_door_refusal_stays_in_report_without_costing_a_pass(example_day):
     example_day[0]["step_cards"]["easy"][0]["context"] = "Most expect a close game."
     judge = StandIn(no={1: "facts_true_that_day"})
     result = score(example_day, judge, calibration={"facts_true_that_day": TRUSTED})
@@ -159,9 +167,14 @@ def test_fixed_refusal_and_a_judges_no_each_cost_a_card(example_day):
     assert len(judge.calls) == 15
     assert result.cards[0].fixed_failure == "context_gives_away_lean"
     assert result.cards[0].answers["keeps_the_guess"].yes
+    assert result.cards[0].passes(result.counted_questions)
     assert result.cards[1].fixed_failure is None
     assert not result.cards[1].answers["facts_true_that_day"].yes
-    assert result.percent == pytest.approx(100 * 13 / 15)
+    assert result.percent == pytest.approx(100 * 14 / 15)
+    assert (
+        "Nightly writer checks  14/15 (93.3%) · Refused 1 context_gives_away_lean"
+        in (render_score(result).splitlines())
+    )
     assert result.pass_rates["facts_true_that_day"]["percent"] == pytest.approx(
         100 * 14 / 15
     )
@@ -239,7 +252,10 @@ def test_reuses_the_writers_day_and_history_repeat_checks(example_day):
         "already_played_card",
         None,
     ]
-    assert result.percent == 80
+    assert result.cards[1].fixed_checks["unique_subject"] is False
+    assert result.cards[2].fixed_checks["unique_subject"] is False
+    assert result.cards[3].passes(result.counted_questions)
+    assert result.percent == pytest.approx(100 * 13 / 15)
 
 
 @pytest.mark.parametrize(
@@ -359,6 +375,18 @@ def test_archived_labels_and_copy_pairs_are_available_for_blind_grading():
     assert len(cases) == 15
     assert sum(not case["expected"]["keeps_the_guess"] for case in cases) == 13
     assert all(fault["reason"] for case in cases for fault in case["faults"])
+    retired = gold["retired_writer_review"]
+    assert retired["status"] == "retired"
+    assert len(retired["cases"]) == 12
+    assert retired["withheld_count"] == 1
+    assert all(case["id"] != "w_m_bcf51bab5f51" for case in retired["cases"])
+    for case in [*cases, *retired["cases"]]:
+        labels = case["expected"] | case["fixed_expected"]
+        for fault in case["faults"]:
+            assert fault["rubric_ids"]
+            assert all(labels[rubric_id] is False for rubric_id in fault["rubric_ids"])
+    assert any(case["expected"].get("can_be_reasoned") is False for case in cases)
+    assert any(case["expected"].get("worth_guessing") is False for case in cases)
     pairs = gold["hand_written_edits"]["pairs"]
     assert sum(pair["after"] is not None for pair in pairs) == 12
     assert sum(pair["after"] is None for pair in pairs) == 2

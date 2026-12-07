@@ -8,6 +8,7 @@ one choice can give it away.
 
 Use the market and the exact named outcome for each leg. Preserve conditions
 such as at least, before, or by when judging whether the statement matches.
+Grade the named edition or deadline separately from the other conditions.
 Check facts against the evidence as of the supplied time. Later information,
 missing details, and unsupported claims cannot earn a yes for factual accuracy.
 The market's chance does not prove the event happened. Judge a topic by its

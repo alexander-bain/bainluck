@@ -13,7 +13,8 @@ decoded JSON object described by `judge_prompt.txt`. The writer's door,
 statement form, slider bounds and repeated subjects are checked in code.
 
 The set number is the percentage of all fifteen cards that pass the fixed
-checks and every trusted judge question. Each result lists the counted questions
+checks and every trusted judge question. The writer's door is a separate yield
+report with its refusal reasons. Each result lists the counted questions
 and the pass rate, yes count and answer count for every question, including
 ones that still need calibration. With an empty counted list the number covers
 the fixed checks. When a counted answer or a market snapshot is missing, the
@@ -27,8 +28,9 @@ other cards still get their results and the set has no number. Use
   If a past entry is edited, use the schedule from the pinned commit as the
   input. Score each day against its contemporary snapshot, and pass the seven
   results from the same judge to `hand_written_bar`. The bar is their mean.
-- The manifest also has Fable's fifteen labeled writer cards from Dec 5, twelve
-  past hand-written revisions with both versions, and two pulled cards. Keep both
+- The manifest has Fable's fifteen labeled writer cards from Dec 5 and twelve
+  from the retired Dec 7 writer set. It also includes twelve past hand-written
+  revisions with both versions, and two pulled cards. Keep both
   sides of a revision together when setting aside cards to check the judge.
   The owner's ratings can supply more examples when handed over. A thumb is an
   overall rating. Attach a yes or no only where the reviewer judged that question.
@@ -39,6 +41,22 @@ other cards still get their results and the set has no number. Use
   question after at least ten held-out gold answers in each direction and at
   least 90% agreement in each direction. Use the same judge and the same counted
   questions for the reference bar and candidate sets.
+
+## Player reasons
+
+A reason from [#15020](https://github.com/alexander-bain/bainluck/issues/15020)
+labels one question.
+
+| Player reason | Rubric question |
+| --- | --- |
+| `unknown_subject` | `familiar_subject` |
+| `too_obvious` | `keeps_the_guess` |
+| `confusing` | `clear_on_one_read` |
+| `not_interesting` | `worth_guessing` |
+
+In the gold notes, `rubric_ids` links each fault to the appropriate questions
+or fixed checks. `expected` and `fixed_expected` carry the labels used for
+agreement and fixed-rule tests, respectively.
 
 The tests use made-up cards and a stand-in judge. The owner will decide where
 and how often to run a real judge.
