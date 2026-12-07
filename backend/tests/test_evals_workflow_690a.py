@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -115,7 +116,7 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
 
     monkeypatch.delenv(runner.EVALS_ANTHROPIC_API_KEY_ENV, raising=False)
     rc_missing, rows_missing, msg_missing = runner.run_smoke_mode(pool, call_day=date(2025, 6, 15))
-    assert rc_missing == 0
+    assert rc_missing == 1
     assert rows_missing == []
     assert "\n" not in msg_missing
     assert runner.EVALS_ANTHROPIC_API_KEY_ENV in msg_missing
@@ -185,6 +186,7 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
             "step=",
             "model=",
             "effort=",
+            "pool_candidates=4",
             "input_tokens=",
             "output_tokens=",
             "thinking_chars=",
@@ -195,15 +197,17 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
             assert token in line
     assert len(rows_ok) == 3
 
-    # Missing-key CLI check exits cleanly with 0.
+    # Missing-key CLI check fails closed with non-zero exit (gotcha 53).
     pool_file = tmp_path / "pool.json"
     pool_file.write_text(json.dumps(pool), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != runner.EVALS_ANTHROPIC_API_KEY_ENV}
     proc = subprocess.run(
         [sys.executable, str(RUNNER_PATH), "--mode", "smoke", "--pool", str(pool_file)],
         capture_output=True,
         text=True,
+        env=env,
         timeout=15,
         check=False,
     )
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode == 1, proc.stderr
     assert runner.EVALS_ANTHROPIC_API_KEY_ENV in proc.stdout

@@ -57,7 +57,7 @@ DEFAULT_PUBLIC_CATEGORIES: tuple[Optional[str], ...] = (
     "tech",
 )
 EVALS_ANTHROPIC_API_KEY_ENV = "EVALS_ANTHROPIC_API_KEY"
-_MISSING_SMOKE_KEY_MSG = "EVALS_ANTHROPIC_API_KEY is not set; skipping live eval smoke calls."
+_MISSING_SMOKE_KEY_MSG = "EVALS_ANTHROPIC_API_KEY is not set; failing smoke run instead of skipping live eval calls."
 _FORBIDDEN_PATH_TOKENS = ("/admin", "/api/admin", "/internal", "/debug")
 _SMOKE_DAILY_LEDGER_CAP_USD = 25.00
 _SMOKE_INPUT_TOKEN_ALLOWANCE = 120_000
@@ -235,6 +235,7 @@ def _format_writer_call_line(
     step: str,
     model: str,
     effort: Optional[str],
+    pool_candidates: int,
     input_tokens: int,
     output_tokens: int,
     thinking_chars: int,
@@ -258,7 +259,8 @@ def _format_writer_call_line(
     )
     return (
         f"guess_daily_writer_call day={target_day.isoformat()} stage={stage} step={step} "
-        f"model={model} effort={effort or 'none'} input_tokens={input_tokens} output_tokens={output_tokens} "
+        f"model={model} effort={effort or 'none'} pool_candidates={pool_candidates} "
+        f"input_tokens={input_tokens} output_tokens={output_tokens} "
         f"thinking_chars={thinking_chars} answer_chars={answer_chars} "
         f"seconds={round(max(0.0, elapsed_seconds), 3):.3f} stop_reason={stop_reason or 'unknown'}"
     )
@@ -280,7 +282,7 @@ def run_smoke_mode(
     """Run real Stage-1 ``choose`` (full pool) and ONE Stage-2 ``write`` step through writer helpers."""
     anth_client = client if client is not None else _build_anthropic_client()
     if anth_client is None:
-        return 0, [], _MISSING_SMOKE_KEY_MSG
+        return 1, [], _MISSING_SMOKE_KEY_MSG
 
     candidates = [dict(c) for c in (pool.get("candidates") or ()) if isinstance(c, Mapping)]
     if not candidates:
@@ -359,6 +361,7 @@ def run_smoke_mode(
                 step="all",
                 model=chat_res.model,
                 effort=effort_choice,
+                pool_candidates=len(candidates),
                 input_tokens=p_tok,
                 output_tokens=c_tok,
                 thinking_chars=thinking_chars,
@@ -373,6 +376,7 @@ def run_smoke_mode(
                     "step": "all",
                     "model": chat_res.model,
                     "effort": effort_choice,
+                    "pool_candidates": len(candidates),
                     "input_tokens": p_tok,
                     "output_tokens": c_tok,
                     "thinking_chars": thinking_chars,
@@ -460,6 +464,7 @@ def run_smoke_mode(
                 step=chosen_step,
                 model=chat_res.model,
                 effort=effort_choice,
+                pool_candidates=len(candidates),
                 input_tokens=p_tok,
                 output_tokens=c_tok,
                 thinking_chars=thinking_chars,
@@ -474,6 +479,7 @@ def run_smoke_mode(
                     "step": chosen_step,
                     "model": chat_res.model,
                     "effort": effort_choice,
+                    "pool_candidates": len(candidates),
                     "input_tokens": p_tok,
                     "output_tokens": c_tok,
                     "thinking_chars": thinking_chars,
