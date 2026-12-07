@@ -2,6 +2,7 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import postcss, { type AtRule, type ChildNode } from "postcss";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import BuilderWaitLamp from "@/app/factory/BuilderWaitLamp";
@@ -166,6 +167,55 @@ function watchMotion() {
     listeners.forEach((listener) => listener());
   };
 }
+
+it("opens and dismisses today's records on the monitor and keeps them in the phone page", async () => {
+  watchMotion();
+  const css = postcss.parse(readFileSync(resolve(__dirname, "../../app/factory/factory.module.css"), "utf8"));
+  const monitor = css.nodes.find((rule): rule is AtRule =>
+    rule.type === "atrule" && rule.name === "media" &&
+    rule.params === "(min-width: 1600px) and (min-height: 900px) and (orientation: landscape)",
+  );
+  const recordsRules = (nodes: ChildNode[]) => nodes
+    .filter(rule => rule.type === "rule" && rule.selector.startsWith(".roomRecords"))
+    .join("\n");
+  const baseRules = recordsRules(css.nodes);
+  const style = document.createElement("style");
+  // JSDOM does not evaluate media queries. Apply the page's monitor rules explicitly.
+  style.textContent = `${baseRules}\n${recordsRules(monitor?.nodes ?? [])}`;
+  document.head.append(style);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<FactoryFloor data={snapshot} lastGoodAt={now} renderedAt={now} />));
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-controls="factory-records"]')!;
+    const records = container.querySelector<HTMLElement>("#factory-records")!;
+    expect(toggle.textContent?.trim()).toBe("Today’s records");
+    expect(getComputedStyle(toggle).display).toBe("flex");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(getComputedStyle(records).display).toBe("none");
+
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(getComputedStyle(records).display).toBe("block");
+    const recordButton = records.querySelector<HTMLButtonElement>("button")!;
+    recordButton.focus();
+    expect(document.activeElement).toBe(recordButton);
+    await act(async () => recordButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(getComputedStyle(records).display).toBe("none");
+    expect(document.activeElement).toBe(toggle);
+
+    style.textContent = baseRules;
+    expect(getComputedStyle(toggle).display).toBe("none");
+    expect(getComputedStyle(records).display).toBe("contents");
+    expect(records.querySelector("[data-factory-lesson]")?.textContent).toContain("Word of the day");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    style.remove();
+  }
+});
 
 it("shows two waiting lamps beside their builders even with reduced motion", async () => {
   const reduce = watchMotion();
