@@ -1,0 +1,764 @@
+"""Tests for #14989 Game cards keep_fix_drop batch in unified labeling.
+
+Uses strictly made-up fictional cards and fictional names ("Maya Lin", "Devon Brooks").
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+
+import httpx
+import pytest
+from sqlalchemy import BigInteger, create_engine
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session, sessionmaker
+
+import app.utils.game_cards_label_batch as gcl
+from app.main import app
+from app.models.models import (
+    Event,
+    FuturesMarket,
+    FuturesOutcome,
+    GuessDailyEdition,
+    GuessRodeoCard,
+    RankingGrade,
+    User,
+)
+from app.services import get_db, get_db_rw
+from app.utils.game_cards_label_batch import (
+    BATCH_GAME_CARDS_TRIAGE,
+    load_game_cards_triage_spec,
+)
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type, compiler, **_kw):
+    return "TEXT"
+
+
+@compiles(BigInteger, "sqlite")
+def _compile_bigint_sqlite(_type, compiler, **_kw):
+    return "INTEGER"
+
+
+MACHINE_TOKEN = "-".join(["machine", "token", "14989"])
+
+
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        fixed = datetime(2025, 11, 15, 18, 0, tzinfo=timezone.utc)
+        return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch):
+    monkeypatch.setattr(gcl, "datetime", _FrozenDateTime)
+
+
+class _AsyncSessionAdapter:
+    def __init__(self, sync_session: Session):
+        self._s = sync_session
+
+    async def execute(self, statement, params=None):
+        if params is not None:
+            return self._s.execute(statement, params)
+        return self._s.execute(statement)
+
+    def add(self, obj):
+        self._s.add(obj)
+
+    async def commit(self):
+        self._s.commit()
+
+    async def refresh(self, obj):
+        self._s.refresh(obj)
+
+    async def rollback(self):
+        self._s.rollback()
+
+    async def close(self):
+        self._s.close()
+
+
+def _ended_daily_pack(day_iso: str) -> dict:
+    return {
+        "id": day_iso,
+        "code": "END41",
+        "asOf": "Yesterday 4:00 AM PT",
+        "perRound": 5,
+        "steps": [
+            {"name": "Warm-up", "how": "Higher or lower"},
+            {"name": "Compare", "how": "Pick the leader"},
+            {"name": "Final", "how": "Lock the odds"},
+        ],
+        "coinTaps": [],
+        "topics": ["Sports", "Tech", "Weather"],
+        "cards": [
+            {
+                "id": "e1",
+                "kind": "side",
+                "topic": "Sports",
+                "prompt": "Metro Tigers win the fictional Bay Cup",
+                "sub": "Seasonal championship check",
+                "answer": 64,
+                "extras": [
+                    "Long extra fact one about Metro Tigers playoff seeding across ten fictional divisions and regional tiebreakers that must never be cut off at eighty characters END_OF_LONG_EXTRAS_LINE",
+                    "Field 36%",
+                ],
+                "context": "Bay Cup market closed at 64 percent after the full nine-round regional bracket settled late last night with every tally verified END_OF_LONG_CONTEXT.",
+            },
+            {
+                "id": "e2",
+                "kind": "versus",
+                "topic": "Tech",
+                "prompt": "Which orbital rocket launches first?",
+                "sub": "Fictional launch window matchup",
+                "options": [
+                    {"label": "Comet One", "percent": 58},
+                    {"label": "Falcon Arc", "percent": 42},
+                ],
+                "context": "Comet One led by 16 points.",
+            },
+            {
+                "id": "m1",
+                "kind": "four",
+                "topic": "Weather",
+                "prompt": "Chance of rain in Harbor City this Sunday",
+                "sub": "Four-choice slider estimate",
+                "options": [12, 34, 56, 78],
+                "answer": 34,
+                "context": "Gauge forecasts held steady at 34 percent.",
+            },
+            {
+                "id": "h1",
+                "kind": "leader",
+                "topic": "Culture",
+                "prompt": "Lead contender for Fictional Film Prize",
+                "sub": "Four contenders compared",
+                "options": [
+                    {"label": "Northern Lights", "percent": 45},
+                    {"label": "Paper Moon", "percent": 25},
+                    {"label": "Silver Harbor", "percent": 18},
+                    {"label": "Glass River", "percent": 12},
+                ],
+                "context": "Northern Lights led all week at 45 percent.",
+            },
+            {
+                "id": "h5",
+                "kind": "chance",
+                "topic": "Economics",
+                "prompt": "Harbor Central cuts rates in fictional November meeting",
+                "sub": "Slider probability with roast lines",
+                "answer": 72,
+                "roastHigh": "{n} think{s} it {is} locked in at {g}% and {has} pushed the slider way above every desk desk-note we can fit on one short box END_OF_LONG_HIGH_LINE.",
+                "roastLow": "{n} {is} skeptical at {g}% and {has} barely left any odds on the board even though this long sentence keeps going past ninety chars END_OF_LONG_LOW_LINE.",
+                "context": "Desk contracts closed at 72 percent.",
+            },
+        ],
+    }
+
+
+def _secret_unended_pack(day_iso: str, *, marker: str) -> dict:
+    return {
+        "id": day_iso,
+        "code": "LIVE9",
+        "asOf": "Today 4:00 AM PT",
+        "perRound": 1,
+        "steps": [],
+        "coinTaps": [],
+        "topics": ["Sports"],
+        "cards": [
+            {
+                "id": f"unended-{marker}",
+                "kind": "side",
+                "topic": "Sports",
+                "prompt": f"SPOILER {marker} do not show before midnight",
+                "sub": "Unended day spoiler check",
+                "answer": 61,
+                "extras": ["Yes 61%", "No 39%"],
+                "context": "Should never appear.",
+            }
+        ],
+    }
+
+
+@pytest.fixture
+def game_cards_env(monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", MACHINE_TOKEN)
+    monkeypatch.delenv("ADMIN_USER_IDS", raising=False)
+    monkeypatch.delenv("ADMIN_USER_EMAILS", raising=False)
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base_tables = [
+        User.__table__,
+        RankingGrade.__table__,
+        Event.__table__,
+        FuturesMarket.__table__,
+        FuturesOutcome.__table__,
+        GuessDailyEdition.__table__,
+        GuessRodeoCard.__table__,
+    ]
+    for tbl in Base_tables:
+        tbl.create(engine, checkfirst=True)
+
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    with SessionLocal() as seed:
+        seed.add_all(
+            [
+                User(
+                    id=101,
+                    firebase_uid="uid-owner",
+                    email="owner@example.com",
+                    display_name="Owner",
+                    access_level="owner",
+                ),
+                User(
+                    id=102,
+                    firebase_uid="uid-admin",
+                    email="admin@example.com",
+                    display_name="Maya Lin",
+                    access_level="admin",
+                ),
+                User(
+                    id=103,
+                    firebase_uid="uid-labeler",
+                    email="devon.brooks@example.com",
+                    display_name="Devon Brooks",
+                    access_level="labeler",
+                ),
+                User(
+                    id=104,
+                    firebase_uid="uid-reader",
+                    email="reader@example.com",
+                    display_name="Reader Demo",
+                    access_level="reader",
+                ),
+                FuturesMarket(
+                    id=8001,
+                    source="kalshi",
+                    external_id="KX-TEST-8001",
+                    name="Fictional Metro Cup Winner",
+                    category="sports",
+                    status="open",
+                ),
+                FuturesOutcome(
+                    id=9001,
+                    market_id=8001,
+                    external_id="yes",
+                    name="Harbor Falcons",
+                    current_probability=0.63,
+                ),
+                FuturesOutcome(
+                    id=9003,
+                    market_id=8001,
+                    external_id="no",
+                    name="Metro Riveters",
+                    current_probability=0.37,
+                ),
+                FuturesOutcome(
+                    id=9004,
+                    market_id=8001,
+                    external_id="alt-skip",
+                    name="Cedar Hawks",
+                    current_probability=0.22,
+                ),
+                FuturesOutcome(
+                    id=9005,
+                    market_id=8001,
+                    external_id="alt-stock",
+                    name="Harbor Comets",
+                    current_probability=0.41,
+                ),
+                FuturesMarket(
+                    id=8002,
+                    source="kalshi",
+                    external_id="KX-TEST-8002",
+                    name="Today Daily Secret Market",
+                    category="sports",
+                    status="open",
+                ),
+                FuturesOutcome(
+                    id=9002,
+                    market_id=8002,
+                    external_id="yes",
+                    name="Secret Spoiler",
+                    current_probability=0.55,
+                ),
+                # Ended frozen Daily edition (2025-11-14 < today_pt 2025-11-15) with an unserved kept spare draft
+                GuessDailyEdition(
+                    day_pt=date(2025, 11, 14),
+                    edition_code="END41",
+                    frozen_at=datetime(2025, 11, 14, 12, 0, tzinfo=timezone.utc),
+                    pack_json=_ended_daily_pack("2025-11-14"),
+                    source_snapshot=[
+                        {
+                            "_writer_meta": True,
+                            "status": "frozen",
+                            "kept_draft_day_entry": {
+                                "step_cards": {},
+                                "spares": {
+                                    "easy": [
+                                        {
+                                            "id": "sp1",
+                                            "kind": "side",
+                                            "topic": "Weather",
+                                            "prompt": "Unserved Harbor snow draft spare",
+                                            "sub": "Spare kept out of the served 15",
+                                            "context": "Draft spare never played live.",
+                                        }
+                                    ]
+                                },
+                            },
+                        }
+                    ],
+                ),
+                # Ended draft-only edition (2025-11-13 < today_pt) with a w_ machine card
+                GuessDailyEdition(
+                    day_pt=date(2025, 11, 13),
+                    edition_code="DRF13",
+                    frozen_at=datetime(2025, 11, 13, 12, 0, tzinfo=timezone.utc),
+                    pack_json={
+                        "status": "draft",
+                        "draft_day_entry": {
+                            "step_cards": {
+                                "easy": [
+                                    {
+                                        "id": "w_ed1",
+                                        "kind": "chance",
+                                        "topic": "Tech",
+                                        "prompt": "Unserved Fictional Chip Factory draft",
+                                        "sub": "",
+                                        "context": "From unplayed 2025-11-13 draft.",
+                                    }
+                                ]
+                            },
+                            "spares": {},
+                        },
+                    },
+                    source_snapshot=[],
+                ),
+                # Older ended edition (2025-11-12) with both a w_ machine card and a hand-written card
+                GuessDailyEdition(
+                    day_pt=date(2025, 11, 12),
+                    edition_code="OLD12",
+                    frozen_at=datetime(2025, 11, 12, 12, 0, tzinfo=timezone.utc),
+                    pack_json={
+                        "id": "2025-11-12",
+                        "code": "OLD12",
+                        "asOf": "2025-11-12",
+                        "perRound": 2,
+                        "steps": [],
+                        "coinTaps": [],
+                        "topics": ["Tech"],
+                        "cards": [
+                            {
+                                "id": "w_c1",
+                                "kind": "side",
+                                "topic": "Tech",
+                                "prompt": "Machine-written Fictional Battery milestone",
+                                "sub": "Machine candidate from older day.",
+                                "answer": 58,
+                                "extras": ["Yes 58%", "No 42%"],
+                                "context": "Closed at 58 percent.",
+                            },
+                            {
+                                "id": "c2",
+                                "kind": "side",
+                                "topic": "Tech",
+                                "prompt": "Hand-written Fictional Solar milestone",
+                                "sub": "Older hand-written day.",
+                                "answer": 41,
+                                "extras": ["Yes 41%", "No 59%"],
+                                "context": "Closed at 41 percent.",
+                            },
+                        ],
+                    },
+                    source_snapshot=[],
+                ),
+                # Active TODAY edition (2025-11-15 == today_pt) -> MUST NEVER APPEAR
+                GuessDailyEdition(
+                    day_pt=date(2025, 11, 15),
+                    edition_code="TOD15",
+                    frozen_at=datetime(2025, 11, 15, 12, 0, tzinfo=timezone.utc),
+                    pack_json=_secret_unended_pack("2025-11-15", marker="TODAY_2025_11_15"),
+                    source_snapshot=[{"market_id": 8002, "card_id": "unended-TODAY_2025_11_15"}],
+                ),
+                # Future edition (2025-11-16 > today_pt) -> MUST NEVER APPEAR
+                GuessDailyEdition(
+                    day_pt=date(2025, 11, 16),
+                    edition_code="FUT16",
+                    frozen_at=datetime(2025, 11, 15, 13, 0, tzinfo=timezone.utc),
+                    pack_json={
+                        "status": "draft",
+                        "draft_day_entry": {
+                            "step_cards": {
+                                "easy": [
+                                    {
+                                        "id": "fut1",
+                                        "kind": "side",
+                                        "topic": "Sports",
+                                        "prompt": "SPOILER FUTURE_2025_11_16 draft do not leak",
+                                        "sub": "Tomorrow draft",
+                                    }
+                                ]
+                            },
+                            "spares": {},
+                        },
+                    },
+                    source_snapshot=[],
+                ),
+                # Unserved Rodeo machine candidates (active + inactive rejected)
+                GuessRodeoCard(
+                    id=501,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9001,
+                    card_key="rodeo:501",
+                    prompt="Harbor Falcons win the Metro Cup",
+                    sub="Based on fictional league odds.",
+                    topic="Sports",
+                    tags={"source": "machine", "proposer_version": 1},
+                    active=True,
+                ),
+                GuessRodeoCard(
+                    id=502,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9003,
+                    card_key="rodeo:502",
+                    prompt="Harbor Falcons miss the finals",
+                    sub="Candidate turned away at the door.",
+                    topic="Sports",
+                    tags={"source": "machine", "rejected_faults": ["weak_sub"]},
+                    active=False,
+                ),
+                # Skipped sentinel -> excluded
+                GuessRodeoCard(
+                    id=503,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9004,
+                    card_key="rodeo:503",
+                    prompt="<skipped>",
+                    sub="obscure_subject",
+                    topic="Tech",
+                    tags={"source": "machine", "skip_reason": "obscure_subject"},
+                    active=False,
+                ),
+                # Rodeo card matching TODAY's Daily market -> blocked as spoiler
+                GuessRodeoCard(
+                    id=504,
+                    card_kind="single_outcome",
+                    market_id=8002,
+                    outcome_id=9002,
+                    card_key="rodeo:504",
+                    prompt="SPOILER RODEO_TODAY_MARKET do not leak",
+                    sub="Matches today's Daily market.",
+                    topic="Sports",
+                    tags={"source": "machine"},
+                    active=True,
+                ),
+                # Rodeo daily_stock stamped with today's day_pt -> blocked as spoiler
+                GuessRodeoCard(
+                    id=505,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9005,
+                    card_key="rodeo:505",
+                    prompt="SPOILER RODEO_TODAY_DAY_PT do not leak",
+                    sub="Tagged with unended day.",
+                    topic="Sports",
+                    tags={"source": "daily_stock", "day_pt": "2025-11-15"},
+                    active=True,
+                ),
+            ]
+        )
+        seed.commit()
+
+    def _verify(token, *a, **kw):
+        return {
+            "tok-owner": {"uid": "uid-owner", "email": "owner@example.com"},
+            "tok-admin": {"uid": "uid-admin", "email": "admin@example.com"},
+            "tok-labeler": {"uid": "uid-labeler", "email": "devon.brooks@example.com"},
+            "tok-reader": {"uid": "uid-reader", "email": "reader@example.com"},
+        }.get(token)
+
+    monkeypatch.setattr("app.services.firebase_auth.verify_id_token", _verify)
+
+    class _SessionMaker:
+        def __call__(self):
+            return self
+
+        async def __aenter__(self):
+            self._s = SessionLocal()
+            return _AsyncSessionAdapter(self._s)
+
+        async def __aexit__(self, *args):
+            self._s.close()
+
+    monkeypatch.setattr("app.services.database.async_session_maker", _SessionMaker())
+
+    async def _override_db():
+        with SessionLocal() as s:
+            yield _AsyncSessionAdapter(s)
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+    try:
+        yield SessionLocal
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whole(game_cards_env):
+    SessionLocal = game_cards_env
+    with SessionLocal() as sync_s:
+        spec = await load_game_cards_triage_spec(
+            _AsyncSessionAdapter(sync_s),
+            now_utc=datetime(2025, 11, 15, 18, 0, tzinfo=timezone.utc),
+            machine_cards_cleared=False,
+        )
+
+    assert spec["batch_id"] == BATCH_GAME_CARDS_TRIAGE
+    assert spec["surface"] == "label_triage"
+    assert spec["question_kind"] == "keep_fix_drop"
+
+    items = spec["real_items"]
+    by_key = {it["item_key"]: it for it in items}
+    blob = str(items)
+
+    # Guard: NO card from an unended PT day (today 2025-11-15 or future 2025-11-16) or skipped sentinel.
+    assert "TODAY_2025_11_15" not in blob
+    assert "FUTURE_2025_11_16" not in blob
+    assert "RODEO_TODAY_MARKET" not in blob
+    assert "RODEO_TODAY_DAY_PT" not in blob
+    assert "<skipped>" not in blob
+    assert not any("2025-11-15" in k or "2025-11-16" in k for k in by_key)
+    assert "rodeo:srv-503" not in by_key
+    assert "rodeo:srv-504" not in by_key
+    assert "rodeo:srv-505" not in by_key
+
+    # Ended Daily 5 kinds + unserved kept spare + ended draft + older day + active & inactive Rodeo machine candidates included.
+    expected_keys = {
+        "daily:2025-11-14:e1",
+        "daily:2025-11-14:e2",
+        "daily:2025-11-14:m1",
+        "daily:2025-11-14:h1",
+        "daily:2025-11-14:h5",
+        "daily-draft:2025-11-14:sp1",
+        "daily-draft:2025-11-13:w_ed1",
+        "daily:2025-11-12:w_c1",
+        "daily:2025-11-12:c2",
+        "rodeo:srv-501",
+        "rodeo:srv-502",
+    }
+    assert set(by_key.keys()) == expected_keys
+
+    # Item 4: machine-written cards (w_ Daily newest-first + Rodeo machine candidates newest-first)
+    # come strictly BEFORE all hand-written Daily cards (newest-first).
+    keys_in_order = [it["item_key"] for it in items]
+    assert keys_in_order == [
+        "daily-draft:2025-11-13:w_ed1",
+        "daily:2025-11-12:w_c1",
+        "rodeo:srv-502",
+        "rodeo:srv-501",
+        "daily:2025-11-14:e1",
+        "daily:2025-11-14:e2",
+        "daily:2025-11-14:m1",
+        "daily:2025-11-14:h1",
+        "daily:2025-11-14:h5",
+        "daily-draft:2025-11-14:sp1",
+        "daily:2025-11-12:c2",
+    ]
+
+    # Item 1 & Item 3: whole lines with zero cutoff and plain row/copy labels.
+    assert "stale" not in spec["intro"].lower()
+    assert "stale" not in str(spec["instructions"]).lower()
+    assert spec["intro"] == (
+        "Cards from days that have ended, and stored cards nobody has been dealt. "
+        "Your answers are what the card writers learn from."
+    )
+    assert [c["hint"] for c in spec["choices"]] == [
+        "Good as it is.",
+        "Good subject, wrong words. Say what to change in the note.",
+        "Not worth fixing.",
+    ]
+
+    side_card = by_key["daily:2025-11-14:e1"]["card"]
+    assert side_card["headline"] == "Metro Tigers win the fictional Bay Cup"
+    assert side_card["title"] == "Seasonal championship check"
+    assert [r["label"] for r in side_card["preview_rows"]] == [
+        "What the player does",
+        "The answer",
+    ]
+    assert side_card["preview_rows"][1]["percent"] == 64
+    assert "At the reveal:" in side_card["footer_note"]
+    assert "END_OF_LONG_CONTEXT" in side_card["footer_note"]
+    assert "END_OF_LONG_EXTRAS_LINE" in side_card["footer_note"]
+    assert side_card["what_to_check"] == [
+        "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+    ]
+
+    # Item 1 & Item 2: whole roastHigh/roastLow lines filled with Maya / 80 / 20 and verb tokens, zero braces left.
+    chance_card = by_key["daily:2025-11-14:h5"]["card"]
+    chance_note = chance_card["footer_note"]
+    assert "{" not in chance_note and "}" not in chance_note
+    assert "If the guess was too high: Maya thinks it is locked in at 80% and has" in chance_note
+    assert "END_OF_LONG_HIGH_LINE" in chance_note
+    assert "If the guess was too low: Maya is skeptical at 20% and has" in chance_note
+    assert "END_OF_LONG_LOW_LINE" in chance_note
+
+    draft_no_sub = by_key["daily-draft:2025-11-13:w_ed1"]["card"]
+    assert draft_no_sub["headline"] is None
+    assert draft_no_sub["title"] == "Unserved Fictional Chip Factory draft"
+
+    rodeo_card = by_key["rodeo:srv-501"]["card"]
+    assert rodeo_card["headline"] == "Harbor Falcons win the Metro Cup"
+    assert any(r["percent"] == 63 for r in rodeo_card["preview_rows"])
+    assert "srv-501" in rodeo_card["footer_note"]
+
+    # Limit stops from the prioritized front (machine items survive small limits).
+    with SessionLocal() as sync_s:
+        limited_spec = await load_game_cards_triage_spec(
+            _AsyncSessionAdapter(sync_s),
+            now_utc=datetime(2025, 11, 15, 18, 0, tzinfo=timezone.utc),
+            limit=3,
+            machine_cards_cleared=False,
+        )
+    assert [it["item_key"] for it in limited_spec["real_items"]] == [
+        "daily-draft:2025-11-13:w_ed1",
+        "daily:2025-11-12:w_c1",
+        "rodeo:srv-502",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_game_cards_batch_owner_admin_only_and_ios_compatible_round_trip(game_cards_env):
+    SessionLocal = game_cards_env
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        # Labeler and reader cannot see or open the game cards batch.
+        r_lbl_list = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-labeler"},
+        )
+        assert r_lbl_list.status_code == 200
+        assert BATCH_GAME_CARDS_TRIAGE not in [b["batch_id"] for b in r_lbl_list.json()["batches"]]
+
+        assert (
+            await client.get(
+                f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+                headers={"Authorization": "Bearer tok-labeler"},
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer tok-labeler"},
+                json={
+                    "batch_id": BATCH_GAME_CARDS_TRIAGE,
+                    "position": 1,
+                    "item_key": "daily:2025-11-14:e1",
+                    "answer": "keep",
+                },
+            )
+        ).status_code == 403
+        assert (
+            await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": BATCH_GAME_CARDS_TRIAGE},
+                headers={"Authorization": "Bearer tok-labeler"},
+            )
+        ).status_code == 403
+        assert (
+            await client.get(
+                "/api/admin/ranking/label/batches",
+                headers={"Authorization": "Bearer tok-reader"},
+            )
+        ).status_code == 403
+
+        # Admin sees the batch in the batch picker.
+        r_admin_list = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-admin"},
+        )
+        assert r_admin_list.status_code == 200
+        assert BATCH_GAME_CARDS_TRIAGE in [b["batch_id"] for b in r_admin_list.json()["batches"]]
+
+        # Owner sees the batch, loads cards, and submits keep/fix/drop + free-text note.
+        r_owner_list = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_owner_list.status_code == 200
+        gc_option = next(
+            b for b in r_owner_list.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE
+        )
+        # iOS UnifiedBatchSummaryOption14562 required keys
+        for key in (
+            "batch_id",
+            "surface",
+            "question_kind",
+            "title",
+            "short_label",
+            "intro",
+            "example_count",
+            "total_items",
+            "completed_count",
+        ):
+            assert key in gc_option
+        assert gc_option["title"] == "Game cards: keep, fix or drop"
+        assert gc_option["question_kind"] == "keep_fix_drop"
+        assert gc_option["total_items"] == 11
+        assert gc_option["completed_count"] == 0
+
+        r_detail = await client.get(
+            f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_detail.status_code == 200, r_detail.text
+        detail = r_detail.json()
+        assert detail["question_kind"] == "keep_fix_drop"
+        assert detail["total_items"] == 11
+        assert len(detail["items"]) == 11
+
+        rodeo_item = next(it for it in detail["items"] if it["item_key"] == "rodeo:srv-501")
+        r_post = await client.post(
+            "/api/admin/ranking/label/answers",
+            headers={"Authorization": "Bearer tok-owner"},
+            json={
+                "batch_id": BATCH_GAME_CARDS_TRIAGE,
+                "position": rodeo_item["position"],
+                "item_key": rodeo_item["item_key"],
+                "answer": "fix",
+                "note": "Tighten the subtitle wording.",
+            },
+        )
+        assert r_post.status_code == 200, r_post.text
+        assert r_post.json()["answer"] == "fix"
+
+        r_results = await client.get(
+            "/api/admin/ranking/label/results",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_results.status_code == 200, r_results.text
+        gc_res = next(
+            b for b in r_results.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE
+        )
+        answered = next(c for c in gc_res["cards"] if c["item_key"] == "rodeo:srv-501")
+        assert answered["answers"][0]["answer"] == "fix"
+        assert answered["answers"][0]["note"] == "Tighten the subtitle wording."
+
+    with SessionLocal() as check_s:
+        row = check_s.query(RankingGrade).filter_by(slate_id=BATCH_GAME_CARDS_TRIAGE).one()
+        assert row.surface == "label_triage"
+        assert row.item_key == "rodeo:srv-501"
+        assert row.grade == "interesting"
+        assert row.note == "Tighten the subtitle wording."
+        assert row.expert is True

@@ -1,0 +1,515 @@
+"""Dynamic ``keep_fix_drop`` batch builder for stored Daily & Rodeo game cards (#14989).
+
+Serves Alex's existing unified labeling screen (``/grade/label`` on web and
+``DailyLabelingView14562`` on iPhone) with zero new tables and zero client
+changes:
+
+- ``slate_id`` / ``batch_id``: ``"label-game-cards-v1"``
+- ``surface``: ``"label_triage"`` (``keep`` -> ``shareable``, ``fix`` -> ``interesting``, ``drop`` -> ``neither``)
+- Reuses ``ranking_grades``; ``item_key`` carries each card's id so evals can
+  join labels cleanly, and ``note`` holds free text.
+- Spoiler guard: cards of PT calendar days that have not ended
+  (``day_pt >= today_pt``) NEVER enter the batch.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from typing import Any, Mapping, Sequence
+
+from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.models import FuturesOutcome, GuessDailyEdition, GuessRodeoCard
+from app.utils.graded_card import rendered_percent as site_rendered_percent
+from app.utils.guess_daily import PT_TZ, _is_draft_edition
+
+BATCH_GAME_CARDS_TRIAGE = "label-game-cards-v1"
+GAME_CARDS_SURFACE = "label_triage"
+GAME_CARDS_QUESTION_KIND = "keep_fix_drop"
+GAME_CARDS_BATCH_TITLE = "Game cards: keep, fix or drop"
+GAME_CARDS_BATCH_SHORT_LABEL = "Game cards"
+GAME_CARDS_BATCH_INTRO = (
+    "Cards from days that have ended, and stored cards nobody has been dealt. Your answers are what the card writers learn from."
+)
+GAME_CARDS_INSTRUCTIONS: tuple[str, ...] = (
+    "Keep: Good as it is.",
+    "Fix: Good subject, wrong words. Say what to change in the note.",
+    "Drop: Not worth fixing.",
+)
+GAME_CARDS_CHOICES: tuple[dict[str, str], ...] = (
+    {"value": "keep", "label": "Keep", "hint": "Good as it is."},
+    {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
+    {"value": "drop", "label": "Drop", "hint": "Not worth fixing."},
+)
+GAME_CARDS_WHAT_TO_CHECK = (
+    "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+)
+GAME_CARDS_MAX_ITEMS = 200
+
+_DAILY_STOCK_SOURCE = "daily_stock"
+_MAYA_PLAYER = {
+    "n": "Maya",
+    "has": "has",
+    "is": "is",
+    "s": "s",
+}
+
+
+def _fill_guess_line_tokens(text: str, *, guess_pct: int) -> str:
+    """Fill stored Daily template tokens with a made-up player ('Maya') so no braces show."""
+    out = text
+    replacements = {
+        "{n}": _MAYA_PLAYER["n"],
+        "{g}": str(guess_pct),
+        "{has}": _MAYA_PLAYER["has"],
+        "{is}": _MAYA_PLAYER["is"],
+        "{s}": _MAYA_PLAYER["s"],
+    }
+    for token, value in replacements.items():
+        out = out.replace(token, value)
+    return out
+
+
+def _is_missing_table_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "no such table" in msg or "undefinedtable" in msg or (
+        "does not exist" in msg
+        and ("guess_daily_editions" in msg or "guess_rodeo_cards" in msg or "futures_outcomes" in msg)
+    )
+
+
+def _clamp_item_key(raw: str) -> str:
+    return raw[:120]
+
+
+def _card_render_fields(prompt_text: str, sub_text: str) -> tuple[str | None, str]:
+    """Place prompt prominently as bold headline when sub is non-empty, or as title alone."""
+    clean_prompt = prompt_text.strip()
+    clean_sub = sub_text.strip()
+    if clean_sub:
+        return clean_prompt, clean_sub
+    return None, clean_prompt
+
+
+def _game_card_triage_item(
+    *,
+    item_key: str,
+    category: str,
+    date_line: str,
+    prompt_text: str,
+    sub_text: str,
+    preview_rows: list[dict[str, Any]],
+    footer_note: str | None = None,
+    source: str = "guess",
+    issue_context: str = "",
+) -> dict[str, Any]:
+    headline, title = _card_render_fields(prompt_text, sub_text)
+    return {
+        "item_key": _clamp_item_key(item_key),
+        "kind": GAME_CARDS_QUESTION_KIND,
+        "prompt": "Keep, fix, or drop this game card?",
+        "card": {
+            "title": title,
+            "headline": headline,
+            "source": source,
+            "category": category,
+            "date_line": date_line,
+            "layout": "rows",
+            "preview_rows": preview_rows,
+            "footer_note": footer_note,
+            "probability_text": None,
+            "outcomes": [str(r["label"]) for r in preview_rows if r.get("label")],
+            "issue_context": issue_context,
+            "what_to_check": [GAME_CARDS_WHAT_TO_CHECK],
+        },
+    }
+
+
+def _safe_int(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return int(round(val))
+    try:
+        return int(round(float(str(val).strip())))
+    except (TypeError, ValueError):
+        return None
+
+
+def _daily_preview_rows(card: Mapping[str, Any], *, is_draft: bool = False) -> list[dict[str, Any]]:
+    kind = str(card.get("kind") or "").strip().lower()
+    rows: list[dict[str, Any]] = []
+
+    if is_draft:
+        if kind in ("versus", "leader"):
+            for opt in card.get("options") or ():
+                if isinstance(opt, Mapping):
+                    label = str(opt.get("label") or opt.get("outcome_name") or "").strip()
+                    if label:
+                        rows.append({"label": label, "percent": None, "display_value": "Unresolved option"})
+        elif kind == "side":
+            rows.append({"label": "What the player does", "percent": None, "display_value": "Higher or lower than 50%"})
+        elif kind == "four":
+            rows.append({"label": "What the player does", "percent": None, "display_value": "Pick one of 4 numbers (draft)"})
+        elif kind == "chance":
+            rows.append({"label": "What the player does", "percent": None, "display_value": "Slide 0–100% (draft)"})
+        if not rows:
+            rows.append({"label": "What the player does", "percent": None, "display_value": kind or "draft"})
+        return rows
+
+    if kind == "side":
+        ans = _safe_int(card.get("answer"))
+        rows.append({"label": "What the player does", "percent": None, "display_value": "Higher or lower than 50%"})
+        if ans is not None:
+            rows.append({"label": "The answer", "percent": ans, "display_value": None})
+    elif kind in ("versus", "leader"):
+        for opt in card.get("options") or ():
+            if not isinstance(opt, Mapping):
+                continue
+            label = str(opt.get("label") or "").strip()
+            pct = _safe_int(opt.get("percent"))
+            if label:
+                rows.append({"label": label, "percent": pct, "display_value": None})
+    elif kind == "four":
+        opts = [_safe_int(o) for o in (card.get("options") or ())]
+        clean_opts = [f"{o}%" for o in opts if o is not None]
+        if clean_opts:
+            rows.append({"label": "What the player does", "percent": None, "display_value": " · ".join(clean_opts)})
+        ans = _safe_int(card.get("answer"))
+        if ans is not None:
+            rows.append({"label": "The answer", "percent": ans, "display_value": None})
+    elif kind == "chance":
+        ans = _safe_int(card.get("answer"))
+        rows.append({"label": "What the player does", "percent": None, "display_value": "Slide 0–100%"})
+        if ans is not None:
+            rows.append({"label": "The answer", "percent": ans, "display_value": None})
+
+    if not rows:
+        ans = _safe_int(card.get("answer"))
+        rows.append(
+            {
+                "label": "The answer" if ans is not None else "What the player does",
+                "percent": ans,
+                "display_value": None if ans is not None else (kind or "Stored card"),
+            }
+        )
+    return rows
+
+
+def _daily_footer_note(card: Mapping[str, Any], *, card_id: str, is_draft: bool = False) -> str:
+    """Build wrapped reveal text with all lines intact and tokens filled for Maya."""
+    parts: list[str] = []
+    ans = _safe_int(card.get("answer"))
+    context = str(card.get("context") or "").strip()
+    if context:
+        parts.append(f"At the reveal: {_fill_guess_line_tokens(context, guess_pct=ans if ans is not None else 50)}")
+
+    roast_high = str(card.get("roastHigh") or "").strip()
+    if roast_high:
+        parts.append(f"If the guess was too high: {_fill_guess_line_tokens(roast_high, guess_pct=80)}")
+
+    roast_low = str(card.get("roastLow") or "").strip()
+    if roast_low:
+        parts.append(f"If the guess was too low: {_fill_guess_line_tokens(roast_low, guess_pct=20)}")
+
+    extras = [str(e).strip() for e in (card.get("extras") or ()) if str(e).strip()]
+    if extras:
+        filled_extras = [
+            _fill_guess_line_tokens(e, guess_pct=ans if ans is not None else 50) for e in extras
+        ]
+        parts.append("Extras: " + " · ".join(filled_extras))
+
+    parts.append(f"Card {card_id}" + (" (unserved draft)" if is_draft else ""))
+    return " · ".join(parts)
+
+
+def _edition_draft_candidates(edition: GuessDailyEdition) -> list[dict[str, Any]]:
+    """Extract unserved draft card entries from an ended edition's pack or snapshot."""
+    draft_entries: list[Mapping[str, Any]] = []
+    if isinstance(edition.pack_json, Mapping) and isinstance(
+        edition.pack_json.get("draft_day_entry"), Mapping
+    ):
+        draft_entries.append(edition.pack_json["draft_day_entry"])
+    for snap in edition.source_snapshot or ():
+        if (
+            isinstance(snap, Mapping)
+            and snap.get("_writer_meta") is True
+            and isinstance(snap.get("kept_draft_day_entry"), Mapping)
+        ):
+            draft_entries.append(snap["kept_draft_day_entry"])
+
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for draft in draft_entries:
+        for bucket_key in ("step_cards", "spares"):
+            bucket = draft.get(bucket_key)
+            if not isinstance(bucket, Mapping):
+                continue
+            for cards in bucket.values():
+                if not isinstance(cards, Sequence) or isinstance(cards, (str, bytes)):
+                    continue
+                for card in cards:
+                    if not isinstance(card, Mapping):
+                        continue
+                    cid = str(card.get("id") or "").strip()
+                    prompt = str(card.get("prompt") or "").strip()
+                    if not cid or not prompt or cid in seen_ids:
+                        continue
+                    seen_ids.add(cid)
+                    out.append(dict(card))
+    return out
+
+
+def _unended_daily_market_ids(editions: Sequence[GuessDailyEdition], today: date) -> set[int]:
+    """Return source market ids referenced by editions whose day has NOT ended (day_pt >= today)."""
+    blocked: set[int] = set()
+    for edition in editions:
+        if edition.day_pt < today:
+            continue
+        for entry in edition.source_snapshot or ():
+            if not isinstance(entry, Mapping):
+                continue
+            mid = _safe_int(entry.get("market_id"))
+            if mid is not None:
+                blocked.add(mid)
+    return blocked
+
+
+def _items_from_ended_daily_editions(
+    editions: Sequence[GuessDailyEdition],
+    *,
+    today: date,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return ``(machine_items, hand_items)`` newest-first (`w_` cards first)."""
+    machine_items: list[dict[str, Any]] = []
+    hand_items: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    for edition in sorted(editions, key=lambda e: e.day_pt, reverse=True):
+        # Hard guard: cards of a PT day that has not ended NEVER enter the batch.
+        if edition.day_pt >= today:
+            continue
+        day_iso = edition.day_pt.isoformat()
+
+        if not _is_draft_edition(edition) and isinstance(edition.pack_json, Mapping):
+            for card in edition.pack_json.get("cards") or ():
+                if not isinstance(card, Mapping):
+                    continue
+                cid = str(card.get("id") or "").strip()
+                prompt = str(card.get("prompt") or "").strip()
+                if not cid or not prompt:
+                    continue
+                item_key = _clamp_item_key(f"daily:{day_iso}:{cid}")
+                if item_key in seen_keys:
+                    continue
+                seen_keys.add(item_key)
+                topic = str(card.get("topic") or "Daily").strip() or "Daily"
+                kind = str(card.get("kind") or "").strip()
+                sub = str(card.get("sub") or "").strip()
+                item = _game_card_triage_item(
+                    item_key=item_key,
+                    category=f"Daily · {topic}",
+                    date_line=f"{day_iso} · {kind}" if kind else day_iso,
+                    prompt_text=prompt,
+                    sub_text=sub,
+                    preview_rows=_daily_preview_rows(card, is_draft=False),
+                    footer_note=_daily_footer_note(card, card_id=cid, is_draft=False),
+                    source="guess_daily",
+                    issue_context=f"daily_id={cid} day={day_iso}",
+                )
+                if cid.startswith("w_"):
+                    machine_items.append(item)
+                else:
+                    hand_items.append(item)
+
+        for draft_card in _edition_draft_candidates(edition):
+            cid = str(draft_card.get("id") or "").strip()
+            prompt = str(draft_card.get("prompt") or "").strip()
+            if not cid or not prompt:
+                continue
+            item_key = _clamp_item_key(f"daily-draft:{day_iso}:{cid}")
+            if item_key in seen_keys:
+                continue
+            seen_keys.add(item_key)
+            topic = str(draft_card.get("topic") or "Daily").strip() or "Daily"
+            kind = str(draft_card.get("kind") or "").strip()
+            sub = str(draft_card.get("sub") or "").strip()
+            item = _game_card_triage_item(
+                item_key=item_key,
+                category=f"Daily · {topic}",
+                date_line=f"{day_iso} · unserved draft" + (f" · {kind}" if kind else ""),
+                prompt_text=prompt,
+                sub_text=sub,
+                preview_rows=_daily_preview_rows(draft_card, is_draft=True),
+                footer_note=_daily_footer_note(draft_card, card_id=cid, is_draft=True),
+                source="guess_daily_draft",
+                issue_context=f"daily_draft_id={cid} day={day_iso}",
+            )
+            if cid.startswith("w_"):
+                machine_items.append(item)
+            else:
+                hand_items.append(item)
+    return machine_items, hand_items
+
+
+def _items_from_rodeo_cards(
+    rodeo_rows: Sequence[tuple[GuessRodeoCard, float | None]],
+    *,
+    today: date,
+    blocked_daily_market_ids: set[int],
+    machine_cards_cleared: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return ``(machine_rodeo_items, stock_rodeo_items)`` newest-first."""
+    machine_items: list[dict[str, Any]] = []
+    stock_items: list[dict[str, Any]] = []
+    today_iso = today.isoformat()
+
+    for card, current_prob in rodeo_rows:
+        prompt = str(card.prompt or "").strip()
+        tags = card.tags if isinstance(card.tags, Mapping) else {}
+        # Sentinel skip rows never represent playable/reviewable cards.
+        if not prompt or prompt == "<skipped>" or tags.get("skip_reason"):
+            continue
+        # Never leak cards belonging to an active or future PT day.
+        tag_day = str(tags.get("day_pt") or "").strip()
+        if tag_day and tag_day >= today_iso:
+            continue
+        if card.market_id is not None and int(card.market_id) in blocked_daily_market_ids:
+            continue
+
+        card_source = str(tags.get("source") or "machine")
+        is_unserved_candidate = (not card.active) or (
+            card_source != _DAILY_STOCK_SOURCE and not machine_cards_cleared
+        )
+        # Only unserved stored candidates (plus daily_stock derived from ended days) enter.
+        if not is_unserved_candidate and card_source != _DAILY_STOCK_SOURCE:
+            continue
+
+        card_id = f"srv-{int(card.id)}"
+        status_word = "active" if card.active else "inactive"
+        source_word = "stock" if card_source == _DAILY_STOCK_SOURCE else "machine candidate"
+        pct = site_rendered_percent(float(current_prob)) if current_prob is not None else None
+        preview_rows: list[dict[str, Any]] = [
+            {
+                "label": "The answer",
+                "percent": pct,
+                "display_value": None if pct is not None else "Live at serve",
+            },
+            {
+                "label": "Card status",
+                "percent": None,
+                "display_value": f"{card.card_kind} · {status_word}",
+            },
+        ]
+        faults = tags.get("rejected_faults")
+        footer = f"Card {card_id} ({source_word})"
+        if isinstance(faults, Sequence) and not isinstance(faults, (str, bytes)) and faults:
+            footer += f" · rejected: {', '.join(str(f) for f in faults[:3])}"
+
+        item = _game_card_triage_item(
+            item_key=f"rodeo:{card_id}",
+            category=f"Rodeo · {card.topic}",
+            date_line=f"{card_id} · {source_word}",
+            prompt_text=prompt,
+            sub_text=str(card.sub or ""),
+            preview_rows=preview_rows,
+            footer_note=footer,
+            source=f"guess_rodeo:{card_source}",
+            issue_context=f"rodeo_id={card_id}",
+        )
+        if card_source == _DAILY_STOCK_SOURCE:
+            stock_items.append(item)
+        else:
+            machine_items.append(item)
+    return machine_items, stock_items
+
+
+def build_game_cards_triage_spec(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Assemble the unified-labeling batch spec for game cards."""
+    return {
+        "batch_id": BATCH_GAME_CARDS_TRIAGE,
+        "surface": GAME_CARDS_SURFACE,
+        "question_kind": GAME_CARDS_QUESTION_KIND,
+        "title": GAME_CARDS_BATCH_TITLE,
+        "short_label": GAME_CARDS_BATCH_SHORT_LABEL,
+        "intro": GAME_CARDS_BATCH_INTRO,
+        "instructions": list(GAME_CARDS_INSTRUCTIONS),
+        "choices": [dict(c) for c in GAME_CARDS_CHOICES],
+        "admin_only": True,
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        "real_items": list(items),
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+
+
+async def load_game_cards_triage_spec(
+    db: AsyncSession,
+    *,
+    now_utc: datetime | None = None,
+    limit: int = GAME_CARDS_MAX_ITEMS,
+    machine_cards_cleared: bool | None = None,
+) -> dict[str, Any]:
+    """Build the ``label-game-cards-v1`` batch live from DB Daily editions and Rodeo cards."""
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    today = now.astimezone(PT_TZ).date()
+
+    if machine_cards_cleared is None:
+        from app.utils.guess_rodeo_bank import RODEO_MACHINE_CARDS_CLEARED
+
+        cleared = RODEO_MACHINE_CARDS_CLEARED
+    else:
+        cleared = machine_cards_cleared
+
+    editions: list[GuessDailyEdition] = []
+    try:
+        editions = list(
+            (
+                await db.execute(
+                    select(GuessDailyEdition).order_by(GuessDailyEdition.day_pt.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    except (OperationalError, DBAPIError) as err:
+        if not _is_missing_table_error(err):
+            raise
+
+    blocked_daily_market_ids = _unended_daily_market_ids(editions, today)
+    machine_daily_items, hand_daily_items = _items_from_ended_daily_editions(
+        editions, today=today
+    )
+
+    rodeo_rows: list[tuple[GuessRodeoCard, float | None]] = []
+    try:
+        raw_rows = (
+            await db.execute(
+                select(GuessRodeoCard, FuturesOutcome.current_probability)
+                .outerjoin(FuturesOutcome, GuessRodeoCard.outcome_id == FuturesOutcome.id)
+                .order_by(GuessRodeoCard.id.desc())
+            )
+        ).all()
+        rodeo_rows = [
+            (row[0], float(row[1]) if row[1] is not None else None) for row in raw_rows
+        ]
+    except (OperationalError, DBAPIError) as err:
+        if not _is_missing_table_error(err):
+            raise
+
+    machine_rodeo_items, stock_rodeo_items = _items_from_rodeo_cards(
+        rodeo_rows,
+        today=today,
+        blocked_daily_market_ids=blocked_daily_market_ids,
+        machine_cards_cleared=cleared,
+    )
+
+    combined = (
+        machine_daily_items + machine_rodeo_items + hand_daily_items + stock_rodeo_items
+    )[: max(0, int(limit))]
+    return build_game_cards_triage_spec(combined)

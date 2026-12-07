@@ -7,8 +7,23 @@ struct DailyGamePublicBoardCard12619: View {
     let currentPlayerEntryId: Int?
     let onPageChange: (Int) -> Void
     let onRetry: () -> Void
+    @ObservedObject var reportController: DailyGameBoardReportController15010
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        vm: DailyGamePublicBoardViewModel12619,
+        currentPlayerEntryId: Int?,
+        onPageChange: @escaping (Int) -> Void,
+        onRetry: @escaping () -> Void,
+        reportController: DailyGameBoardReportController15010 = .shared
+    ) {
+        self.vm = vm
+        self.currentPlayerEntryId = currentPlayerEntryId
+        self.onPageChange = onPageChange
+        self.onRetry = onRetry
+        self.reportController = reportController
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -137,7 +152,7 @@ struct DailyGamePublicBoardCard12619: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(board.entries) { entry in
                         let isMine = isCurrentPlayer(entry: entry, me: board.me)
-                        entryRow(entry, isMine: isMine)
+                        entryRow(entry, day: board.day, isMine: isMine)
                     }
                 }
             }
@@ -162,9 +177,16 @@ struct DailyGamePublicBoardCard12619: View {
     }
 
     @ViewBuilder
-    private func entryRow(_ entry: DailyGamePublicBoardEntry12619, isMine: Bool) -> some View {
+    private func entryRow(_ entry: DailyGamePublicBoardEntry12619, day: String, isMine: Bool) -> some View {
         let pointsText = "\(entry.points) points"
-        Group {
+        let canReport = DailyGameBoardReportPayload15010.isReportableRow(
+            isCurrentPlayer: isMine,
+            entryId: entry.entryId,
+            nickname: entry.nickname
+        )
+        let reportState = canReport ? reportController.state(for: entry.entryId, day: day) : .idle
+
+        VStack(alignment: .leading, spacing: 4) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -185,8 +207,17 @@ struct DailyGamePublicBoardCard12619: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if canReport {
+                    DailyGameBoardReportControl15010(
+                        controller: reportController,
+                        day: day,
+                        board: .publicBoard,
+                        groupCode: nil,
+                        entryId: entry.entryId
+                    )
+                }
             } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     Text("\(entry.rank).")
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
@@ -201,6 +232,24 @@ struct DailyGamePublicBoardCard12619: View {
                     Text(pointsText)
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(isMine ? DS.greenReadable : DS.textPrimary)
+                    if canReport && reportState == .idle {
+                        DailyGameBoardReportControl15010(
+                            controller: reportController,
+                            day: day,
+                            board: .publicBoard,
+                            groupCode: nil,
+                            entryId: entry.entryId
+                        )
+                    }
+                }
+                if canReport && reportState != .idle {
+                    DailyGameBoardReportControl15010(
+                        controller: reportController,
+                        day: day,
+                        board: .publicBoard,
+                        groupCode: nil,
+                        entryId: entry.entryId
+                    )
                 }
             }
         }

@@ -221,12 +221,15 @@ describe("the Rodeo's rules", () => {
 });
 
 describe("the starter bank", () => {
-  it("holds enough cards, each once, across every topic", () => {
-    expect(RODEO_BANK.length).toBeGreaterThanOrEqual(60);
+  it("holds enough cards for three Showdown rounds with no card twice, each once, on the game's topics", () => {
+    // The bank is what the page deals only when the served cards cannot be had.
+    // After the owner's rating (#14971, Call 189) it keeps the cards rated good,
+    // so it no longer holds ten of every topic: three rounds of ten is the floor.
+    expect(RODEO_BANK.length).toBeGreaterThanOrEqual(30);
     expect(new Set(RODEO_BANK.map((c) => c.id)).size).toBe(RODEO_BANK.length);
     expect(new Set(RODEO_BANK.map((c) => c.prompt)).size).toBe(RODEO_BANK.length);
-    for (const topic of RODEO_TOPICS) {
-      expect({ topic, cards: RODEO_BANK.filter((c) => c.topic === topic).length >= 10 }).toEqual({ topic, cards: true });
+    for (const card of RODEO_BANK) {
+      expect({ id: card.id, knownTopic: RODEO_TOPICS.includes(card.topic) }).toEqual({ id: card.id, knownTopic: true });
     }
   });
 
