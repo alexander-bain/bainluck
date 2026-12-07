@@ -2098,7 +2098,12 @@ _CONSOLE_PROBE = textwrap.dedent(
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
 
-    backend, stamp, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+    backend, stamp, mode, reserve_s = (
+        sys.argv[1],
+        sys.argv[2],
+        sys.argv[3],
+        float(sys.argv[4]),
+    )
     sys.path.insert(0, backend)
     if mode == "strawman":
         # The rig's own check: an ordinary block-buffered print of the receipt
@@ -2111,6 +2116,7 @@ _CONSOLE_PROBE = textwrap.dedent(
 
     class StampedWall(bounds.OperationWall):
         def __init__(self, *a, **k):
+            k.setdefault("reserve", reserve_s)
             super().__init__(*a, **k)
             with open(stamp, "w") as fh:
                 fh.write(repr(self.started))
@@ -2135,12 +2141,19 @@ _CONSOLE_PROBE = textwrap.dedent(
 
     real = imp.apply_archive_plan
     imp.apply_archive_plan = lambda report, **kw: real(report, session_factory=factory, **kw)
-    sys.argv = [backend + "/scripts/kalshi_archive_import.py"] + sys.argv[4:]
+    sys.argv = [backend + "/scripts/kalshi_archive_import.py"] + sys.argv[5:]
     runpy.run_path(sys.argv[0], run_name="__main__")  # the script's own exit path
     """
 )
 
 PROBE_DEADLINE_S = 3.0
+# OperationWall defaults reserve to min(2.0, 0.1 * wall), leaving only 0.30s
+# under a 3.0s probe wall for cancel + shutdown + fsync(artifact) + console
+# delivery (causing master CI 47832176759's empty-stdout failure when
+# cancel + fsync exceeded 0.30s under 4-worker load). Pinning production's
+# 2.0s reserve cap keeps deadline=3.0s while giving work 1.0s and the
+# cancel/fsync/console tail 2.0s (~1.98s headroom on the drained pipe).
+PROBE_RESERVE_S = 2.0
 
 
 def _full_pipe():
@@ -2173,7 +2186,16 @@ def _console_probe(tmp_path, mode: str, *, stalled: bool) -> dict:
         "--max-outcomes", "1", "--max-points", "26", "--deadline", str(PROBE_DEADLINE_S),
         *_attended_argv(tmp_path, report), "--write", "--output", str(out),
     ]
-    cmd = [sys.executable, "-c", _CONSOLE_PROBE, str(BACKEND), str(stamp), mode, *args]
+    cmd = [
+        sys.executable,
+        "-c",
+        _CONSOLE_PROBE,
+        str(BACKEND),
+        str(stamp),
+        mode,
+        str(PROBE_RESERVE_S),
+        *args,
+    ]
     if not stalled:
         done = subprocess.run(cmd, capture_output=True, text=True, timeout=OUTER_LIMIT_S)
         return {"code": done.returncode, "stdout": done.stdout, "stderr": done.stderr,
@@ -2225,6 +2247,7 @@ class TestConsoleWallInARealProcess:
     def test_control_a_drained_pipe_gets_the_whole_receipt_and_the_same_exit(self, tmp_path):
         got = _console_probe(tmp_path, "import", stalled=False)
         assert got["code"] == 3, got["stderr"]
+        assert got["stdout"], f"empty stdout (console lost under wall): stderr={got['stderr']!r}"
         summary = json.loads(got["stdout"])
         receipt = json.loads(got["receipt"].read_text())
         assert summary["uncertain_commits"] == receipt["uncertain_commits"]
