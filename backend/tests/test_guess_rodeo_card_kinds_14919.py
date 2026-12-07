@@ -394,9 +394,9 @@ class TestTwentyOneRealCardsFixtureSuite:
             ("everyone_but_favorite", "Someone other than JD Vance is the 2028 Republican nominee", "Every other contender in the 67-candidate Republican field besides the frontrunner.", c5, 69, (31,), (67,), None),
             ("everyone_but_favorite", "A team other than San Antonio wins the 2027 NBA Championship", "The rest of the 30-team NBA field behind San Antonio.", c6, 77, (23,), (30,), None),
             ("everyone_but_favorite", "A film other than The Odyssey wins the 2027 Best Picture Oscar", "Every other film trailing The Odyssey for Best Picture.", c7, 53, (47,), (), None),
-            ("one_of_two", "If the 2028 Democratic nominee is Ossoff or Ocasio-Cortez, it is Ossoff", "Jon Ossoff leads Alexandria Ocasio-Cortez; guess which way the pair leans between them.", c8, 57, (20, 15), (), None),
-            ("one_of_two", "If San Antonio or Oklahoma City wins the 2027 NBA title, it is San Antonio", "San Antonio leads Oklahoma City at the top of the NBA board.", c9, 70, (23, 10), (), None),
-            ("one_of_two", "If The Odyssey or You Can See Everything wins Best Picture, it is The Odyssey", "The Odyssey leads You Can See Everything in the Best Picture field.", c10, 60, (48, 32), (), None),
+            ("one_of_two", "If the 2028 Democratic nominee is Ossoff or Ocasio-Cortez, it is Ossoff", "Jon Ossoff against Alexandria Ocasio-Cortez in the 2028 Democratic field.", c8, 57, (20, 15), (2028,), None),
+            ("one_of_two", "If San Antonio or Oklahoma City wins the 2027 NBA title, it is San Antonio", "San Antonio against Oklahoma City for the 2027 NBA Championship.", c9, 70, (23, 10), (2027,), None),
+            ("one_of_two", "If The Odyssey or You Can See Everything wins Best Picture, it is The Odyssey", "The Odyssey against You Can See Everything for 2027 Best Picture.", c10, 60, (48, 32), (2027,), None),
             ("group_by_fact", "A woman is the 2028 Democratic presidential nominee", "Women running in the field, led by Alexandria Ocasio-Cortez and Kamala Harris.", c11, 23, (), (), None),
             ("group_by_fact", "A team whose nickname is not a plural wins the 2027 NBA title", "The four NBA franchises without plural nicknames: Thunder, Heat, Magic and Jazz.", c12, 14, (), (), None),
             ("group_by_fact", "A Texas team wins the 2027 NBA Championship", "The three Texas NBA teams: San Antonio Spurs, Houston Rockets and Dallas Mavericks.", c13, 30, (), (), None),
@@ -563,6 +563,43 @@ class TestContextChecksAndPersonFactAllowList:
         assert "context-combined-metric" in context_line_faults("Combined 2027 NBA title chances.", card_kind="sum_of_named_outcomes", answer=28)
         assert "context-split" in context_line_faults("The two contenders split the market.", card_kind="one_of_two", answer=57)
         assert "ungrounded_number" in context_line_faults("Houston (12-0) visits Pittsburgh (7-4).", card_kind="tonights_games", answer=54, allowed_numbers=("5-6", "7-4"))
+
+    def test_one_of_two_refuses_ranking_order_clues(self) -> None:
+        for old_line in (
+            "Jon Ossoff leads Alexandria Ocasio-Cortez in the Democratic field.",
+            "San Antonio leads Oklahoma City at the top of the NBA board.",
+            "The Odyssey leads You Can See Everything in the Best Picture field.",
+        ):
+            assert "one_of_two_ranking_leak" in context_line_faults(old_line, card_kind="one_of_two", answer=60)
+        for bad_line in (
+            "Oklahoma City trails San Antonio in the NBA race.",
+            "Ossoff sits ahead of Ocasio-Cortez in polling.",
+            "The second candidate is behind the first.",
+            "San Antonio is the favorite against Oklahoma City.",
+            "Oklahoma City is the underdog against San Antonio.",
+            "The Odyssey is the likelier winner of the two.",
+        ):
+            assert "one_of_two_ranking_leak" in context_line_faults(bad_line, card_kind="one_of_two", answer=60)
+
+    def test_grouped_fact_key_requires_closed_allow_list(self) -> None:
+        m = _nba_market_2()
+        for unknown_key in ("astrology_sign", "mascot_color", "custom_tag"):
+            with pytest.raises(CardEligibilityError) as exc_unlisted:
+                compute_group_by_fact(
+                    m,
+                    fact_key=unknown_key,
+                    target_value="x",
+                    resolver=lambda o, _: "x",
+                )
+            assert exc_unlisted.value.reason == "unlisted_group_fact"
+        with pytest.raises(CardEligibilityError) as exc_forbid:
+            compute_group_by_fact(
+                m,
+                fact_key="religion",
+                target_value="x",
+                resolver=lambda o, _: "x",
+            )
+        assert exc_forbid.value.reason == "forbidden_person_fact"
 
     def test_name_derived_non_plural_nicknames(self) -> None:
         for singular in ("Oklahoma City Thunder", "Miami Heat", "Orlando Magic", "Utah Jazz", "Tampa Bay Lightning", "Seattle Kraken"):

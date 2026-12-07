@@ -54,6 +54,14 @@ ALLOWED_PERSON_FACT_KEYS: frozenset[str] = frozenset(
     {"office_held", "party", "home_state", "age_dob", "gender"}
 )
 
+ALLOWED_TEAM_AND_THING_FACT_KEYS: frozenset[str] = frozenset(
+    {"nickname_not_plural", "home_state", "conference", "division", "country"}
+)
+
+ALLOWED_GROUP_FACT_KEYS: frozenset[str] = (
+    ALLOWED_PERSON_FACT_KEYS | ALLOWED_TEAM_AND_THING_FACT_KEYS
+)
+
 FORBIDDEN_PERSON_FACT_KEYS: frozenset[str] = frozenset(
     {
         "religion",
@@ -140,6 +148,11 @@ _CONTEXT_ARITHMETIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("context-100-minus", re.compile(r"\b100\s*(?:-|minus)\b", re.I)),
     ("context-divided-by", re.compile(r"\bdivided\s+by\b", re.I)),
     ("context-subtract", re.compile(r"\bsubtract(?:ed|ing)?\b", re.I)),
+)
+
+_ONE_OF_TWO_RANKING_RE = re.compile(
+    r"\b(?:leads|trails|ahead\s+of|behind|favorite|underdog|the\s+likelier)\b",
+    re.I,
 )
 
 _SPOILER_PERCENT_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*%")
@@ -441,6 +454,8 @@ def compute_group_by_fact(
     norm_key = str(fact_key or "").strip().lower()
     if norm_key in FORBIDDEN_PERSON_FACT_KEYS:
         raise CardEligibilityError("forbidden_person_fact", norm_key)
+    if norm_key not in ALLOWED_GROUP_FACT_KEYS:
+        raise CardEligibilityError("unlisted_group_fact", norm_key)
     by_id = _require_eligible_market(market, require_exact_100=False)
 
     matched_ids: list[int] = []
@@ -601,6 +616,9 @@ def context_line_faults(
     for rule_id, pat in _CONTEXT_ARITHMETIC_PATTERNS:
         if pat.search(clean):
             faults.append(rule_id)
+
+    if card_kind == "one_of_two" and _ONE_OF_TWO_RANKING_RE.search(clean):
+        faults.append("one_of_two_ranking_leak")
 
     percents, tokens = _extract_context_numbers(clean)
     if card_kind == "then_and_now":
