@@ -200,10 +200,16 @@ function servedBody(count: number, extra: Record<string, unknown>[] = []): Recor
 const SERVED_PROMPTS = new Set(Array.from({ length: 60 }, (_, i) => `A made-up team wins made-up cup number ${i + 1}`));
 const BANK_PROMPTS = new Set(RODEO_BANK.map((c) => c.prompt));
 
-type FetchMock = jest.Mock<Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>, [string, RequestInit?]>;
+type FetchAnswer = { ok: boolean; status: number; json: () => Promise<unknown> };
+type FetchArgs = [string, RequestInit?];
+type FetchMock = jest.Mock<Promise<FetchAnswer>, FetchArgs>;
 
 function answerWith(body: unknown, status = 200): FetchMock {
-  const mock: FetchMock = jest.fn(async () => ({ ok: status >= 200 && status < 300, status, json: async () => body }));
+  const mock: FetchMock = jest.fn<Promise<FetchAnswer>, FetchArgs>(async () => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  }));
   (globalThis as unknown as { fetch: unknown }).fetch = mock;
   return mock;
 }
