@@ -1697,8 +1697,16 @@ async def test_failed_night_reports_not_measured_instead_of_zero_and_one(monkeyp
     assert metrics["our_cards_count"] == "not measured"
     assert metrics["plain_restatement_share"] == "not measured"
 
+    class _DummyDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
     monkeypatch.setattr("app.services.llm_models.resolve_model", lambda *args, **kwargs: "gpt-4o-mini")
     monkeypatch.setattr("app.services.llm._get_client", lambda: None)
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _DummyDb())
     task_res = await guess_tasks.run_write_guess_daily_cards(now_utc=now)
     assert task_res["terminal"] == "failed"
     assert task_res["our_cards_count"] == "not measured"

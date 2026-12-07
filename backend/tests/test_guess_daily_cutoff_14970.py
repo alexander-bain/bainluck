@@ -295,3 +295,137 @@ async def test_failed_writer_stages_reason_for_morning_fallback_heartbeat_log_an
         llm_request.set_ledger(None)
         db_sess.close()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_no_client_night_stages_reason_for_morning_fallback_and_preserves_valid_draft(
+    caplog, monkeypatch
+):
+    """#15000: no-client early return stages llm_client_unavailable without overwriting a valid draft."""
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+
+    class _Ctx:
+        async def __aenter__(self):
+            return async_db
+
+        async def __aexit__(self, *args):
+            return False
+
+    today_now = datetime.now(timezone.utc)
+    target_day = gd_mod.today_pt(today_now)
+    other_day = target_day + timedelta(days=1)
+    now_evening = datetime(
+        target_day.year, target_day.month, target_day.day, 3, 0, tzinfo=timezone.utc
+    )
+    now_morning = datetime(
+        target_day.year, target_day.month, target_day.day, 8, 5, tzinfo=timezone.utc
+    )
+
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _Ctx())
+    monkeypatch.setattr(
+        "app.services.llm_models.resolve_model",
+        lambda *args, **kwargs: "gpt-4o-mini",
+    )
+    monkeypatch.setattr("app.services.llm._get_client", lambda: None)
+
+    try:
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            writer_res = await guess_tasks.run_write_guess_daily_cards(
+                target_day=target_day,
+                now_utc=now_evening,
+                client=None,
+            )
+
+        assert writer_res["terminal"] == "failed"
+        assert writer_res["reason"] == "llm_client_unavailable"
+
+        pre_row = db_sess.scalar(
+            select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+        )
+        assert pre_row is not None
+        assert pre_row.pack_json["writer_failure_reason"] == "llm_client_unavailable"
+
+        pre_quality = build_guess_quality_table(
+            editions=[pre_row],
+            entries=[],
+            end_day=target_day,
+            days=1,
+            card_ratings=[],
+        )
+        assert (
+            pre_quality["rows"][0]["layer1"]["fallback_reason"]
+            == "writer_failed:llm_client_unavailable"
+        )
+
+        from tests.test_guess_daily_auto_bank_14358 import _build_full_bank_details
+
+        sched = gd_mod.load_daily_schedule()
+        bank_details = _build_full_bank_details(
+            sched, stamp=(now_morning - timedelta(hours=1)).isoformat()
+        )
+        orig_freeze = gd_mod.get_or_freeze_daily_edition
+        monkeypatch.setattr(
+            guess_tasks,
+            "get_or_freeze_daily_edition",
+            lambda db, req_day, now_utc=None: orig_freeze(
+                db, req_day, now_utc=now_utc, schedule=sched, market_details=bank_details
+            ),
+        )
+        monkeypatch.setattr(
+            "app.utils.heartbeat.ping_heartbeat_async",
+            AsyncMock(return_value=True),
+        )
+
+        maint_res = await guess_tasks.run_guess_daily_maintenance(now_utc=now_morning)
+        assert maint_res["edition_frozen"] is True
+        assert maint_res["fallback_used"] is True
+        assert maint_res["fallback_reason"] == "writer_failed:llm_client_unavailable"
+
+        frozen_row = db_sess.scalar(
+            select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+        )
+        assert frozen_row is not None
+        post_quality = build_guess_quality_table(
+            editions=[frozen_row],
+            entries=[],
+            end_day=target_day,
+            days=1,
+            card_ratings=[],
+        )
+        assert post_quality["rows"][0]["source_kind"] == "bank_fallback"
+        assert (
+            post_quality["rows"][0]["layer1"]["fallback_reason"]
+            == "writer_failed:llm_client_unavailable"
+        )
+
+        # An already-staged valid draft for a day is left untouched when no client is built.
+        staged_entry = {"cards": [{"id": "valid-card-1"}], "spares": []}
+        await gd_mod.stage_written_daily_draft(
+            async_db,
+            other_day,
+            staged_entry,
+            written_at=now_evening - timedelta(hours=1),
+            writer_metrics={"llm_calls": 3, "cards_written": 15},
+        )
+        second_res = await guess_tasks.run_write_guess_daily_cards(
+            target_day=other_day,
+            now_utc=now_evening,
+            client=None,
+        )
+        assert second_res["terminal"] == "failed"
+        assert second_res["reason"] == "llm_client_unavailable"
+
+        kept_row = db_sess.scalar(
+            select(GuessDailyEdition).where(GuessDailyEdition.day_pt == other_day)
+        )
+        assert kept_row is not None
+        kept_pack = kept_row.pack_json
+        assert kept_pack["draft_day_entry"] == staged_entry
+        assert "writer_failure_reason" not in kept_pack
+    finally:
+        db_sess.close()
+        engine.dispose()
