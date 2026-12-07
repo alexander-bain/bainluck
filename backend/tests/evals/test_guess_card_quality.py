@@ -3,9 +3,22 @@
 import json
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
+from app.utils.guess_card_quality import (
+    Answer,
+    judge_written_card,
+    load_judge_rubric,
+)
+from app.utils.guess_card_quality_reports import (
+    build_weekly_brief_payload,
+    load_weekly_brief_prompt,
+    read_set_reports,
+    score_log_lines,
+    should_promote_candidate,
+)
 from app.utils.guess_daily_writer import card_claim_fingerprint
 from scripts.evals.guess_card_quality import (
     QuestionAgreement,
@@ -17,6 +30,7 @@ from scripts.evals.guess_card_quality import (
     render_score,
     score_day,
 )
+from scripts.evals.guess_cards_report import main as report_main
 
 DAY = date(2024, 7, 4)
 AS_OF = datetime(2024, 7, 4, 12, tzinfo=timezone.utc)
@@ -400,3 +414,261 @@ def test_archived_labels_and_copy_pairs_are_available_for_blind_grading():
         assert "expected" not in payload
         assert "review_reason" not in payload
         assert "id" not in payload["card"]
+
+
+def test_offline_and_nightly_read_one_shared_rubric_per_set(example_day, monkeypatch):
+    original = Path.read_text
+    reads = []
+
+    def read_file(path, *args, **kwargs):
+        if path.name in {"card_quality_rubric.json", "card_quality_judge_prompt.txt"}:
+            reads.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_file)
+    judge = StandIn()
+    result = score(example_day, judge)
+    assert result.percent == 100
+    assert len(judge.calls) == 15
+    assert [path.name for path in reads] == [
+        "card_quality_rubric.json",
+        "card_quality_judge_prompt.txt",
+    ]
+    assert all(path.parent.parts[-2:] == ("data", "guess") for path in reads)
+
+
+def test_nightly_reuses_the_answer_for_a_candidate_card(example_day):
+    entry, markets = example_day
+    markets[1]["description"] = "This is the cup final."
+    markets[1]["end_date"] = "2024-07-05T12:00:00Z"
+    first = entry["step_cards"]["easy"][0]
+    rubric = load_judge_rubric()
+    judge = StandIn(no={0: "facts_true_that_day"})
+    answers = judge_written_card(
+        first,
+        judge,
+        step="easy",
+        day=DAY,
+        reference_time=AS_OF,
+        market_details=markets,
+        rubric=rubric,
+    )
+    evidence = judge.calls[0][1]["markets"]["1"]
+    assert evidence["description"] == "This is the cup final."
+    assert evidence["end_date"] == "2024-07-05T12:00:00Z"
+
+    result = score(
+        example_day,
+        judge,
+        rubric=rubric,
+        prejudged={first["id"]: answers},
+        calibration={"facts_true_that_day": TRUSTED},
+    )
+    assert len(judge.calls) == 15
+    assert result.cards[0].answers == answers
+    assert result.percent == pytest.approx(100 * 14 / 15)
+    assert all(card.answers for card in result.cards)
+
+
+def test_card_judge_refuses_a_candidate_without_market_evidence(example_day):
+    judge = StandIn()
+    first = example_day[0]["step_cards"]["easy"][0]
+
+    with pytest.raises(ValueError, match="current market evidence"):
+        judge_written_card(
+            first,
+            judge,
+            step="easy",
+            day=DAY,
+            reference_time=AS_OF,
+            market_details={},
+            rubric=load_judge_rubric(),
+        )
+    assert judge.calls == []
+
+
+def test_reports_keep_answers_reasons_and_incomplete_sets(
+    example_day, tmp_path, capsys
+):
+    trusted = {"keeps_the_guess": TRUSTED}
+    scored = score(example_day, StandIn(), calibration=trusted)
+    incomplete = score(
+        example_day,
+        StandIn(no={0: "keeps_the_guess"}, fail={1: "exception"}),
+        calibration=trusted,
+    )
+    failed = incomplete.cards[0]
+    reason = 'A clue gives it away.\nA quoted "line".'
+    failed = replace(
+        failed, answers={**failed.answers, "keeps_the_guess": Answer(False, reason)}
+    )
+    incomplete = replace(incomplete, cards=(failed, *incomplete.cards[1:]))
+    student = list(score_log_lines("student", incomplete, brief_revision="base"))
+    teacher = list(score_log_lines("teacher", scored, brief_revision="base"))
+    tomorrow = list(
+        score_log_lines(
+            "teacher",
+            replace(scored, day=DAY + timedelta(days=1)),
+            brief_revision="base",
+        )
+    )
+    assert len(student) == 16 and all(len(line.splitlines()) == 1 for line in student)
+    assert all(line.startswith("guess_card_eval_card ") for line in student[:-1])
+    assert student[-1].startswith("guess_card_eval_set ")
+    card_row = json.loads(student[0].split(" ", 1)[1])
+    assert card_row["answers"]["keeps_the_guess"] == {"yes": False, "reason": reason}
+    assert (card_row["set_name"], card_row["day"], card_row["card_id"]) == (
+        "student",
+        DAY.isoformat(),
+        failed.card_id,
+    )
+    assert json.loads(student[1].split(" ", 1)[1])["judge_error"] == "client_error"
+    parsed = read_set_reports([*teacher, *student, *tomorrow, student[-1]])
+    assert len(parsed) == 3
+    assert parsed[0].percent is None
+    assert parsed[0].pass_rates["keeps_the_guess"]["answered"] == 14
+
+    logs = tmp_path / "saved.log"
+    lines = [*teacher, *student, *tomorrow]
+    logs.write_text(
+        "unrelated log\n" + "\n".join(f"worker INFO {line}" for line in lines),
+        encoding="utf-8",
+    )
+    report_main([str(logs)])
+    table = capsys.readouterr().out
+    assert "| Measure | Teacher | Student | Student with the candidate brief |" in table
+    assert "| Nights reported | 2/2 | 1/2 | 0/2 |" in table
+    assert "| Set number (mean) | 100.0% (2/2 scored) | No score | No score |" in table
+    assert "| keeps_the_guess | 30/30 (100.0%) | 13/14 (92.9%) | No answers |" in table
+
+
+def test_reader_refuses_conflicting_reruns_and_bad_counts(example_day):
+    scored = score(example_day, StandIn())
+    last = list(score_log_lines("student", scored, brief_revision="base"))[-1]
+    rerun = list(
+        score_log_lines("student", replace(scored, percent=0), brief_revision="base")
+    )[-1]
+    with pytest.raises(ValueError, match="Conflicting card eval reports"):
+        read_set_reports([last, rerun])
+    marker, raw = last.split(" ", 1)
+    invalid = json.loads(raw)
+    invalid["pass_rates"]["keeps_the_guess"]["answered"] = 0
+    with pytest.raises(ValueError, match="Invalid card eval set record"):
+        read_set_reports([f"{marker} {json.dumps(invalid)}"])
+
+
+@pytest.fixture
+def paired_nights(example_day):
+    calibration = {"facts_true_that_day": TRUSTED}
+    lines = []
+    for offset in range(3):
+        student_no = {0: "facts_true_that_day", 1: "facts_true_that_day"}
+        candidate_no = {0: "facts_true_that_day"}
+        if offset == 2:
+            student_no.update({2: "keeps_the_guess", 3: "keeps_the_guess"})
+        else:
+            candidate_no[1] = "keeps_the_guess"
+        for name, refusals, revision in (
+            ("student", student_no, "base"),
+            ("student_candidate", candidate_no, "candidate"),
+        ):
+            scored = score(example_day, StandIn(no=refusals), calibration=calibration)
+            night = replace(scored, day=DAY + timedelta(days=offset))
+            lines.extend(score_log_lines(name, night, brief_revision=revision))
+    return read_set_reports(lines)
+
+
+def test_promotion_compares_the_fluctuating_question_over_all_three_nights(
+    paired_nights,
+):
+    student, candidate = paired_nights[:2]
+    key = "keeps_the_guess"
+    assert student.pass_rates[key]["yes"] > candidate.pass_rates[key]["yes"]
+    assert should_promote_candidate(reversed(paired_nights))
+
+    last = paired_nights[-1]
+    # One more giveaway would leave the counted score higher each night,
+    # but the question's pooled rate would now be below the baseline.
+    rates = last.pass_rates | {
+        key: {"yes": 14, "answered": 15, "percent": 100 * 14 / 15}
+    }
+    assert not should_promote_candidate(
+        [*paired_nights[:-1], replace(last, pass_rates=rates)]
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "tie",
+        "no score",
+        "missing set",
+        "gap",
+        "new brief",
+        "new rubric",
+        "missing answer",
+    ),
+)
+def test_promotion_requires_three_comparable_complete_nights(paired_nights, fault):
+    last = paired_nights[-1]
+    if fault == "tie":
+        paired_nights[-1] = replace(last, percent=paired_nights[-2].percent)
+    elif fault == "no score":
+        paired_nights[-1] = replace(last, percent=None)
+    elif fault == "missing set":
+        paired_nights.pop()
+    elif fault == "gap":
+        paired_nights[-2:] = [
+            replace(r, day=r.day + timedelta(days=1)) for r in paired_nights[-2:]
+        ]
+    elif fault == "new brief":
+        paired_nights[-1] = replace(last, brief_revision="edited")
+    elif fault == "new rubric":
+        paired_nights[-1] = replace(last, rubric_version="another version")
+    elif fault == "missing answer":
+        rates = last.pass_rates | {
+            "worth_guessing": {"yes": 14, "answered": 14, "percent": 100}
+        }
+        paired_nights[-1] = replace(last, pass_rates=rates)
+
+    assert not should_promote_candidate(paired_nights)
+
+
+def test_weekly_prompt_has_only_the_weeks_student_failures(example_day, tmp_path):
+    failed = score(example_day, StandIn(no={0: "worth_guessing"}))
+    passed = score(example_day, StandIn())
+    entry, markets = example_day
+    without_first = {key: value for key, value in markets.items() if key != 1}
+    missing_evidence = score(
+        (entry, without_first), StandIn(no={0: "facts_true_that_day"})
+    )
+    starts = DAY - timedelta(days=6)
+    lines = []
+    for name, result, day in (
+        ("student", failed, starts - timedelta(days=1)),
+        ("student", passed, starts),
+        ("student", missing_evidence, starts + timedelta(days=1)),
+        ("student_candidate", failed, DAY),
+        ("teacher", failed, DAY),
+        ("student", failed, DAY),
+        ("student", failed, DAY + timedelta(days=1)),
+    ):
+        lines.extend(
+            score_log_lines(name, replace(result, day=day), brief_revision="brief")
+        )
+    path = tmp_path / "writer_brief.md"
+    path.write_text("Use subjects a casual fan knows.", encoding="utf-8")
+
+    prompt = load_weekly_brief_prompt()
+    assert "at most three edits" in prompt and '"fault"' in prompt
+    payload = build_weekly_brief_payload(
+        [*lines, *lines], week_ending=DAY, brief_path=path
+    )
+    assert payload["week_start"] == starts.isoformat()
+    assert payload["week_end"] == DAY.isoformat()
+    assert payload["current_brief"] == "Use subjects a casual fan knows."
+    assert len(payload["failed_cards"]) == 1
+    (card,) = payload["failed_cards"]
+    assert card["card"]["prompt"] == "Juniper wins the cup"
+    assert card["card_id"] == "made-up-1"
+    assert card["judge_reasons"] == {"worth_guessing": "A fixture judgment."}
