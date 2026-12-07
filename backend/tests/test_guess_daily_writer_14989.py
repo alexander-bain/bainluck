@@ -348,6 +348,99 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
     assert metrics["rejections"].get("duplicate_day_subject") == 1
 
 
+def test_award_year_word_does_not_collide_rookie_vs_person_of_the_year_14989():
+    from app.utils.guess_daily_writer import _card_subject_keys
+
+    now = _fixed_now()
+    target_day = now.date() + timedelta(days=1)
+    future_iso = (now + timedelta(days=90)).isoformat()
+    stamp = (now - timedelta(hours=1)).isoformat()
+
+    details = {
+        960001: _detail_for(
+            960001,
+            [("Yes", 0.62), ("No", 0.38)],
+            stamp=stamp,
+            name="Will Cooper Flagg win Rookie of the Year?",
+            resolution_date=future_iso,
+        ),
+        960002: _detail_for(
+            960002,
+            [("Yes", 0.41), ("No", 0.59)],
+            stamp=stamp,
+            name="Will Taylor Swift be named Time Person of the Year?",
+            resolution_date=future_iso,
+        ),
+        960003: _detail_for(
+            960003,
+            [("Yes", 0.52), ("No", 0.48)],
+            stamp=stamp,
+            name="Will Sam Altman be named Person of the Year?",
+            resolution_date=future_iso,
+        ),
+    }
+
+    rookie_card = {
+        "kind": "side",
+        "topic": "Sports",
+        "emoji": "🏀",
+        "extras": ["🏆", "🔥"],
+        "prompt": "Cooper Flagg wins Rookie of the Year",
+        "short": "Flagg Rookie of the Year",
+        "context": "Drafted first overall out of Duke in June.",
+        "source": {"market_id": 960001, "outcome_name": "Yes"},
+    }
+    person_card_a = {
+        "kind": "side",
+        "topic": "Stars",
+        "emoji": "📰",
+        "extras": ["🌟", "🏅"],
+        "prompt": "Time honors an entertainer for Person of the Year",
+        "short": "Person of the Year",
+        "context": "The magazine announces its annual choice every December.",
+        "source": {"market_id": 960002, "outcome_name": "Yes"},
+    }
+    person_card_b = {
+        "kind": "side",
+        "topic": "Odd stuff",
+        "emoji": "💼",
+        "extras": ["📣", "🏛️"],
+        "prompt": "A tech executive wins Person of the Year",
+        "short": "Person of the Year",
+        "context": "Editorial boards finalize the shortlist in late fall.",
+        "source": {"market_id": 960003, "outcome_name": "Yes"},
+    }
+
+    rookie_keys = _card_subject_keys(rookie_card, details)
+    person_a_keys = _card_subject_keys(person_card_a, details)
+    assert "year" not in rookie_keys
+    assert "year" not in person_a_keys
+    assert validate_written_card(
+        person_card_a,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed=target_day.isoformat(),
+        played_fps=set(),
+        used_market_ids={960001},
+        used_subject_keys=rookie_keys,
+    )
+
+    r_dup: list[str] = []
+    assert not validate_written_card(
+        person_card_b,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed=target_day.isoformat(),
+        played_fps=set(),
+        used_market_ids={960001, 960002},
+        used_subject_keys=rookie_keys | person_a_keys,
+        reasons_out=r_dup,
+    )
+    assert r_dup == ["duplicate_day_subject"]
+
+
 def test_writer_instructions_carry_context_subject_event_name_and_price_rules_14989():
     msgs = _build_writer_messages(
         target_day=_fixed_now().date() + timedelta(days=1),

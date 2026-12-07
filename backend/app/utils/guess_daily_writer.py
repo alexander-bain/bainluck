@@ -335,6 +335,8 @@ _SUBJECT_GENERIC_PHRASES: frozenset[str] = frozenset(
         "grammys",
         "emmy",
         "emmys",
+        "year",
+        "years",
     }
 )
 
