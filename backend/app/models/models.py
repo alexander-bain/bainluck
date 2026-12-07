@@ -4072,7 +4072,12 @@ class GuessUserGame(Base):
             "game_kind",
             "completed_at",
         ),
-        Index("ix_guess_user_games_day_board_entry", "day_pt", "board_entry_id"),
+        Index(
+            "ix_guess_user_games_board_entry_id",
+            "board_entry_id",
+            postgresql_where=text("board_entry_id IS NOT NULL"),
+            sqlite_where=text("board_entry_id IS NOT NULL"),
+        ),
     )
 
 
@@ -4098,12 +4103,8 @@ class GuessUserAnswer(Base):
     card_index: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     card_id: Mapped[str] = mapped_column(String(80), nullable=False)
     card_kind: Mapped[str] = mapped_column(String(24), nullable=False)
-    market_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("futures_markets.id", ondelete="SET NULL"), nullable=True
-    )
-    outcome_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("futures_outcomes.id", ondelete="SET NULL"), nullable=True
-    )
+    market_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    outcome_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     topic: Mapped[str] = mapped_column(String(40), nullable=False)
     categories_snapshot: Mapped[list] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"),
@@ -4135,6 +4136,12 @@ class GuessUserAnswer(Base):
             "answered_at",
         ),
         Index("ix_guess_user_answers_user_answered", "user_id", "answered_at"),
+        Index(
+            "ix_guess_user_answers_market_id",
+            "market_id",
+            postgresql_where=text("market_id IS NOT NULL"),
+            sqlite_where=text("market_id IS NOT NULL"),
+        ),
     )
 
 

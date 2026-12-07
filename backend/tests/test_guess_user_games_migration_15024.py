@@ -110,6 +110,16 @@ def test_guess_user_games_answers_models_and_privacy_boundary():
     }
     assert GuessUserAnswer.__table__.c.market_id.nullable is True
     assert GuessUserAnswer.__table__.c.outcome_id.nullable is True
+    assert len(GuessUserAnswer.__table__.c.market_id.foreign_keys) == 0
+    assert len(GuessUserAnswer.__table__.c.outcome_id.foreign_keys) == 0
+    assert {fk.column.table.name for fk in GuessUserGame.__table__.c.board_entry_id.foreign_keys} == {
+        "guess_group_entries"
+    }
+    game_index_names = {idx.name for idx in GuessUserGame.__table__.indexes}
+    assert "ix_guess_user_games_board_entry_id" in game_index_names
+    assert "ix_guess_user_games_day_board_entry" not in game_index_names
+    ans_index_names = {idx.name for idx in GuessUserAnswer.__table__.indexes}
+    assert "ix_guess_user_answers_market_id" in ans_index_names
 
 
 def test_alembic_single_head_includes_guess_user_games_answers_15024():
@@ -149,6 +159,19 @@ def test_guess_user_games_answers_upgrade_downgrade_and_constraints_sqlite(monke
         insp = inspect(conn)
         assert "guess_user_games" in insp.get_table_names()
         assert "guess_user_answers" in insp.get_table_names()
+        ans_fks = {fk["referred_table"] for fk in insp.get_foreign_keys("guess_user_answers")}
+        assert ans_fks == {"guess_user_games", "users"}
+        assert {idx["name"] for idx in insp.get_indexes("guess_user_games")} >= {
+            "ix_guess_user_games_board_entry_id",
+            "ix_guess_user_games_user_kind_completed",
+            "uq_guess_user_games_user_day_daily",
+            "uq_guess_user_games_user_kind_client_id",
+        }
+        assert {idx["name"] for idx in insp.get_indexes("guess_user_answers")} >= {
+            "ix_guess_user_answers_market_id",
+            "ix_guess_user_answers_user_answered",
+            "ix_guess_user_answers_user_kind_answered",
+        }
 
         # 1. Daily game succeeds; duplicate daily for same (user_id, day_pt) rejected.
         conn.execute(

@@ -103,9 +103,11 @@ def upgrade() -> None:
         ["user_id", "game_kind", "completed_at"],
     )
     op.create_index(
-        "ix_guess_user_games_day_board_entry",
+        "ix_guess_user_games_board_entry_id",
         "guess_user_games",
-        ["day_pt", "board_entry_id"],
+        ["board_entry_id"],
+        postgresql_where=sa.text("board_entry_id IS NOT NULL"),
+        sqlite_where=sa.text("board_entry_id IS NOT NULL"),
     )
 
     op.create_table(
@@ -128,18 +130,8 @@ def upgrade() -> None:
         sa.Column("card_index", sa.SmallInteger(), nullable=False),
         sa.Column("card_id", sa.String(length=80), nullable=False),
         sa.Column("card_kind", sa.String(length=24), nullable=False),
-        sa.Column(
-            "market_id",
-            sa.Integer(),
-            sa.ForeignKey("futures_markets.id", ondelete="SET NULL"),
-            nullable=True,
-        ),
-        sa.Column(
-            "outcome_id",
-            sa.Integer(),
-            sa.ForeignKey("futures_outcomes.id", ondelete="SET NULL"),
-            nullable=True,
-        ),
+        sa.Column("market_id", sa.Integer(), nullable=True),
+        sa.Column("outcome_id", sa.Integer(), nullable=True),
         sa.Column("topic", sa.String(length=40), nullable=False),
         sa.Column(
             "categories_snapshot",
@@ -177,15 +169,23 @@ def upgrade() -> None:
         "guess_user_answers",
         ["user_id", "answered_at"],
     )
+    op.create_index(
+        "ix_guess_user_answers_market_id",
+        "guess_user_answers",
+        ["market_id"],
+        postgresql_where=sa.text("market_id IS NOT NULL"),
+        sqlite_where=sa.text("market_id IS NOT NULL"),
+    )
 
 
 def downgrade() -> None:
     """Drop guess_user_answers and guess_user_games tables."""
+    op.drop_index("ix_guess_user_answers_market_id", table_name="guess_user_answers")
     op.drop_index("ix_guess_user_answers_user_answered", table_name="guess_user_answers")
     op.drop_index("ix_guess_user_answers_user_kind_answered", table_name="guess_user_answers")
     op.drop_table("guess_user_answers")
 
-    op.drop_index("ix_guess_user_games_day_board_entry", table_name="guess_user_games")
+    op.drop_index("ix_guess_user_games_board_entry_id", table_name="guess_user_games")
     op.drop_index("ix_guess_user_games_user_kind_completed", table_name="guess_user_games")
     op.drop_index("uq_guess_user_games_user_kind_client_id", table_name="guess_user_games")
     op.drop_index("uq_guess_user_games_user_day_daily", table_name="guess_user_games")
