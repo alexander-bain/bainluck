@@ -32,9 +32,9 @@
           "unit": "copy reviews"
         },
         {
-          "path": "backend/scripts/evals/guess_cards/gold.json",
-          "selector": ["owner_ratings", "cases"],
-          "unit": "labeled cards"
+          "path": "backend/scripts/evals/guess_cards/owner_card_ratings.json",
+          "selector": ["rows"],
+          "unit": "owner ratings"
         }
       ]
     },

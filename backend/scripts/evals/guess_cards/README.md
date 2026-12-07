@@ -35,8 +35,8 @@ other cards still get their results and the set has no number. Use
   from the retired Dec 7 writer set. It also includes twelve past hand-written
   revisions with both versions, and two pulled cards. Keep both
   sides of a revision together when setting aside cards to check the judge.
-  The owner's ratings can supply more examples when handed over. A thumb is an
-  overall rating. Attach a yes or no only where the reviewer judged that question.
+  A thumb is an overall rating. Attach a yes or no only where the reviewer
+  judged that question.
 - The Checker's 56 labels come from the machine-written set review, the Dec 3
   Daily and the Dec 4 Daily. `checker_review.labels` joins them by
   `YYYY-MM-DD/card-id`. Fable's labels come from the existing writer reviews and
@@ -135,3 +135,23 @@ client, rng=Random(seed))` from `scripts.evals.guess_card_comparison`. Pass the
 two sets' card templates. The judge sees the playable copy of each shared
 single-market pair in seeded random order. The first set's win rate gives a
 tie half credit and reports unjudged markets separately.
+
+## Owner ratings
+
+`owner_card_ratings.json` preserves the 160 hash-only rows from Call 189.
+`gold.json` records the archived card IDs joined by statement hash. The join
+uses the primary cards from the pinned hand-written days, the Dec 5 and
+retired Dec 7 writer cards, and the Rodeo bank at `39812bdd18`.
+
+The set log carries its statement hashes. The scoreboard prints **owner good**
+first when at least ten cards match a rating, followed by the rates and counts
+by the owner's topic. The statement is lowercased, runs outside ASCII a–z
+and 0–9 become one space, and the trimmed string is hashed with SHA-256.
+The first 16 hex digits identify the statement. A repeated rating for the same
+statement and verdict counts once and keeps all explicitly tapped reasons.
+
+Use `owner_agreement_from_gold(judged_by_hash)` and `render_owner_agreement` to
+report the judge against the owner's labels. The owner's good rating is a yes
+on all four taste questions. A meh or bad rating contributes a no on each
+question represented by a tapped reason. The report uses only joined cards with
+both answers and shows the twenty-card, 90% trust threshold for each question.

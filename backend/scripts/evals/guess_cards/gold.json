@@ -681,9 +681,331 @@
     ]
   },
   "owner_ratings": {
-    "source": "https://github.com/alexander-bain/bainluck/issues/14971",
-    "status": "awaiting_handoff",
-    "cases": []
+    "source": "https://github.com/alexander-bain/bainluck/issues/14971#issuecomment-7492874019",
+    "status": "rated",
+    "cases": [],
+    "ratings_file": "owner_card_ratings.json",
+    "rodeo_bank": {
+      "commit": "39812bdd185540c20a73d3e09feeac8eb719638c",
+      "path": "frontend/lib/guess/rodeoBank.ts"
+    },
+    "joined": {
+      "03ee032a25d30ab5": [
+        "rodeo/r013"
+      ],
+      "04ef0ee91f3a5242": [
+        "2026-11-28/h1"
+      ],
+      "0661bc0a177ba5b9": [
+        "rodeo/r070"
+      ],
+      "0c54253efd4cfb1b": [
+        "2026-11-29/h3"
+      ],
+      "0d9ba661e52ff6c3": [
+        "rodeo/r077"
+      ],
+      "10264dd109d5f6e7": [
+        "rodeo/r062"
+      ],
+      "117e1d4ba908eb60": [
+        "rodeo/r031"
+      ],
+      "12751737128517ce": [
+        "2026-12-04/h3"
+      ],
+      "1940522de3a62e46": [
+        "2026-12-02/h4"
+      ],
+      "1da0a4e9daf61900": [
+        "2026-12-01/h3"
+      ],
+      "21fb9446d3dfd7c9": [
+        "2026-12-05/w_m_413fac1da41e"
+      ],
+      "232fe29f044155fe": [
+        "rodeo/r044"
+      ],
+      "237b3cd54ef78d64": [
+        "2026-12-05/w_h_a51520f47546"
+      ],
+      "2428d6fcddf31ae1": [
+        "2026-12-05/w_m_61bc831daec7"
+      ],
+      "259eec8cd7276e13": [
+        "2026-12-03/h2"
+      ],
+      "25d21a1d3486a805": [
+        "rodeo/r014"
+      ],
+      "2e79d7af8b2944f6": [
+        "2026-12-01/h2"
+      ],
+      "2f7776ceff2ece26": [
+        "rodeo/r050"
+      ],
+      "3b9bb95fafbab50c": [
+        "rodeo/r065"
+      ],
+      "42f305de58f8f794": [
+        "rodeo/r078"
+      ],
+      "43145b363db32b43": [
+        "2026-12-05/w_h_4b63b280b410"
+      ],
+      "4415322f3608301c": [
+        "2026-12-04/h2"
+      ],
+      "48de9368cb88dfef": [
+        "2026-12-03/h1"
+      ],
+      "49d34f80268becfe": [
+        "2026-12-04/h5"
+      ],
+      "4c696f452140f629": [
+        "rodeo/r023"
+      ],
+      "4c75bc28cf28f3e4": [
+        "rodeo/r075"
+      ],
+      "4d49f78f410ca4f5": [
+        "rodeo/r047"
+      ],
+      "5364f57cf35662a7": [
+        "rodeo/r048"
+      ],
+      "56d07b7d1654daf5": [
+        "2026-12-05/w_h_34fe1f165833"
+      ],
+      "583e3c6411e2e562": [
+        "2026-11-29/h1"
+      ],
+      "58618dfae4fc5a9d": [
+        "2026-12-02/h1"
+      ],
+      "5ae0f60fa3670d4c": [
+        "2026-11-29/h5"
+      ],
+      "5d7a7c7fd2471d3c": [
+        "rodeo/r068"
+      ],
+      "6032cb222508f6ac": [
+        "rodeo/r025"
+      ],
+      "618426ee8c49f9d3": [
+        "rodeo/r042"
+      ],
+      "6394a84339b1042f": [
+        "rodeo/r032"
+      ],
+      "64854bc14f1b0c3f": [
+        "rodeo/r004"
+      ],
+      "66f7663e70fb7a79": [
+        "2026-11-30/h5"
+      ],
+      "676f56cf47bfa5f8": [
+        "rodeo/r063"
+      ],
+      "6a89216de9ae64a9": [
+        "2026-11-30/h2"
+      ],
+      "6bb1f7e1e9b29e3b": [
+        "2026-11-30/h4"
+      ],
+      "6c0afeca3b2b39bb": [
+        "2026-12-04/h4"
+      ],
+      "6cb96d65f1a4e85e": [
+        "rodeo/r038"
+      ],
+      "6d01459be9f2f946": [
+        "rodeo/r055"
+      ],
+      "75c8ff590435b53b": [
+        "rodeo/r024"
+      ],
+      "76a529bf0cd12ff8": [
+        "rodeo/r001"
+      ],
+      "7d5d21271db6bff2": [
+        "rodeo/r028"
+      ],
+      "7f241723921a340d": [
+        "2026-11-28/h2"
+      ],
+      "7f51de611124c0e2": [
+        "rodeo/r049"
+      ],
+      "84956742a95cc0d0": [
+        "rodeo/r012"
+      ],
+      "84fcb7425a096d57": [
+        "rodeo/r008"
+      ],
+      "884a8346bd8a12d9": [
+        "rodeo/r030"
+      ],
+      "88e6f48f9a84190a": [
+        "2026-11-29/h2"
+      ],
+      "89103ca0fda8213b": [
+        "rodeo/r051"
+      ],
+      "8ccb17c38ff55053": [
+        "rodeo/r027"
+      ],
+      "8d8376d5c52c91ed": [
+        "rodeo/r071"
+      ],
+      "8df2ea4282c0a1c2": [
+        "rodeo/r064"
+      ],
+      "8f6ef89b45d6cf23": [
+        "rodeo/r015"
+      ],
+      "92986483aa9744f7": [
+        "rodeo/r046"
+      ],
+      "938c324aadd30c26": [
+        "rodeo/r072"
+      ],
+      "9563e22a5390b9c3": [
+        "rodeo/r073"
+      ],
+      "96b172d3451b36d8": [
+        "rodeo/r022"
+      ],
+      "96d0224f8d53243c": [
+        "rodeo/r076"
+      ],
+      "96d3c821cbfc959f": [
+        "2026-12-05/w_e_b89237e9281b"
+      ],
+      "96f6c80ef31ef34a": [
+        "rodeo/r018"
+      ],
+      "98e1d1eddecd9630": [
+        "rodeo/r002"
+      ],
+      "99226b20e6360eab": [
+        "2026-12-01/h4"
+      ],
+      "99da190fb83ef31b": [
+        "2026-12-03/h3"
+      ],
+      "9a8458dd81b2e1ee": [
+        "rodeo/r040"
+      ],
+      "9cfd284b0f8fdb13": [
+        "rodeo/r054"
+      ],
+      "9eb4d58dec2ec85f": [
+        "2026-12-04/h1"
+      ],
+      "a2264df0762597f2": [
+        "2026-12-05/w_e_fe69c64be364"
+      ],
+      "a25621d357c7d849": [
+        "rodeo/r043"
+      ],
+      "a386bc36de2d34ea": [
+        "2026-12-03/h4"
+      ],
+      "b110ed8120f1568b": [
+        "2026-12-05/w_h_29f950de59c9"
+      ],
+      "b15c503c7bf97c3b": [
+        "rodeo/r057"
+      ],
+      "b3afe7196949526a": [
+        "2026-11-28/h4"
+      ],
+      "b85c4afeeda40672": [
+        "rodeo/r066"
+      ],
+      "b9cc3d1b435120e4": [
+        "rodeo/r045"
+      ],
+      "ba55030c5bfe3c5d": [
+        "rodeo/r003"
+      ],
+      "bb6841f9e4aa181c": [
+        "rodeo/r037"
+      ],
+      "c09ad2fe3795de6d": [
+        "rodeo/r026"
+      ],
+      "c2971a10b4813e1c": [
+        "rodeo/r039"
+      ],
+      "c29e235bd1c3eaef": [
+        "rodeo/r016"
+      ],
+      "c2b64003cd8e94c4": [
+        "2026-12-05/w_e_07de51575cb4"
+      ],
+      "c358b64d02538843": [
+        "2026-12-05/w_m_8ea06612498b"
+      ],
+      "c3b3f16d63bb61e2": [
+        "rodeo/r019"
+      ],
+      "c4cbbf677ea33401": [
+        "rodeo/r010"
+      ],
+      "c68fd3097ea8dc84": [
+        "2026-11-28/h5"
+      ],
+      "c77121d86db02b46": [
+        "rodeo/r041"
+      ],
+      "c8502469a0319c7c": [
+        "rodeo/r061"
+      ],
+      "ca9a08dcf50832b0": [
+        "rodeo/r017"
+      ],
+      "ce1930b4bcb8f6c9": [
+        "2026-12-05/w_h_457b3e153318"
+      ],
+      "d1acfb95d5647ee0": [
+        "2026-12-05/w_e_cc54d5d2c0fd"
+      ],
+      "d2f0b0320ae48f30": [
+        "2026-12-03/h5"
+      ],
+      "d4c1e07fcfe1ea23": [
+        "rodeo/r009"
+      ],
+      "d7a5a57441e86858": [
+        "rodeo/r011"
+      ],
+      "d820e9956e237606": [
+        "rodeo/r035"
+      ],
+      "deab1b667ecbee12": [
+        "rodeo/r006"
+      ],
+      "e30560d07bace92a": [
+        "rodeo/r005"
+      ],
+      "e9a573b191cfad69": [
+        "rodeo/r034"
+      ],
+      "eb2d0066f2642f8e": [
+        "rodeo/r007"
+      ],
+      "ee4a4144fbc03f58": [
+        "2026-12-02/h5"
+      ],
+      "eee739d11be6096a": [
+        "rodeo/r029"
+      ],
+      "fc5a008f5d5bd687": [
+        "2026-12-01/h1"
+      ]
+    }
   },
   "hand_written_edits": {
     "source": "https://github.com/alexander-bain/bainluck/pull/14986",
