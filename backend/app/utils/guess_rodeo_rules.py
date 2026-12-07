@@ -7,6 +7,7 @@ Pure module: no database, network, or model imports. Mirrors Call 174 and
 
 from __future__ import annotations
 
+from datetime import datetime
 import math
 import re
 from typing import Any, Mapping, Optional
@@ -64,6 +65,57 @@ _COLON_LABEL_RE = re.compile(r"^[^:]{1,60}:\s+\S")
 _SENTENCE_SPLIT_RE = re.compile(
     r"(?<!\bU\.S)(?<!\bU\.K)(?<!\bD\.C)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)"
     r"[.!]\s+[A-Za-z0-9\"'(]"
+)
+
+_YEAR_RE = re.compile(r"\b(20\d{2})\b")
+_RELATIVE_TIME_RE = re.compile(
+    r"\b(?:this\s+(?:season|week|month|year)|next\s+(?:game|match|week|month|year|round)|tonight|today|tomorrow)\b",
+    re.I,
+)
+_NOMINEE_MARKET_RE = re.compile(r"\bnominees?\b|\bnominated\b", re.I)
+_WINNER_MARKET_RE = re.compile(r"\bwins?\b|\bwinner\b", re.I)
+_STAGE_PLAYOFFS_RE = re.compile(r"\bplayoffs?\b", re.I)
+_STAGE_FINAL_RE = re.compile(r"\bfinals?\b", re.I)
+_STAGE_CHAMPIONSHIP_RE = re.compile(r"\bchampionship\b", re.I)
+_CHAMPION_IN_MARKET_RE = re.compile(r"\bchampion(?:ship)?\b", re.I)
+_REASON_CONSEQUENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r",\s*(?:leading\s+to|resulting\s+in|causing|triggering|sparking)\b", re.I),
+    re.compile(r"\bbecause\s+of\b", re.I),
+    re.compile(r"\bdue\s+to\b", re.I),
+    re.compile(r"\bfor\s+(?:their|his|her|its)\s+[a-z]+\b", re.I),
+)
+_MONTH_TO_ALIASES: dict[str, tuple[str, ...]] = {
+    "january": ("january", "jan"),
+    "february": ("february", "feb"),
+    "march": ("march", "mar"),
+    "april": ("april", "apr"),
+    "may": ("may",),
+    "june": ("june", "jun"),
+    "july": ("july", "jul"),
+    "august": ("august", "aug"),
+    "september": ("september", "sep", "sept"),
+    "october": ("october", "oct"),
+    "november": ("november", "nov"),
+    "december": ("december", "dec"),
+}
+_MONTH_LOOKUP: dict[str, tuple[str, ...]] = {
+    alias: aliases for aliases in _MONTH_TO_ALIASES.values() for alias in aliases
+}
+_CALENDAR_DATE_RE = re.compile(
+    r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?\s+(\d{1,2})(?:\s*,?\s*(20\d{2}))?\b",
+    re.I,
+)
+_AT_LEAST_RUNG_RE = re.compile(r"(?:\bat\s+least\b|\b\d+\+\b)", re.I)
+_AT_LEAST_IN_PROMPT_RE = re.compile(r"(?:\bat\s+least\b|\bor\s+more\b)", re.I)
+_BEFORE_RUNG_RE = re.compile(r"\bbefore\b", re.I)
+_BY_RUNG_RE = re.compile(r"\b(?:by|through|until)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|20\d{2})", re.I)
+_BY_OR_BEFORE_PROMPT_RE = re.compile(r"\b(?:by|before|through|until)\b", re.I)
+_ON_EXACT_DATE_RE = re.compile(
+    r"\bon\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2}\b",
+    re.I,
 )
 
 _VENUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -240,5 +292,99 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
     for rule_id, pattern in _COPY_BAN_PATTERNS:
         if pattern.search(combined):
             faults.append(rule_id)
+
+    return faults
+
+
+def _coerce_dt_year(value: Any) -> Optional[str]:
+    if isinstance(value, datetime):
+        return str(value.year)
+    if isinstance(value, str) and value.strip():
+        match = _YEAR_RE.search(value)
+        if match:
+            return match.group(1)
+    return None
+
+
+def statement_market_faults(
+    prompt: Any,
+    *,
+    market_name: str,
+    outcome_name: str = "",
+    resolution_date: Any = None,
+    event_commence_time: Any = None,
+    is_cumulative_date_ladder: bool = False,
+) -> list[str]:
+    """Check statement facts against its market/outcome inputs (#14919, 6:39 PM PT)."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return []
+    prompt_clean = re.sub(r"\s+", " ", prompt.strip())
+    source_text = f"{market_name or ''} {outcome_name or ''}".strip()
+    faults: list[str] = []
+
+    # 1. Every year in the statement must come from the market, outcome, resolution date, or event date.
+    allowed_years = set(_YEAR_RE.findall(source_text))
+    for dt_val in (resolution_date, event_commence_time):
+        yr = _coerce_dt_year(dt_val)
+        if yr is not None:
+            allowed_years.add(yr)
+    for year in _YEAR_RE.findall(prompt_clean):
+        if year not in allowed_years:
+            faults.append("invented_year")
+            break
+
+    # 2. No relative time phrases ("this season", "next game", "tonight", "this week").
+    if _RELATIVE_TIME_RE.search(prompt_clean):
+        faults.append("relative_time")
+
+    # 3. A dated market (or dated outcome) keeps its calendar month + day in the statement.
+    prompt_lower = prompt_clean.lower()
+    for m_match in _CALENDAR_DATE_RE.finditer(source_text):
+        month_tok = m_match.group(1).lower().rstrip(".")
+        day_tok = str(int(m_match.group(2)))
+        aliases = _MONTH_LOOKUP.get(month_tok, (month_tok,))
+        if not any(
+            re.search(rf"\b{re.escape(alias)}\.?\s+{day_tok}\b", prompt_lower)
+            for alias in aliases
+        ):
+            faults.append("missing_market_date")
+            break
+
+    # 4. Rung words ("at least", "before", "by") and date-ladder prepositions stay honest.
+    if _AT_LEAST_RUNG_RE.search(source_text) and not _AT_LEAST_IN_PROMPT_RE.search(prompt_clean):
+        faults.append("missing_rung_word")
+    elif _BEFORE_RUNG_RE.search(source_text) and not _BEFORE_RUNG_RE.search(prompt_clean):
+        faults.append("missing_rung_word")
+    elif (
+        _BY_RUNG_RE.search(source_text)
+        or (is_cumulative_date_ladder and _CALENDAR_DATE_RE.search(outcome_name or ""))
+    ):
+        if _ON_EXACT_DATE_RE.search(prompt_clean):
+            faults.append("wrong_rung_preposition")
+        elif not _BY_OR_BEFORE_PROMPT_RE.search(prompt_clean):
+            faults.append("missing_rung_word")
+
+    # 5. Do not invent "playoffs", "final", or "championship" absent from the market/outcome name.
+    if _STAGE_PLAYOFFS_RE.search(prompt_clean) and not _STAGE_PLAYOFFS_RE.search(source_text):
+        faults.append("invented_stage")
+    elif _STAGE_FINAL_RE.search(prompt_clean) and not _STAGE_FINAL_RE.search(source_text):
+        faults.append("invented_stage")
+    elif _STAGE_CHAMPIONSHIP_RE.search(prompt_clean) and not _CHAMPION_IN_MARKET_RE.search(source_text):
+        faults.append("invented_stage")
+
+    # 6. No invented clause of reason or consequence.
+    for pat in _REASON_CONSEQUENCE_PATTERNS:
+        m = pat.search(prompt_clean)
+        if m and m.group(0).strip(" ,").lower() not in source_text.lower():
+            faults.append("added_reason_or_consequence")
+            break
+
+    # 7. Nomination markets ("Oscar nominees...") must not be written as winning the award.
+    if (
+        _NOMINEE_MARKET_RE.search(market_name or "")
+        and not _WINNER_MARKET_RE.search(market_name or "")
+        and _WINNER_MARKET_RE.search(prompt_clean)
+    ):
+        faults.append("nominee_written_as_winner")
 
     return faults
