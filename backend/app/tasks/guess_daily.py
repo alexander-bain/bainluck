@@ -30,6 +30,13 @@ from app.utils.guess_daily_writer import (
     write_guess_daily_day,
 )
 
+try:
+    from celery.exceptions import SoftTimeLimitExceeded
+except ImportError:  # pragma: no cover - slim test envs without celery
+
+    class SoftTimeLimitExceeded(BaseException):
+        """Fallback when celery is not installed."""
+
 logger = logging.getLogger(__name__)
 
 
@@ -109,10 +116,10 @@ async def run_write_guess_daily_cards(
 
         sl_model = resolve_model("guess_daily_second_look", today=now.date())
         if MODELS[sl_model].provider == "anthropic":
-            from app.utils.discover_fun_scout import build_scout_anthropic_client
+            from app.utils.guess_daily_writer import build_writer_anthropic_client
 
             try:
-                second_look_client = build_scout_anthropic_client()
+                second_look_client = build_writer_anthropic_client()
             except Exception as exc:
                 logger.error("guess_daily_second_look_error unavailable: %s", exc)
                 second_look_client = None
@@ -123,23 +130,65 @@ async def run_write_guess_daily_cards(
             if second_look_client is None:
                 logger.error("guess_daily_second_look_error client unavailable")
 
-    # Point 5: read candidates & played claims, close DB session, THEN call model.
-    async with get_task_session() as db:
-        played_fps = await collect_all_played_fingerprints(db, day)
-        candidates, market_details = await load_candidate_markets_for_writer(
-            db, reference_time=now, target_day=day, played_fps=played_fps
-        )
+    try:
+        # Point 5: read candidates & played claims, close DB session, THEN call model.
+        async with get_task_session() as db:
+            played_fps = await collect_all_played_fingerprints(db, day)
+            candidates, market_details = await load_candidate_markets_for_writer(
+                db, reference_time=now, target_day=day, played_fps=played_fps
+            )
 
-    day_entry, metrics = await write_guess_daily_day(
-        target_day=day,
-        candidates=candidates,
-        market_details=market_details,
-        played_fps=played_fps,
-        reference_time=now,
-        client=client,
-        second_look_client=second_look_client,
-        today=now.date(),
-    )
+        day_entry, metrics = await write_guess_daily_day(
+            target_day=day,
+            candidates=candidates,
+            market_details=market_details,
+            played_fps=played_fps,
+            reference_time=now,
+            client=client,
+            second_look_client=second_look_client,
+            today=now.date(),
+        )
+    except SoftTimeLimitExceeded:
+        reason = "soft_time_limit_exceeded"
+        timeout_metrics: dict[str, Any] = {
+            "stopped_reason": reason,
+            "cards_written": 0,
+            "spares_written": 0,
+            "our_cards_count": "not measured",
+            "plain_restatement_share": "not measured",
+            "llm_calls": 0,
+            "writer_prompt_tokens": 0,
+            "writer_completion_tokens": 0,
+            "writer_total_tokens": 0,
+            "writer_cost_usd": 0.0,
+            "second_look_prompt_tokens": 0,
+            "second_look_completion_tokens": 0,
+            "second_look_total_tokens": 0,
+            "second_look_cost_usd": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0,
+        }
+        logger.error(
+            "write_guess_daily_cards FAILED for %s PT: reason=%s",
+            day.isoformat(),
+            reason,
+        )
+        async with get_task_session() as db:
+            await stage_written_daily_failure(
+                db,
+                day,
+                reason=reason,
+                written_at=now,
+                writer_metrics=timeout_metrics,
+            )
+        return {
+            "terminal": "failed",
+            "reason": reason,
+            "target_day": day.isoformat(),
+            **timeout_metrics,
+        }
     if day_entry is None:
         reason = metrics.get("stopped_reason") or "insufficient_valid_cards"
         logger.error(

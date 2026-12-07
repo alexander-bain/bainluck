@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.ext.compiler import compiles
 
 from app.services.llm_models import MODELS, STRONGEST_MODEL, chat_request_kwargs, default_model_for_task, resolve_model
 from app.services.llm_request import MemoryBudgetLedger, _anthropic_payload, set_ledger
@@ -89,7 +93,7 @@ def test_writer_and_second_look_default_to_strongest_and_budget_683a():
     assert WRITER_MAX_OUTPUT_TOKENS == 24_000
     assert WRITER_STEP_MAX_OUTPUT_TOKENS == {"easy": 24_000, "medium": 28_000, "hard": 24_000}
     assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 32_000
-    assert SECOND_LOOK_MAX_OUTPUT_TOKENS == 8_000
+    assert SECOND_LOOK_MAX_OUTPUT_TOKENS == 16_000
 
     for task_name in ("guess_daily_writer", "guess_daily_second_look"):
         req = chat_request_kwargs(task_name, max_output_tokens=24_000, temperature=0.4, today=date(2025, 6, 15))
@@ -408,6 +412,13 @@ async def test_retry_calls_receive_already_accepted_subjects_683a():
     now = _past_now()
     details = _past_details()
     cards = _sample_written_cards()
+    cards[6] = dict(
+        cards[6],
+        prompt="Denver Nuggets finish with twelve regular wins",
+        short="Denver Nuggets 12 wins",
+    )
+    details = dict(details)
+    details[900012] = dict(details[900012], name="Will Denver Nuggets finish with twelve regular wins?")
     payloads_seen: list[dict] = []
 
     def _step_writer(**kwargs):
@@ -1108,16 +1119,16 @@ def _anthropic_sse_bytes(text_payload: str = '{"cards":[]}') -> bytes:
 
 def test_writer_streams_with_real_anthropic_sdk_at_all_sizes_684a():
     import anthropic
-    import httpx
     from app.services.llm_request import complete_chat_detailed
-    from app.utils.guess_daily_writer import _extract_response_text
+    from app.utils.guess_daily_writer import _anthropic_http_lib, _extract_response_text
 
+    http_lib = _anthropic_http_lib()
     set_ledger(MemoryBudgetLedger())
     recorded_bodies: list[dict] = []
 
-    def _handler(request: httpx.Request) -> httpx.Response:
+    def _handler(request):
         recorded_bodies.append(json.loads(request.content.decode("utf-8")))
-        return httpx.Response(
+        return http_lib.Response(
             200,
             headers={"content-type": "text/event-stream; charset=utf-8"},
             content=_anthropic_sse_bytes('{"cards":[{"kind":"side","topic":"Sports"}]}'),
@@ -1126,7 +1137,7 @@ def test_writer_streams_with_real_anthropic_sdk_at_all_sizes_684a():
     # Real SDK with NO timeout override (default timeout would reject >21,333 tokens unless streamed).
     client = anthropic.Anthropic(
         api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
+        http_client=http_lib.Client(transport=http_lib.MockTransport(_handler)),
     )
     for max_out in (24_000, 28_000, 32_000):
         res = complete_chat_detailed(
@@ -1160,9 +1171,10 @@ def test_writer_streams_with_real_anthropic_sdk_at_all_sizes_684a():
 async def test_writer_stream_read_timeout_ends_run_failed_in_one_line_684a(caplog, monkeypatch):
     from unittest.mock import AsyncMock
     import anthropic
-    import httpx
     from app.tasks import guess_daily as guess_tasks
+    from app.utils.guess_daily_writer import _anthropic_http_lib
 
+    http_lib = _anthropic_http_lib()
     set_ledger(MemoryBudgetLedger())
     now = _past_now()
     details = _past_details()
@@ -1183,12 +1195,12 @@ async def test_writer_stream_read_timeout_ends_run_failed_in_one_line_684a(caplo
     )
     monkeypatch.setattr(guess_tasks, "stage_written_daily_failure", AsyncMock())
 
-    def _timeout_handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ReadTimeout("timed out reading stream", request=request)
+    def _timeout_handler(request):
+        raise http_lib.ReadTimeout("timed out reading stream", request=request)
 
     timeout_client = anthropic.Anthropic(
         api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(_timeout_handler)),
+        http_client=http_lib.Client(transport=http_lib.MockTransport(_timeout_handler)),
         max_retries=0,
     )
     sl_client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: None))
@@ -1213,26 +1225,582 @@ async def test_writer_stream_read_timeout_ends_run_failed_in_one_line_684a(caplo
     assert "\n" not in refusal_logs[0]
 
 
+@pytest.mark.asyncio
+async def test_writer_mid_stream_disconnect_ends_run_failed_in_one_line_684a(caplog, monkeypatch):
+    from unittest.mock import AsyncMock
+    import anthropic
+    from app.tasks import guess_daily as guess_tasks
+    from app.utils.guess_daily_writer import _anthropic_http_lib
+
+    http_lib = _anthropic_http_lib()
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+
+    class _MemDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _MemDb())
+    monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", AsyncMock(return_value=set()))
+    monkeypatch.setattr(
+        guess_tasks,
+        "load_candidate_markets_for_writer",
+        AsyncMock(return_value=([{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}], details)),
+    )
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_failure", AsyncMock())
+
+    class _MidDropStream(http_lib.SyncByteStream):
+        def __iter__(self):
+            yield b'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_drop","type":"message","role":"assistant","model":"claude-fable-5-2","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":500,"output_tokens":0}}}\n\n'
+            raise http_lib.ReadError("connection reset mid-stream")
+
+    def _mid_drop_handler(request):
+        return http_lib.Response(
+            200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            stream=_MidDropStream(),
+        )
+
+    drop_client = anthropic.Anthropic(
+        api_key="test-key",
+        http_client=http_lib.Client(transport=http_lib.MockTransport(_mid_drop_handler)),
+        max_retries=0,
+    )
+    sl_client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: None))
+
+    with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
+        res = await guess_tasks.run_write_guess_daily_cards(
+            now_utc=now,
+            target_day=date(2025, 6, 16),
+            client=drop_client,
+            second_look_client=sl_client,
+        )
+
+    assert res["terminal"] == "failed"
+    assert "\n" not in res["reason"]
+    assert "mid-stream" in res["reason"] or "readerror" in res["reason"].lower()
+
+
+@pytest.mark.asyncio
+async def test_soft_time_limit_exceeded_stages_failure_row_684a(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.tasks import guess_daily as guess_tasks
+
+    now = _past_now()
+
+    class _MemDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    stage_failure = AsyncMock()
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _MemDb())
+    monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", AsyncMock(return_value=set()))
+    monkeypatch.setattr(
+        guess_tasks,
+        "load_candidate_markets_for_writer",
+        AsyncMock(return_value=([{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}], _past_details())),
+    )
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_failure", stage_failure)
+
+    async def _raise_soft_limit(**kwargs):
+        raise guess_tasks.SoftTimeLimitExceeded("soft time limit")
+
+    monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _raise_soft_limit)
+    res = await guess_tasks.run_write_guess_daily_cards(
+        now_utc=now,
+        target_day=date(2025, 6, 16),
+        client=object(),
+        second_look_client=object(),
+    )
+    assert res["terminal"] == "failed"
+    assert res["reason"] == "soft_time_limit_exceeded"
+    assert stage_failure.await_count == 1
+    assert stage_failure.await_args.kwargs["reason"] == "soft_time_limit_exceeded"
+
+
 def test_write_guess_daily_cards_time_limits_and_client_timeout_684a(monkeypatch):
-    import httpx
     from app.tasks import write_guess_daily_cards
     from app.utils.discover_fun_scout import SCOUT_ANTHROPIC_API_KEY_ENV
     from app.utils.guess_daily_writer import (
         WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS,
         WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS,
+        _anthropic_http_lib,
         build_writer_anthropic_client,
     )
 
+    http_lib = _anthropic_http_lib()
     assert write_guess_daily_cards.soft_time_limit == 1800
     assert write_guess_daily_cards.time_limit == 1860
 
     monkeypatch.setenv(SCOUT_ANTHROPIC_API_KEY_ENV, "sk-ant-test-key-123")
     client = build_writer_anthropic_client()
-    assert isinstance(client.timeout, httpx.Timeout)
+    assert isinstance(client.timeout, http_lib.Timeout)
     assert client.timeout.read == WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS
     assert client.timeout.connect == 30.0
     assert WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS >= 600.0
     assert client.max_retries == 0
+
+
+def test_three_league_champions_pass_and_same_person_refused_684a():
+    now = _past_now()
+    details = _past_details()
+    stamp = (now - timedelta(hours=1)).isoformat()
+    details[910001] = _detail_for(910001, [("Yes", 0.34), ("No", 0.66)], stamp=stamp, name="Will Boston Celtics win the NBA Finals championship?")
+    details[910002] = _detail_for(910002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Edmonton Oilers win the Stanley Cup championship?")
+    details[910003] = _detail_for(910003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Will Kansas City win the Super Bowl championship?")
+    details[910004] = _detail_for(910004, [("Yes", 0.42), ("No", 0.58)], stamp=stamp, name="Will Taylor Swift win Album of the Year?")
+    details[910005] = _detail_for(910005, [("Yes", 0.38), ("No", 0.62)], stamp=stamp, name="Will Taylor Swift headline halftime?")
+
+    c1 = {"kind": "side", "topic": "Sports", "prompt": "Boston Celtics win the NBA championship", "short": "Celtics NBA champion", "context": "Five-game finals series decides the NBA crown.", "emoji": "🏀", "extras": ["🏆", "🏀"], "source": {"market_id": 910001, "outcome_name": "Yes"}}
+    c2 = {"kind": "side", "topic": "Sports", "prompt": "Edmonton Oilers win the Stanley Cup champion trophy", "short": "Oilers Stanley Cup champion", "context": "Best-of-seven series decides hockey's top trophy.", "emoji": "🏒", "extras": ["🏆", "🏒"], "source": {"market_id": 910002, "outcome_name": "Yes"}}
+    c3 = {"kind": "side", "topic": "Sports", "prompt": "Kansas City wins the Super Bowl championship", "short": "Kansas City football champion", "context": "Single elimination playoffs decide the pro football champion.", "emoji": "🏈", "extras": ["🏆", "🏈"], "source": {"market_id": 910003, "outcome_name": "Yes"}}
+
+    used_keys: set[str] = set()
+    used_mids: set[int] = set()
+    for mid, card in ((910001, c1), (910002, c2), (910003, c3)):
+        r: list[str] = []
+        assert validate_written_card(card, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), used_market_ids=used_mids, used_subject_keys=used_keys, reasons_out=r), r
+        used_mids.add(mid)
+        used_keys.update(_card_subject_keys(card, details))
+
+    p1 = {"kind": "side", "topic": "Stars", "prompt": "Taylor Swift wins Album of the Year", "short": "Swift wins Album", "context": "Recording Academy members vote across four general fields.", "emoji": "🎤", "extras": ["🎵", "🏆"], "source": {"market_id": 910004, "outcome_name": "Yes"}}
+    p2 = {"kind": "side", "topic": "Stars", "prompt": "Taylor Swift headlines halftime", "short": "Swift headlines show", "context": "Performer announcement typically arrives before autumn.", "emoji": "🎤", "extras": ["🎵", "🏟️"], "source": {"market_id": 910005, "outcome_name": "Yes"}}
+    r_p1: list[str] = []
+    assert validate_written_card(p1, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), used_market_ids=used_mids, used_subject_keys=used_keys, reasons_out=r_p1), r_p1
+    used_keys.update(_card_subject_keys(p1, details))
+    used_mids.add(910004)
+    r_p2: list[str] = []
+    assert not validate_written_card(p2, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), used_market_ids=used_mids, used_subject_keys=used_keys, reasons_out=r_p2)
+    assert r_p2 == ["duplicate_day_subject"]
+
+
+def test_versus_date_check_uses_per_option_market_and_union_for_shared_copy_684a():
+    now = _past_now()
+    details = _past_details()
+    stamp = (now - timedelta(hours=1)).isoformat()
+    details[920001] = _detail_for(
+        920001,
+        [("Yes", 0.68), ("No", 0.32)],
+        stamp=stamp,
+        name="Alpha mission launches before the 2026 season?",
+        resolution_date="2026-04-15T00:00:00+00:00",
+    )
+    details[920002] = _detail_for(
+        920002,
+        [("Yes", 0.34), ("No", 0.66)],
+        stamp=stamp,
+        name="Beta film tops box office by July 2026?",
+        resolution_date="2026-07-31T00:00:00+00:00",
+    )
+    valid_versus = {
+        "kind": "versus",
+        "topic": "Odd stuff",
+        "prompt": "Which is more likely?",
+        "short": "Alpha before 2026 vs Beta by July 2026",
+        "context": "Alpha launches in spring while Beta opens in summer.",
+        "emoji": "🚀",
+        "options": [
+            {"market_id": 920001, "outcome_name": "Yes", "label": "Alpha launches before the 2026 season", "short": "Alpha before 2026", "emoji": "🚀"},
+            {"market_id": 920002, "outcome_name": "Yes", "label": "Beta film tops box office by July 2026", "short": "Beta July 2026", "emoji": "🎬"},
+        ],
+    }
+    r_ok: list[str] = []
+    assert validate_written_card(
+        valid_versus, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), reasons_out=r_ok
+    ), r_ok
+
+    # Choice 1 itself claiming choice 2's July date must still be refused.
+    bad_choice = copy.deepcopy(valid_versus)
+    bad_choice["options"][0]["short"] = "Alpha by July 2026"
+    r_bad: list[str] = []
+    assert not validate_written_card(
+        bad_choice, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), reasons_out=r_bad
+    )
+    assert r_bad == ["deadline_mismatch_end_date"]
+
+
+@pytest.mark.asyncio
+async def test_roast_without_keyword_passes_door_and_second_look_catches_generic_roast_684a():
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+    cards = _sample_written_cards()
+    hard_card = dict(
+        next(c for c in cards if c["kind"] == "chance"),
+        roastHigh="{n} said {g}%. {n} already engraved the trophy.",
+        roastLow="{n} said {g}%. Cold reception in the booth.",
+    )
+    r_door: list[str] = []
+    assert validate_written_card(
+        hard_card, expected_step="hard", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), reasons_out=r_door
+    ), r_door
+
+    writer_client = _fake_openai_client([hard_card])
+
+    def _sl_create(**kwargs):
+        return SimpleNamespace(
+            content=[
+                SimpleNamespace(
+                    type="text",
+                    text=json.dumps({"verdicts": [{"idx": 0, "ok": True, "context_leans": False, "casual_fan_knows": True, "roast_specific": False, "reason": "roast fits any award card"}]}),
+                )
+            ],
+            usage=SimpleNamespace(input_tokens=200, output_tokens=50),
+        )
+
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=date(2025, 6, 16),
+        candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=writer_client,
+        second_look_client=SimpleNamespace(messages=SimpleNamespace(create=_sl_create)),
+        max_calls=1,
+        today=date(2025, 6, 15),
+    )
+    assert day_entry is None
+    assert metrics["rejections"].get("second_look_roast_too_general") == 1
+
+
+@pytest.mark.asyncio
+async def test_second_look_cutoff_salvages_complete_verdicts_and_refuses_unread_684a():
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+    cards = [c for c in _sample_written_cards() if c["kind"] in ("side", "versus")][:3]
+    writer_client = _fake_openai_client(cards)
+
+    # Cut off mid-3rd verdict: verdicts 0 and 1 complete, verdict 2 truncated -> unread card refused, 0 & 1 kept.
+    truncated_sl_text = (
+        '{"verdicts":[{"idx":0,"ok":true,"context_leans":false,"casual_fan_knows":true,"roast_specific":true,"reason":"ok"},'
+        '{"idx":1,"ok":true,"context_leans":false,"casual_fan_knows":true,"roast_specific":true,"reason":"ok"},'
+        '{"idx":2,"ok":true,"context_'
+    )
+    sl_client = SimpleNamespace(
+        messages=SimpleNamespace(
+            create=lambda **kwargs: SimpleNamespace(
+                stop_reason="max_tokens",
+                content=[SimpleNamespace(type="text", text=truncated_sl_text)],
+                usage=SimpleNamespace(input_tokens=300, output_tokens=16_000),
+            )
+        )
+    )
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=date(2025, 6, 16),
+        candidates=[{"id": mid, "t": "Sports", "q": d["name"], "end": None, "o": [["Yes", 70], ["No", 30]]} for mid, d in details.items()],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=writer_client,
+        second_look_client=sl_client,
+        max_calls=1,
+        today=date(2025, 6, 15),
+    )
+    assert day_entry is None
+    assert metrics["cards_written"] == 2
+    assert metrics["rejections"].get("second_look_unverified") == 1
+
+
+@pytest.mark.asyncio
+async def test_retry_payload_includes_per_card_refused_market_ids_and_reasons_684a():
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+    cards = _sample_written_cards()
+    # Make a bad card on market 900001 (question prompt -> statement_is_a_question), then fix on retry.
+    bad_card = dict(cards[0], prompt="Will Boston finish top two?")
+    recorded_user_payloads: list[dict] = []
+
+    def _create(**kwargs):
+        recorded_user_payloads.append(json.loads(kwargs["messages"][-1]["content"]))
+        if len(recorded_user_payloads) == 1:
+            batch = [bad_card]
+        else:
+            batch = []
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=json.dumps({"cards": batch}))],
+            usage=SimpleNamespace(input_tokens=200, output_tokens=200),
+        )
+
+    await write_guess_daily_day(
+        target_day=date(2025, 6, 16),
+        candidates=[{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=SimpleNamespace(messages=SimpleNamespace(create=_create)),
+        second_look_enabled=False,
+        max_calls=2,
+        today=date(2025, 6, 15),
+    )
+    assert len(recorded_user_payloads) == 2
+    refused_fb = recorded_user_payloads[1]["previous_refused_cards"]
+    assert {"step": "easy", "market_ids": [900001], "reason": "statement_is_a_question"} in refused_fb
+
+
+@pytest.mark.asyncio
+async def test_candidate_pool_pulls_by_kind_and_prefers_awards_over_high_volume_games_684a(caplog, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import Base, FuturesMarket, FuturesOutcome
+    from app.utils.guess_daily_writer import load_candidate_markets_for_writer
+    from tests.test_guess_daily_writer_14482 import _SyncAsyncSession
+
+    @compiles(JSONB, "sqlite")
+    def _compile_jsonb_sqlite(_type, _compiler, **_kw):
+        return "JSON"
+
+    @compiles(ARRAY, "sqlite")
+    def _compile_array_sqlite(_type, _compiler, **_kw):
+        return "TEXT"
+
+    now = _past_now()
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[FuturesMarket.__table__, FuturesOutcome.__table__])
+    sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(sess)
+    future_res = now + timedelta(days=90)
+
+    # Seed 150 high-volume single-game rows + 150 high-volume politics rows + 30 low-volume award/title rows.
+    for i in range(150):
+        sess.add(
+            FuturesMarket(
+                id=800000 + i,
+                external_id=f"game-{i}",
+                name=f"Will TeamA{i} score over 25 points vs TeamB{i}?",
+                source="kalshi",
+                status="open",
+                category="sports",
+                llm_sport_category="basketball_nba",
+                market_type="game_prop",
+                volume_24h=100_000.0 - i,
+                resolution_date=future_res,
+            )
+        )
+        sess.add(FuturesOutcome(market_id=800000 + i, external_id=f"g-yes-{i}", name="Yes", current_probability=0.55, last_updated=now))
+    for i in range(150):
+        sess.add(
+            FuturesMarket(
+                id=810000 + i,
+                external_id=f"pol-{i}",
+                name=f"Will Candidate{i} win the Senate primary election?",
+                source="kalshi",
+                status="open",
+                category="politics",
+                llm_sport_category="politics",
+                market_type="binary",
+                volume_24h=90_000.0 - i,
+                resolution_date=future_res,
+            )
+        )
+        sess.add(FuturesOutcome(market_id=810000 + i, external_id=f"p-yes-{i}", name="Yes", current_probability=0.52, last_updated=now))
+    for i in range(30):
+        cat = "championship" if i < 20 else "entertainment"
+        kind = "nba" if i < 10 else ("nhl" if i < 20 else "oscars")
+        sess.add(
+            FuturesMarket(
+                id=820000 + i,
+                external_id=f"award-{i}",
+                name=f"Will StarClub{i} win the {kind.upper()} Award?",
+                source="kalshi",
+                status="open",
+                category=cat,
+                llm_sport_category=kind,
+                market_type="multi_outcome",
+                volume_24h=200.0 - i,
+                resolution_date=future_res,
+            )
+        )
+        sess.add(FuturesOutcome(market_id=820000 + i, external_id=f"a-yes-{i}", name="Yes", current_probability=0.35, last_updated=now))
+    sess.commit()
+
+    async def _fake_load_site_details(_db, mids):
+        out = {}
+        for mid in mids:
+            row = sess.query(FuturesMarket).filter(FuturesMarket.id == mid).one()
+            d = _detail_for(
+                mid,
+                [("Yes", 0.35), ("No", 0.65)],
+                stamp=now.isoformat(),
+                name=row.name,
+                resolution_date=future_res.isoformat(),
+            )
+            d["category"] = row.category
+            d["llm_sport_category"] = row.llm_sport_category
+            d["market_type"] = row.market_type
+            out[mid] = d
+        return out
+
+    monkeypatch.setattr("app.utils.guess_daily.load_site_market_details", _fake_load_site_details)
+    with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
+        cands, _ = await load_candidate_markets_for_writer(async_db, reference_time=now, target_day=now.date() + timedelta(days=1))
+
+    returned_ids = {int(c["id"]) for c in cands}
+    award_ids = {820000 + i for i in range(30)}
+    assert award_ids <= returned_ids
+    pool_logs = [r.getMessage() for r in caplog.records if "guess_daily_writer_pool" in r.getMessage()]
+    assert len(pool_logs) == 1
+    assert "pulled_by_kind=" in pool_logs[0] and "final_by_kind=" in pool_logs[0]
+
+
+@pytest.mark.asyncio
+async def test_hand_written_day_completes_through_real_evening_task_with_recording_transport_684a(monkeypatch):
+    from unittest.mock import AsyncMock
+    import anthropic
+    from app.tasks import guess_daily as guess_tasks
+    from app.utils.guess_daily_writer import _anthropic_http_lib
+
+    http_lib = _anthropic_http_lib()
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+    stamp = (now - timedelta(hours=1)).isoformat()
+    # Add 3 distinct league champions + 1 spare set on real market IDs so 21 cards (7 per step) cleanly resolve.
+    details[930001] = _detail_for(930001, [("Yes", 0.66), ("No", 0.34)], stamp=stamp, name="Will Boston Celtics win the NBA championship?")
+    details[930002] = _detail_for(930002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Edmonton Oilers win the Stanley Cup championship?")
+    details[930003] = _detail_for(930003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Will Kansas City win the Super Bowl championship?")
+    details[930004] = _detail_for(930004, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune win Best Sound at the 2025 Oscars?")
+    details[930005] = _detail_for(930005, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Severance win Best Drama at the 2025 Emmys?")
+    details[930006] = _detail_for(930006, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Wicked pass box office milestone?")
+    details[930007] = _detail_for(930007, [("Yes", 0.64), ("No", 0.36)], stamp=stamp, name="Will Starship finish orbital test?")
+    details[930008] = _detail_for(930008, [("Yes", 0.62), ("No", 0.38)], stamp=stamp, name="Will Portland finish above Seattle?")
+    details[930009] = _detail_for(930009, [("Yes", 0.35), ("No", 0.65)], stamp=stamp, name="Will The Bear win comedy trophy?")
+    for offset in range(10, 26):
+        details[930000 + offset] = _detail_for(
+            930000 + offset,
+            [("Alpha", 0.44), ("Beta", 0.26), ("Gamma", 0.18), ("Delta", 0.12)] if offset in (16, 17, 18) else [("Yes", 0.33 + 0.01 * (offset % 5)), ("No", 0.67 - 0.01 * (offset % 5))],
+            stamp=stamp,
+            name=f"Will SubjectWord{offset} TeamClub{offset} achieve milestone {offset}?",
+        )
+
+    easy_batch = [
+        {"kind": "side", "topic": "Sports", "prompt": "Boston Celtics win the NBA championship", "short": "Celtics NBA champion", "context": "Seven-game series decides the league crown in June.", "emoji": "🏀", "extras": ["🏆", "🏀"], "source": {"market_id": 930001, "outcome_name": "Yes"}},
+        {"kind": "side", "topic": "Sports", "prompt": "Edmonton Oilers win the Stanley Cup championship", "short": "Oilers Stanley Cup", "context": "Playoff hockey runs four best-of-seven rounds.", "emoji": "🏒", "extras": ["🏆", "🏒"], "source": {"market_id": 930002, "outcome_name": "Yes"}},
+        {"kind": "side", "topic": "Odd stuff", "prompt": "Starship finishes its orbital test", "short": "Starship orbital test", "context": "FAA launch licensing clears each flight test window.", "emoji": "🚀", "extras": ["🛰️", "🚀"], "source": {"market_id": 930007, "outcome_name": "Yes"}},
+        {"kind": "side", "topic": "Stars", "prompt": "Dune wins Best Sound at the 2025 Oscars", "short": "Dune Best Sound", "context": "Sound branch members vote on nominees and winners.", "emoji": "🎬", "extras": ["🎧", "🏆"], "source": {"market_id": 930004, "outcome_name": "Yes"}},
+        {"kind": "versus", "topic": "Stars", "prompt": "Which is more likely?", "short": "Wicked milestone vs The Bear trophy", "context": "Wicked plays theaters worldwide while The Bear enters television voting.", "emoji": "🎭", "options": [
+            {"market_id": 930006, "outcome_name": "Yes", "label": "Wicked passes box office milestone", "short": "Wicked milestone", "emoji": "🎭"},
+            {"market_id": 930009, "outcome_name": "Yes", "label": "The Bear wins comedy trophy", "short": "The Bear trophy", "emoji": "📺"},
+        ]},
+        {"kind": "versus", "topic": "Sports", "prompt": "Which is more likely?", "short": "Portland above Seattle vs Kansas City champion", "context": "Portland faces Seattle in league play while Kansas City enters playoffs.", "emoji": "⚡", "options": [
+            {"market_id": 930008, "outcome_name": "Yes", "label": "Portland finishes above Seattle", "short": "Portland over Seattle", "emoji": "⚽"},
+            {"market_id": 930003, "outcome_name": "Yes", "label": "Kansas City wins Super Bowl", "short": "Kansas City champion", "emoji": "🏈"},
+        ]},
+        {"kind": "side", "topic": "Stars", "prompt": "Severance wins Best Drama at the 2025 Emmys", "short": "Severance Best Drama", "context": "Television Academy voters cast drama ballots in August.", "emoji": "📺", "extras": ["🎬", "🏆"], "source": {"market_id": 930005, "outcome_name": "Yes"}},
+    ]
+    medium_batch = [
+        {
+            "kind": "four",
+            "topic": "Sports" if m in (10, 11) else "Odd stuff",
+            "prompt": f"SubjectWord{m} TeamClub{m} achieves milestone {m}",
+            "short": f"SubjectWord{m} milestone",
+            "context": "Independent monitors publish official league counts.",
+            "emoji": "📊",
+            "extras": ["📈", "📊"],
+            "source": {"market_id": 930000 + m, "outcome_name": "Yes"},
+        }
+        for m in range(10, 14)
+    ] + [
+        {"kind": "leader", "topic": "Sports" if m == 16 else "Odd stuff", "prompt": f"Which leads race {m}?", "short": f"Leader race {m}", "context": "Alpha, Beta, Gamma, and Delta compete in this yearly ranking.", "emoji": "🏁", "market_id": 930000 + m, "options": [
+            {"outcome_name": "Alpha", "label": "Alpha leads", "short": "Alpha", "emoji": "🥇"},
+            {"outcome_name": "Beta", "label": "Beta leads", "short": "Beta", "emoji": "🥈"},
+            {"outcome_name": "Gamma", "label": "Gamma leads", "short": "Gamma", "emoji": "🥉"},
+            {"outcome_name": "Delta", "label": "Delta leads", "short": "Delta", "emoji": "🏅"},
+        ]}
+        for m in (16, 17, 18)
+    ]
+    hard_batch = [
+        {
+            "kind": "chance",
+            "topic": "Sports" if m in (19, 20) else ("Odd stuff" if m in (21, 22) else "Stars"),
+            "prompt": f"SubjectWord{m} TeamClub{m} achieves milestone {m}",
+            "short": f"SubjectWord{m} milestone",
+            "context": "Inspectors publish final certified figures at season end.",
+            "emoji": "🎯",
+            "extras": ["🔥", "👀"],
+            "source": {"market_id": 930000 + m, "outcome_name": "Yes"},
+            "roastHigh": "{n} said {g}%. {n} already engraved the trophy." if m == 19 else "{n} said {g}%. Optimistic reading of SubjectWord" + str(m) + ".",
+            "roastLow": "{n} said {g}%. Selling SubjectWord" + str(m) + " short there.",
+        }
+        for m in range(19, 26)
+    ]
+
+    def _transport(request):
+        body = json.loads(request.content.decode("utf-8"))
+        sys_txt = str(body.get("system") or "")
+        user_payload = json.loads(body["messages"][-1]["content"])
+        if "duplicate_pairs" in sys_txt:
+            reply = json.dumps({"duplicate_pairs": []})
+        elif "roast_specific" in sys_txt or "verdicts" in sys_txt:
+            verdicts = [
+                {"idx": i, "ok": True, "context_leans": False, "casual_fan_knows": True, "roast_specific": True, "reason": "ok"}
+                for i in range(len(user_payload.get("cards") or []))
+            ]
+            reply = json.dumps({"verdicts": verdicts})
+        else:
+            step = user_payload.get("step")
+            batch = easy_batch if step == "easy" else (medium_batch if step == "medium" else hard_batch)
+            reply = json.dumps({"cards": batch})
+        return http_lib.Response(
+            200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            content=_anthropic_sse_bytes(reply),
+        )
+
+    sdk_client = anthropic.Anthropic(
+        api_key="test-key",
+        http_client=http_lib.Client(transport=http_lib.MockTransport(_transport)),
+        max_retries=0,
+    )
+
+    class _MemDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    cands = [
+        {
+            "id": mid,
+            "t": (
+                "Sports"
+                if mid in (930001, 930002, 930003, 930008, 930010, 930011, 930016, 930019, 930020)
+                else ("Stars" if mid in (930004, 930005, 930006, 930009, 930023, 930024, 930025) else "Odd stuff")
+            ),
+            "q": d["name"],
+            "end": None,
+            "o": [[o["name"], round(float(o["probability"]) * 100)] for o in d["outcomes"]],
+        }
+        for mid, d in details.items()
+        if mid >= 930001
+    ]
+    stage_draft = AsyncMock()
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _MemDb())
+    monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", AsyncMock(return_value=set()))
+    monkeypatch.setattr(guess_tasks, "load_candidate_markets_for_writer", AsyncMock(return_value=(cands, details)))
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_draft", stage_draft)
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_failure", AsyncMock())
+
+    res = await guess_tasks.run_write_guess_daily_cards(
+        now_utc=now,
+        target_day=date(2025, 6, 16),
+        client=sdk_client,
+        second_look_client=sdk_client,
+    )
+    assert res["terminal"] == "complete", res
+    assert res["cards_written"] == 15
+    assert res["spares_written"] >= 3
+    assert res["llm_calls"] == 3
+    assert stage_draft.await_count == 1
 
 
 def test_writer_brief_has_no_percent_figures_or_leaky_bad_examples_684a():

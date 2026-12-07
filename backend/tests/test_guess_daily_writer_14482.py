@@ -440,13 +440,17 @@ def test_validation_guards_hold_both_directions():
     )
     assert r_roast == ["roast_ends_on_world_says"]
 
-    # 5. Overly generic roast with no card subject word refused
-    generic_roast = dict(chance_card, roastLow="{n} said {g}%. Way off the mark.")
+    # 5. Roast without keyword overlap now passes code door (specificity checked by second look); missing placeholder fails
+    no_keyword_roast = dict(chance_card, roastLow="{n} said {g}%. Already engraved the trophy.")
+    assert validate_written_card(
+        no_keyword_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=[]
+    )
+    missing_ph_roast = dict(chance_card, roastLow="Way off the mark.")
     r_gen: list[str] = []
     assert not validate_written_card(
-        generic_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r_gen
+        missing_ph_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r_gen
     )
-    assert r_gen == ["roast_too_general"]
+    assert r_gen == ["roast_missing_placeholder"]
 
 
 @pytest.mark.asyncio
@@ -1074,7 +1078,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
         "load_candidate_markets_for_writer",
         AsyncMock(return_value=([{"id": 900001, "t": "Sports"}], details)),
     )
-    monkeypatch.setattr("app.utils.discover_fun_scout.build_scout_anthropic_client", lambda: None)
+    monkeypatch.setattr("app.utils.guess_daily_writer.build_writer_anthropic_client", lambda: None)
 
     writer_client_full = _fake_openai_client(cards)
     with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
@@ -1116,7 +1120,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
 
     monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _capture_write)
     sentinel_sl_client = object()
-    monkeypatch.setattr("app.utils.discover_fun_scout.build_scout_anthropic_client", lambda: sentinel_sl_client)
+    monkeypatch.setattr("app.utils.guess_daily_writer.build_writer_anthropic_client", lambda: sentinel_sl_client)
 
     res = await guess_tasks.run_write_guess_daily_cards(
         now_utc=now,

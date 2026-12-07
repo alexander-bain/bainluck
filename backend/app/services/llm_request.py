@@ -328,6 +328,15 @@ def _provider_errors():
         transport_errors.append(anthropic.APIConnectionError)
     except ImportError:  # pragma: no cover - optional in slim test envs
         pass
+    for http_mod_name in ("httpx", "httpx2"):
+        try:
+            http_mod = __import__(http_mod_name)
+        except ImportError:
+            continue
+        for err_attr in ("TransportError", "TimeoutException"):
+            err_cls = getattr(http_mod, err_attr, None)
+            if isinstance(err_cls, type) and issubclass(err_cls, BaseException):
+                transport_errors.append(err_cls)
     return tuple(status_errors), tuple(transport_errors)
 
 

@@ -427,8 +427,14 @@ def test_award_year_word_does_not_collide_rookie_vs_person_of_the_year_14989():
     )
 
     r_dup: list[str] = []
-    assert not validate_written_card(
+    # Exact 2+ word proper name ("Taylor Swift") shared with market 960002 is refused by code door.
+    same_person_card = dict(
         person_card_b,
+        prompt="Taylor Swift becomes Person of the Year",
+        short="Taylor Swift honors",
+    )
+    assert not validate_written_card(
+        same_person_card,
         expected_step="easy",
         market_details=details,
         reference_time=now,
