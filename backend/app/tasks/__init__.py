@@ -3397,6 +3397,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             add_to_project_board, is_owner_email, should_file_individual_issue,
             compute_fingerprint, comment_on_issue, FRONTEND_URL,
         )
+        from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.models.models import BugReport
         from sqlalchemy import select, update as sa_update
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
@@ -3414,6 +3415,19 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             if report.backlog_ref:
                 logger.info("Bug report #%d already linked to %s — skipping", report_id, report.backlog_ref)
                 return None
+
+            if is_private_only_bug_report(report.app_state):
+                kind = str((report.app_state or {}).get("kind") or "").strip()
+                logger.info(
+                    "Bug report #%d (%s) is private-only — skipping GitHub issue.",
+                    report_id,
+                    kind,
+                )
+                return {
+                    "skipped_private_only": True,
+                    "report_id": report_id,
+                    "kind": kind,
+                }
 
             if not report.description and not report.screenshot_base64:
                 logger.info("Bug report #%d has no description and no screenshot — skipping", report_id)
@@ -3557,6 +3571,7 @@ def digest_external_feature_requests_task(self):
         from app.tasks.bug_report_github import (
             GITHUB_TOKEN, create_github_issue, format_digest_body, is_owner_email,
         )
+        from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.utils.issue_labels import priority_label
         from app.models.models import BugReport
         from sqlalchemy import select, update as sa_update
@@ -3581,8 +3596,13 @@ def digest_external_feature_requests_task(self):
             )
             rows = result.scalars().all()
             # external-only (owner feature-requests are filed individually, but
-            # guard anyway in case provenance changes)
-            external = [r for r in rows if not is_owner_email(r.user_email)]
+            # guard anyway in case provenance changes), never private-only kinds
+            external = [
+                r
+                for r in rows
+                if not is_owner_email(r.user_email)
+                and not is_private_only_bug_report(r.app_state)
+            ]
             if not external:
                 logger.info("Feature-request digest: nothing external this week")
                 return {"digested": 0}
