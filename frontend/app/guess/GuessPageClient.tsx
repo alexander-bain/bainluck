@@ -13,6 +13,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
+import { loadPendingGroup, savePendingGroup } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 import ChanceGame, { useIsDesktopGuess } from "./ChanceGame";
@@ -29,7 +30,7 @@ interface ResolvedEdition {
 }
 
 export default function GuessPage() {
-  usePageTracking({ pageType: "guess", pageTitle: "Guess the Chance" });
+  usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun" });
   useScrollDepth({ pageType: "guess" });
   useEngagementTime({ pageType: "guess" });
 
@@ -62,11 +63,27 @@ export default function GuessPage() {
     try {
       const resp = await fetchTodayPack(rawDay);
       const isToday = resp.is_today !== false;
+      if (validGroup) {
+        savePendingGroup(resp.pack.id, validGroup);
+      }
+      const restoredGroup = !rawGroup ? loadPendingGroup(resp.pack.id) : null;
+      const effectiveGroup = validGroup ?? restoredGroup;
+      if (restoredGroup && typeof window !== "undefined" && window.history?.replaceState) {
+        try {
+          window.history.replaceState(
+            null,
+            "",
+            `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
+          );
+        } catch {
+          // Restricted history environments still receive `initialGroupCode` cleanly.
+        }
+      }
       const earlierNotice =
         !isToday ? `You are viewing ${formatDayLabel(resp.day)}'s cards and board.` : null;
       setEdition({
         pack: resp.pack,
-        initialGroupCode: validGroup,
+        initialGroupCode: effectiveGroup,
         isLegacyPack: false,
         isToday,
         initialGroupError: groupErr,
@@ -159,7 +176,7 @@ export default function GuessPage() {
               className="mx-auto max-w-md space-y-2 rounded-3xl border-2 border-surface-border bg-surface-card p-5 text-center"
               data-testid="edition-loading"
             >
-              <h1 className="text-2xl font-black text-text-primary">Guess the Chance</h1>
+              <h1 className="text-2xl font-black text-text-primary">Oddly Fun</h1>
               <p className="text-sm text-text-secondary">Loading today&apos;s cards…</p>
             </div>
           </div>

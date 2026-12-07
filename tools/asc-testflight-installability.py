@@ -90,7 +90,9 @@ def call148_external_group_gap(
 ) -> str | None:
     """Call 148 fail-closed TestFlight guard: internal-only builds never require
     external clearance, while any build held by an external beta group / public link
-    MUST be recorded with daily_game_enabled=False and internal_only=False."""
+    MUST be recorded with daily_game_enabled=False and internal_only=False.
+    owner_line_game_release ('1.1.0') unlocks App Store review only and NEVER unlocks
+    external TestFlight groups while daily_game_enabled is not False."""
     if not external_groups_holding:
         return None
     names = ", ".join(external_groups_holding)
@@ -274,9 +276,16 @@ def self_check() -> None:
             json.dump({"builds": {
                 "6000": {"daily_game_enabled": False, "internal_only": True},
                 "6001": {"daily_game_enabled": False, "internal_only": False},
+                "6003": {
+                    "daily_game_enabled": True,
+                    "internal_only": False,
+                    "owner_line_game_release": "1.1.0",
+                    "owner_line_game_release_at": "2026-12-05T23:00:00+00:00",
+                },
             }}, fh)
         assert call148_external_group_gap("6000", ["Public"], rec) is not None
         assert call148_external_group_gap("6001", ["Public"], rec) is None
+        assert call148_external_group_gap("6003", ["External Bain Luck Testers"], rec) is not None
 
     print("self-check: OK (helpers resolved from asc-builds.py, installable-state + Call 148 guard correct)")
 

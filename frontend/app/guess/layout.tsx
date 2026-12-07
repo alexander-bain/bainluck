@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 
 const DESCRIPTION = "Fifteen cards in three steps. Guess what the world thinks will happen, then send it to your group.";
-const SHARE_TITLE = "Guess the Chance · Bain Luck";
+const SHARE_TITLE = "Oddly Fun · Bain Luck";
 const SHARE_IMAGE = "/guess/opengraph-image";
 
 export const metadata: Metadata = {
-  title: "Guess the Chance",
+  title: "Oddly Fun",
   description: DESCRIPTION,
   alternates: { canonical: "/guess" },
   // Unlisted: reached only by a link someone sends. Kept out of search indexes
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
         url: SHARE_IMAGE,
         width: 1200,
         height: 630,
-        alt: "Guess the Chance — 15 cards on Bain Luck. No betting.",
+        alt: "Oddly Fun: 15 cards on Bain Luck. No betting.",
       },
     ],
   },

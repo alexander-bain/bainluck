@@ -1,15 +1,29 @@
 import type { Metadata } from "next";
 
 import { API_URL } from "../api";
-import { cleanDailyNickname } from "./api";
+import { cleanDailyNickname, isValidGroupCode } from "./api";
 import { fullPoints } from "./engine";
 import type { GamePack, PackCard } from "./types";
 
-export const DEFAULT_GUESS_TITLE = "Guess the Chance";
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UTM_TAG_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const ITEM_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const OUTGOING_SHARE_CONTENT_TYPES = new Set([
+  "event",
+  "futures",
+  "grid",
+  "collection",
+  "game",
+  "scorecard",
+  "my_odds",
+  "challenge",
+]);
+
+export const DEFAULT_GUESS_TITLE = "Oddly Fun";
 export const PLAIN_GUESS_DESCRIPTION =
   "Fifteen cards a day. Guess what the world thinks will happen and see how close you get. No betting.";
 export const GUESS_SHARE_IMAGE = "/guess/opengraph-image";
-export const GUESS_SHARE_ALT = "Guess the Chance — 15 cards on Bain Luck. No betting.";
+export const GUESS_SHARE_ALT = "Oddly Fun: 15 cards on Bain Luck. No betting.";
 
 export const PACK_METADATA_REVALIDATE_SECONDS = 600;
 export const PACK_METADATA_TIMEOUT_MS = 2000;
@@ -403,13 +417,75 @@ export function buildGuessShareImageUrl(input: {
   return `/guess/share-image?${params.toString()}`;
 }
 
+function cleanTagParam(raw: string | string[] | null | undefined, pattern: RegExp): string | null {
+  const val = firstParam(raw);
+  return val && pattern.test(val) ? val : null;
+}
+
+export function buildGuessSharePageUrl(input: {
+  rawGroup?: string | string[] | null;
+  rawDay?: string | string[] | null;
+  challenge?: ChallengeMetaParams;
+  rawName?: string | string[] | null;
+  rawScore?: string | string[] | null;
+  maxScore?: number;
+  rawUtmSource?: string | string[] | null;
+  rawUtmMedium?: string | string[] | null;
+  rawUtmCampaign?: string | string[] | null;
+  rawContentType?: string | string[] | null;
+  rawItemId?: string | string[] | null;
+}): string {
+  const cleanGroup = firstParam(input.rawGroup)?.trim() ?? "";
+  const validGroup = isValidGroupCode(cleanGroup) ? cleanGroup : null;
+  const cleanDay = firstParam(input.rawDay)?.trim() ?? "";
+  const validDay = ISO_DAY_RE.test(cleanDay) ? cleanDay : null;
+  const challenge =
+    input.challenge ??
+    parseChallengeParams(
+      input.rawName,
+      input.rawScore,
+      typeof input.maxScore === "number" ? input.maxScore : -1,
+    );
+  const utmSource = cleanTagParam(input.rawUtmSource, UTM_TAG_RE);
+  const utmMedium = cleanTagParam(input.rawUtmMedium, UTM_TAG_RE);
+  const utmCampaign = cleanTagParam(input.rawUtmCampaign, UTM_TAG_RE);
+  const rawContentType = firstParam(input.rawContentType);
+  const contentType =
+    rawContentType && OUTGOING_SHARE_CONTENT_TYPES.has(rawContentType) ? rawContentType : null;
+  const itemId = cleanTagParam(input.rawItemId, ITEM_ID_RE);
+
+  const params = new URLSearchParams();
+  if (validGroup) params.set("group", validGroup);
+  if (validDay) params.set("day", validDay);
+  if (challenge.name !== null) params.set("n", challenge.name);
+  if (challenge.score !== null) params.set("s", String(challenge.score));
+  if (utmSource) params.set("utm_source", utmSource);
+  if (utmMedium) params.set("utm_medium", utmMedium);
+  if (utmCampaign) params.set("utm_campaign", utmCampaign);
+  if (contentType) params.set("content_type", contentType);
+  if (itemId) params.set("item_id", itemId);
+  const qs = params.toString();
+  return qs ? `/guess?${qs}` : "/guess";
+}
+
 export function buildGuessShareMetadata(input: {
   pack: GamePack | null;
   rawName?: string | string[] | null;
   rawScore?: string | string[] | null;
   rawDay?: string | string[] | null;
+  rawGroup?: string | string[] | null;
+  rawUtmSource?: string | string[] | null;
+  rawUtmMedium?: string | string[] | null;
+  rawUtmCampaign?: string | string[] | null;
+  rawContentType?: string | string[] | null;
+  rawItemId?: string | string[] | null;
 }): Metadata {
   const picked = input.pack ? pickPreviewSubjects(input.pack.cards) : null;
+  const validatedChallenge = parseChallengeParams(
+    input.rawName,
+    input.rawScore,
+    input.pack ? maxPackScore(input.pack) : -1,
+  );
 
   let shareTitle = DEFAULT_GUESS_TITLE;
   let shareDescription = PLAIN_GUESS_DESCRIPTION;
@@ -419,18 +495,14 @@ export function buildGuessShareMetadata(input: {
     const [a, b, c] = picked.subjects;
     const nMore = picked.remaining;
     const subjectList = `${a}, ${b}, ${c} and ${nMore} more`;
-    challenge = parseChallengeParams(
-      input.rawName,
-      input.rawScore,
-      maxPackScore(input.pack),
-    );
+    challenge = validatedChallenge;
 
     if (challenge.score !== null && challenge.name !== null) {
       shareTitle = `${challenge.name} scored ${challenge.score}. Can you beat it?`;
-      shareDescription = `Today: ${subjectList}. Guess the Chance on Bain Luck. No betting.`;
+      shareDescription = `Today: ${subjectList}. Oddly Fun on Bain Luck. No betting.`;
     } else if (challenge.score !== null) {
       shareTitle = `Can you beat ${challenge.score} today?`;
-      shareDescription = `Today: ${subjectList}. Guess the Chance on Bain Luck. No betting.`;
+      shareDescription = `Today: ${subjectList}. Oddly Fun on Bain Luck. No betting.`;
     } else if (picked.halfSentences !== null) {
       const [ha, hb, hc] = picked.halfSentences;
       shareTitle = `${ha} ${hb} ${hc} Guess the chance.`;
@@ -438,16 +510,26 @@ export function buildGuessShareMetadata(input: {
     }
   }
 
+  const pageUrl = buildGuessSharePageUrl({
+    rawGroup: input.rawGroup,
+    rawDay: input.rawDay,
+    challenge: validatedChallenge,
+    rawUtmSource: input.rawUtmSource,
+    rawUtmMedium: input.rawUtmMedium,
+    rawUtmCampaign: input.rawUtmCampaign,
+    rawContentType: input.rawContentType,
+    rawItemId: input.rawItemId,
+  });
   const imageUrl = buildGuessShareImageUrl({ challenge, rawDay: input.rawDay });
 
   return {
     description: shareDescription,
-    alternates: { canonical: "/guess" },
+    alternates: { canonical: pageUrl },
     robots: { index: false, follow: false },
     openGraph: {
       title: shareTitle,
       description: shareDescription,
-      url: "/guess",
+      url: pageUrl,
       images: [
         {
           url: imageUrl,

@@ -34,6 +34,7 @@ import EventScene from "./EventScene";
 import BuilderNamePanel from "./BuilderNamePanel";
 import BuilderWaitLamp from "./BuilderWaitLamp";
 import PreviewAuthorityLamp from "./PreviewAuthorityLamp";
+import ReadingTime from "./ReadingTime";
 import CrewCard from "./CrewCard";
 import DailyPictures from "./DailyPictures";
 import { crewAction, crewPose, placeCrew, type FloorCrew } from "./crewMotion";
@@ -241,6 +242,7 @@ export default function FactoryFloor(initial: {
   activity?: GitHubActivity;
   waitReading?: WaitLampReading;
   renderedAt: string;
+  requestWindowPreview?: ReactNode;
 }) {
   usePageTracking({ pageType: "home", pageTitle: "The Factory" });
   useScrollDepth({ pageType: "home" });
@@ -468,7 +470,7 @@ export default function FactoryFloor(initial: {
     quiet: "Quiet floor",
     waiting: "Waiting for a machine",
     "last-known": "Last published floor",
-    current: shownReadAt ? `Read at ${time(shownReadAt)} PT` : "Read from GitHub",
+    current: shownReadAt ? <>Read at <ReadingTime at={shownReadAt} /></> : "Read from GitHub",
   }[readingState ?? "current"];
   const onFloor = data.changes.filter(onActiveFloor);
   const lesson = lessonForFloor(data, now);
@@ -719,11 +721,13 @@ export default function FactoryFloor(initial: {
                 day: "numeric",
               }).format(new Date(data.generated_at))}
               {(behind || !shownReadAt || time(shownReadAt) !== time(data.generated_at)) &&
-                ` at ${time(data.generated_at)} PT`}
+                <> at <ReadingTime at={data.generated_at} /></>}
             </span>
           </div>
         </div>
       </header>
+
+      {initial.requestWindowPreview}
 
       <div className={styles.statusBand}>
         <StackLight
@@ -1148,6 +1152,13 @@ export default function FactoryFloor(initial: {
             ref={detail}
             onCancel={closeDetail}
           >
+            <button
+              type="button"
+              aria-label={selectedCrew ? "Close crew card" : "Close change details"}
+              onClick={closeDetail}
+            >
+              <X size={18} />
+            </button>
             {selectedCrew ? crewCard(selectedCrew, "factory-crew-title") : selected ? (
               <div>
                 {group && (
@@ -1224,13 +1235,6 @@ export default function FactoryFloor(initial: {
                 )}
               </div>
             )}
-            <button
-              type="button"
-              aria-label={selectedCrew ? "Close crew card" : "Close change details"}
-              onClick={closeDetail}
-            >
-              <X size={18} />
-            </button>
           </dialog>
         )}
       </section>

@@ -31,8 +31,16 @@ REALTIME_DYNO_QUOTA_MB = 1024
 #: modules (measured locally, 214 tasks registered), rounded up for the Linux
 #: runtime and the Sentry/Celery boot that a bare import does not do.
 PARENT_RESERVE_MB = 150
-#: Live slots the fix must not give away to make the arithmetic work.
-REALTIME_LIVE_SLOTS = 4
+#: Live slots on the Standard-2X (1,024 MB) dyno (#9047 -> #14798 / Decision 672):
+#: at 4 children, `150 + 4 * 195.3 = 931 MB` left only 93 MB of in-flight
+#: headroom (~201 MB short of `poll_live_prediction_markets`'s ~294 MB spike).
+#: At 3 children (`736 MB`), headroom is 288 MB — about level with the ~294 MB
+#: spike (nearly, not surely), without dropping below 3 slots.
+REALTIME_LIVE_SLOTS = 3
+#: Minimum 250 MB in-flight headroom floor below quota (guards against returning
+#: to 4 children's 93 MB headroom; 288 MB at 3 children still sits ~6 MB under
+#: the ~294 MB observed `poll_live_prediction_markets` spike).
+MIN_IN_FLIGHT_HEADROOM_MB = 250
 
 
 def _realtime() -> dict:
@@ -53,8 +61,19 @@ def test_the_children_and_parent_fit_the_quota():
 
 def test_the_fit_is_not_bought_by_dropping_live_slots():
     assert _realtime()["concurrency"] >= REALTIME_LIVE_SLOTS, (
-        "worker-realtime lost live slots; the memory fit (#9047) was made at "
-        f"{REALTIME_LIVE_SLOTS} children and a smaller pool slows every live task."
+        "worker-realtime lost live slots; the memory floor (#14798) sits at "
+        f"{REALTIME_LIVE_SLOTS} children (`736 MB` ceiling, `288 MB` headroom)."
+    )
+
+
+def test_in_flight_headroom_meets_250mb_floor():
+    """Hold the >=250 MB in-flight floor (288 MB at 3 slots vs ~294 MB spike)."""
+    spec = _realtime()
+    ceiling_mb = PARENT_RESERVE_MB + spec["concurrency"] * spec["max_memory_kb"] / 1024
+    headroom_mb = REALTIME_DYNO_QUOTA_MB - ceiling_mb
+    assert headroom_mb >= MIN_IN_FLIGHT_HEADROOM_MB, (
+        f"worker-realtime leaves only {headroom_mb:.0f} MB in-flight headroom "
+        f"(floor >= {MIN_IN_FLIGHT_HEADROOM_MB} MB; 3 slots leave 288 MB vs ~294 MB spike)"
     )
 
 

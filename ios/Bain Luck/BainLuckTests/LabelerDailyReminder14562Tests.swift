@@ -251,4 +251,58 @@ final class LabelerDailyReminder14562Tests: XCTestCase {
         XCTAssertTrue(appSource.contains("LabelerDailyReminder14562.syncOnSceneActiveIfListed"))
         XCTAssertFalse(appSource.contains("LabelerDailyReminder14562.shared.cancelAll()"))
     }
+
+    func testEastCoastDeviceSchedulesNineFifteenPacificAfterSevenFifteenSetCaptureAndCopyDropsOnDeviceJargon() async throws {
+        let suiteName = "LabelerDailyReminderEastern.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var eastCal = Calendar(identifier: .gregorian)
+        eastCal.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+
+        // 10:00 AM ET on Dec 5 = 7:00 AM PT -> before 9:15 AM PT, so fire today at 9:15 AM PT (12:15 PM ET).
+        let tenAMEastern = try XCTUnwrap(
+            eastCal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 10, minute: 0))
+        )
+        let todayFire = LabelerDailyReminder14562.nextFireDateComponents(
+            now: tenAMEastern,
+            hasRemainingToday: true,
+            calendar: eastCal
+        )
+        XCTAssertEqual(todayFire.timeZone, LabelerDailyReminder14562.pacificTimeZone)
+        XCTAssertEqual(todayFire.day, 5)
+        XCTAssertEqual(todayFire.hour, 9)
+        XCTAssertEqual(todayFire.minute, 15)
+
+        let fireDate = try XCTUnwrap(LabelerDailyReminder14562.pacificCalendar.date(from: todayFire))
+        XCTAssertEqual(eastCal.component(.hour, from: fireDate), 12)
+        XCTAssertEqual(eastCal.component(.minute, from: fireDate), 15)
+
+        // 1:00 PM ET on Dec 5 = 10:00 AM PT -> past 9:15 AM PT, rolls to Dec 6 at 9:15 AM PT.
+        let onePMEastern = try XCTUnwrap(
+            eastCal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 13, minute: 0))
+        )
+        let tomorrowFire = LabelerDailyReminder14562.nextFireDateComponents(
+            now: onePMEastern,
+            hasRemainingToday: true,
+            calendar: eastCal
+        )
+        XCTAssertEqual(tomorrowFire.timeZone, LabelerDailyReminder14562.pacificTimeZone)
+        XCTAssertEqual(tomorrowFire.day, 6)
+        XCTAssertEqual(tomorrowFire.hour, 9)
+        XCTAssertEqual(tomorrowFire.minute, 15)
+
+        // Toggle subtitle speaks in reader words with explicit PT and zero "on-device" jargon.
+        XCTAssertTrue(LabelerDailyReminder14562.toggleSubtitle.contains("9:15 AM PT"))
+        XCTAssertFalse(LabelerDailyReminder14562.toggleSubtitle.localizedCaseInsensitiveContains("on-device"))
+
+        let testFileURL = URL(fileURLWithPath: #filePath)
+        let rootURL = testFileURL.deletingLastPathComponent().deletingLastPathComponent()
+        let labelingSource = try String(contentsOf: rootURL.appendingPathComponent("Bain Luck/Views/DailyLabelingView14562.swift"), encoding: .utf8)
+        let prefsSource = try String(contentsOf: rootURL.appendingPathComponent("Bain Luck/Views/PreferencesView.swift"), encoding: .utf8)
+        XCTAssertTrue(labelingSource.contains("LabelerDailyReminder14562.toggleSubtitle"))
+        XCTAssertTrue(prefsSource.contains("LabelerDailyReminder14562.toggleSubtitle"))
+        XCTAssertFalse(labelingSource.contains("One on-device alert"))
+        XCTAssertFalse(prefsSource.contains("On-device alert at 9:15 AM"))
+    }
 }

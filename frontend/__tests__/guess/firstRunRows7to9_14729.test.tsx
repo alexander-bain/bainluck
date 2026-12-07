@@ -217,7 +217,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     });
     await flushUi();
 
-    expect(host.textContent).toContain("Guess the Chance");
+    expect(host.textContent).toContain("Oddly Fun");
     expect(host.textContent).toContain("15 cards in 3 steps. Guess what the world thinks will happen.");
     expect(host.textContent).toContain("Nothing to bet, nothing to buy. Just a fun quiz.");
     expect(host.textContent).not.toContain("🎲");

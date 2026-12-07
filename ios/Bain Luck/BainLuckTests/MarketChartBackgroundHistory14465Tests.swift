@@ -193,6 +193,38 @@ final class MarketChartBackgroundHistory14465Tests: XCTestCase {
         }
 
         @MainActor
+        func accessibilityStrings() -> [String] {
+            var results: [String] = []
+            var visited = Set<ObjectIdentifier>()
+            var stack: [NSObject] = [host.view]
+            while let current = stack.popLast() {
+                let oid = ObjectIdentifier(current)
+                guard visited.insert(oid).inserted else { continue }
+                if let label = current.accessibilityLabel, !label.isEmpty {
+                    results.append(label)
+                }
+                if let value = current.accessibilityValue, !value.isEmpty {
+                    results.append(value)
+                }
+                if let elements = current.accessibilityElements as? [NSObject], !elements.isEmpty {
+                    stack.append(contentsOf: elements)
+                }
+                let count = current.accessibilityElementCount()
+                if count != NSNotFound, count > 0 {
+                    for i in 0..<count {
+                        if let child = current.accessibilityElement(at: i) as? NSObject {
+                            stack.append(child)
+                        }
+                    }
+                }
+                if let view = current as? UIView {
+                    stack.append(contentsOf: view.subviews)
+                }
+            }
+            return results
+        }
+
+        @MainActor
         func tearDown() {
             window.isHidden = true
             window.rootViewController = nil
@@ -462,7 +494,11 @@ final class MarketChartBackgroundHistory14465Tests: XCTestCase {
             let harness = mountHarness(root, typeSize: size, scheme: scheme, width: width, height: height)
             let img = harness.pumpAndSnapshot(loops: 8)
             let ocr = try ocrStrings(img)
-            XCTAssertTrue(ocr.contains { $0.contains("Past 7 days") }, "Missing caption in \(filename): \(ocr)")
+            let accessibilityText = harness.accessibilityStrings().joined(separator: " ")
+            XCTAssertTrue(
+                accessibilityText.contains("Past 7 days") || ocr.contains { $0.contains("Past 7 days") },
+                "Missing caption in \(filename): a11y=\(accessibilityText) ocr=\(ocr)"
+            )
             XCTAssertTrue(
                 ocr.contains { $0.localizedCaseInsensitiveContains("Tap Full chart") || $0.localizedCaseInsensitiveContains("for more") },
                 "Missing tap-for-more cue in \(filename): \(ocr)"

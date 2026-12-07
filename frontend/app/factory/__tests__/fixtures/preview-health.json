@@ -1,6 +1,7 @@
 {
   "on": {
     "preview_authority": {
+      "window_s": 300,
       "stop_reported": false,
       "bound": true,
       "sources": {
@@ -12,9 +13,10 @@
   "off": {
     "preview_authority": {
       "stop_reported": false,
+      "window_s": 300,
       "bound": false,
       "sources": {
-        "kalshi": { "bound": false },
+        "kalshi": { "bound": false, "authority_state": "unknown" },
         "polymarket": { "bound": true, "authority_state": "ready" }
       }
     }
@@ -22,6 +24,7 @@
   "stopped": {
     "preview_authority": {
       "stop_reported": true,
+      "window_s": 300,
       "bound": false,
       "sources": {
         "kalshi": { "bound": false, "authority_state": "stopped" },

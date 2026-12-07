@@ -71,6 +71,7 @@ RETRY_ARTIFACT = "flaky-retries-{attempt}"
 RETRY_ARTIFACTS = (
     (RETRY_ARTIFACT, "database-integration (shared-tail)"),
     ("flaky-retries-shared-tail-2-{attempt}", "database-integration (shared-tail-2)"),
+    ("flaky-retries-shared-tail-3-{attempt}", "database-integration (shared-tail-3)"),
 )
 RETRY_ATTEMPTS = (1, 2, 3)
 # Stop reading (and say so) before the token's hourly budget is spent.

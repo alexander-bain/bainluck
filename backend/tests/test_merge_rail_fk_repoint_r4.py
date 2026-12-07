@@ -93,6 +93,7 @@ class TestTheListIsDerivedAndComplete:
             "event_provider_anchors",
             "futures_markets",
             "game_moments",
+            "guess_rodeo_cards",
             "line_movement_analyses",
             "odds_aggregated",
             "odds_snapshots",

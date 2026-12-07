@@ -156,7 +156,23 @@ final class ProjectedPointsParity10549Tests: XCTestCase {
         XCTAssertTrue(view.contains(#"Button("Done") { expanded = false }"#), "full screen still returns")
         // Opening the details in full screen must not grow the card behind the sheet.
         XCTAssertTrue(view.contains("height: Self.inlinePlotHeight, details: $detailsShown"), "the card owns its details")
-        XCTAssertTrue(view.contains("height: Self.expandedPlotHeight, details: $expandedDetailsShown"), "the sheet owns its own")
+        guard let fsStart = view.range(of: "private func fullscreenChart("),
+              let fsEnd = view.range(of: #"Button("Done") { expanded = false }"#),
+              fsStart.lowerBound < fsEnd.lowerBound else {
+            return XCTFail("Expected fullscreenChart sheet in ProjectedFinalPointsChartView")
+        }
+        let fullscreenSlice = String(view[fsStart.lowerBound..<fsEnd.upperBound])
+        XCTAssertTrue(fullscreenSlice.contains("let plotHeight = Self.fullscreenPlotHeight14826("), "the sheet sizes its plot via fullscreenPlotHeight14826")
+        XCTAssertTrue(fullscreenSlice.contains("height: plotHeight,"), "the sheet passes plotHeight to content")
+        XCTAssertTrue(fullscreenSlice.contains("details: $expandedDetailsShown,"), "the sheet owns its own details state")
+        XCTAssertEqual(
+            ProjectedFinalPointsChartView.fullscreenPlotHeight14826(availableHeight: 700, isAccessibilitySize: true, hasMarkers: true),
+            ProjectedFinalPointsChartView.expandedPlotHeight
+        )
+        XCTAssertGreaterThan(
+            ProjectedFinalPointsChartView.fullscreenPlotHeight14826(availableHeight: 700, isAccessibilitySize: false, hasMarkers: true),
+            ProjectedFinalPointsChartView.inlinePlotHeight
+        )
         XCTAssertTrue(view.contains(".dynamicTypeSize(...Self.axisTypeCeiling)"), "axis labels stop growing before they truncate")
         XCTAssertFalse(ProjectedFinalPointsChartView.axisTypeCeiling.isAccessibilitySize)
         XCTAssertGreaterThan(ProjectedFinalPointsChartView.inlinePlotHeight, 210)

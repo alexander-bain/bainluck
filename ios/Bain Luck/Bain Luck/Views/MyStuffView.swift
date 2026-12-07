@@ -1372,7 +1372,11 @@ struct MyStuffView: View {
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            ShareLink(item: URL(string: shareURLString) ?? bainLuckFallbackURL) {
+            ShareLink(
+                item: URL(string: shareURLString) ?? bainLuckFallbackURL,
+                subject: Text(eventShareSubject(for: event)),
+                message: Text(eventShareMessage(for: event))
+            ) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
             #if os(macOS)
@@ -1405,7 +1409,11 @@ struct MyStuffView: View {
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            ShareLink(item: URL(string: shareURLString) ?? bainLuckFallbackURL) {
+            ShareLink(
+                item: URL(string: shareURLString) ?? bainLuckFallbackURL,
+                subject: Text(futures.name),
+                message: Text(futuresShareMessage(for: futures))
+            ) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
         }

@@ -3061,25 +3061,48 @@ struct DiscoverView: View {
         // Not animated, matching `.safeAreaInset(edge: .top)` above.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if vm.refreshFailedShowingCache, !vm.items.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.title3)
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Showing recent markets")
-                            .font(.caption.weight(.semibold))
-                        Text("Couldn't refresh. Pull down or retry")
-                            .font(.caption2)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                    }
-                    Spacer(minLength: 8)
-                    Button("Retry") {
-                        Task { await vm.load(mayReorder: false) }
-                    }
+                let icon = Image(systemName: "wifi.exclamationmark")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                let title = Text("Showing recent markets")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.blue)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("discover-stale-retry-button")
+                    .fixedSize(horizontal: false, vertical: true)
+                let subtitle = Text("Couldn't refresh. Pull down or retry")
+                    .font(.caption2)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                let retryButton = Button("Retry") {
+                    Task { await vm.load(mayReorder: false) }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.blue)
+                .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("discover-stale-retry-button")
+
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                icon
+                                title
+                            }
+                            subtitle
+                            retryButton
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        HStack(spacing: 12) {
+                            icon
+                            VStack(alignment: .leading, spacing: 2) {
+                                title
+                                subtitle
+                            }
+                            Spacer(minLength: 8)
+                            retryButton
+                        }
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -3145,7 +3168,7 @@ struct DiscoverView: View {
             vm.setPriceDeliveryActive(shouldDeliverLivePrices)
         }
         .task {
-            if vm.items.isEmpty {
+            if vm.items.isEmpty && !showOnboarding {
                 // 🔴 ARM THE FELT-NUMBER RAIL HERE, on tab activation with an
                 // empty screen — NOT when the first card renders (CERT-782). Two
                 // things depend on it: this load's cold/warm label is claimed now
@@ -3179,6 +3202,18 @@ struct DiscoverView: View {
                 if let r = try? await APIClient.shared.fetchResolutions() {
                     resolutions = r.resolutions
                 }
+            }
+        }
+        .onChange(of: showOnboarding) { _, presented in
+            guard !presented, vm.items.isEmpty else { return }
+            ScreenTimingSession.armScreen(surface: ScreenTimingSurface.discover)
+            let model = vm
+            Task {
+                #if DEBUG
+                await Self.loadForInitialAppearanceObservingRestoredDeck(model)
+                #else
+                await Self.loadForInitialAppearance(model)
+                #endif
             }
         }
         .onDisappear {
@@ -3721,6 +3756,7 @@ struct DiscoverView: View {
             return bainLuckFallbackURL
         }()
         let name = itemName(item)
+        let message = feedItemShareMessage(item)
         return DiscoverCardLikeAction420D(
             itemKey: key,
             isLiked: likedStore.isLiked(key),
@@ -3728,7 +3764,7 @@ struct DiscoverView: View {
             pinId: pinInfo?.id,
             shareURL: shareURL,
             shareTitle: name,
-            shareMessage: name,
+            shareMessage: message,
             onToggle: { toggleLike(key: key, item: item, source: "card") },
             onShare: { recordInteraction(for: item, action: .share, source: ShareSurface.discoverCard.rawValue) }
         )
@@ -3775,6 +3811,17 @@ struct DiscoverView: View {
             if let e = primary?.event { return ("event", e.id) }
             return nil
         }()
+        let effectiveRef = collectionRef
+            ?? primary?.bundle?.roundupCollectionRef
+            ?? primary?.bundle?.themeCollectionRef
+        let shareSentence = bundleShareMessage(
+            title: title,
+            items: items,
+            kind: kind,
+            collectionRef: effectiveRef,
+            isPairedComparison: primary?.bundle?.pairedMetricSet != nil
+                || primary?.bundle?.roundupContract?.pairedMetricSet != nil
+        )
         return DiscoverCardLikeAction420D(
             itemKey: key,
             isLiked: likedStore.isLiked(key),
@@ -3782,7 +3829,7 @@ struct DiscoverView: View {
             pinId: pinInfo?.id,
             shareURL: shareURL,
             shareTitle: title,
-            shareMessage: title,
+            shareMessage: shareSentence,
             onToggle: { toggleLike(key: key, item: primary, source: "card") },
             onShare: {
                 if let primary {
@@ -4156,8 +4203,20 @@ struct DiscoverView: View {
             groupItems: items,
             feedItems: vm.items
         ) {
+            let effectiveRef = collectionRef
+                ?? items.first?.bundle?.roundupCollectionRef
+                ?? items.first?.bundle?.themeCollectionRef
+            let shareSentence = bundleShareMessage(
+                title: title,
+                items: items,
+                kind: kind,
+                collectionRef: effectiveRef,
+                isPairedComparison: items.first?.bundle?.pairedMetricSet != nil
+                    || items.first?.bundle?.roundupContract?.pairedMetricSet != nil
+            )
             CollectionContextMenuItems(
                 slug: setSlug,
+                shareSentence: shareSentence,
                 onCopyLink: {
                     if let primary = items.first {
                         recordInteraction(for: primary, action: .share, source: "copy_link")

@@ -15,6 +15,9 @@ nonisolated enum AnonymousFunnelStep608A: String, Codable, Sendable, CaseIterabl
     case inviteSent = "invite_sent"
     case openedNextDay = "opened_next_day"
     case openedWithinWeek = "opened_within_week"
+    case d1BackYes = "d1_back_yes"
+    case d1BackMaybe = "d1_back_maybe"
+    case d1BackNo = "d1_back_no"
 }
 
 /// Strictly closed aggregate increment payload (`extra="forbid"` on `POST /api/funnel/count`).
@@ -274,6 +277,15 @@ nonisolated final class AnonymousFunnelCounts608A: @unchecked Sendable {
         _ = recordStep(accepted ? .accountYes : .accountNo, flushImmediately: true)
     }
     func recordInviteSent() { _ = recordStep(.inviteSent, flushImmediately: true) }
+    func recordBackTomorrowChoice(_ choice: DailyGameBackTomorrowChoice12619) {
+        let step: AnonymousFunnelStep608A
+        switch choice {
+        case .yes: step = .d1BackYes
+        case .maybe: step = .d1BackMaybe
+        case .no: step = .d1BackNo
+        }
+        _ = recordStep(step, flushImmediately: true)
+    }
 
     /// Flushes any due queued steps for Door `S` whose `day_pt` is still within `±1` Pacific day.
     func flush(date: Date? = nil) {

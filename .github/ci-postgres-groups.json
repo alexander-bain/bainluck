@@ -14,7 +14,10 @@
     "Matchup last-meeting typeahead contract (real Postgres)",
     "Search settled-recency contract (real Postgres)",
     "Search split-terms sink (real Postgres)",
-    "Search club-schedule date order (real Postgres)",
+    "Search club-schedule date order (real Postgres)"
+  ],
+  "shared-2": [
+    "#10717 shared 2 \u2014 provision pg_trgm on the fresh database",
     "Search finished games newest-day first over the card leader (real Postgres)",
     "Search today's final right behind the next game (real Postgres)",
     "mnf / monday night football finds Monday night's NFL game (real Postgres)",
@@ -322,6 +325,11 @@
     "#10090 a held PM quote returning to its stored price is published, held or just released (real Postgres)",
     "#10090 a brief hold on a PM prop or standalone price never costs a whole retry period (real Postgres)",
     "#10090 a lock-held KALSHI price row stamps the received quote; a restart cannot undo it (real Postgres)",
+    "#12252 shared tail 2 \u2014 upload this attempt's 55-A retries for the flake sentinel"
+  ],
+  "shared-tail-3": [
+    "#55-A shared tail 3 \u2014 provision the pinned retry-once plugin",
+    "#10703 shared tail 3 \u2014 provision pg_trgm on the fresh database",
     "#1927 a negative rank term never excludes, at the route (real Postgres)",
     "#1927 swipes rank and never hide a sport, at the route (real Postgres)",
     "#6919 a settled book closes the market row, both key spaces (real Postgres)",
@@ -339,6 +347,6 @@
     "'oscars' lists no fighter named Oscar as a game, on the page or the dropdown (real Postgres)",
     "#9897 'chicago' puts Sunday's Bears game with the week's games (real Postgres)",
     "#9940 'new york' leads with this week's games, not the city-twice ones (real Postgres)",
-    "#12252 shared tail 2 \u2014 upload this attempt's 55-A retries for the flake sentinel"
+    "#12252 shared tail 3 \u2014 upload this attempt's 55-A retries for the flake sentinel"
   ]
 }

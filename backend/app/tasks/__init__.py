@@ -936,6 +936,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
     "app.tasks.compute_guess_return_forecast",
     "app.tasks.grade_guess_return_forecast",
+    # #14919 / 671: A: Stage 2 Rodeo cards bank refresh.
+    "app.tasks.refresh_guess_rodeo_cards",
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
@@ -3050,8 +3052,12 @@ def enrich_discover_llm_metadata(self, limit: int = 100):
     SoftTimeLimitExceeded (an overrun is recorded as a failure and frees the
     worker slot) under a 660s hard limit that gives the LLM batch room to finish.
     """
-    from app.tasks.enrich_markets import enrich_discover_llm_metadata as _enrich
-    return _tracked_run("enrich_discover_llm", _enrich(limit))
+    from app.tasks.enrich_markets import _enrich_discover_llm_metadata_task_result as _enrich
+    from app.utils.task_verdict import raise_if_failed_verdict
+
+    result = _tracked_run("enrich_discover_llm", _enrich(limit))
+    raise_if_failed_verdict("enrich_discover_llm", result)
+    return result
 
 
 @celery_app.task(bind=True, name="app.tasks.enrich_cu_v2_profiles", soft_time_limit=600, time_limit=660)
@@ -8543,9 +8549,9 @@ _LIVE_PREWARM_SOFT_LIMIT_S = 24
 )
 def prewarm_live_feed_shapes(self):
     """Republish live-containing feed shapes inside the #2216 60s ceiling (#2236)."""
-    from app.tasks.precompute_category_pages import _prewarm_live_feed_shapes
+    from app.tasks.precompute_category_pages import _prewarm_live_feed_shapes_task_result
 
-    return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes())
+    return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes_task_result())
 
 
 @celery_app.task(bind=True, soft_time_limit=60, time_limit=90, name="app.tasks.refresh_open_commentary")
@@ -8609,6 +8615,13 @@ def grade_guess_return_forecast(self):
     """Morning grade of /guess return forecast vs plain return rate (#14564)."""
     from app.tasks.guess_daily import run_grade_guess_return_forecast
     return _tracked_run("grade_guess_return_forecast", run_grade_guess_return_forecast())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.refresh_guess_rodeo_cards")
+def refresh_guess_rodeo_cards(self):
+    """Refresh curated Stage 2 Rodeo card bank from open Discover-profiled markets (#14919, 671: A)."""
+    from app.tasks.guess_daily import run_refresh_guess_rodeo_cards
+    return _tracked_run("refresh_guess_rodeo_cards", run_refresh_guess_rodeo_cards())
 
 
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precompute_admin_matured_linkage")
@@ -11327,10 +11340,13 @@ celery_app.conf.beat_schedule = {
         "options": {"queue": "heavy"},
     },
     "prewarm-calibration-examples": {
-        # #11527: keep /api/calibration/examples buckets warm in 50h Redis on
-        # `background` independently of `precompute_calibration_main` on heavy.
+        # #11527 / #14836: keep /api/calibration/examples buckets warm in 50h
+        # Redis on `background` independently of `precompute_calibration_main`.
+        # Scheduled at :03 (zero other `background` beats fire at :03, 3m after
+        # :00 bursts drain, clear of both the :15-:37 calibration rebuild and
+        # the :38-:58 heavy-sync window).
         "task": "app.tasks.prewarm_calibration_examples",
-        "schedule": crontab(minute=42),
+        "schedule": crontab(minute=3),
         "options": {"queue": "background", "expires": 1800},
     },
     "calibration-beat-gauge-sampler": {
@@ -11453,6 +11469,12 @@ celery_app.conf.beat_schedule = {
     "grade-guess-return-forecast": {
         "task": "app.tasks.grade_guess_return_forecast",
         "schedule": crontab(minute=15, hour=15),
+        "options": {"queue": "background"},
+    },
+    # #14919 / 671: A — refresh Stage 2 Rodeo cards bank every 2h at :20.
+    "refresh-guess-rodeo-cards": {
+        "task": "app.tasks.refresh_guess_rodeo_cards",
+        "schedule": crontab(minute=20, hour="*/2"),
         "options": {"queue": "background"},
     },
 }

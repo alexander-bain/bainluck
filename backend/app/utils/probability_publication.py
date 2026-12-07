@@ -88,9 +88,17 @@ mutable book population or a ``valid_until`` window.
    state. A later no-op attempt at the same identity coalesces into it and
    inserts nothing; its own observations are not kept. Removing an absent
    source moves no revision, and neither attempt sends a frame. This is
-   deliberate, not a divergence. When the published state itself differs under
-   one identity (for example, a status change with no bag change), the first
-   row is kept and an ERROR names both hashes.
+   deliberate, not a divergence. When the published state differs only in
+   non-blend fields under one identity (for example,
+   ``opening_home_probability``), the first row is kept and an INFO summary
+   counts the mismatch. When a committing non-venue write computes no blend
+   (``None``) against an existing numeric row under one identity (for example,
+   a pre-``#12855`` ``opening`` row after ruling ``225-A`` removed opening
+   fallback), the committing transaction advances
+   ``events.win_probability_sources_rev`` by one and records a ``None``
+   withdrawal row under ``(event_id, rev + 1)`` so horizon readers stop seeing
+   the superseded number. Only two differing non-null numeric blends under one
+   identity log ``ERROR``.
 
 6. **Coverage is explicit.** Venue writers do not go through this path, so a
    jump of more than one between an event's consecutive ``rev`` values,
@@ -121,8 +129,9 @@ import time
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm.attributes import set_committed_value
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +227,19 @@ def _diff_hashed_fields(
     return sorted(diffs) or ["unknown"]
 
 
+def _saved_writer(observation: Any) -> str:
+    """Name a producer only when its saved eligibility evidence identifies it."""
+    if isinstance(observation, Mapping):
+        evidence = observation.get("evidence")
+        if isinstance(evidence, Mapping):
+            source = observation.get("source")
+            if source == "betting" and evidence.get("rule") == "median":
+                return "odds_poll"
+            if source == "espn" and evidence.get("basis") == "espn_predictor":
+                return "espn_predictor"
+    return "unknown"
+
+
 def _note_same_blend_divergence(event_id: int, diff_fields: list[str]) -> None:
     """Count hash mismatches whose blend did not change, summarizing at most 1/min."""
     emit_payload = None
@@ -276,6 +298,7 @@ def build_publication(
     opening_home_probability: Any,
     observations: list[dict[str, Any]],
     queued_frame: Optional[dict[str, Any]],
+    expected_rev_bumps: int = 0,
 ) -> dict[str, Any]:
     """The row for one committed event bag. Pure: no session, no clock."""
     from app.utils.aggregation import (
@@ -317,7 +340,9 @@ def build_publication(
         unobserved_bumps += max(0, after["rev"] - before["rev"] - expected)
     last = returned(observations[-1])
     uncovered |= {key for key in set(bag) | set(last) if bag.get(key) != last.get(key)}
-    unobserved_bumps += max(0, int(rev) - observations[-1]["rev"])
+    unobserved_bumps += max(
+        0, int(rev) - observations[-1]["rev"] - max(0, int(expected_rev_bumps))
+    )
     uncovered = sorted(uncovered)
     prior = observations[0].get("prior_txn_row_write")
     if uncovered or unobserved_bumps:
@@ -388,6 +413,76 @@ def build_publication(
     }
 
 
+def _record_blend_withdrawal(
+    *,
+    session,
+    connection,
+    table,
+    event_model,
+    event_id: int,
+    old_rev: int,
+    bag: Any,
+    status: Optional[str],
+    espn: Any,
+    opening: Any,
+    observations: list[dict[str, Any]],
+) -> Optional[int]:
+    """Record a withdrawal (``blend_probability=None``) at ``old_rev + 1``.
+
+    Used when a committing non-venue write computes no blend against an existing
+    numeric row at the same revision (e.g. a pre-``#12855`` ``opening`` row).
+    No live frame is queued for an absent blend.
+    """
+    with connection.begin_nested() as sp:
+        new_rev = connection.execute(
+            update(event_model)
+            .where(
+                event_model.id == event_id,
+                event_model.win_probability_sources_rev == old_rev,
+            )
+            .values(
+                win_probability_sources_rev=event_model.win_probability_sources_rev + 1
+            )
+            .returning(event_model.win_probability_sources_rev)
+        ).scalar_one_or_none()
+        if new_rev is None:
+            sp.rollback()
+            return None
+        withdrawal_pub = build_publication(
+            event_id=event_id,
+            sources=bag,
+            rev=int(new_rev),
+            status=status,
+            espn_win_prob_home=espn,
+            opening_home_probability=opening,
+            observations=observations,
+            queued_frame=None,
+            expected_rev_bumps=max(0, int(new_rev) - old_rev),
+        )
+        inserted = connection.execute(
+            pg_insert(table)
+            .values(
+                [
+                    {
+                        **withdrawal_pub,
+                        "txn_started_at": func.now(),
+                        "recorded_at": func.clock_timestamp(),
+                    }
+                ]
+            )
+            .on_conflict_do_nothing(index_elements=["event_id", "rev"])
+            .returning(table.c.event_id, table.c.rev)
+        ).all()
+        if not inserted:
+            sp.rollback()
+            return None
+        identity_key = session.identity_key(event_model, (int(event_id),))
+        mapped = session.identity_map.get(identity_key)
+        if mapped is not None:
+            set_committed_value(mapped, "win_probability_sources_rev", int(new_rev))
+        return int(new_rev)
+
+
 def record_committing_publications(
     session, entries: Iterable[tuple[int, dict[str, Any], Optional[dict[str, Any]]]]
 ) -> dict[str, int]:
@@ -408,6 +503,7 @@ def record_committing_publications(
     counts = {
         "inserted": 0,
         "idempotent": 0,
+        "withdrawn": 0,
         "divergent": 0,
         "divergent_same_blend": 0,
         "divergent_blend_changed": 0,
@@ -514,6 +610,8 @@ def record_committing_publications(
                                     table.c.sources,
                                     table.c.blend_tier,
                                     table.c.blend_method,
+                                    table.c.observations,
+                                    table.c.recorded_at,
                                 ).where(
                                     table.c.event_id == p["event_id"],
                                     table.c.rev == p["rev"],
@@ -540,14 +638,68 @@ def record_committing_publications(
                         counts["divergent_same_blend"] += 1
                         _note_same_blend_divergence(p["event_id"], diff_fields)
                         continue
+                    if (
+                        existing["blend_probability"] is not None
+                        and p["blend_probability"] is None
+                    ):
+                        event_id = p["event_id"]
+                        old_rev = int(p["rev"])
+                        _, bag, _, status, espn, opening = found[event_id]
+                        new_rev = None
+                        try:
+                            new_rev = _record_blend_withdrawal(
+                                session=session,
+                                connection=connection,
+                                table=table,
+                                event_model=Event,
+                                event_id=event_id,
+                                old_rev=old_rev,
+                                bag=bag,
+                                status=status,
+                                espn=espn,
+                                opening=opening,
+                                observations=by_event[event_id],
+                            )
+                        except Exception:
+                            new_rev = None
+                            logger.warning(
+                                "probability publication withdrawal failed: event=%s old_rev=%s",
+                                event_id,
+                                old_rev,
+                                exc_info=True,
+                            )
+                        if new_rev is not None:
+                            counts["divergent"] -= 1
+                            counts["withdrawn"] += 1
+                            counts["inserted"] += 1
+                            logger.info(
+                                "probability publication recorded withdrawal at new rev: "
+                                "event=%s old_rev=%s new_rev=%s prior_blend=%s fields=%s",
+                                event_id,
+                                old_rev,
+                                new_rev,
+                                _number(existing["blend_probability"]),
+                                ",".join(diff_fields),
+                            )
+                            continue
                     counts["divergent_blend_changed"] += 1
                     if _claim_blend_divergent_log(
                         p["event_id"], p["rev"], p["payload_sha256"]
                     ):
+                        kept_writers = {
+                            _saved_writer(observation)
+                            for observation in existing["observations"] or ()
+                        }
+                        refused_writers = {
+                            observation.get("publication_writer") or "unknown"
+                            for observation in by_event[p["event_id"]]
+                        }
                         logger.error(
                             "probability publication DIVERGENT under one identity: "
                             "event=%s rev=%s kept_blend=%s refused_blend=%s "
                             "kept_status=%s refused_status=%s fields=%s "
+                            "kept_tier=%s refused_tier=%s kept_writer=%s refused_writer=%s "
+                            "kept_recorded_at=%s "
                             "kept=%s refused=%s coverage=%s — the blend changed "
                             "without the bag revision moving (a non-bag blend input "
                             "changed, or the revision trigger is absent); the "
@@ -559,6 +711,11 @@ def record_committing_publications(
                             existing["event_status"],
                             p["event_status"],
                             ",".join(diff_fields),
+                            existing["blend_tier"],
+                            p["blend_tier"],
+                            ",".join(sorted(kept_writers)) or "unknown",
+                            ",".join(sorted(refused_writers)),
+                            existing["recorded_at"].isoformat(),
                             existing_sha,
                             p["payload_sha256"],
                             p["coverage"],

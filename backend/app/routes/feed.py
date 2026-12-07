@@ -4612,9 +4612,9 @@ async def get_feed(
         None,
         max_length=64,
         description=(
-            "T4-B2/#5102 browsing edition. Pass the `edition` token a previous "
-            "page returned and this page is served in THAT list's order, with "
-            "current prices — so a card does not move or vanish while you "
+            "Browsing edition token. Pass the `edition` token a previous "
+            "page returned and this page is served in that list's order, with "
+            "current probabilities — so a card does not move or vanish while you "
             "scroll. The reply's `edition_status` says what happened: `pinned`, "
             "`expired` (lease ran out), `superseded` (different build or a "
             "sign-in), or `invalidated` (a pinned card left the feed). Only "
