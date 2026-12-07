@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "key": "sports",
+      "entries": [
+        {
+          "market_id": 20569230,
+          "outcome": "Boston Celtics",
+          "clause": "the Celtics win the 2027 NBA Finals"
+        },
+        {
+          "market_id": 129037,
+          "outcome": "Buffalo Bills",
+          "clause": "the Bills win the Super Bowl in February"
+        },
+        {
+          "market_id": 67792267,
+          "outcome": "1+ major championship wins",
+          "clause": "Scottie Scheffler wins a major in 2027"
+        }
+      ]
+    },
+    {
+      "key": "the_world",
+      "entries": [
+        {
+          "market_id": 108273,
+          "outcome": "Yes",
+          "clause": "SpaceX lands something on Mars before 2030"
+        },
+        {
+          "market_id": 12924898,
+          "outcome": "Yes",
+          "clause": "the U.S. has a recession in 2027"
+        },
+        {
+          "market_id": 60197872,
+          "outcome": "June 30, 2027",
+          "clause": "Claude 6 is out by the end of June"
+        }
+      ]
+    },
+    {
+      "key": "stars",
+      "entries": [
+        {
+          "market_id": 6173044,
+          "outcome": "The Odyssey",
+          "clause": "The Odyssey wins Best Picture at the 2027 Oscars"
+        },
+        {
+          "market_id": 108263,
+          "outcome": "Zendaya",
+          "clause": "Zendaya is cast as a Bond girl in the next James Bond film"
+        }
+      ]
+    }
+  ]
+}
