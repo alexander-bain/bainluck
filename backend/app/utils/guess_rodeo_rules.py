@@ -341,6 +341,9 @@ def _has_disallowed_percent_or_decimal(text: str) -> bool:
     return bool(_DECIMAL_RE.search(stripped))
 
 
+_QUOTED_SPAN_RE = re.compile(r'"([^"]+)"|“([^”]+)”')
+
+
 def _source_contains_verbatim_phrase(phrase: str, source_text: str) -> bool:
     clean = re.sub(r"\s+", " ", phrase.strip()).lower()
     src = re.sub(r"\s+", " ", (source_text or "").strip()).lower()
@@ -349,47 +352,47 @@ def _source_contains_verbatim_phrase(phrase: str, source_text: str) -> bool:
     return bool(re.search(rf"(?<!\w){re.escape(clean)}(?!\w)", src))
 
 
-def _source_contains_title_question_mark(phrase: str, source_text: str) -> bool:
-    """Allow `?` only when followed by non-whitespace text or inside quotes in `source_text`."""
-    clean = re.sub(r"\s+", " ", phrase.strip()).lower()
-    src = re.sub(r"\s+", " ", (source_text or "").strip()).lower()
-    if not clean.endswith("?") or not src or len(clean) < 3:
-        return False
-    for m in re.finditer(rf"(?<!\w){re.escape(clean)}", src):
-        after = src[m.end() :]
-        if re.match(r'^["\'’”)]', after.lstrip()):
-            return True
-        if after.strip():
-            return True
-    return False
+def _title_sources(market_name: str, outcome_name: str) -> tuple[str, ...]:
+    """Return outcome_name plus only quoted spans (straight or curly) from market_name."""
+    sources: list[str] = []
+    if outcome_name:
+        sources.append(outcome_name)
+    if market_name:
+        for straight, curly in _QUOTED_SPAN_RE.findall(market_name):
+            span = (straight or curly).strip()
+            if span:
+                sources.append(span)
+    return tuple(sources)
 
 
 def _colon_belongs_to_source_title(
     prompt_clean: str, market_name: str, outcome_name: str
 ) -> bool:
-    if not (market_name or outcome_name) or not _COLON_LABEL_RE.match(prompt_clean):
+    sources = _title_sources(market_name, outcome_name)
+    if not sources or not _COLON_LABEL_RE.match(prompt_clean):
         return False
     colon_idx = prompt_clean.find(":")
-    prefix = prompt_clean[:colon_idx].strip()
+    prefix_tokens = prompt_clean[:colon_idx].strip().split()
     after_tokens = prompt_clean[colon_idx + 1 :].strip().split()
-    if not prefix or not after_tokens:
+    if not prefix_tokens or not after_tokens:
         return False
-    sources = (market_name, outcome_name)
-    for take in range(1, min(len(after_tokens), 8) + 1):
-        snippet = f"{prefix}: {' '.join(after_tokens[:take])}".rstrip(".,!?;:\"'’”")
-        if any(_source_contains_verbatim_phrase(snippet, src) for src in sources if src):
-            return True
+    for p_take in range(len(prefix_tokens), 0, -1):
+        prefix = " ".join(prefix_tokens[-p_take:]).lstrip("\"'“‘(")
+        for take in range(1, min(len(after_tokens), 8) + 1):
+            snippet = f"{prefix}: {' '.join(after_tokens[:take])}".rstrip(".,!?;:\"'’”")
+            if any(_source_contains_verbatim_phrase(snippet, src) for src in sources):
+                return True
     return False
 
 
 def _question_marks_belong_to_source_titles(
     text: str, market_name: str, outcome_name: str
 ) -> bool:
-    if "?" not in text or not (market_name or outcome_name):
+    if "?" not in text:
         return False
-    if _INTERROGATIVE_START_RE.match(text):
+    sources = _title_sources(market_name, outcome_name)
+    if not sources or _INTERROGATIVE_START_RE.match(text):
         return False
-    sources = (market_name, outcome_name)
     cursor = 0
     while True:
         q_idx = text.find("?", cursor)
@@ -408,7 +411,7 @@ def _question_marks_belong_to_source_titles(
             candidate = f"{' '.join(words[-take:])}?".lstrip("\"'“‘(")
             if _INTERROGATIVE_START_RE.match(candidate) and take == len(words):
                 continue
-            if any(_source_contains_title_question_mark(candidate, src) for src in sources if src):
+            if any(_source_contains_verbatim_phrase(candidate, src) for src in sources):
                 if len(candidate) >= len(text.strip()) - 1:
                     continue
                 matched_here = True

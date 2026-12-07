@@ -555,12 +555,12 @@ def test_decimal_line_requires_whole_number_equal_or_refuses_unexpressible_line_
 
 
 def test_title_colon_and_question_mark_allowed_only_when_verbatim_in_source_14919():
-    # Colon belonging to a title verbatim in the market name passes; fake label prefix still fails.
+    # Colon or '?' allowed ONLY when in outcome_name or inside quotation marks in market_name.
     assert (
         statement_faults(
             "Avengers: Doomsday gets an audience score of 85 or higher on Rotten Tomatoes",
             "Doomsday opens in December",
-            market_name="Avengers: Doomsday Rotten Tomatoes score?",
+            market_name='"Avengers: Doomsday" Popcornmeter Score?',
             outcome_name="85+",
         )
         == []
@@ -569,10 +569,53 @@ def test_title_colon_and_question_mark_allowed_only_when_verbatim_in_source_1491
         statement_faults(
             "Spider-Man: Brand New Day gets an Oscar nomination for visual effects",
             "Nominations come out in January",
-            market_name="Spider-Man: Brand New Day nominated for Best Visual Effects?",
+            market_name='Will "Spider-Man: Brand New Day" be nominated for Best Visual Effects at the 99th Academy Awards?',
             outcome_name="Yes",
         )
         == []
+    )
+    assert (
+        statement_faults(
+            "Spider-Man: Brand New Day gets an Oscar nomination for visual effects",
+            "Nominations come out in January",
+            market_name="Will \u201cSpider-Man: Brand New Day\u201d be nominated for Best Visual Effects?",
+            outcome_name="Yes",
+        )
+        == []
+    )
+    assert (
+        statement_faults(
+            "Avatar: Fire and Ash wins top 2026 box office",
+            "Holiday release",
+            market_name="Top 2026 Box Office Movie",
+            outcome_name="Avatar: Fire and Ash",
+        )
+        == []
+    )
+    # Four Fable 12:16 AM PT cases that MUST be refused (unquoted market Label: value and midterms note).
+    assert "colon_label" in statement_faults(
+        "Oscar Winner: Best Picture goes to Sinners",
+        "",
+        market_name="Oscar Winner: Best Picture",
+        outcome_name="Sinners",
+    )
+    assert "colon_label" in statement_faults(
+        "Pro Football: 2027 Champion is the Chiefs",
+        "",
+        market_name="Pro Football: 2027 Champion",
+        outcome_name="Kansas City Chiefs",
+    )
+    assert "colon_label" in statement_faults(
+        "NBA: 2027 Champion is Boston",
+        "",
+        market_name="NBA: 2027 Champion",
+        outcome_name="Boston Celtics",
+    )
+    assert "question_mark" in statement_faults(
+        "Democrats hold more than 50 seats after the Midterms?",
+        "",
+        market_name="How many Senate seats will Democrats hold after the Midterms? (Higher strikes)",
+        outcome_name="51 or more",
     )
     assert "colon_label" in statement_faults(
         "Boston Celtics: 2026 NBA Champion",
@@ -581,8 +624,8 @@ def test_title_colon_and_question_mark_allowed_only_when_verbatim_in_source_1491
         outcome_name="Boston Celtics",
     )
 
-    # Question mark belonging to a title verbatim in the market or outcome name passes;
-    # real question sentences (even when the market name ends in '?') still fail.
+    # Question mark belonging to a title verbatim in outcome_name or quoted in market_name passes;
+    # real question sentences and unquoted market-name question marks fail.
     assert (
         statement_faults(
             "Cardi B wins the Grammy for best rap album",
@@ -632,8 +675,14 @@ def test_title_colon_and_question_mark_allowed_only_when_verbatim_in_source_1491
         statement_faults(
             "The film Who Framed Roger Rabbit? returns to theaters",
             "Classic comedy",
-            market_name="Will Who Framed Roger Rabbit? be re-released?",
+            market_name='Will "Who Framed Roger Rabbit?" be re-released?',
             outcome_name="Yes",
         )
         == []
+    )
+    assert "question_mark" in statement_faults(
+        "The film Who Framed Roger Rabbit? returns to theaters",
+        "Classic comedy",
+        market_name="Will Who Framed Roger Rabbit? be re-released?",
+        outcome_name="Yes",
     )
