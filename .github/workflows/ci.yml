@@ -310,15 +310,19 @@ jobs:
         run: echo "Full CI validates this candidate; no live-path gate is selected."
 
       - uses: actions/checkout@v6
+        if: github.event_name != 'pull_request' || needs.change-scope.outputs.scope != 'frontend' || needs.change-scope.outputs.live == 'true'
         with:
           # test_mutation_guard and deploy-base guards diff git history.
           fetch-depth: 0
           filter: blob:none
       - name: Check call keywords across backend/app (#13281)
+        if: github.event_name != 'pull_request' || needs.change-scope.outputs.scope != 'frontend' || needs.change-scope.outputs.live == 'true'
         run: python3 .github/scripts/check_call_keywords.py backend/app
       - name: Post-deploy smoke rollback stand-in 500 dry-run (#13283)
+        if: github.event_name != 'pull_request' || needs.change-scope.outputs.scope != 'frontend' || needs.change-scope.outputs.live == 'true'
         run: python3 .github/scripts/post_deploy_smoke_rollback.py --self-test-500
       - uses: actions/setup-python@v7
+        if: github.event_name != 'pull_request' || needs.change-scope.outputs.scope != 'frontend' || needs.change-scope.outputs.live == 'true'
         with:
           python-version: "3.11"
           cache: pip
@@ -333,8 +337,10 @@ jobs:
         run: python3 tools/release/verify_fast.py
 
       - name: Install dependencies
+        if: github.event_name != 'pull_request' || needs.change-scope.outputs.scope != 'frontend' || needs.change-scope.outputs.live == 'true'
         run: pip install -r backend/requirements.txt
       - name: "Run housekeeping guard tests (412: D)"
+        if: github.event_name != 'pull_request' || needs.change-scope.outputs.scope != 'frontend' || needs.change-scope.outputs.live == 'true'
         run: python3 .github/scripts/run_fast_gate_housekeeping.py
       - name: Private redis-server binary for impacted PR tests (#14355)
         if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.pr_mode == 'subset'
@@ -650,8 +656,9 @@ jobs:
 
   golden-baseline-floor:
     needs: change-scope
-    # #10708: a pure-ios/ candidate cannot move the golden baseline (backend).
-    if: needs.change-scope.outputs.scope != 'native' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')))
+    # #10708 & Decision 668: pure-ios/ and pure-frontend/ candidates cannot move
+    # the backend golden baseline.
+    if: needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')))
     runs-on: ubuntu-latest
     defaults:
       run:
