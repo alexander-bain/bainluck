@@ -42,6 +42,7 @@ too-eager fix would break:
 
 from __future__ import annotations
 
+from datetime import date
 import os
 
 import pytest
@@ -69,6 +70,10 @@ _TABLES = [
     "teams",
     "events",
     "futures_markets",
+    "futures_outcomes",
+    "guess_group_entries",
+    "guess_user_games",
+    "guess_user_answers",
     "users",
     "user_preferences",
     "user_pins",
@@ -94,6 +99,8 @@ _OWNED_TABLES = [
     "user_seen_markets",
     "discover_interactions",
     "oscars_pool_members",
+    "guess_user_answers",
+    "guess_user_games",
 ]
 
 
@@ -197,6 +204,12 @@ async def _account_with_everything(session, label: str) -> tuple[int, str]:
     session.add_all([team, market, pool])
     await session.flush()
 
+    outcome = m.FuturesOutcome(
+        market_id=market.id, external_id=f"Y-{tag}", name="Yes", current_probability=0.5,
+    )
+    session.add(outcome)
+    await session.flush()
+
     session.add_all([
         m.UserPreference(user_id=user.id, onboarding_completed=True),
         m.UserPin(user_id=user.id, pin_type="event", target_id=1),
@@ -233,6 +246,40 @@ async def _account_with_everything(session, label: str) -> tuple[int, str]:
             friend_session_id=f"friend-session-{tag}",
         ),
     ])
+    await session.flush()
+
+    rodeo_game = m.GuessUserGame(
+        user_id=user.id,
+        game_kind="rodeo",
+        day_pt=date(2025, 11, 15),
+        client_game_id=f"cli-{tag}",
+        score=3,
+        correct_count=2,
+        cards_count=3,
+    )
+    session.add(rodeo_game)
+    await session.flush()
+    session.add(
+        m.GuessUserAnswer(
+            game_id=rodeo_game.id,
+            user_id=user.id,
+            game_kind="rodeo",
+            day_pt=rodeo_game.day_pt,
+            card_index=0,
+            card_id="srv-1",
+            card_kind="chance",
+            market_id=market.id,
+            outcome_id=outcome.id,
+            topic="Sports",
+            categories_snapshot=["basketball", "NBA"],
+            guess_value=52,
+            answer_value=50,
+            abs_error=2.0,
+            signed_bias=2.0,
+            is_correct=True,
+            points=98,
+        )
+    )
     await session.commit()
     return user.id, tag
 
