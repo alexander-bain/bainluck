@@ -11895,6 +11895,8 @@ _LIVE_POLYMARKET_PM_KEYS = (
     "bestAsk",
     "lastTradePrice",
 )
+_LIVE_POLL_MAX_CONSECUTIVE_429 = 3
+_LIVE_POLL_429_COOLDOWN_SECONDS = 1.0
 
 
 def _project_live_polymarket_event(event_data: Any) -> Any:
@@ -12364,6 +12366,12 @@ async def _poll_live_prediction_market_prices():
         "commits": 0,
         "deadlocks": 0,
         "session_recoveries": 0,
+        # #14798: venue HTTP/transport refusals are counted apart from DB
+        # recoveries so a 429 or network blip never forces rollback + full
+        # population reload while still marking incomplete beats `partial`.
+        "venue_fetch_errors": 0,
+        "kalshi_rate_limited": 0,
+        "polymarket_rate_limited": 0,
         "errors": [],
     }
 
@@ -12402,9 +12410,12 @@ async def _poll_live_prediction_market_prices():
     _venue_fetch_window = (
         _LIVE_POLL_BUDGET_SECONDS * _LIVE_POLL_FETCH_BUDGET_SHARE
     )
+    import httpx
+
     _deadline = _started_at + _LIVE_POLL_BUDGET_SECONDS
     #: stage -> items the budget cost this beat. Empty means the pass finished.
     budget_stops: dict[str, int] = {}
+    rate_limit_stops: dict[str, int] = {}
 
     def _out_of_budget(stage: str, deadline: float, remaining: int) -> bool:
         """True when *stage* must stop now; records what stopping cost.
@@ -12417,6 +12428,43 @@ async def _poll_live_prediction_market_prices():
             return False
         budget_stops[stage] = budget_stops.get(stage, 0) + max(remaining, 0)
         return True
+
+    async def _handle_venue_fetch_error(
+        venue: str,
+        item_key: str,
+        exc: BaseException,
+        remaining_after_current: int,
+        consecutive_429: int,
+    ) -> tuple[int, bool]:
+        """Record a venue HTTP/transport failure without running DB `_recover()`.
+
+        Returns ``(updated_consecutive_429, should_stop_stage)``.
+        """
+        stats["venue_fetch_errors"] += 1
+        stats["errors"].append(f"{venue}_{item_key}: {str(exc)[:100]}")
+        is_429 = (
+            isinstance(exc, httpx.HTTPStatusError)
+            and exc.response is not None
+            and exc.response.status_code == 429
+        )
+        if is_429:
+            rl_key = f"{venue}_rate_limited"
+            stats[rl_key] = stats.get(rl_key, 0) + 1
+            consecutive_429 += 1
+            if consecutive_429 >= _LIVE_POLL_MAX_CONSECUTIVE_429:
+                rate_limit_stops[venue] = max(remaining_after_current, 0)
+                logger.warning(
+                    "live poll: stopping %s fetch stage after %d consecutive 429s "
+                    "(%d remaining)",
+                    venue,
+                    consecutive_429,
+                    rate_limit_stops[venue],
+                )
+                return consecutive_429, True
+            await asyncio.sleep(_LIVE_POLL_429_COOLDOWN_SECONDS)
+            return consecutive_429, False
+        await asyncio.sleep(0.3)
+        return 0, False
 
     from app.utils.nonvenue_live_push import (
         publish_committed_nonvenue_frames,
@@ -12736,6 +12784,7 @@ async def _poll_live_prediction_market_prices():
 
             service = KalshiAPIService()
             try:
+                kalshi_consecutive_429 = 0
                 for _seen, market_id in enumerate(kalshi_ids):
                     # #5767: the fetch stages stop first and leave the stamping
                     # stages their share. The population is stalest-first, so
@@ -12765,14 +12814,46 @@ async def _poll_live_prediction_market_prices():
                         # WAIT, which is exactly the quantity the budget is
                         # about — it makes no claim about the request the venue
                         # may still be serving, and it does not need to.
-                        markets_data, _ = await asyncio.wait_for(
-                            service.get_markets(
-                                event_ticker=event_ticker,
-                                status=None,  # Get all statuses
-                                limit=10,
-                            ),
-                            timeout=_LIVE_POLL_VENUE_CALL_TIMEOUT_SECONDS,
-                        )
+                        #
+                        # #14798: venue fetch runs in its own inner `try` BEFORE
+                        # any DB write; HTTP/transport refusals never call `_recover`.
+                        try:
+                            markets_data, _ = await asyncio.wait_for(
+                                service.get_markets(
+                                    event_ticker=event_ticker,
+                                    status=None,  # Get all statuses
+                                    limit=10,
+                                ),
+                                timeout=_LIVE_POLL_VENUE_CALL_TIMEOUT_SECONDS,
+                            )
+                        except asyncio.TimeoutError:
+                            # CERT-2774: the wall firing is a DIFFERENT FACT from
+                            # the venue erroring, and `_recover` would roll back
+                            # cleanly for no transaction.
+                            kalshi_consecutive_429 = 0
+                            stats["kalshi_calls_walled"] = (
+                                stats.get("kalshi_calls_walled", 0) + 1
+                            )
+                            logger.warning(
+                                "live poll: kalshi call for %s hit the %ss wall",
+                                event_ticker,
+                                _LIVE_POLL_VENUE_CALL_TIMEOUT_SECONDS,
+                            )
+                            continue
+                        except (httpx.HTTPStatusError, httpx.RequestError) as e:
+                            kalshi_consecutive_429, _stop = (
+                                await _handle_venue_fetch_error(
+                                    "kalshi",
+                                    str(event_ticker),
+                                    e,
+                                    len(kalshi_ids) - _seen - 1,
+                                    kalshi_consecutive_429,
+                                )
+                            )
+                            if _stop:
+                                break
+                            continue
+                        kalshi_consecutive_429 = 0
                         kalshi_read_at = datetime.now(timezone.utc)
                         stats["kalshi_fetched"] += 1
 
@@ -12984,23 +13065,6 @@ async def _poll_live_prediction_market_prices():
                         # Rate limit between Kalshi requests
                         await asyncio.sleep(0.3)
 
-                    except asyncio.TimeoutError:
-                        # CERT-2774: the wall firing is a DIFFERENT FACT from the
-                        # venue erroring, and the generic arm below would have
-                        # filed it as the latter. It is not an error at all — it
-                        # is this beat declining to spend another venue's floor
-                        # on one slow call. Counted, not `_recover`ed: there is
-                        # no transaction to repair, and the next iteration's
-                        # budget check breaks the loop anyway now that the clock
-                        # has passed the boundary.
-                        stats["kalshi_calls_walled"] = (
-                            stats.get("kalshi_calls_walled", 0) + 1
-                        )
-                        logger.warning(
-                            "live poll: kalshi call for %s hit the %ss wall",
-                            event_ticker,
-                            _LIVE_POLL_VENUE_CALL_TIMEOUT_SECONDS,
-                        )
                     except Exception as e:
                         await _recover(f"kalshi_{event_ticker}", e)
 
@@ -13052,6 +13116,7 @@ async def _poll_live_prediction_market_prices():
                         remaining_by_poly_event[_peid] = (
                             remaining_by_poly_event.get(_peid, 0) + 1
                         )
+                poly_consecutive_429 = 0
                 for _seen, market_id in enumerate(polymarket_ids):
                     if _out_of_budget(
                         "polymarket_fetch",
@@ -13070,9 +13135,28 @@ async def _poll_live_prediction_market_prices():
                     try:
                         if _fetched_now:
                             seen_events[poly_event_id] = None
-                            event_data = await poly_service.get_event_by_id(
-                                poly_event_id
-                            )
+                            try:
+                                event_data = await poly_service.get_event_by_id(
+                                    poly_event_id
+                                )
+                            except (
+                                httpx.HTTPStatusError,
+                                httpx.RequestError,
+                                asyncio.TimeoutError,
+                            ) as e:
+                                poly_consecutive_429, _stop = (
+                                    await _handle_venue_fetch_error(
+                                        "polymarket",
+                                        str(poly_event_id),
+                                        e,
+                                        len(polymarket_ids) - _seen - 1,
+                                        poly_consecutive_429,
+                                    )
+                                )
+                                if _stop:
+                                    break
+                                continue
+                            poly_consecutive_429 = 0
                             seen_event_times[poly_event_id] = datetime.now(timezone.utc)
                             stats["polymarket_fetched"] += 1
                             event_data = _project_live_polymarket_event(event_data)
@@ -13735,7 +13819,17 @@ async def _poll_live_prediction_market_prices():
     # and carried on is exactly what `partial` is for — real, visible progress
     # that is not a finished run — and it must not read GREEN on the health
     # surfaces while the deadlocks are still happening.
-    stats["terminal"] = "complete" if stats["session_recoveries"] == 0 else "partial"
+    stats["terminal"] = (
+        "complete"
+        if (
+            stats["session_recoveries"] == 0
+            and stats["venue_fetch_errors"] == 0
+            and not rate_limit_stops
+        )
+        else "partial"
+    )
+    if rate_limit_stops:
+        stats["venue_rate_limit_stops"] = dict(rate_limit_stops)
 
     # #5767: a beat that ran out of wall clock is `partial` whatever else went
     # right, and it says what the budget cost. Before this, the 300 s celery
@@ -13759,13 +13853,16 @@ async def _poll_live_prediction_market_prices():
         "Live prediction market poll: events=%d, markets=%d, "
         "kalshi=%d, polymarket=%d, outcomes=%d, "
         "futures_snaps=%d, wp_snaps=%d (deduped=%d), "
-        "stale_refused=%d, commits=%d, recoveries=%d (deadlocks=%d), terminal=%s",
+        "stale_refused=%d, commits=%d, recoveries=%d (deadlocks=%d), "
+        "venue_errors=%d (429=%d/%d), terminal=%s",
         stats["live_events"], stats["linked_markets"],
         stats["kalshi_fetched"], stats["polymarket_fetched"],
         stats["outcomes_updated"], stats["futures_snapshots_written"],
         stats["snapshots_written"], stats["snapshots_deduped"],
         stats["stale_readings_refused"],
         stats["commits"], stats["session_recoveries"], stats["deadlocks"],
+        stats["venue_fetch_errors"], stats["kalshi_rate_limited"],
+        stats["polymarket_rate_limited"],
         stats["terminal"],
     )
     return stats
