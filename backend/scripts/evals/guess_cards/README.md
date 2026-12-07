@@ -11,6 +11,9 @@ The judge receives one card, its resolved answer, its market details, and the
 questions for the judge. Its `judge(prompt, payload)` method returns the
 decoded JSON object described by `card_quality_judge_prompt.txt`. The writer's door,
 statement form, slider bounds and repeated subjects are checked in code.
+The `unique_subject` fixed check detects repeated exact proper names of two
+or more words. A shared single word or venue series label is allowed by this
+check. The writer's set-level judge handles wider subject and league overlap.
 
 The set number is the percentage of all fifteen cards that pass the fixed
 checks and every trusted judge question. The writer's door is a separate yield
