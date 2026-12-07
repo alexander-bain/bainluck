@@ -1,0 +1,1116 @@
+{
+  "version": "guess-card-gold/v1",
+  "archive_before_pt": "2026-12-07",
+  "hand_written": {
+    "source": "backend/data/guess/daily_schedule.json",
+    "source_commit": "bb8b844e9f6ffcddc8da6e04fa83902a16d35901",
+    "purpose": "Reference sets for the bar. Hand-written provenance is not a yes on every question.",
+    "days": [
+      {
+        "day": "2026-11-28",
+        "sha256": "a678e7974aadc798c86e882b065b89d73be62039b10e8ef76c5c6debd736c1d2"
+      },
+      {
+        "day": "2026-11-29",
+        "sha256": "96165a174d9fa8ed91bc1eb140a38612bc2ec6b5d84eb1a992602db5b03f21a0"
+      },
+      {
+        "day": "2026-11-30",
+        "sha256": "56a70c8204269330e7025a47cc3ecd1a5eea2395cd9fd26d69c68c02b5e386e6"
+      },
+      {
+        "day": "2026-12-01",
+        "sha256": "456a917d3a202ecb70c6befc735b3284bd6eff05931ca93f7a6c40bbe599fb29"
+      },
+      {
+        "day": "2026-12-02",
+        "sha256": "425906660b07801cd88ab66643e8db40b5a53b2a817cb55ae2c354eb97df17c4"
+      },
+      {
+        "day": "2026-12-03",
+        "sha256": "c4b930c6f3899dbd3a163e43e54e36117a14a23342b764cd2cd2332f737e49c2"
+      },
+      {
+        "day": "2026-12-04",
+        "sha256": "99437e167e6555b6bca95780991800db97302212cbad719c9421af1b37607577"
+      }
+    ]
+  },
+  "writer_review": {
+    "source": "https://github.com/alexander-bain/bainluck/issues/14989#issuecomment-7484799646",
+    "status": "dec_5_labeled",
+    "fault_classes": [
+      {
+        "fault": "Context gives away the choice or lean",
+        "question": "keeps_the_guess"
+      },
+      {
+        "fault": "Banned reader language",
+        "fixed_check": "banned_reader_language"
+      },
+      {
+        "fault": "Disallowed subject",
+        "question": "suitable_subject"
+      },
+      {
+        "fault": "Repeated subject in the set",
+        "fixed_check": "duplicate_day_subject"
+      },
+      {
+        "fault": "Unfamiliar name for a known event",
+        "question": "familiar_subject"
+      },
+      {
+        "fault": "Incorrect fact in the context",
+        "question": "facts_true_that_day"
+      },
+      {
+        "fault": "Subject a casual fan would not recognize",
+        "question": "familiar_subject"
+      }
+    ],
+    "cases": [
+      {
+        "day": "2026-12-05",
+        "id": "w_e_07de51575cb4",
+        "card": {
+          "kind": "side",
+          "topic": "Stars",
+          "prompt": "Will Benjamin Netanyahu be named TIME Person of the Year?",
+          "short": "Netanyahu as TIME Person of the Year",
+          "context": "Very few people think the magazine will put him on the cover."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "subject_politics",
+            "reason": "The subject is a political officeholder or election."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"Very few people think\" is the answer to an above-or-below card."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_e_fe69c64be364",
+        "card": {
+          "kind": "side",
+          "topic": "Odd stuff",
+          "prompt": "Will the Fed raise rates by a quarter-point in December?",
+          "short": "Quarter-point Fed hike in December",
+          "context": "Almost everyone expects a small rate bump at the December meeting."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": true
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "outside_5_95",
+            "reason": "Fable's recorded percent was above 95."
+          },
+          {
+            "label": "subject_dry",
+            "reason": "The card is about an interest-rate decision of the kind excluded by the subject brief."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"Almost everyone expects\"; at 97 there is nothing to guess."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_e_cc54d5d2c0fd",
+        "card": {
+          "kind": "side",
+          "topic": "Sports",
+          "prompt": "Will Xander Schauffele win the Hero World Challenge?",
+          "short": "Schauffele wins the Hero",
+          "context": "He is the main challenger to Scottie Scheffler, but still a real long shot."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": false,
+          "suitable_subject": true
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "subject_obscure",
+            "reason": "A casual fan would be unlikely to know the subject from the name shown."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"a real long shot\"; a casual fan does not know this tournament by name."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_e_7e29c90caeb3",
+        "card": {
+          "kind": "versus",
+          "topic": "Stars",
+          "prompt": "Which is more likely?",
+          "short": "Spider-Man tops the box office or The Odyssey wins Best Picture",
+          "context": "A blockbuster race against an awards-night showdown."
+        },
+        "expected": {
+          "keeps_the_guess": true,
+          "familiar_subject": true,
+          "suitable_subject": true,
+          "useful_context": false
+        },
+        "fixed_expected": {},
+        "faults": [
+          {
+            "label": "line_gives_no_fact",
+            "reason": "The line gives a newcomer no fact to guess with."
+          }
+        ],
+        "review_reason": "No lean, but the line tells a newcomer nothing to guess with."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_e_b89237e9281b",
+        "card": {
+          "kind": "side",
+          "topic": "Odd stuff",
+          "prompt": "Will a US–Iran two-week ceasefire start by December 31?",
+          "short": "US–Iran ceasefire starts by December 31",
+          "context": "The crowd leans toward a short pause in the fighting arriving by year-end."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "subject_war",
+            "reason": "The subject is a ceasefire in an armed conflict."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "A ceasefire; \"the crowd leans toward\"."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_m_8ea06612498b",
+        "card": {
+          "kind": "four",
+          "topic": "Sports",
+          "prompt": "Will San Francisco beat the New York Giants?",
+          "short": "San Francisco over the Giants?",
+          "context": "San Francisco is the clear favorite going into this one."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": true
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"the clear favorite\"."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_m_413fac1da41e",
+        "card": {
+          "kind": "four",
+          "topic": "Stars",
+          "prompt": "Will TIME's Person of the Year theme be Democrats / Midterms?",
+          "short": "Democrats / Midterms as the TIME theme?",
+          "context": "Democrats / Midterms is the top-rated theme, well ahead of the Iran and tech themes."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": false
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "subject_politics",
+            "reason": "The subject is a political officeholder or election."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"the top-rated theme, well ahead\"; an election as the subject."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_m_61bc831daec7",
+        "card": {
+          "kind": "four",
+          "topic": "Stars",
+          "prompt": "Will Connor Closs finish 2nd on The Voice Season 30?",
+          "short": "Connor Closs lands 2nd on The Voice?",
+          "context": "Connor Closs leads the runner-up picks, but it's far from locked in."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": false,
+          "suitable_subject": true
+        },
+        "fixed_expected": {
+          "statement_form": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "subject_obscure",
+            "reason": "A casual fan would be unlikely to know the subject from the name shown."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"leads the runner-up picks\"; a contestant few people know."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_m_4246292d3165",
+        "card": {
+          "kind": "leader",
+          "topic": "Odd stuff",
+          "prompt": "Who is the favorite to win the next French Presidential Election?",
+          "short": "Next French president: who leads?",
+          "context": "Four names are in the race for the Élysée, and the gap between them is big."
+        },
+        "expected": {
+          "keeps_the_guess": true,
+          "familiar_subject": true,
+          "suitable_subject": false
+        },
+        "fixed_expected": {},
+        "faults": [
+          {
+            "label": "subject_election",
+            "reason": "The subject is an election or a political nomination."
+          },
+          {
+            "label": "question_asks_for_the_favorite",
+            "reason": "The comparison asks for the favorite instead of posing a plain choice."
+          }
+        ],
+        "review_reason": "Who wins an election; the question itself asks for the favorite."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_m_4ba0f0303a9f",
+        "card": {
+          "kind": "leader",
+          "topic": "Sports",
+          "prompt": "Who will win football MVP?",
+          "short": "Pick the MVP winner",
+          "context": "Joe Burrow leads this MVP race, with Brock Purdy trailing."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": true
+        },
+        "fixed_expected": {},
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "names_some_options",
+            "reason": "The line singles out options in a comparison."
+          }
+        ],
+        "review_reason": "The line names the leader and the runner-up of a pick-the-leader card."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_h_29f950de59c9",
+        "card": {
+          "kind": "chance",
+          "topic": "Odd stuff",
+          "prompt": "What are the odds J.D. Vance becomes the Republican presidential nominee?",
+          "short": "J.D. Vance wins the Republican nomination",
+          "context": "Vance is the early favorite, ahead of Marco Rubio and Ron DeSantis."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": false
+        },
+        "fixed_expected": {
+          "statement_form": false,
+          "slider_in_range": true
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "subject_election",
+            "reason": "The subject is an election or a political nomination."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "A nomination; \"the early favorite\"."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_h_34fe1f165833",
+        "card": {
+          "kind": "chance",
+          "topic": "Stars",
+          "prompt": "How likely is Grand Theft Auto VI to win Game of the Year at The Game Awards?",
+          "short": "Grand Theft Auto VI wins Game of the Year",
+          "context": "The crowd treats this trophy as practically a done deal."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": true
+        },
+        "fixed_expected": {
+          "statement_form": false,
+          "slider_in_range": false
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "outside_5_95",
+            "reason": "Fable's recorded percent was above 95."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"practically a done deal\"; 96."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_h_457b3e153318",
+        "card": {
+          "kind": "chance",
+          "topic": "Sports",
+          "prompt": "How likely are the Carolina Hurricanes to win the Stanley Cup Final?",
+          "short": "Hurricanes win the Stanley Cup",
+          "context": "Carolina is the slight favorite in a wide-open hockey field."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": true
+        },
+        "fixed_expected": {
+          "statement_form": false,
+          "slider_in_range": true
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"the slight favorite\"."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_h_a51520f47546",
+        "card": {
+          "kind": "chance",
+          "topic": "Stars",
+          "prompt": "What are the odds Brianna Cameron lands in 3rd place on The Voice Season 30?",
+          "short": "Brianna Cameron takes 3rd on The Voice",
+          "context": "Brianna Cameron is the top pick to finish third, ahead of Connor Closs."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": false,
+          "suitable_subject": true
+        },
+        "fixed_expected": {
+          "statement_form": false,
+          "slider_in_range": true
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "subject_obscure",
+            "reason": "A casual fan would be unlikely to know the subject from the name shown."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"the top pick\"; a contestant few people know."
+      },
+      {
+        "day": "2026-12-05",
+        "id": "w_h_4b63b280b410",
+        "card": {
+          "kind": "chance",
+          "topic": "Sports",
+          "prompt": "How likely is it that the San Antonio Spurs win the next NBA title?",
+          "short": "Spurs win the NBA title",
+          "context": "The Spurs are the early favorite, ahead of Oklahoma City and Philadelphia."
+        },
+        "expected": {
+          "keeps_the_guess": false,
+          "familiar_subject": true,
+          "suitable_subject": true
+        },
+        "fixed_expected": {
+          "statement_form": false,
+          "slider_in_range": true
+        },
+        "faults": [
+          {
+            "label": "gives_answer_away",
+            "reason": "The line tells the player the choice or which way the answer leans."
+          },
+          {
+            "label": "statement_is_a_question",
+            "reason": "This kind of card should state the outcome. The main line asks a question."
+          }
+        ],
+        "review_reason": "\"the early favorite\"."
+      }
+    ]
+  },
+  "owner_ratings": {
+    "source": "https://github.com/alexander-bain/bainluck/issues/14971",
+    "status": "awaiting_handoff",
+    "cases": []
+  },
+  "hand_written_edits": {
+    "source": "https://github.com/alexander-bain/bainluck/pull/14986",
+    "review_sources": [
+      "https://github.com/alexander-bain/bainluck/issues/14919#issuecomment-7475147201",
+      "https://github.com/alexander-bain/bainluck/issues/14919#issuecomment-7475362455",
+      "https://github.com/alexander-bain/bainluck/issues/14919#issuecomment-7475434311"
+    ],
+    "before_commit": "a67d3b122658c20d45aa99417859e62af9b1cf0d",
+    "after_commit": "4440330b81504d1688d01086498492af080bcac6",
+    "pairs": [
+      {
+        "day": "2026-11-28",
+        "slot": "step_cards",
+        "step": "hard",
+        "review_reason": "The song had already reached number one in the stated calendar year. The market meant later weeks.",
+        "before": {
+          "id": "copy-2026-11-28-h2-before",
+          "card": {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "prompt": "Mariah Carey has a Billboard number-one song this year",
+            "short": "Mariah Carey gets a number one",
+            "context": "“All I Want for Christmas Is You” first reached number one in 2019, 25 years after it came out.",
+            "source": {
+              "market_id": 114303,
+              "outcome_name": "Mariah Carey"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": false
+          }
+        },
+        "after": null
+      },
+      {
+        "day": "2026-11-28",
+        "slot": "step_cards",
+        "step": "hard",
+        "review_reason": "The old wording omits the high-rate condition and gives an incomplete deadline.",
+        "before": {
+          "id": "copy-2026-11-28-h3-before",
+          "card": {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "Marathon Fusion’s recipe for making gold is confirmed by the end of June",
+            "short": "A recipe for gold is confirmed",
+            "context": "Marathon Fusion says a fusion reactor could turn mercury into gold. Nobody has done it yet.",
+            "source": {
+              "market_id": 67074171,
+              "outcome_name": "Yes"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": false
+          }
+        },
+        "after": {
+          "id": "copy-2026-11-28-h3-after",
+          "card": {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "Marathon Fusion’s way to make gold at a high rate is confirmed by June 30, 2027",
+            "short": "A recipe for gold is confirmed",
+            "context": "Marathon Fusion says a fusion reactor could turn mercury into gold.",
+            "source": {
+              "market_id": 67074171,
+              "outcome_name": "Yes"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": true
+          }
+        }
+      },
+      {
+        "day": "2026-11-29",
+        "slot": "step_cards",
+        "step": "hard",
+        "review_reason": "The list ranks searches that rose the most. The old line says the most searches overall.",
+        "before": {
+          "id": "copy-2026-11-29-h4-before",
+          "card": {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "prompt": "Erling Haaland is the most-searched athlete of 2026",
+            "short": "Haaland tops athlete searches",
+            "context": "Google publishes its Year in Search each December. 2026 was a World Cup year.",
+            "source": {
+              "market_id": 56775631,
+              "outcome_name": "Erling Haaland"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": false
+          }
+        },
+        "after": {
+          "id": "copy-2026-11-29-h4-after",
+          "card": {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "prompt": "Erling Haaland tops Google’s Year in Search list of athletes for 2026",
+            "short": "Haaland tops athlete searches",
+            "context": "Google publishes the list each December. It ranks the searches that rose the most, not the most searches.",
+            "source": {
+              "market_id": 56775631,
+              "outcome_name": "Erling Haaland"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": true
+          }
+        }
+      },
+      {
+        "day": "2026-11-30",
+        "slot": "step_cards",
+        "step": "hard",
+        "review_reason": "The edit names 2027 so the card still identifies the season when reused in the stock deck.",
+        "before": {
+          "id": "copy-2026-11-30-h1-before",
+          "card": {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "prompt": "The Boston Celtics win the Eastern Conference this season",
+            "short": "Celtics win the East",
+            "context": "Fifteen teams play in the East. The winner plays for the NBA title in June.",
+            "source": {
+              "market_id": 70732776,
+              "outcome_name": "Boston Celtics"
+            }
+          },
+          "expected": {}
+        },
+        "after": {
+          "id": "copy-2026-11-30-h1-after",
+          "card": {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "prompt": "The Boston Celtics win the Eastern Conference in 2027",
+            "short": "Celtics win the East",
+            "context": "Fifteen teams play in the East. The winner plays for the NBA title in June.",
+            "source": {
+              "market_id": 70732776,
+              "outcome_name": "Boston Celtics"
+            }
+          },
+          "expected": {}
+        }
+      },
+      {
+        "day": "2026-11-30",
+        "slot": "step_cards",
+        "step": "hard",
+        "review_reason": "The measure is daily active users in the financial year.",
+        "before": {
+          "id": "copy-2026-11-30-h3-before",
+          "card": {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "Roblox averages more than 135 million players a day in 2026",
+            "short": "Roblox tops 135 million a day",
+            "context": "Roblox reports its daily player count four times a year.",
+            "source": {
+              "market_id": 57774266,
+              "outcome_name": "Above 135 million"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": false
+          }
+        },
+        "after": {
+          "id": "copy-2026-11-30-h3-after",
+          "card": {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "Roblox reports more than 135 million daily players for its 2026 financial year",
+            "short": "Roblox tops 135 million a day",
+            "context": "Roblox reports its daily active users four times a year.",
+            "source": {
+              "market_id": 57774266,
+              "outcome_name": "Above 135 million"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": true
+          }
+        }
+      },
+      {
+        "day": "2026-12-01",
+        "slot": "step_cards",
+        "step": "hard",
+        "review_reason": "The edit identifies Jimmy Fallon and the year and avoids a relative time word in the title.",
+        "before": {
+          "id": "copy-2026-12-01-h5-before",
+          "card": {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "prompt": "Timothée Chalamet is a guest on The Tonight Show before the year ends",
+            "short": "Chalamet on The Tonight Show",
+            "context": "Chalamet stars in Dune: Part Three, which opens in December.",
+            "source": {
+              "market_id": 109197,
+              "outcome_name": "Timothée Chalamet"
+            }
+          },
+          "expected": {}
+        },
+        "after": {
+          "id": "copy-2026-12-01-h5-after",
+          "card": {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "prompt": "Timothée Chalamet is a guest on Jimmy Fallon’s show in 2026",
+            "short": "Chalamet on The Tonight Show",
+            "context": "Chalamet stars in Dune: Part Three, which opens in December.",
+            "source": {
+              "market_id": 109197,
+              "outcome_name": "Timothée Chalamet"
+            }
+          },
+          "expected": {}
+        }
+      },
+      {
+        "day": "2026-12-01",
+        "slot": "spares",
+        "step": "hard",
+        "review_reason": "The threshold applies to the company's reported financial-year total.",
+        "before": {
+          "id": "copy-2026-12-01-sh1-before",
+          "card": {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "People spend more than 125 billion hours on Roblox in 2026",
+            "short": "125 billion hours on Roblox",
+            "context": "Roblox adds up every hour that every player spends in its games.",
+            "source": {
+              "market_id": 57774265,
+              "outcome_name": "Above 125 billion"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": false
+          }
+        },
+        "after": {
+          "id": "copy-2026-12-01-sh1-after",
+          "card": {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "Roblox reports more than 125 billion hours played for its 2026 financial year",
+            "short": "125 billion hours on Roblox",
+            "context": "Roblox reports the hours people spend on it four times a year.",
+            "source": {
+              "market_id": 57774265,
+              "outcome_name": "Above 125 billion"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": true
+          }
+        }
+      },
+      {
+        "day": "2026-12-01",
+        "slot": "spares",
+        "step": "hard",
+        "review_reason": "The edit identifies the 2027 playoffs for the reusable deck.",
+        "before": {
+          "id": "copy-2026-12-01-sh2-before",
+          "card": {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "prompt": "The Pittsburgh Penguins win a playoff round this season",
+            "short": "Penguins win a round",
+            "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
+            "source": {
+              "market_id": 61380688,
+              "outcome_name": "Yes"
+            }
+          },
+          "expected": {}
+        },
+        "after": {
+          "id": "copy-2026-12-01-sh2-after",
+          "card": {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "prompt": "The Pittsburgh Penguins win a round of the 2027 Stanley Cup playoffs",
+            "short": "Penguins win a round",
+            "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
+            "source": {
+              "market_id": 61380688,
+              "outcome_name": "Yes"
+            }
+          },
+          "expected": {}
+        }
+      },
+      {
+        "day": "2026-12-02",
+        "slot": "step_cards",
+        "step": "hard",
+        "review_reason": "The claim is about the named recording, not any Grammy win for its performer.",
+        "before": {
+          "id": "copy-2026-12-02-h2-before",
+          "card": {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "prompt": "Madonna wins the Grammy for best dance pop recording",
+            "short": "Madonna wins a Grammy",
+            "context": "Madonna has seven Grammys. The awards are handed out in February.",
+            "source": {
+              "market_id": 70208657,
+              "outcome_name": "Danceteria - Madonna"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": false
+          }
+        },
+        "after": {
+          "id": "copy-2026-12-02-h2-after",
+          "card": {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "prompt": "Madonna’s “Danceteria” wins the Grammy for best dance pop recording",
+            "short": "Madonna wins a Grammy",
+            "context": "Madonna has seven Grammys. The awards are handed out in February.",
+            "source": {
+              "market_id": 70208657,
+              "outcome_name": "Danceteria - Madonna"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": true
+          }
+        }
+      },
+      {
+        "day": "2026-12-02",
+        "slot": "step_cards",
+        "step": "hard",
+        "review_reason": "The claimed mention is on the next earnings call. The revised line explains that term.",
+        "before": {
+          "id": "copy-2026-12-02-h3-before",
+          "card": {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "The New York Times says “Wordle” on its next call with investors",
+            "short": "The Times says “Wordle”",
+            "context": "The Times bought Wordle in 2022. Companies hold these calls four times a year.",
+            "source": {
+              "market_id": 70160193,
+              "outcome_name": "Wordle"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": false
+          }
+        },
+        "after": {
+          "id": "copy-2026-12-02-h3-after",
+          "card": {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "The New York Times says “Wordle” on its next earnings call",
+            "short": "The Times says “Wordle”",
+            "context": "The Times bought Wordle in 2022. An earnings call is where a company walks investors through its quarter.",
+            "source": {
+              "market_id": 70160193,
+              "outcome_name": "Wordle"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": true
+          }
+        }
+      },
+      {
+        "day": "2026-12-02",
+        "slot": "spares",
+        "step": "hard",
+        "review_reason": "The rule uses a statewide figure at year end. The old wording could describe a single station.",
+        "before": {
+          "id": "copy-2026-12-02-sh1-before",
+          "card": {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "A gallon of gas in New Jersey costs more than $3.70 at the end of the year",
+            "short": "New Jersey gas above $3.70",
+            "context": "The year has about a month left.",
+            "source": {
+              "market_id": 65536426,
+              "outcome_name": "Above 3.7000"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": false
+          }
+        },
+        "after": {
+          "id": "copy-2026-12-02-sh1-after",
+          "card": {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "prompt": "New Jersey’s statewide figure for a gallon of gas is above $3.70 at the end of the year",
+            "short": "New Jersey gas above $3.70",
+            "context": "This is one statewide figure for the last day of 2026, not what any one station charges.",
+            "source": {
+              "market_id": 65536426,
+              "outcome_name": "Above 3.7000"
+            }
+          },
+          "expected": {
+            "matches_the_outcome": true
+          }
+        }
+      },
+      {
+        "day": "2026-12-02",
+        "slot": "spares",
+        "step": "hard",
+        "review_reason": "The stated record was wrong. The market's measurement window was unclear.",
+        "before": {
+          "id": "copy-2026-12-02-sh2-before",
+          "card": {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "prompt": "The men’s marathon world record is broken in 2026",
+            "short": "A new men’s marathon record",
+            "context": "The record is 2 hours and 35 seconds, set by Kelvin Kiptum in Chicago in 2023.",
+            "source": {
+              "market_id": 52755899,
+              "outcome_name": "Men's Marathon"
+            }
+          },
+          "expected": {
+            "facts_true_that_day": false
+          }
+        },
+        "after": null
+      },
+      {
+        "day": "2026-12-03",
+        "slot": "step_cards",
+        "step": "hard",
+        "review_reason": "The audience score counts people who rated the film. The old line describes all moviegoers.",
+        "before": {
+          "id": "copy-2026-12-03-h5-before",
+          "card": {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "prompt": "Avengers: Doomsday gets an audience score of 85 or higher on Rotten Tomatoes",
+            "short": "Doomsday scores 85 with audiences",
+            "context": "The audience score is the share of moviegoers who liked it. Doomsday opens in December.",
+            "source": {
+              "market_id": 71550081,
+              "outcome_name": "85+"
+            }
+          },
+          "expected": {
+            "facts_true_that_day": false
+          }
+        },
+        "after": {
+          "id": "copy-2026-12-03-h5-after",
+          "card": {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "prompt": "Avengers: Doomsday gets an audience score of 85 or higher on Rotten Tomatoes",
+            "short": "Doomsday scores 85 with audiences",
+            "context": "The audience score is the share of people who rated the film and liked it. Doomsday opens in December.",
+            "source": {
+              "market_id": 71550081,
+              "outcome_name": "85+"
+            }
+          },
+          "expected": {
+            "facts_true_that_day": true
+          }
+        }
+      },
+      {
+        "day": "2026-12-03",
+        "slot": "spares",
+        "step": "hard",
+        "review_reason": "The edit identifies the 2027 playoffs for the reusable deck.",
+        "before": {
+          "id": "copy-2026-12-03-sh2-before",
+          "card": {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "prompt": "The Calgary Flames win a playoff round this season",
+            "short": "Flames win a round",
+            "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
+            "source": {
+              "market_id": 61380692,
+              "outcome_name": "Yes"
+            }
+          },
+          "expected": {}
+        },
+        "after": {
+          "id": "copy-2026-12-03-sh2-after",
+          "card": {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "prompt": "The Calgary Flames win a round of the 2027 Stanley Cup playoffs",
+            "short": "Flames win a round",
+            "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
+            "source": {
+              "market_id": 61380692,
+              "outcome_name": "Yes"
+            }
+          },
+          "expected": {}
+        }
+      }
+    ]
+  }
+}
