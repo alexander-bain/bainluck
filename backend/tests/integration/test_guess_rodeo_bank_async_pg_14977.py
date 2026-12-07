@@ -206,7 +206,9 @@ async def test_refresh_and_load_served_rodeo_cards_with_sport_on_real_async_pg_1
 
         # Fresh session 2 (empty identity map): load_served_rodeo_cards must load sport cleanly.
         async with maker() as session2:
-            served = await load_served_rodeo_cards(session2, now_utc=now, limit=50)
+            served = await load_served_rodeo_cards(
+                session2, now_utc=now, limit=50, include_all=True
+            )
         matched = [c for c in served["cards"] if c["market_id"] == _MARKET_ID]
         assert len(matched) == 1
         assert matched[0]["answer"] == 45

@@ -487,7 +487,11 @@ async def test_route_reads_fresh_live_probability_enforces_band_and_503s_when_em
         app.dependency_overrides[get_db] = _override_get_db
         try:
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
-                resp = await http.get("/api/guess/rodeo/cards")
+                # Default route holds stock alone until machine cards are cleared.
+                resp_default = await http.get("/api/guess/rodeo/cards")
+                assert resp_default.status_code == 503
+
+                resp = await http.get("/api/guess/rodeo/cards?all=1")
                 assert resp.status_code == 200
                 assert "max-age=60" in resp.headers.get("cache-control", "")
                 body = resp.json()
@@ -694,7 +698,7 @@ async def test_one_number_matches_market_route_two_outcome_half_scaled_field_and
 
         summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=_fake_client(_respond, db))
         assert summary["cards_written_new"] == 2
-        served = await load_served_rodeo_cards(db, now_utc=now)
+        served = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
         by_mid = {c["market_id"]: c for c in served["cards"]}
         assert set(by_mid.keys()) == {501, 502}
         assert by_mid[501]["answer"] == 6  # matches market route, NOT 7
@@ -915,14 +919,14 @@ async def test_empty_book_withheld_by_price_screen_refused_on_build_and_serve():
         )
         sync_db.commit()
 
-        payload = await load_served_rodeo_cards(db, now_utc=now)
+        payload = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
         assert [c["market_id"] for c in payload["cards"]] == [902]
 
         # Deactivate 902 -> only 901 remains, so load_served_rodeo_cards must fail closed.
         sync_db.get(GuessRodeoCard, saved[0].id).active = False
         sync_db.commit()
         with pytest.raises(RodeoBankUnavailableError):
-            await load_served_rodeo_cards(db, now_utc=now)
+            await load_served_rodeo_cards(db, now_utc=now, include_all=True)
     finally:
         sync_db.close()
 
@@ -1053,7 +1057,7 @@ async def test_door_drops_existing_cards_missing_order_word_or_bracketed_version
         )
         sync_db.commit()
 
-        payload = await load_served_rodeo_cards(db, now_utc=now)
+        payload = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
         assert [c["market_id"] for c in payload["cards"]] == [906]
 
         writer_prompt = bank_mod._build_writer_prompt(
@@ -1280,21 +1284,193 @@ async def test_daily_stock_cards_sync_without_llm_and_hide_on_pt_daily_edition()
             7101: 21,
             7102: 15,
         }
+        assert all(c["source"] == bank_mod.DAILY_STOCK_TAG_SOURCE for c in served_before["cards"])
 
-        # Same-PT-day non-draft GuessDailyEdition with (7101, 71011) must hide stock card 7101.
-        sync_db.add(
-            GuessDailyEdition(
-                day_pt=today_pt,
-                edition_code="TOD003",
-                frozen_at=now,
-                pack_json={"cards": []},
-                source_snapshot=[{"market_id": 7101, "outcome_id": 71011}],
-            )
+        # Add an active machine card on a Daily pair AND another open machine card:
+        # 1) Machine card on (7101, 71011) must STILL be excluded when today's edition holds that pair.
+        # 2) Default route/loader serves stock alone until cleared; include_all=True / ?all=1 serves both.
+        _seed_market(
+            sync_db,
+            market_id=7105,
+            name="Extra open market for machine clearance check?",
+            probability=0.55,
+            no_probability=0.45,
+            metadata=_profile("tech"),
+            last_updated=now,
+            volume=9999.0,
+            resolution_date=now + timedelta(days=25),
+        )
+        sync_db.add_all(
+            [
+                GuessDailyEdition(
+                    day_pt=today_pt,
+                    edition_code="TOD003",
+                    frozen_at=now,
+                    pack_json={"cards": []},
+                    source_snapshot=[{"market_id": 7101, "outcome_id": 71011}],
+                ),
+                GuessRodeoCard(
+                    id=79901,
+                    market_id=7101,
+                    outcome_id=71019,  # skipped; test exact pair below via 7103
+                    topic="World and money",
+                    prompt="Placeholder inactive check",
+                    sub="Context",
+                    tags={},
+                    active=False,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=79905,
+                    market_id=7105,
+                    outcome_id=71051,
+                    topic="Space and tech",
+                    prompt="Extra tech milestone holds",
+                    sub="Machine test card.",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+            ]
         )
         sync_db.commit()
 
+        # Re-test machine card sharing the exact today-edition pair (7102, 71021) later too,
+        # and first check default deals ONLY stock 7102 (not high-volume machine 7105).
         served_today = await load_served_rodeo_cards(db, now_utc=now)
         assert [c["market_id"] for c in served_today["cards"]] == [7102]
+        assert [c["source"] for c in served_today["cards"]] == ["daily_stock"]
+
+        served_all = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
+        assert {c["market_id"]: c["source"] for c in served_all["cards"]} == {
+            7102: "daily_stock",
+            7105: "machine",
+        }
+
+        # Updating today's edition to hold machine card 7105 excludes it even under include_all=True.
+        tod = sync_db.get(GuessDailyEdition, today_pt)
+        tod.source_snapshot = [
+            {"market_id": 7101, "outcome_id": 71011},
+            {"market_id": 7105, "outcome_id": 71051},
+        ]
+        sync_db.commit()
+        served_all_after = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
+        assert [c["market_id"] for c in served_all_after["cards"]] == [7102]
+
+        # Rewording an existing stock card bumps its version (1 -> 2), while unchanged keeps 2.
+        stock_templates[1] = {
+            **stock_templates[1],
+            "prompt": "Megan Thee Stallion puts out a new album in 2026",
+            "sub": "Her last album came out in 2024.",
+        }
+        await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=None,
+            market_scan_limit=1,
+            stock_cards=stock_templates,
+        )
+        assert sync_db.get(GuessRodeoCard, synced[7102].id).version == 2
+        await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=None,
+            market_scan_limit=1,
+            stock_cards=stock_templates,
+        )
+        assert sync_db.get(GuessRodeoCard, synced[7102].id).version == 2
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeypatch):
+    from app.main import app
+    from app.services.database import get_db
+
+    now = datetime(2026, 12, 6, 22, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        _seed_market(
+            sync_db,
+            market_id=7201,
+            name="Stock cleared default test?",
+            probability=0.35,
+            no_probability=0.65,
+            metadata=_profile("tech"),
+            last_updated=now,
+            volume=100.0,
+            resolution_date=now + timedelta(days=20),
+        )
+        _seed_market(
+            sync_db,
+            market_id=7202,
+            name="Machine cleared switch test?",
+            probability=0.45,
+            no_probability=0.55,
+            metadata=_profile("tech"),
+            last_updated=now,
+            volume=9000.0,
+            resolution_date=now + timedelta(days=20),
+        )
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=72010,
+                    market_id=7201,
+                    outcome_id=72011,
+                    topic="Space and tech",
+                    prompt="Stock card shows up cleanly",
+                    sub="Stock card context.",
+                    tags={"source": bank_mod.DAILY_STOCK_TAG_SOURCE},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=72020,
+                    market_id=7202,
+                    outcome_id=72021,
+                    topic="Space and tech",
+                    prompt="Machine card awaits clearance",
+                    sub="Machine card context.",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        async def _override_get_db():
+            yield db
+
+        app.dependency_overrides[get_db] = _override_get_db
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+                r_default = await http.get("/api/guess/rodeo/cards")
+                assert r_default.status_code == 200
+                cards_default = r_default.json()["cards"]
+                assert [c["market_id"] for c in cards_default] == [7201]
+                assert cards_default[0]["source"] == "daily_stock"
+
+                r_all = await http.get("/api/guess/rodeo/cards?all=1")
+                assert r_all.status_code == 200
+                cards_all = r_all.json()["cards"]
+                assert {c["market_id"]: c["source"] for c in cards_all} == {
+                    7202: "machine",
+                    7201: "daily_stock",
+                }
+
+                monkeypatch.setattr(bank_mod, "RODEO_MACHINE_CARDS_CLEARED", True)
+                r_cleared = await http.get("/api/guess/rodeo/cards")
+                assert r_cleared.status_code == 200
+                cards_cleared = r_cleared.json()["cards"]
+                assert {c["market_id"]: c["source"] for c in cards_cleared} == {
+                    7202: "machine",
+                    7201: "daily_stock",
+                }
+        finally:
+            app.dependency_overrides.pop(get_db, None)
     finally:
         sync_db.close()
 

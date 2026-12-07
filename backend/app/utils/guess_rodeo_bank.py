@@ -60,6 +60,10 @@ logger = logging.getLogger(__name__)
 RODEO_REFRESH_WALL_BUDGET_S: float = 90.0
 RODEO_NEXT_RUN_WINDOW: timedelta = timedelta(hours=2)
 DAILY_STOCK_TAG_SOURCE = "daily_stock"
+DEFAULT_MACHINE_CARD_SOURCE = "machine"
+#: Named switch gating machine-written Rodeo cards on GET /api/guess/rodeo/cards (#14919).
+#: Remains False until machine cards pass Call 175 / Call 177 Checker clearance.
+RODEO_MACHINE_CARDS_CLEARED: bool = False
 
 _TRAILING_PERIOD_ABBREV_RE = re.compile(r"\b(?:U\.S|U\.K|D\.C|St|Dr|Mr|Ms)\.$", re.I)
 _SPACE_AND_TECH_STOCK_RE = re.compile(
@@ -680,10 +684,12 @@ async def refresh_guess_rodeo_cards_bank(
 
         existing = existing_by_pair.get(pair)
         if existing is not None:
+            copy_changed = (
+                existing.prompt != stock_prompt or existing.sub != stock_sub
+            )
             if (
                 not existing.active
-                or existing.prompt != stock_prompt
-                or existing.sub != stock_sub
+                or copy_changed
                 or existing.topic != topic
                 or existing.tags != tags
             ):
@@ -691,6 +697,8 @@ async def refresh_guess_rodeo_cards_bank(
                 existing.sub = stock_sub
                 existing.topic = topic
                 existing.tags = tags
+                if copy_changed:
+                    existing.version = int(existing.version or 1) + 1
                 existing.active = True
                 existing.updated_at = now
                 upserted += 1
@@ -1003,6 +1011,7 @@ async def load_served_rodeo_cards(
     *,
     now_utc: Optional[datetime] = None,
     limit: int = 120,
+    include_all: bool = False,
 ) -> dict[str, Any]:
     """Load active Rodeo cards paired with market-route whole percents and live status."""
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
@@ -1019,7 +1028,7 @@ async def load_served_rodeo_cards(
             FuturesMarket.volume_24h.desc().nullslast(),
             GuessRodeoCard.id.asc(),
         )
-        .limit(max(limit * 2, limit))
+        .limit(max(limit * 5, 500))
     )
     rows = (await db.execute(stmt)).all()
     if not rows:
@@ -1085,9 +1094,13 @@ async def load_served_rodeo_cards(
             continue
 
         mid = int(market.id)
+        if (mid, int(card.outcome_id)) in blocked_daily_pairs:
+            continue
+        card_source = str((card.tags or {}).get("source") or DEFAULT_MACHINE_CARD_SOURCE)
         if (
-            (card.tags or {}).get("source") == DAILY_STOCK_TAG_SOURCE
-            and (mid, int(card.outcome_id)) in blocked_daily_pairs
+            not include_all
+            and not RODEO_MACHINE_CARDS_CLEARED
+            and card_source != DAILY_STOCK_TAG_SOURCE
         ):
             continue
         outcomes = outcomes_by_market.get(mid, [])
@@ -1146,6 +1159,7 @@ async def load_served_rodeo_cards(
                 "prompt": card.prompt,
                 "sub": card.sub,
                 "answer": pct,
+                "source": card_source,
                 "tags": dict(card.tags or {}),
                 "version": int(card.version or 1),
             }
