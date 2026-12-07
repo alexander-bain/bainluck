@@ -449,6 +449,40 @@ def _retry_delay(attempt: int, exc: Any) -> float:
     return random.uniform(0, min(BACKOFF_CAP_S, BACKOFF_BASE_S * (2 ** attempt)))
 
 
+def _extract_advisor_tool_spec(extra: dict[str, Any]) -> tuple[Optional[str], int, int]:
+    """Return ``(advisor_model, max_uses, advisor_max_tokens)`` if an ``advisor_20260301`` tool is attached."""
+    raw_tools = extra.get("tools")
+    if not isinstance(raw_tools, (list, tuple)):
+        return None, 0, 0
+    for tool in raw_tools:
+        if isinstance(tool, dict) and tool.get("type") == "advisor_20260301":
+            adv_model = tool.get("model") or None
+            try:
+                max_uses = max(0, int(tool.get("max_uses", 1) or 0))
+            except (TypeError, ValueError):
+                max_uses = 1
+            try:
+                adv_max_tokens = max(0, int(tool.get("max_tokens", 0) or 0))
+            except (TypeError, ValueError):
+                adv_max_tokens = 0
+            return adv_model, max_uses, adv_max_tokens
+    return None, 0, 0
+
+
+def _call_upper_bound_usd(
+    model: str,
+    messages: list,
+    max_output_tokens: int,
+    extra: dict[str, Any],
+) -> float:
+    """Upper bound on call cost including attached ``advisor_20260301`` reads and outputs."""
+    bound = cost_upper_bound_usd(model, messages, max_output_tokens)
+    advisor_model, max_uses, adv_max_tokens = _extract_advisor_tool_spec(extra)
+    if advisor_model and max_uses > 0:
+        bound += max_uses * cost_upper_bound_usd(advisor_model, messages, adv_max_tokens)
+    return bound
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -482,7 +516,7 @@ def complete_chat_detailed(
     """
     # Refuse an unregistered task or unpriced model before waiting for a slot.
     # The request is built again per attempt below, on that attempt's day.
-    cost_upper_bound_usd(
+    _call_upper_bound_usd(
         chat_request_kwargs(
             task,
             max_output_tokens=max_output_tokens,
@@ -491,7 +525,9 @@ def complete_chat_detailed(
             model_override=model_override,
             effort_override=effort_override,
         )["model"],
-        messages, max_output_tokens,
+        messages,
+        max_output_tokens,
+        extra,
     )
     cap = daily_budget_micros_for_task(task)
     retries = max(0, min(int(max_retries), MAX_RETRIES_CEILING))
@@ -517,7 +553,7 @@ def complete_chat_detailed(
             )
             model = request["model"]
             provider = MODELS[model].provider
-            reservation = _to_micros(cost_upper_bound_usd(model, messages, max_output_tokens))
+            reservation = _to_micros(_call_upper_bound_usd(model, messages, max_output_tokens, extra))
             hold = _reserve(task, reservation, cap, job_budget, day.isoformat())
             try:
                 if provider == "anthropic":
@@ -544,13 +580,7 @@ def complete_chat_detailed(
                 hold.keep()  # cancelled, killed or failed locally: cost unknown
                 raise
             else:
-                advisor_model = None
-                raw_tools = extra.get("tools")
-                if isinstance(raw_tools, (list, tuple)):
-                    for tool in raw_tools:
-                        if isinstance(tool, dict) and tool.get("type") == "advisor_20260301":
-                            advisor_model = tool.get("model") or None
-                            break
+                advisor_model, _, _ = _extract_advisor_tool_spec(extra)
                 cost = estimate_cost_usd(
                     model, getattr(response, "usage", None), advisor_model=advisor_model
                 )

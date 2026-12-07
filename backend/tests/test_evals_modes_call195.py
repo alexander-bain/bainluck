@@ -14,9 +14,16 @@ from app.services.llm_models import (
     CLAUDE_OPUS_MODEL,
     CLAUDE_SONNET_MODEL,
     STRONGEST_MODEL,
+    cost_upper_bound_usd,
     estimate_cost_usd,
 )
-from app.services.llm_request import MemoryBudgetLedger, complete_chat_detailed, set_ledger
+from app.services.llm_request import (
+    JobBudget,
+    LLMCallRefused,
+    MemoryBudgetLedger,
+    complete_chat_detailed,
+    set_ledger,
+)
 from app.utils.guess_daily_writer import write_guess_daily_day
 from tests.test_guess_daily_writer_14482 import (
     _market_details_for_sample,
@@ -431,5 +438,170 @@ def test_levels_mode_runs_five_levels_without_db_or_cost(monkeypatch):
     ]
     assert all(r["complete"] and r["cards_written"] == 15 for r in report["rows"])
     adv_row = report["rows"][-1]
+    assert adv_row["writer_input_tokens"] > 0 and adv_row["writer_output_tokens"] > 0
+    assert adv_row["second_look_input_tokens"] > 0 and adv_row["second_look_output_tokens"] > 0
     assert adv_row["advisor_input_tokens"] > 0 and adv_row["advisor_output_tokens"] > 0
+    assert adv_row["judge_input_tokens"] > 0 and adv_row["judge_output_tokens"] > 0
+    for tok in ("writer_in=", "second_look_in=", "advisor_in=", "judge_in="):
+        assert tok in output
     assert any("Advisor: vary topics." in n["text"] for n in adv_row["advisor_notes"])
+
+
+def test_advisor_pre_call_hold_refuses_when_budget_covers_executor_only():
+    msgs = [{"role": "user", "content": "Evaluate one card concisely."}]
+    exec_bound = cost_upper_bound_usd(CLAUDE_SONNET_MODEL, msgs, 1000)
+    called: list[int] = []
+
+    def _create(**kwargs):
+        called.append(1)
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text='{"ok": true}')],
+            usage=SimpleNamespace(input_tokens=50, output_tokens=20),
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_create))
+    # Fits executor cleanly when no advisor tool is attached.
+    res = complete_chat_detailed(
+        "guess_daily_writer",
+        client,
+        messages=msgs,
+        max_output_tokens=1000,
+        temperature=0.0,
+        job_budget=JobBudget(exec_bound + 0.001),
+        today=date(2025, 6, 15),
+        model_override=CLAUDE_SONNET_MODEL,
+        effort_override=None,
+    )
+    assert res.response is not None and len(called) == 1
+
+    called.clear()
+    # Refuses BEFORE calling the provider when advisor_20260301 pushes total hold over JobBudget.
+    with pytest.raises(LLMCallRefused):
+        complete_chat_detailed(
+            "guess_daily_writer",
+            client,
+            messages=msgs,
+            max_output_tokens=1000,
+            temperature=0.0,
+            job_budget=JobBudget(exec_bound + 0.001),
+            today=date(2025, 6, 15),
+            model_override=CLAUDE_SONNET_MODEL,
+            effort_override=None,
+            tools=[{"type": "advisor_20260301", "name": "advisor", "model": STRONGEST_MODEL, "max_uses": 2, "max_tokens": 2048}],
+            extra_headers={"anthropic-beta": "advisor-tool-2026-03-01"},
+        )
+    assert called == []
+
+
+def test_agreement_mode_counts_judge_errors_apart_and_fails_over_ten_percent(tmp_path):
+    ratings_file = tmp_path / "r.json"
+    ratings_file.write_text(
+        json.dumps(
+            {
+                "rows": [
+                    {
+                        "h": "0123456789abcdef",
+                        "v": "good",
+                        "why": [],
+                        "card": {"kind": "side", "prompt": "Card one 2025", "short": "One", "context": "Two teams play in 2025."},
+                    },
+                    {
+                        "h": "1123456789abcdef",
+                        "v": "good",
+                        "why": [],
+                        "card": {"kind": "side", "prompt": "Card two 2025", "short": "Two", "context": "Two teams play in 2025."},
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    attempts = {"n": 0}
+
+    def _flaky_create(**kwargs):
+        attempts["n"] += 1
+        if attempts["n"] == 2:
+            raise RuntimeError("transient_provider_500")
+        up = json.loads(kwargs["messages"][-1]["content"])
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps({q: {"yes": True, "reason": "ok"} for q in up["questions"]}))],
+            usage=SimpleNamespace(input_tokens=100, output_tokens=20),
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_flaky_create))
+    rc, report, output = runner.run_agreement_mode(
+        client=client,
+        call_day=date(2025, 6, 15),
+        ratings_path=ratings_file,
+        gold={},
+    )
+    assert rc == 1
+    assert report["cards_attempted"] == 2
+    assert report["owner_cards_judged"] == 1
+    assert report["judge_errors"] == 1
+    assert report["owner_tuning"]["familiar_subject"]["total"] == 1
+    assert report["owner_tuning"]["familiar_subject"]["not_judged"] == 0
+    assert "judge_errors=1" in output
+
+
+def test_levels_mode_notes_encrypted_advisor_when_no_plaintext_blocks(monkeypatch):
+    now = _past_now()
+    details = _market_details_for_sample(now)
+    sample = _sample_written_cards()
+    pool = {
+        "target_day": (now.date() + timedelta(days=1)).isoformat(),
+        "candidates": [
+            {
+                "id": mid,
+                "t": "Sports" if idx % 3 == 0 else ("Stars" if idx % 3 == 1 else "Odd stuff"),
+                "cat": "basketball" if idx % 3 == 0 else ("entertainment" if idx % 3 == 1 else "weather"),
+                "q": d["name"],
+                "end": (now.date() + timedelta(days=30)).isoformat(),
+                "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]],
+            }
+            for idx, (mid, d) in enumerate(sorted(details.items()))
+        ],
+    }
+    plan = _plan_from_cards(sample, pool["candidates"])
+
+    def _create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        sys_txt = str(kwargs.get("system") or "")
+        has_tools = bool(kwargs.get("tools"))
+        if "duplicate_pairs" in sys_txt:
+            blocks = [SimpleNamespace(type="text", text=json.dumps({"duplicate_pairs": []}))]
+        elif "verdicts" in sys_txt:
+            verdicts = [{"idx": i, "ok": True, "context_leans": False, "casual_fan_knows": True, "roast_specific": True, "reason": "ok"} for i in range(len(up.get("cards") or []))]
+            blocks = [SimpleNamespace(type="text", text=json.dumps({"verdicts": verdicts}))]
+        elif "questions" in up:
+            blocks = [SimpleNamespace(type="text", text=json.dumps({q: {"yes": True, "reason": "ok"} for q in up["questions"]}))]
+        elif up.get("stage") == "choose":
+            # Encrypted server-side advisor block returns encrypted_content, no plaintext text.
+            blocks = (
+                [SimpleNamespace(type="advisor_tool_result", content=[{"type": "advisor_encrypted_result", "encrypted_content": "abc"}])]
+                if has_tools
+                else []
+            ) + [SimpleNamespace(type="text", text=json.dumps({"plan": plan}))]
+        else:
+            step = up["step"]
+            batch = sample[:5] if step == "easy" else (sample[5:10] if step == "medium" else sample[10:15])
+            blocks = [SimpleNamespace(type="text", text=json.dumps({"cards": batch}))]
+        usage_kwargs = {"input_tokens": 400, "output_tokens": 200}
+        if has_tools:
+            usage_kwargs["iterations"] = [{"type": "advisor_message", "input_tokens": 120, "output_tokens": 60}]
+        return SimpleNamespace(stop_reason="end_turn", content=blocks, usage=SimpleNamespace(**usage_kwargs))
+
+    adv_only_level = (runner.default_call195_levels()[-1],)
+    client = SimpleNamespace(messages=SimpleNamespace(create=_create))
+    rc, report, output = runner.run_levels_mode(
+        pool, client=client, levels=adv_only_level, call_day=date(2025, 6, 15)
+    )
+    assert rc == 0
+    assert runner.SMOKE_RUN_STOP == 3.0
+    assert runner.AGREEMENT_RUN_STOP == 10.0
+    assert runner.LEVELS_RUN_STOP == 40.0
+    assert report["rows"][0]["advisor_notes"] == []
+    assert "encrypted" in str(report["rows"][0]["advisor_notes_note"])
+    assert "advisor_notes=encrypted" in output

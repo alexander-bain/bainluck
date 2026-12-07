@@ -80,8 +80,9 @@ EVALS_ANTHROPIC_API_KEY_ENV = "EVALS_ANTHROPIC_API_KEY"
 _MISSING_SMOKE_KEY_MSG = "EVALS_ANTHROPIC_API_KEY is not set; failing smoke run instead of skipping live eval calls."
 _MISSING_EVAL_KEY_MSG = "EVALS_ANTHROPIC_API_KEY is not set; failing eval run instead of skipping calls."
 _FORBIDDEN_PATH_TOKENS = ("/admin", "/api/admin", "/internal", "/debug")
-_SMOKE_DAILY_LEDGER_CAP_USD = 25.00
-_EVAL_DAILY_LEDGER_CAP_USD = 250.00
+SMOKE_RUN_STOP = 3.0
+AGREEMENT_RUN_STOP = 10.0
+LEVELS_RUN_STOP = 40.0
 _SMOKE_INPUT_TOKEN_ALLOWANCE = 120_000
 _PINNED_RODEO_ARCHIVE_COMMIT = "39812bdd185540c20a73d3e09feeac8eb719638c"
 _PINNED_JUDGE_EFFORT = "high"
@@ -310,10 +311,45 @@ def _format_writer_call_line(
     )
 
 
+def _enter_eval_run_ledger(run_stop_usd: float) -> tuple[Any, Optional[str], Optional[str]]:
+    """Install an in-memory budget ledger bounded for one eval run (never touches Redis)."""
+    prior_ledger = llm_request._ledger
+    prior_daily_env = os.environ.get(llm_request.DAILY_BUDGET_ENV)
+    prior_writer_env = os.environ.get(llm_request.CARD_WRITER_BUDGET_ENV)
+    set_ledger(MemoryBudgetLedger())
+    if prior_daily_env is None:
+        os.environ[llm_request.DAILY_BUDGET_ENV] = str(run_stop_usd)
+    if prior_writer_env is None:
+        os.environ[llm_request.CARD_WRITER_BUDGET_ENV] = str(run_stop_usd)
+    return prior_ledger, prior_daily_env, prior_writer_env
+
+
+def _exit_eval_run_ledger(state: tuple[Any, Optional[str], Optional[str]]) -> None:
+    prior_ledger, prior_daily_env, prior_writer_env = state
+    if prior_daily_env is None:
+        os.environ.pop(llm_request.DAILY_BUDGET_ENV, None)
+    if prior_writer_env is None:
+        os.environ.pop(llm_request.CARD_WRITER_BUDGET_ENV, None)
+    set_ledger(prior_ledger)
+
+
 def _smoke_token_ceiling(target_step: str) -> int:
-    """Bound smoke tokens to 2x choose + 2x single-step write rooms plus prompt headroom."""
+    """Bound smoke tokens to 2x choose + 2x single-step write rooms plus advisor/prompt headroom."""
     step_room = gw.WRITER_STEP_MAX_OUTPUT_TOKENS.get(target_step, gw.WRITER_MAX_OUTPUT_TOKENS)
     return gw.CHOOSE_MAX_OUTPUT_TOKENS * 2 + step_room * 2 + _SMOKE_INPUT_TOKEN_ALLOWANCE
+
+
+def _count_advisor_blocks(resp: Any) -> tuple[int, int]:
+    """Return ``(server_tool_use_count, advisor_tool_result_count)`` in ``resp.content``."""
+    tool_use = 0
+    tool_res = 0
+    for block in getattr(resp, "content", None) or ():
+        btype = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+        if btype == "server_tool_use":
+            tool_use += 1
+        elif btype == "advisor_tool_result":
+            tool_res += 1
+    return tool_use, tool_res
 
 
 def run_smoke_mode(
@@ -323,7 +359,7 @@ def run_smoke_mode(
     client: Any = None,
     call_day: Optional[date] = None,
 ) -> tuple[int, list[dict[str, Any]], str]:
-    """Run real Stage-1 ``choose`` (full pool) and ONE Stage-2 ``write`` step through writer helpers."""
+    """Run real Stage-1 ``choose``, ONE Stage-2 ``write``, and ONE ``advisor_smoke`` call."""
     anth_client = client if client is not None else _build_anthropic_client()
     if anth_client is None:
         return 1, [], _MISSING_SMOKE_KEY_MSG
@@ -344,13 +380,9 @@ def run_smoke_mode(
 
     candidates_by_id = {int(c["id"]): c for c in candidates if isinstance(c.get("id"), int)}
     max_tokens = _smoke_token_ceiling(target_step)
-    budget = JobBudget(gw.MAX_WRITER_COST_USD_PER_NIGHT)
+    budget = JobBudget(SMOKE_RUN_STOP)
 
-    prior_ledger = llm_request._ledger
-    prior_budget_env = os.environ.get(llm_request.DAILY_BUDGET_ENV)
-    set_ledger(MemoryBudgetLedger())
-    if prior_budget_env is None:
-        os.environ[llm_request.DAILY_BUDGET_ENV] = str(_SMOKE_DAILY_LEDGER_CAP_USD)
+    ledger_state = _enter_eval_run_ledger(SMOKE_RUN_STOP)
     rows: list[dict[str, Any]] = []
     lines: list[str] = []
     total_tokens = 0
@@ -535,11 +567,113 @@ def run_smoke_mode(
             extracted_cards = gw._extract_json_cards(content)
             if extracted_cards or not truncated or effort_choice == "high":
                 break
+
+        # Stage 3 (lesson 524): ONE real call with advisor_20260301 + response_format
+        # + stream=True proving server_tool_use / advisor_tool_result + advisor tokens.
+        advisor_smoke_room = min(1024, max(1, max_tokens - total_tokens))
+        advisor_msgs = [
+            write_msgs[0],
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "stage": "advisor_smoke",
+                        "step": chosen_step,
+                        "instruction": (
+                            "Consult the advisor tool once on writing one concise card for the first candidate, "
+                            "then return strict JSON {\"cards\": [...]}."
+                        ),
+                        "candidates": step_candidates[:1],
+                    },
+                    ensure_ascii=True,
+                ),
+            },
+        ]
+        adv_smoke_model = resolve_model(
+            "guess_daily_writer",
+            today=today_date,
+            model_override=CLAUDE_SONNET_MODEL,
+        )
+        adv_effort = None if MODELS[adv_smoke_model].provider == "anthropic" else _UNSET
+        t2 = time.monotonic()
+        try:
+            adv_res = complete_chat_detailed(
+                "guess_daily_writer",
+                anth_client,
+                messages=advisor_msgs,
+                max_output_tokens=advisor_smoke_room,
+                temperature=gw.WRITER_TEMPERATURE,
+                max_retries=0,
+                job_budget=budget,
+                today=today_date,
+                stream=True,
+                model_override=adv_smoke_model,
+                effort_override=adv_effort,
+                response_format={"type": "json_object"},
+                tools=[
+                    {
+                        "type": "advisor_20260301",
+                        "name": "advisor",
+                        "model": STRONGEST_MODEL,
+                        "max_uses": 1,
+                        "max_tokens": 1024,
+                    }
+                ],
+                extra_headers={"anthropic-beta": "advisor-tool-2026-03-01"},
+            )
+        except LLMCallRefused as exc:
+            lines.append(f"stage=advisor_smoke step={chosen_step} refused={exc.__class__.__name__}")
+            return 1, rows, "\n".join(lines)
+
+        adv_elapsed = time.monotonic() - t2
+        adv_resp = adv_res.response
+        adv_p_tok, adv_c_tok = gw._extract_usage_tokens(adv_resp)
+        adv_in_tok, adv_out_tok = extract_advisor_iteration_tokens(getattr(adv_resp, "usage", None))
+        stu_cnt, atr_cnt = _count_advisor_blocks(adv_resp)
+        adv_content = gw._extract_response_text(adv_resp)
+        adv_stop = gw._response_stop_reason(adv_resp)
+        adv_think = gw._extract_thinking_chars(adv_resp)
+        adv_line = (
+            _format_writer_call_line(
+                target_day,
+                stage="advisor_smoke",
+                step=chosen_step,
+                model=adv_res.model,
+                effort="none",
+                pool_candidates=len(candidates),
+                input_tokens=adv_p_tok,
+                output_tokens=adv_c_tok,
+                thinking_chars=adv_think,
+                answer_chars=len(adv_content),
+                elapsed_seconds=adv_elapsed,
+                stop_reason=adv_stop,
+            )
+            + f" server_tool_use={stu_cnt} advisor_tool_result={atr_cnt}"
+            + f" advisor_in={adv_in_tok} advisor_out={adv_out_tok}"
+        )
+        lines.append(adv_line)
+        rows.append(
+            {
+                "stage": "advisor_smoke",
+                "step": chosen_step,
+                "model": adv_res.model,
+                "effort": "none",
+                "pool_candidates": len(candidates),
+                "input_tokens": adv_p_tok,
+                "output_tokens": adv_c_tok,
+                "advisor_input_tokens": adv_in_tok,
+                "advisor_output_tokens": adv_out_tok,
+                "server_tool_use": stu_cnt,
+                "advisor_tool_result": atr_cnt,
+                "thinking_chars": adv_think,
+                "answer_chars": len(adv_content),
+                "seconds": round(max(0.0, adv_elapsed), 3),
+                "stop_reason": adv_stop or "unknown",
+            }
+        )
         return 0, rows, "\n".join(lines)
     finally:
-        if prior_budget_env is None:
-            os.environ.pop(llm_request.DAILY_BUDGET_ENV, None)
-        set_ledger(prior_ledger)
+        _exit_eval_run_ledger(ledger_state)
 
 
 # ---------------------------------------------------------------------------
@@ -563,7 +697,7 @@ class AnthropicCardJudgeClient:
     output_tokens: int = 0
     elapsed_seconds: float = 0.0
     last_model: Optional[str] = None
-    _budget: JobBudget = field(default_factory=lambda: JobBudget(100.0))
+    _budget: JobBudget = field(default_factory=lambda: JobBudget(gw.MAX_WRITER_COST_USD_PER_NIGHT))
 
     @property
     def total_tokens(self) -> int:
@@ -1044,17 +1178,14 @@ def run_agreement_mode(
         owner_questions = list(rubric.questions.keys())[:4]
     owner_q_map = {q: rubric.questions[q] for q in owner_questions if q in rubric.questions}
 
-    prior_ledger = llm_request._ledger
-    prior_budget_env = os.environ.get(llm_request.DAILY_BUDGET_ENV)
-    set_ledger(MemoryBudgetLedger())
-    if prior_budget_env is None:
-        os.environ[llm_request.DAILY_BUDGET_ENV] = str(_EVAL_DAILY_LEDGER_CAP_USD)
+    ledger_state = _enter_eval_run_ledger(AGREEMENT_RUN_STOP)
 
     judge_adapter = AnthropicCardJudgeClient(
         client=anth_client,
         call_day=today_date,
         max_calls=max_calls,
         max_tokens=max_tokens,
+        _budget=JobBudget(AGREEMENT_RUN_STOP),
     )
 
     try:
@@ -1062,6 +1193,8 @@ def run_agreement_mode(
         held_out_pairs: dict[str, list[tuple[bool, Optional[bool]]]] = {q: [] for q in owner_questions}
         seen_hashes: set[str] = set()
         owner_judged_cards = 0
+        owner_attempted = 0
+        owner_errors = 0
 
         for row in owner_rows:
             h = str(row.get("h") or "").strip().lower()
@@ -1078,6 +1211,7 @@ def run_agreement_mode(
             expected = _owner_row_expected_labels(row, owner_questions)
             if not expected:
                 continue
+            owner_attempted += 1
             try:
                 ans = judge_adapter.judge_agreement(
                     rubric.prompt,
@@ -1091,7 +1225,9 @@ def run_agreement_mode(
             except Exception as exc:
                 if "cap_reached" in str(exc) or isinstance(exc, LLMCallRefused):
                     break
-                ans = {}
+                owner_errors += 1
+                logger.warning("eval_agreement_owner_error card=%s err=%s", h, type(exc).__name__)
+                continue
             owner_judged_cards += 1
             bucket = tuning_pairs if (h[0] in "0123456789") else held_out_pairs
             for q in owner_questions:
@@ -1114,10 +1250,13 @@ def run_agreement_mode(
         )
         checker_pairs: dict[str, list[tuple[bool, Optional[bool]]]] = {q: [] for q in checker_questions}
         checker_judged_cards = 0
+        checker_attempted = 0
+        checker_errors = 0
         for case in checker_cases:
             c_expected = dict(case["expected"])
             if not c_expected:
                 continue
+            checker_attempted += 1
             case_markets = case.get("markets") if isinstance(case.get("markets"), Sequence) else ()
             q_subset = {q: rubric.questions[q] for q in c_expected if q in rubric.questions}
             try:
@@ -1133,13 +1272,19 @@ def run_agreement_mode(
             except Exception as exc:
                 if "cap_reached" in str(exc) or isinstance(exc, LLMCallRefused):
                     break
-                ans = {}
+                checker_errors += 1
+                logger.warning("eval_agreement_checker_error card=%s err=%s", case.get("id"), type(exc).__name__)
+                continue
             checker_judged_cards += 1
             for q, exp_val in c_expected.items():
                 checker_pairs[q].append((exp_val, ans.get(q)))
 
-        if judge_adapter.calls == 0:
-            return 1, {"calls": 0}, "eval_agreement calls=0 (failed closed)"
+        cards_attempted = owner_attempted + checker_attempted
+        judge_errors = owner_errors + checker_errors
+        too_many_errors = cards_attempted > 0 and (judge_errors * 10 > cards_attempted)
+
+        if judge_adapter.calls == 0 and judge_errors == 0:
+            return 1, {"calls": 0, "judge_errors": 0}, "eval_agreement calls=0 (failed closed)"
 
         judge_model_used = judge_adapter.resolved_model()
         report = {
@@ -1149,8 +1294,12 @@ def run_agreement_mode(
             "judge_effort": judge_adapter.effort,
             "rodeo_archive_commit": _PINNED_RODEO_ARCHIVE_COMMIT if rodeo_path is None else "custom",
             "ratings_source": str(ratings_file),
+            "cards_attempted": cards_attempted,
             "owner_cards_judged": owner_judged_cards,
             "checker_cards_judged": checker_judged_cards,
+            "judge_errors": judge_errors,
+            "owner_errors": owner_errors,
+            "checker_errors": checker_errors,
             "calls": judge_adapter.calls,
             "input_tokens": judge_adapter.input_tokens,
             "output_tokens": judge_adapter.output_tokens,
@@ -1162,7 +1311,8 @@ def run_agreement_mode(
         lines = [
             f"guess_eval_agreement rubric={rubric.version} judge={judge_model_used}:{judge_adapter.effort} "
             f"rodeo_commit={_PINNED_RODEO_ARCHIVE_COMMIT[:10] if rodeo_path is None else 'custom'} "
-            f"owner_cards={owner_judged_cards} checker_cards={checker_judged_cards} calls={report['calls']} "
+            f"attempted={cards_attempted} owner_cards={owner_judged_cards} checker_cards={checker_judged_cards} "
+            f"judge_errors={judge_errors} calls={report['calls']} "
             f"input_tokens={report['input_tokens']} output_tokens={report['output_tokens']} seconds={report['seconds']:.3f}"
         ]
         for q in owner_questions:
@@ -1172,11 +1322,14 @@ def run_agreement_mode(
             )
         for q in checker_questions:
             lines.append(f"  checker[{q}]: {_fmt_agreement_cell(report['checker'][q])}")
+        if too_many_errors or judge_adapter.calls == 0:
+            lines.append(
+                f"eval_agreement_error_rate_exceeded judge_errors={judge_errors} attempted={cards_attempted}"
+            )
+            return 1, report, "\n".join(lines)
         return 0, report, "\n".join(lines)
     finally:
-        if prior_budget_env is None:
-            os.environ.pop(llm_request.DAILY_BUDGET_ENV, None)
-        set_ledger(prior_ledger)
+        _exit_eval_run_ledger(ledger_state)
 
 
 def _public_pool_market_details(
@@ -1278,11 +1431,7 @@ def run_levels_mode(
     rubric = load_judge_rubric()
     level_specs = list(levels) if levels is not None else list(default_call195_levels())
 
-    prior_ledger = llm_request._ledger
-    prior_budget_env = os.environ.get(llm_request.DAILY_BUDGET_ENV)
-    set_ledger(MemoryBudgetLedger())
-    if prior_budget_env is None:
-        os.environ[llm_request.DAILY_BUDGET_ENV] = str(_EVAL_DAILY_LEDGER_CAP_USD)
+    ledger_state = _enter_eval_run_ledger(LEVELS_RUN_STOP)
 
     try:
         rows: list[dict[str, Any]] = []
@@ -1307,7 +1456,7 @@ def run_levels_mode(
                     second_look_enabled=True,
                     max_calls=max_calls_per_level,
                     max_tokens=max_tokens_per_level,
-                    max_cost_usd=100.0,
+                    max_cost_usd=gw.MAX_WRITER_COST_USD_PER_NIGHT,
                     today=today_date,
                     model_override=model_name,
                     effort_override=effort_val,
@@ -1316,8 +1465,10 @@ def run_levels_mode(
             )
             writer_elapsed = max(0.0, time.monotonic() - t0)
             level_calls = int(metrics.get("llm_calls") or 0) + int(metrics.get("second_look_calls") or 0)
-            in_tok = int(metrics.get("prompt_tokens") or 0)
-            out_tok = int(metrics.get("completion_tokens") or 0)
+            writer_in = int(metrics.get("writer_prompt_tokens") or 0)
+            writer_out = int(metrics.get("writer_completion_tokens") or 0)
+            second_look_in = int(metrics.get("second_look_prompt_tokens") or 0)
+            second_look_out = int(metrics.get("second_look_completion_tokens") or 0)
             adv_in = int(metrics.get("advisor_input_tokens") or 0)
             adv_out = int(metrics.get("advisor_output_tokens") or 0)
             cut_off = bool(
@@ -1326,6 +1477,8 @@ def run_levels_mode(
             )
             question_rates: dict[str, dict[str, Any]] = {}
             judge_calls = 0
+            judge_in = 0
+            judge_out = 0
             if day_entry is not None:
                 judge_adapter = AnthropicCardJudgeClient(
                     client=judge_client or anth_client,
@@ -1342,8 +1495,8 @@ def run_levels_mode(
                     rubric=rubric,
                 )
                 judge_calls = judge_adapter.calls
-                in_tok += judge_adapter.input_tokens
-                out_tok += judge_adapter.output_tokens
+                judge_in = judge_adapter.input_tokens
+                judge_out = judge_adapter.output_tokens
                 total_cards = max(1, len(scored.cards))
                 for qid in rubric.questions:
                     pr = scored.pass_rates.get(qid) or {"yes": 0, "answered": 0, "percent": None}
@@ -1357,6 +1510,23 @@ def run_levels_mode(
 
             total_calls += level_calls + judge_calls
             row_elapsed = round(writer_elapsed, 3)
+            notes_list = list(metrics.get("advisor_notes") or ())
+            adv_model_name = (
+                str(advisor_cfg.get("model") or STRONGEST_MODEL)
+                if isinstance(advisor_cfg, Mapping)
+                else ""
+            )
+            if advisor_cfg is not None and not notes_list and adv_model_name == STRONGEST_MODEL:
+                notes_note = "encrypted (strongest-model advisor)"
+                notes_token = "encrypted"
+            elif advisor_cfg is not None:
+                notes_note = None
+                notes_token = str(len(notes_list))
+            else:
+                notes_note = None
+                notes_token = None
+            in_tok = writer_in + second_look_in + adv_in + judge_in
+            out_tok = writer_out + second_look_out + adv_out + judge_out
             row = {
                 "level": label,
                 "model": model_name,
@@ -1364,26 +1534,38 @@ def run_levels_mode(
                 "complete": day_entry is not None,
                 "cards_written": int(metrics.get("cards_written") or 0),
                 "calls": level_calls + judge_calls,
-                "input_tokens": in_tok,
-                "output_tokens": out_tok,
+                "writer_input_tokens": writer_in,
+                "writer_output_tokens": writer_out,
+                "second_look_input_tokens": second_look_in,
+                "second_look_output_tokens": second_look_out,
                 "advisor_input_tokens": adv_in,
                 "advisor_output_tokens": adv_out,
+                "judge_input_tokens": judge_in,
+                "judge_output_tokens": judge_out,
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
                 "seconds": row_elapsed,
                 "cut_off": cut_off,
                 "stopped_reason": metrics.get("stopped_reason"),
                 "question_rates": question_rates,
-                "advisor_notes": list(metrics.get("advisor_notes") or ()),
+                "advisor_notes": notes_list,
+                "advisor_notes_note": notes_note,
             }
             rows.append(row)
             q_summary = " ".join(
                 f"{qid}={qr['yes']}/{qr['answered']}(judged={qr['judged_share']*100:.0f}%)"
                 for qid, qr in question_rates.items()
             )
+            adv_notes_part = f" advisor_notes={notes_token}" if notes_token is not None else ""
             lines.append(
                 f"guess_eval_level level={label} complete={'yes' if row['complete'] else 'no'} "
-                f"cards={row['cards_written']} calls={row['calls']} input_tokens={in_tok} "
-                f"output_tokens={out_tok} advisor_in={adv_in} advisor_out={adv_out} "
+                f"cards={row['cards_written']} calls={row['calls']} "
+                f"writer_in={writer_in} writer_out={writer_out} "
+                f"second_look_in={second_look_in} second_look_out={second_look_out} "
+                f"advisor_in={adv_in} advisor_out={adv_out} "
+                f"judge_in={judge_in} judge_out={judge_out} "
                 f"seconds={row_elapsed:.3f} cut_off={'yes' if cut_off else 'no'}"
+                + adv_notes_part
                 + (f" {q_summary}" if q_summary else "")
             )
 
@@ -1399,9 +1581,7 @@ def run_levels_mode(
         }
         return 0, report, "\n".join(lines)
     finally:
-        if prior_budget_env is None:
-            os.environ.pop(llm_request.DAILY_BUDGET_ENV, None)
-        set_ledger(prior_ledger)
+        _exit_eval_run_ledger(ledger_state)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

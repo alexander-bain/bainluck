@@ -3379,9 +3379,9 @@ async def write_guess_daily_day(
             advisor_notes.append({"stage": stage, "step": step, "text": note_text})
         in_with_adv = p_tok + adv_in
         out_with_adv = c_tok + adv_out
-        writer_prompt_tokens += in_with_adv
-        writer_completion_tokens += out_with_adv
-        writer_total_tokens += in_with_adv + out_with_adv
+        writer_prompt_tokens += p_tok
+        writer_completion_tokens += c_tok
+        writer_total_tokens += p_tok + c_tok
         prompt_tokens += in_with_adv
         completion_tokens += out_with_adv
         total_tokens += in_with_adv + out_with_adv
