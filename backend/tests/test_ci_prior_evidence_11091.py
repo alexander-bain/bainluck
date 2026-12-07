@@ -435,7 +435,7 @@ def test_projection_matches_yaml_all_eight_shards_and_six_db_groups():
     )
     for name, (_, _, _, block) in projection.items():
         assert block
-    assert len(projection) == 23  # 8 shards + 7 db groups + 8 singleton jobs
+    assert len(projection) == 26  # 8 shards + 10 db groups + 8 singleton jobs
 
 
 @pytest.mark.parametrize("mutation", ["short", "changed_total", "duplicate"])
@@ -680,6 +680,9 @@ READINESS_CONDITION = (
     "github.event_name == 'push' && "
     "startsWith(github.ref, 'refs/heads/integrator/compose-')"
 )
+PR_SCOPE_STEP = "Check PR path scope for Python CodeQL (#668)"
+PR_SCOPE_CONDITION = "github.event_name == 'pull_request' && matrix.language == 'python'"
+PR_SCOPE_SCAN_CONDITION = "steps.pr_scope.outputs.run_scan != 'false'"
 
 
 def test_push_security_preserves_original_pr_and_scheduled_analysis_behavior():
@@ -710,6 +713,7 @@ def test_push_security_preserves_original_pr_and_scheduled_analysis_behavior():
             for s in steps
             if s["name"] not in SECURITY_STEPS
             and not (s["name"] == READINESS_STEP and s.get("if") == READINESS_CONDITION)
+            and not (s["name"] == PR_SCOPE_STEP and s.get("if") == PR_SCOPE_CONDITION)
         ]
         assert len(kept) == len(old_job["steps"])
         for old, new in zip(old_job["steps"], kept):
@@ -719,6 +723,8 @@ def test_push_security_preserves_original_pr_and_scheduled_analysis_behavior():
                 assert checkout_options == {
                     "fetch-depth": "${{ github.event_name == 'push' && '0' || '1' }}"
                 }
+            if old["name"] in ("Initialize CodeQL", "Autobuild", "Perform CodeQL Analysis"):
+                assert new.pop("if") == PR_SCOPE_SCAN_CONDITION
             if old["name"] == "Perform CodeQL Analysis":
                 analysis_step_id = new.pop("id")
                 assert analysis_step_id == "codeql_analysis"

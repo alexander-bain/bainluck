@@ -28,10 +28,20 @@ enum DailyGameCopy12619 {
         "Card \(inStep) of \(perStep)"
     }
 
-    // MARK: - Steps & 30s Clock (570: A)
+    // MARK: - Steps & 30s Clock (570: A) + In-Play Scoreboard (Decision 670: A)
     static let stepEasyGoalNote = "Counts as played today"
     static let stepMediumShortHint = "Pick one of four"
     static let stepHardShortHint = "Slide to the %"
+    static let inPlayPlayerLabel = "You"
+    static let inPlayPureLuckLabel = "Pure Luck"
+
+    static func inPlayPlayerScoreText(_ points: Int) -> String {
+        "\(inPlayPlayerLabel) \(points)"
+    }
+
+    static func inPlayPureLuckScoreText(_ points: Int) -> String {
+        "\(inPlayPureLuckLabel) \(points)"
+    }
     static let clockTitle = "30s card clock"
 
     static func stepStripHint(stepIndex: Int, serverHow: String) -> String {

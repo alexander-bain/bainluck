@@ -185,6 +185,8 @@ nonisolated struct DailyGameCard12619: Decodable, Sendable, Identifiable, Hashab
     let noun: String?
     let roastHigh: String?
     let roastLow: String?
+    let roastFlip: String?
+    let roastFar: String?
     let followTargets: [DailyGameFollowTarget12619]
 
     enum CodingKeys: String, CodingKey {
@@ -192,7 +194,7 @@ nonisolated struct DailyGameCard12619: Decodable, Sendable, Identifiable, Hashab
         case extras, answer, options, independent, given, parts
         case maxCount = "max"
         case stepPenalty = "step"
-        case noun, roastHigh, roastLow
+        case noun, roastHigh, roastLow, roastFlip, roastFar
         case followTargets = "follow_targets"
     }
 
@@ -219,6 +221,8 @@ nonisolated struct DailyGameCard12619: Decodable, Sendable, Identifiable, Hashab
         noun: String? = nil,
         roastHigh: String? = nil,
         roastLow: String? = nil,
+        roastFlip: String? = nil,
+        roastFar: String? = nil,
         followTargets: [DailyGameFollowTarget12619] = []
     ) {
         self.id = id
@@ -243,6 +247,8 @@ nonisolated struct DailyGameCard12619: Decodable, Sendable, Identifiable, Hashab
         self.noun = noun
         self.roastHigh = roastHigh
         self.roastLow = roastLow
+        self.roastFlip = roastFlip
+        self.roastFar = roastFar
         self.followTargets = followTargets
     }
 
@@ -268,6 +274,8 @@ nonisolated struct DailyGameCard12619: Decodable, Sendable, Identifiable, Hashab
         noun = try c.decodeIfPresent(String.self, forKey: .noun)
         roastHigh = try c.decodeIfPresent(String.self, forKey: .roastHigh)
         roastLow = try c.decodeIfPresent(String.self, forKey: .roastLow)
+        roastFlip = try c.decodeIfPresent(String.self, forKey: .roastFlip)
+        roastFar = try c.decodeIfPresent(String.self, forKey: .roastFar)
         followTargets = try c.decodeIfPresent([DailyGameFollowTarget12619].self, forKey: .followTargets) ?? []
 
         switch kind {
@@ -338,6 +346,24 @@ enum DailyGameScoring12619 {
         case .side, .versus, .four, .leader:
             return 0
         }
+    }
+
+    static func duoParts(_ guess: Int) -> (Int, Int) {
+        (guess / duoBase, guess % duoBase)
+    }
+
+    static func missFor(_ card: DailyGameCard12619, guess: Int) -> Int {
+        if isTap(card) {
+            return guess == fullGuess(card) ? 0 : 1
+        }
+        if card.kind == .duo {
+            guard card.parts.count >= 2 else { return 0 }
+            let (a, b) = duoParts(guess)
+            let wa = card.parts[0].answer ?? card.parts[0].percent ?? 0
+            let wb = card.parts[1].answer ?? card.parts[1].percent ?? 0
+            return max(abs(a - wa), abs(b - wb))
+        }
+        return abs(guess - (card.answer ?? 0))
     }
 
     static func isValidGuess(_ card: DailyGameCard12619, guess: Int?) -> Bool {

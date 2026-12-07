@@ -1,0 +1,289 @@
+import Combine
+import Foundation
+
+nonisolated struct RodeoSavedProgress14973: Codable, Equatable, Sendable {
+    let plays: [RodeoPlay14919]
+    let best: Int
+}
+
+/// On-device Rodeo progress store (`plays` capped to `RodeoRules14919.keptPlays`, plus `best`),
+/// separate from shared seen-card tracking (`ShowdownSeenStore14973`).
+nonisolated struct RodeoProgressStore14973: Sendable {
+    static let defaultKey = "bl_14919_rodeo_progress_v1"
+
+    private let defaults: UserDefaults
+    private let key: String
+
+    init(defaults: UserDefaults = .standard, key: String = RodeoProgressStore14973.defaultKey) {
+        self.defaults = defaults
+        self.key = key
+    }
+
+    func load() -> RodeoSavedProgress14973 {
+        guard let data = defaults.data(forKey: key),
+              let decoded = try? JSONDecoder().decode(RodeoSavedProgress14973.self, from: data) else {
+            return RodeoSavedProgress14973(plays: [], best: 0)
+        }
+        return RodeoSavedProgress14973(
+            plays: Array(decoded.plays.suffix(RodeoRules14919.keptPlays)),
+            best: max(0, decoded.best)
+        )
+    }
+
+    func save(plays: [RodeoPlay14919], best: Int) {
+        let payload = RodeoSavedProgress14973(
+            plays: Array(plays.suffix(RodeoRules14919.keptPlays)),
+            best: max(0, best)
+        )
+        guard let encoded = try? JSONEncoder().encode(payload) else { return }
+        defaults.set(encoded, forKey: key)
+    }
+
+    func clear() {
+        defaults.removeObject(forKey: key)
+    }
+}
+
+nonisolated enum RodeoPhase14973: Equatable, Sendable {
+    case loading
+    case failed(String)
+    case guess
+    case reveal
+}
+
+/// View model for native Oddly Fun Rodeo (`#14973`, `#14919`).
+/// Uses `RodeoRules14919`, `GET /api/guess/rodeo/cards`, and shares `ShowdownSeenStore14973`
+/// (`bl_14919_seen_card_ids`) with Showdown so neither game deals cards the player just saw.
+final class RodeoViewModel14973: ObservableObject {
+    typealias CardsFetcher = @Sendable () async throws -> RodeoCardsResponse14919
+    typealias RandomSource = @Sendable () -> Double
+
+    @Published private(set) var phase: RodeoPhase14973
+    @Published private(set) var bank: [RodeoCard14919]
+    @Published private(set) var order: [Int]
+    @Published private(set) var position: Int
+    @Published private(set) var plays: [RodeoPlay14919]
+    @Published private(set) var best: Int
+    @Published private(set) var run: Int
+    @Published var guess: Int
+    @Published private(set) var readAt: String?
+
+    private let cardsFetcher: CardsFetcher
+    private let progressStore: RodeoProgressStore14973
+    private let seenStore: ShowdownSeenStore14973
+    private let randomSource: RandomSource
+    private var seenIds: [String]
+    private var isLoading = false
+
+    init(
+        cardsFetcher: @escaping CardsFetcher = { try await APIClient.shared.fetchRodeoCards14919(limit: 200) },
+        progressStore: RodeoProgressStore14973 = RodeoProgressStore14973(),
+        seenStore: ShowdownSeenStore14973 = ShowdownSeenStore14973(),
+        randomSource: @escaping RandomSource = { Double.random(in: 0..<1) },
+        initialBank: [RodeoCard14919]? = nil,
+        initialPhase: RodeoPhase14973? = nil,
+        initialGuess: Int = RodeoRules14919.luckGuess,
+        initialReadAt: String? = nil
+    ) {
+        self.cardsFetcher = cardsFetcher
+        self.progressStore = progressStore
+        self.seenStore = seenStore
+        self.randomSource = randomSource
+
+        let saved = progressStore.load()
+        let loadedSeenIds = seenStore.loadSeenIds()
+        self.plays = saved.plays
+        self.seenIds = loadedSeenIds
+        self.position = 0
+        self.guess = min(99, max(1, initialGuess))
+        self.readAt = initialReadAt
+
+        if let initialBank, !initialBank.isEmpty {
+            let resumed = RodeoRules14919.resumeRodeo(
+                plays: saved.plays,
+                savedBest: saved.best,
+                bankIds: initialBank.map(\.id),
+                random: randomSource,
+                alsoSeenIds: loadedSeenIds
+            )
+            self.bank = initialBank
+            self.order = resumed.order
+            self.run = resumed.run
+            self.best = resumed.best
+            self.phase = initialPhase ?? .guess
+        } else {
+            self.bank = []
+            self.order = []
+            self.run = RodeoRules14919.currentRun(saved.plays)
+            self.best = max(saved.best, RodeoRules14919.currentRun(saved.plays))
+            self.phase = initialPhase ?? .loading
+        }
+    }
+
+    // MARK: - Derived State
+
+    var currentCard: RodeoCard14919? {
+        guard !bank.isEmpty, !order.isEmpty else { return nil }
+        let idx = order[position % order.count]
+        guard idx >= 0 && idx < bank.count else { return nil }
+        return bank[idx]
+    }
+
+    var lastPlay: RodeoPlay14919? {
+        guard phase == .reveal else { return nil }
+        return plays.last
+    }
+
+    var lastMiss: Int? {
+        lastPlay.map(RodeoRules14919.missOf)
+    }
+
+    var isSafeReveal: Bool {
+        lastMiss.map(RodeoRules14919.isSafe) ?? false
+    }
+
+    var handicapScore: Double? {
+        RodeoRules14919.handicap(plays)
+    }
+
+    var yardstickLine: String? {
+        RodeoRules14919.yardstickLine(plays)
+    }
+
+    var topicLines: [RodeoTopicLine14919] {
+        RodeoRules14919.byTopic(plays)
+    }
+
+    var insightLines: [String] {
+        RodeoRules14919.insightLines(plays)
+    }
+
+    var countedCards: Int {
+        min(RodeoRules14919.handicapCards, plays.count)
+    }
+
+    var numbersReadLine: String? {
+        RodeoRules14919.numbersReadSentence(readAt)
+    }
+
+    // MARK: - Bank Loading
+
+    @MainActor
+    func loadIfNeeded() async {
+        if !bank.isEmpty {
+            if case .loading = phase {
+                phase = .guess
+            }
+            return
+        }
+        await loadBank()
+    }
+
+    @MainActor
+    func loadBank() async {
+        guard !isLoading else { return }
+        isLoading = true
+        phase = .loading
+        defer { isLoading = false }
+
+        do {
+            let response = try await cardsFetcher()
+            guard !response.cards.isEmpty else {
+                phase = .failed(RodeoCopy14973.notEnoughCardsMessage)
+                return
+            }
+            seenIds = seenStore.loadSeenIds()
+            let resumed = RodeoRules14919.resumeRodeo(
+                plays: plays,
+                savedBest: best,
+                bankIds: response.cards.map(\.id),
+                random: randomSource,
+                alsoSeenIds: seenIds
+            )
+            bank = response.cards
+            readAt = response.readAt
+            order = resumed.order
+            position = 0
+            run = resumed.run
+            best = resumed.best
+            guess = RodeoRules14919.luckGuess
+            phase = .guess
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? RodeoCopy14973.loadErrorFallback
+            phase = .failed(message)
+        }
+    }
+
+    // MARK: - Gameplay Actions
+
+    func setGuess(_ value: Int) {
+        guard phase == .guess else { return }
+        guess = min(99, max(1, value))
+    }
+
+    func lockGuess() {
+        guard phase == .guess, let card = currentCard else { return }
+        let clampedGuess = min(99, max(1, guess))
+        guess = clampedGuess
+        let play = RodeoPlay14919(
+            cardId: card.id,
+            topic: card.topic,
+            answer: card.answer,
+            guess: clampedGuess
+        )
+        let miss = RodeoRules14919.missOf(play)
+        let safe = RodeoRules14919.isSafe(miss)
+        let nextPlays = Array((plays + [play]).suffix(RodeoRules14919.keptPlays))
+        let nextRun = safe ? run + 1 : run
+        let nextBest = max(best, nextRun)
+
+        plays = nextPlays
+        run = nextRun
+        best = nextBest
+        phase = .reveal
+        progressStore.save(plays: nextPlays, best: nextBest)
+        seenIds = seenStore.appendSeenIds([card.id])
+    }
+
+    func advanceToNextCard() {
+        guard phase == .reveal else { return }
+        if !isSafeReveal {
+            run = 0
+        }
+        let nextPosition = position + 1
+        if !order.isEmpty && nextPosition % order.count == 0 {
+            seenIds = seenStore.loadSeenIds()
+            order = RodeoRules14919.dealUnplayedFirst(
+                bankIds: bank.map(\.id),
+                playedIds: plays.map(\.cardId) + seenIds,
+                random: randomSource
+            )
+        }
+        position = nextPosition
+        guess = RodeoRules14919.luckGuess
+        phase = .guess
+    }
+
+    func startOver() {
+        progressStore.clear()
+        plays = []
+        best = 0
+        run = 0
+        if case .reveal = phase {
+            if !order.isEmpty {
+                let nextPosition = position + 1
+                if nextPosition % order.count == 0 {
+                    seenIds = seenStore.loadSeenIds()
+                    order = RodeoRules14919.dealUnplayedFirst(
+                        bankIds: bank.map(\.id),
+                        playedIds: seenIds,
+                        random: randomSource
+                    )
+                }
+                position = nextPosition
+            }
+            phase = .guess
+        }
+        guess = RodeoRules14919.luckGuess
+    }
+}

@@ -14,6 +14,17 @@ const nextConfig = {
   experimental: {
     optimizePackageImports: ['recharts', 'date-fns'],
   },
+  async rewrites() {
+    return {
+      // Preserve existing share URLs and their query parameters. The plain
+      // /guess request goes straight to its prerendered page.
+      beforeFiles: ["s", "n", "day", "group"].map((key) => ({
+        source: "/guess",
+        has: [{ type: "query", key }],
+        destination: "/guess/shared",
+      })),
+    };
+  },
   async headers() {
     // Security-headers baseline (#L2-137). CSP-with-nonces is deliberately
     // deferred — it needs its own careful pass against every inline script and

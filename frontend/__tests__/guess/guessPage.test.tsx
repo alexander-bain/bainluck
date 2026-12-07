@@ -17,7 +17,9 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import ChanceGame from "@/app/guess/ChanceGame";
+import GuessLoading from "@/app/guess/loading";
 import { alt as guessShareAlt } from "@/app/guess/opengraph-image";
+import * as guessPage from "@/app/guess/page";
 import { ALL_COPY_BANS, findBannedCopy, visibleTextFromHtml } from "@/lib/copyBans";
 import { GUESS_PACK } from "@/lib/guess/pack";
 
@@ -47,6 +49,24 @@ const PAGE_FILES = filesIn("app/guess");
 const LIB_FILES = filesIn("lib/guess");
 
 describe("/guess — the page", () => {
+  it("provides a first-paint loading status for navigation within the game routes", () => {
+    const html = renderToStaticMarkup(<GuessLoading />);
+    expect(html).toContain('role="status"');
+    expect(visibleTextFromHtml(html)).toContain("Loading the game");
+  });
+
+  it("requires static rendering of the plain route and renders without a pack read", () => {
+    const fetchSpy = jest.spyOn(globalThis, "fetch");
+    try {
+      expect(guessPage.dynamic).toBe("error");
+      expect(guessPage).not.toHaveProperty("generateMetadata");
+      expect(visibleTextFromHtml(renderToStaticMarkup(<guessPage.default />))).toContain("Loading today");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("is unlisted, with its own canonical address and an explicit share card", async () => {
     const { metadata } = await import("@/app/guess/layout");
     expect(metadata.robots).toEqual({ index: false, follow: false });

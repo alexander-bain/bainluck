@@ -121,7 +121,7 @@ final class AccountPitchCard14536Tests: XCTestCase {
         )
         XCTAssertEqual(
             AccountPitchCopy14536.emptyMyStuffHelper,
-            "Tap Follow on any team or league — no account needed."
+            "Tap Follow on any team or league. No account needed."
         )
 
         let followBullets = AccountPitchCopy14536.bullets(leadWithTeamsAndMarkets: true)

@@ -1569,18 +1569,19 @@ async def test_writer_loop_tries_pack_builder_after_each_call_and_retries_named_
     clustered_fours = []
     cands = []
     topics = ("Sports", "Stars", "Odd stuff")
-    for idx in range(5):
+    low_labels = ("Cobalt", "Helium", "Krypton", "Nickel", "Quartz")
+    for idx, label in enumerate(low_labels):
         mid = base + 100 + idx
-        details[mid] = _detail_for(mid, [("Yes", 0.06), ("No", 0.94)], stamp=stamp, name=f"Clustered low {idx}")
-        cands.append({"id": mid, "t": topics[idx % 3], "q": f"Clustered low {idx}", "end": None, "o": [["Yes", 6], ["No", 94]]})
+        details[mid] = _detail_for(mid, [("Yes", 0.06), ("No", 0.94)], stamp=stamp, name=f"Will {label} reach top four?")
+        cands.append({"id": mid, "t": topics[idx % 3], "q": f"Will {label} reach top four?", "end": None, "o": [["Yes", 6], ["No", 94]]})
         clustered_fours.append(
             {
                 "kind": "four",
                 "topic": topics[idx % 3],
                 "emoji": "🎯",
                 "extras": ["📊", "⚡"],
-                "prompt": f"Clustered market {idx} finishes top four",
-                "short": f"Clustered market {idx}",
+                "prompt": f"{label} finishes top four this quarter",
+                "short": f"{label} top four",
                 "context": "Low chance milestone.",
                 "source": {"market_id": mid, "outcome_name": "Yes"},
             }
@@ -1696,8 +1697,16 @@ async def test_failed_night_reports_not_measured_instead_of_zero_and_one(monkeyp
     assert metrics["our_cards_count"] == "not measured"
     assert metrics["plain_restatement_share"] == "not measured"
 
+    class _DummyDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
     monkeypatch.setattr("app.services.llm_models.resolve_model", lambda *args, **kwargs: "gpt-4o-mini")
     monkeypatch.setattr("app.services.llm._get_client", lambda: None)
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _DummyDb())
     task_res = await guess_tasks.run_write_guess_daily_cards(now_utc=now)
     assert task_res["terminal"] == "failed"
     assert task_res["our_cards_count"] == "not measured"

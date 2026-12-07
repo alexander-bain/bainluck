@@ -127,29 +127,131 @@ nonisolated enum DailyGameRoast14803 {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Selects and fills a `chance` card's result line when the player's guess is off by at least
-    /// 20 points, using their board nickname or `"You"` when playing solo without a name.
+    static let duoEarnedMiss = 40
+    static let howlerMissThreshold = 30
+
+    private static let exactTemplates: [String] = [
+        "{n} said {g}. The world says {w}. Either {n} {is} a genius or {n} {is} the world.",
+        "Dead on at {g}. {n} {has} clearly played this before.",
+        "{n} matched the world to the point. Check {n} for notes.",
+    ]
+
+    private static func shownValue(for card: DailyGameCard12619, value: Int) -> String {
+        card.kind == .count ? "\(value)" : "\(value)%"
+    }
+
+    /// Mirrors `earnsLine` in `frontend/lib/guess/roast.ts` for single-slider cards (`chance` and `count`):
+    /// a line is earned only when the guess scores 0 points. Tap cards never earn a line.
+    private static func singleSliderEarnsLine(card: DailyGameCard12619, guess: Int) -> Bool {
+        (card.kind == .chance || card.kind == .count)
+            && DailyGameScoring12619.pointsFor(card, guess: guess) == 0
+    }
+
+    /// Renders a two-slider `.duo` card's result line matching `frontend/lib/guess/roast.ts` (`earnsLine` + `farLine`):
+    /// - Earned when `pointsFor == 0` OR either slider missed by `>= 40` (`duoEarnedMiss`).
+    /// - Emits `roastFlip` when non-tied guess and answers point in opposite directions (`(a > b) != (wa > wb)`).
+    /// - Otherwise emits `roastFar` naming `{part}`, `{g}` (`%`), `{w}` (`%`), and `{d}` for the worse slider.
+    static func renderDuoLine(
+        for card: DailyGameCard12619,
+        guess: Int,
+        names: [String],
+        everyone: Bool = false
+    ) -> String? {
+        guard card.kind == .duo,
+              card.parts.count >= 2,
+              DailyGameScoring12619.isValidGuess(card, guess: guess) else {
+            return nil
+        }
+
+        let worstMiss = DailyGameScoring12619.missFor(card, guess: guess)
+        let points = DailyGameScoring12619.pointsFor(card, guess: guess)
+        guard points == 0 || worstMiss >= duoEarnedMiss else {
+            return nil
+        }
+
+        let (a, b) = DailyGameScoring12619.duoParts(guess)
+        let wa = card.parts[0].answer ?? card.parts[0].percent ?? 0
+        let wb = card.parts[1].answer ?? card.parts[1].percent ?? 0
+        let flipped = a != b && wa != wb && (a > b) != (wa > wb)
+
+        if flipped,
+           let rawFlip = card.roastFlip?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawFlip.isEmpty {
+            return fillLine(
+                rawFlip,
+                names: names,
+                values: ["d": "\(worstMiss)"],
+                everyone: everyone
+            )
+        }
+
+        let second = abs(b - wb) > abs(a - wa)
+        let part = card.parts[second ? 1 : 0]
+        let trimmedShort = part.short?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let partShort = (trimmedShort?.isEmpty == false) ? trimmedShort! : part.label
+        let partAnswer = second ? wb : wa
+        let partGuess = second ? b : a
+
+        guard let rawFar = card.roastFar?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawFar.isEmpty else {
+            return nil
+        }
+
+        return fillLine(
+            rawFar,
+            names: names,
+            values: [
+                "part": partShort,
+                "g": "\(partGuess)%",
+                "w": "\(partAnswer)%",
+                "d": "\(worstMiss)",
+            ],
+            everyone: everyone
+        )
+    }
+
+    /// Selects and fills a slider (`chance`, `count`, or `duo`) card's result line matching
+    /// `frontend/lib/guess/roast.ts` (`exactLine` -> `farLine`).
     static func renderLine(
         for card: DailyGameCard12619,
+        cardIndex: Int = 0,
         guess: Int?,
         playerName: String?
     ) -> String? {
-        guard let guess, card.kind == .chance, let answer = card.answer else { return nil }
-        let miss = abs(guess - answer)
-        let template: String?
-        if guess - answer >= 20 {
-            template = card.roastHigh
-        } else if answer - guess >= 20 {
-            template = card.roastLow
-        } else {
+        let resolvedName = DailyGameChallengeLink639A.cleanNickname(playerName) ?? "You"
+        if card.kind == .duo {
+            guard let guess else { return nil }
+            return renderDuoLine(for: card, guess: guess, names: [resolvedName], everyone: true)
+        }
+        guard let guess,
+              card.kind == .chance || card.kind == .count,
+              let answer = card.answer,
+              DailyGameScoring12619.isValidGuess(card, guess: guess) else {
             return nil
         }
+
+        if guess == answer {
+            let safeIndex = ((cardIndex % exactTemplates.count) + exactTemplates.count) % exactTemplates.count
+            let shown = shownValue(for: card, value: answer)
+            return fillLine(
+                exactTemplates[safeIndex],
+                names: [resolvedName],
+                values: ["g": shown, "w": shown],
+                everyone: true
+            )
+        }
+
+        guard singleSliderEarnsLine(card: card, guess: guess) else {
+            return nil
+        }
+
+        let miss = abs(guess - answer)
+        let template = guess > answer ? card.roastHigh : card.roastLow
         guard let rawTemplate = template?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawTemplate.isEmpty else {
             return nil
         }
 
-        let resolvedName = DailyGameChallengeLink639A.cleanNickname(playerName) ?? "You"
         return fillLine(
             rawTemplate,
             names: [resolvedName],
@@ -158,19 +260,21 @@ nonisolated enum DailyGameRoast14803 {
                 "w": "\(answer)",
                 "d": "\(miss)",
             ],
-            everyone: false
+            everyone: true
         )
     }
 
-    /// Multi-player group/shared-guess line matching `roastFor` / `farLine` in `frontend/lib/guess/roast.ts` (ruling 429: A):
-    /// uses `spokenNames` first words (falling back to full names on collision) and names every player
-    /// tied on the worst guess together (`everyone` uses `"all of you"` for 3+ players).
+    /// Multi-player group/shared-guess line matching `roastFor` (`exactLine` -> `farLine`) in
+    /// `frontend/lib/guess/roast.ts` (ruling 429: A):
+    /// - Supports both `.chance` and `.count` cards with `spokenNames` first words (full names on clash).
+    /// - Emits `EXACT_LINES[cardIndex % 3]` for exact hitters unless another `.chance` player missed by `>= 30`.
+    /// - Otherwise emits the worst zero-point miss's server line, naming everyone tied on that guess.
     static func renderLine(
         for card: DailyGameCard12619,
         cardIndex: Int,
         players: [DailyGameRoastPlayer14803]
     ) -> String? {
-        guard cardIndex >= 0, card.kind == .chance, let answer = card.answer else { return nil }
+        guard cardIndex >= 0 else { return nil }
         let humans = players.filter {
             $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(coinName) != .orderedSame
         }
@@ -185,18 +289,68 @@ nonisolated enum DailyGameRoast14803 {
             let miss: Int
         }
 
+        if card.kind == .duo {
+            var duoSlots: [Slot] = []
+            for (index, player) in humans.enumerated() {
+                guard cardIndex < player.guesses.count,
+                      let guess = player.guesses[cardIndex],
+                      DailyGameScoring12619.isValidGuess(card, guess: guess) else {
+                    continue
+                }
+                let cleanName = cleanedNames[index]
+                let saidName = spoken[cleanName] ?? cleanName
+                duoSlots.append(Slot(said: saidName, guess: guess, miss: DailyGameScoring12619.missFor(card, guess: guess)))
+            }
+            guard !duoSlots.isEmpty,
+                  let worstMiss = duoSlots.map(\.miss).max(),
+                  let firstWorst = duoSlots.first(where: { $0.miss == worstMiss }) else {
+                return nil
+            }
+            let sameGuessGroup = duoSlots.filter { $0.guess == firstWorst.guess }
+            return renderDuoLine(
+                for: card,
+                guess: firstWorst.guess,
+                names: sameGuessGroup.map(\.said),
+                everyone: sameGuessGroup.count == duoSlots.count
+            )
+        }
+
+        guard card.kind == .chance || card.kind == .count,
+              let answer = card.answer else {
+            return nil
+        }
+
         var slots: [Slot] = []
         for (index, player) in humans.enumerated() {
-            guard cardIndex < player.guesses.count, let guess = player.guesses[cardIndex] else { continue }
-            guard guess >= 0 && guess <= 100 else { continue }
+            guard cardIndex < player.guesses.count,
+                  let guess = player.guesses[cardIndex],
+                  DailyGameScoring12619.isValidGuess(card, guess: guess) else {
+                continue
+            }
             let cleanName = cleanedNames[index]
             let saidName = spoken[cleanName] ?? cleanName
             slots.append(Slot(said: saidName, guess: guess, miss: abs(guess - answer)))
         }
-        guard !slots.isEmpty, let worstMiss = slots.map(\.miss).max(), worstMiss >= 20 else {
+        guard !slots.isEmpty, let worstMiss = slots.map(\.miss).max() else {
             return nil
         }
-        guard let firstWorst = slots.first(where: { $0.miss == worstMiss }) else {
+
+        if !(card.kind == .chance && worstMiss >= howlerMissThreshold) {
+            let exactGroup = slots.filter { $0.guess == answer }
+            if !exactGroup.isEmpty {
+                let safeIndex = ((cardIndex % exactTemplates.count) + exactTemplates.count) % exactTemplates.count
+                let shown = shownValue(for: card, value: answer)
+                return fillLine(
+                    exactTemplates[safeIndex],
+                    names: exactGroup.map(\.said),
+                    values: ["g": shown, "w": shown],
+                    everyone: exactGroup.count == slots.count
+                )
+            }
+        }
+
+        guard let firstWorst = slots.first(where: { $0.miss == worstMiss }),
+              singleSliderEarnsLine(card: card, guess: firstWorst.guess) else {
             return nil
         }
 

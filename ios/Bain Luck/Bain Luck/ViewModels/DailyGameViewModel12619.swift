@@ -80,6 +80,7 @@ final class DailyGameViewModel12619: ObservableObject {
     private var backTomorrowTask: Task<Void, Never>?
     private var isLoadingInFlight: Bool = false
     private var lastAttemptedDayPT: String?
+    private let initialTodayDayPT: String
 
     init(
         loader: (@Sendable () async throws -> DailyGameEdition12619)? = nil,
@@ -89,6 +90,7 @@ final class DailyGameViewModel12619: ObservableObject {
         runClockLoop: Bool = true,
         todayDayPT: String = DailyGameBadge625A.pacificDayString()
     ) {
+        self.initialTodayDayPT = todayDayPT
         self.loader = loader ?? { try await APIClient.shared.fetchDailyGameToday12619() }
         self.tracker = tracker
         self.funnel = funnel
@@ -176,7 +178,7 @@ final class DailyGameViewModel12619: ObservableObject {
 
     /// Consecutive Pacific-day streak reported by the device tracker for reminders.
     var currentStreak: Int {
-        let dayPT = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? DailyGameBadge625A.pacificDayString()
+        let dayPT = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? initialTodayDayPT
         return tracker.currentStreak(on: dayPT)
     }
 
@@ -243,6 +245,28 @@ final class DailyGameViewModel12619: ObservableObject {
     var canLockInDraft: Bool {
         guard let card = currentCard, phase == .playingCard else { return false }
         return DailyGameScoring12619.isValidGuess(card, guess: draftGuess)
+    }
+
+    /// Decision `670: A` (`#14822` Row A9): running score against Pure Luck plus Monte Carlo
+    /// win chance (matching `frontend/lib/guess/winChance.ts`) after every completed card.
+    var inPlayScoreboard: DailyGameInPlayScoreboardA9? {
+        guard let pack, !pack.cards.isEmpty else { return nil }
+        let completedCount: Int
+        switch phase {
+        case .playingCard:
+            completedCount = min(pack.cards.count, min(currentIndex, answers.count))
+        case .revealedCard(let reveal):
+            completedCount = min(pack.cards.count, reveal.cardIndex + 1)
+        case .stepComplete(let stepIndex):
+            completedCount = min(pack.cards.count, (stepIndex + 1) * perStepCount)
+        case .loading, .failed, .betCheckGate, .finished:
+            return nil
+        }
+        return DailyGameWinChanceA9.inPlayScoreboard(
+            pack: pack,
+            playerAnswers: answers,
+            completedCount: completedCount
+        )
     }
 
     func completedCount(inStep stepIndex: Int) -> Int {

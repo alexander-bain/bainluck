@@ -395,7 +395,7 @@ final class DiscoverAndPreferencesCutoffs13832Tests: XCTestCase {
         auth: AuthManager
     ) async throws -> UIImage {
         let uiStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        let viewportHeight: CGFloat = dynamicTypeSize.isAccessibilitySize ? 980 : 620
+        let viewportHeight: CGFloat = dynamicTypeSize.isAccessibilitySize ? (width <= 320 ? 1300 : 980) : 620
         let wrapped = NavigationStack {
             PreferencesView(loadedPrefsForTest: prefs)
                 .frame(maxWidth: width, maxHeight: .infinity)

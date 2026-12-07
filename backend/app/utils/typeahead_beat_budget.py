@@ -2257,7 +2257,13 @@ def free_background_slots(
 #: `soft_time_limit=150` / `time_limit=180` / `expires=1800`, 120s budget,
 #: single-flight guarded, `skip_warm=True`). Census over assembled
 #: `beat_schedule`: `explicit 122 implicit 37 total 159`.
-BACKGROUND_BEAT_COUNT = 159
+#: RE-DERIVED at atlas/14919-guess-rodeo-bank (#14919, #14931):
+#: 159 -> 160, explicit 122 -> 123, fall-through UNMOVED at 37
+#: (`refresh-guess-rodeo-cards` `crontab(minute=20, hour="*/2")` on `background`,
+#: `soft_time_limit=120` / `time_limit=180`, 90s loop wall budget, `<= 40` new
+#: card LLM calls/run, `SoftTimeLimitExceeded` exits cleanly as `partial`).
+#: Census over assembled `beat_schedule`: `explicit 123 implicit 37 total 160`.
+BACKGROUND_BEAT_COUNT = 160
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

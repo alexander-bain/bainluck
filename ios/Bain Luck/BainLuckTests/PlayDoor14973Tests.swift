@@ -1,0 +1,220 @@
+import SwiftUI
+import XCTest
+@testable import Bain_Luck
+
+#if os(iOS)
+import UIKit
+import Vision
+#endif
+
+/// Decision `674: A` (#14973, #14919) — Play tab Door tests:
+/// - Exact website sign-in wording ("Sign in to play the Rodeo and Showdown" / "Free. Two more ways to play.")
+///   with zero mention of saving runs or other devices.
+/// - Before first Daily: Daily card only.
+/// - After Daily (signed out): Rodeo & Showdown appear with Sign in ask (Apple black button + Google).
+/// - After Daily (signed in): Rodeo & Showdown unlocked, sign-in panel absent.
+/// - `390pt` default + `.accessibility5` renders across all three states.
+@MainActor
+final class PlayDoor14973Tests: XCTestCase {
+
+    func testCopyMatchesDecision674AAndOmitsSaveOrDeviceLanguage() {
+        XCTAssertEqual(PlayDoorCopy14973.signInHeadline, "Sign in to play the Rodeo and Showdown")
+        XCTAssertEqual(PlayDoorCopy14973.signInSubheadline, "Free. Two more ways to play.")
+        let combinedSignInCopy = "\(PlayDoorCopy14973.signInHeadline) \(PlayDoorCopy14973.signInSubheadline)".lowercased()
+        XCTAssertFalse(combinedSignInCopy.contains("save"))
+        XCTAssertFalse(combinedSignInCopy.contains("device"))
+    }
+
+    #if os(iOS)
+    func testAllThreeDoorStatesRenderCleanlyAt390DefaultAndAccessibility5() throws {
+        // 1) Before first Daily
+        let beforeView = PlayDoorView14973(
+            isPlayedToday: false,
+            isSignedIn: false,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: beforeView,
+            fileName: "door-before-daily-default-390.png",
+            dynamicType: .large,
+            height: 844,
+            expectedWords: ["Oddly Fun", "Nothing to bet, nothing to buy", "Play today's game", "A new set every day"],
+            forbiddenWords: ["Keep going: the Rodeo", "Play it with someone: Showdown", "Sign in to play"]
+        )
+        try renderAndVerify(
+            view: beforeView,
+            fileName: "door-before-daily-ax5-390.png",
+            dynamicType: .accessibility5,
+            height: 1150,
+            expectedWords: ["Oddly Fun", "Play today's game", "new set every day"],
+            forbiddenWords: ["Keep going: the Rodeo", "Sign in to play"]
+        )
+
+        // 2) After Daily (signed out — asks for sign-in)
+        let afterSignedOutView = PlayDoorView14973(
+            isPlayedToday: true,
+            isSignedIn: false,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: afterSignedOutView,
+            fileName: "door-after-daily-signedout-default-390.png",
+            dynamicType: .large,
+            height: 980,
+            expectedWords: [
+                "See today's game",
+                "Keep going: the Rodeo",
+                "Play it with someone: Showdown",
+                "Sign in to play the Rodeo and Showdown",
+                "Free. Two more ways to play.",
+                "Continue with Apple",
+                "Continue with Google",
+            ],
+            forbiddenWords: ["across devices"]
+        )
+        try renderAndVerify(
+            view: afterSignedOutView,
+            fileName: "door-after-daily-signedout-ax5-390.png",
+            dynamicType: .accessibility5,
+            height: 3150,
+            expectedWords: [
+                "See today's game",
+                "Keep going: the Rodeo",
+                "Showdown",
+                "Sign in to play",
+                "Two more ways to play",
+                "Continue",
+                "with Apple",
+            ],
+            forbiddenWords: ["across devices"]
+        )
+
+        // 3) After Daily (signed in — Rodeo & Showdown unlocked, no sign-in ask)
+        let afterSignedInView = PlayDoorView14973(
+            isPlayedToday: true,
+            isSignedIn: true,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: afterSignedInView,
+            fileName: "door-after-daily-signedin-default-390.png",
+            dynamicType: .large,
+            height: 844,
+            expectedWords: [
+                "See today's game",
+                "Keep going: the Rodeo",
+                "Play it with someone: Showdown",
+            ],
+            forbiddenWords: ["Sign in to play the Rodeo and Showdown"]
+        )
+        try renderAndVerify(
+            view: afterSignedInView,
+            fileName: "door-after-daily-signedin-ax5-390.png",
+            dynamicType: .accessibility5,
+            height: 2300,
+            expectedWords: [
+                "See today's game",
+                "Keep going: the Rodeo",
+                "Showdown",
+            ],
+            forbiddenWords: ["Sign in to play the Rodeo and Showdown"]
+        )
+    }
+
+    private func renderOutDir() -> URL? {
+        guard let raw = ProcessInfo.processInfo.environment["BL_SAVE_PLAY_DOOR_RENDERS_DIR"], !raw.isEmpty else {
+            return nil
+        }
+        let url = URL(fileURLWithPath: raw)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func renderAndVerify<V: View>(
+        view: V,
+        fileName: String,
+        dynamicType: DynamicTypeSize,
+        height: CGFloat,
+        expectedWords: [String],
+        forbiddenWords: [String]
+    ) throws {
+        let width: CGFloat = 390
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let wrapped = NavigationStack {
+            view
+        }
+        .frame(width: width, height: height, alignment: .top)
+        .background(DS.surface)
+        .environment(\.colorScheme, .light)
+        .environment(\.horizontalSizeClass, .compact)
+
+        let host = hostForMeasurement(wrapped, at: dynamicType)
+        host.safeAreaRegions = []
+        host.overrideUserInterfaceStyle = .light
+        host.traitOverrides.horizontalSizeClass = .compact
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.frame = bounds
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = height > 2400 ? 1.0 : 2.0
+        fmt.opaque = true
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
+            if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                host.view.layer.render(in: ctx.cgContext)
+            }
+        }
+
+        if let outDir = renderOutDir(), let png = image.pngData() {
+            try png.write(to: outDir.appendingPathComponent(fileName))
+        }
+
+        guard let cg = image.cgImage else {
+            XCTFail("Missing CGImage for \(fileName)")
+            return
+        }
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        let joined = (req.results ?? [])
+            .compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: " ")
+
+        for phrase in expectedWords {
+            XCTAssertTrue(
+                joined.localizedCaseInsensitiveContains(phrase),
+                "Missing '\(phrase)' in \(fileName) OCR: \(joined)"
+            )
+        }
+        for bad in forbiddenWords {
+            XCTAssertFalse(
+                joined.localizedCaseInsensitiveContains(bad),
+                "Unexpected '\(bad)' in \(fileName) OCR: \(joined)"
+            )
+        }
+    }
+    #endif
+}

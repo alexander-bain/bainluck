@@ -278,20 +278,20 @@
           {
             "id": "h2",
             "kind": "chance",
-            "topic": "Stars",
-            "emoji": "🎄",
+            "topic": "Odd stuff",
+            "emoji": "🌕",
             "extras": [
-              "🎶",
-              "🔔"
+              "👩‍🚀",
+              "🚩"
             ],
-            "prompt": "Mariah Carey has a Billboard number-one song this year",
-            "short": "Mariah Carey gets a number one",
-            "context": "“All I Want for Christmas Is You” first reached number one in 2019, 25 years after it came out.",
-            "roastHigh": "{n} said {g}%. Even Mariah thinks that is a lot.",
-            "roastLow": "{n} said {g}%. {n} {has} never been inside a store in December.",
+            "prompt": "A person lands on the moon in 2026",
+            "short": "A moon landing this year",
+            "context": "The last people on the moon left in December 1972.",
+            "roastHigh": "{n} said {g}%. {n} {has} a rocket nobody told NASA about.",
+            "roastLow": "{n} said {g}%. {n} {is} right that the calendar is short.",
             "source": {
-              "market_id": 114303,
-              "outcome_name": "Mariah Carey"
+              "market_id": 114306,
+              "outcome_name": "Yes"
             }
           },
           {
@@ -303,9 +303,9 @@
               "⚗️",
               "☢️"
             ],
-            "prompt": "Marathon Fusion’s recipe for making gold is confirmed by the end of June",
+            "prompt": "Marathon Fusion’s way to make gold at a high rate is confirmed by June 30, 2027",
             "short": "A recipe for gold is confirmed",
-            "context": "Marathon Fusion says a fusion reactor could turn mercury into gold. Nobody has done it yet.",
+            "context": "Marathon Fusion says a fusion reactor could turn mercury into gold.",
             "roastHigh": "{n} said {g}%. {n} {is} already shopping for a gold bike.",
             "roastLow": "{n} said {g}%. {n} think{s} gold only comes from pirates.",
             "source": {
@@ -409,27 +409,7 @@
             }
           }
         ],
-        "hard": [
-          {
-            "id": "sh1",
-            "kind": "chance",
-            "topic": "Odd stuff",
-            "emoji": "🌕",
-            "extras": [
-              "👩‍🚀",
-              "🚩"
-            ],
-            "prompt": "A person lands on the moon in 2026",
-            "short": "A moon landing this year",
-            "context": "The last people on the moon left in December 1972.",
-            "roastHigh": "{n} said {g}%. {n} {has} a rocket nobody told NASA about.",
-            "roastLow": "{n} said {g}%. {n} {is} right that the calendar is short.",
-            "source": {
-              "market_id": 114306,
-              "outcome_name": "Yes"
-            }
-          }
-        ]
+        "hard": []
       }
     },
     "2026-11-29": {
@@ -753,9 +733,9 @@
               "⚽",
               "🌐"
             ],
-            "prompt": "Erling Haaland is the most-searched athlete of 2026",
+            "prompt": "Erling Haaland tops Google’s Year in Search list of athletes for 2026",
             "short": "Haaland tops athlete searches",
-            "context": "Google publishes its Year in Search each December. 2026 was a World Cup year.",
+            "context": "Google publishes the list each December. It ranks the searches that rose the most, not the most searches.",
             "roastHigh": "{n} said {g}%. {n} {has} a Haaland poster.",
             "roastLow": "{n} said {g}%. {n} {has} never typed “Haaland” and assume{s} nobody has.",
             "source": {
@@ -1110,7 +1090,7 @@
               "🏀",
               "🏆"
             ],
-            "prompt": "The Boston Celtics win the Eastern Conference this season",
+            "prompt": "The Boston Celtics win the Eastern Conference in 2027",
             "short": "Celtics win the East",
             "context": "Fifteen teams play in the East. The winner plays for the NBA title in June.",
             "roastHigh": "{n} said {g}%. {n} {has} already hung the banner.",
@@ -1148,9 +1128,9 @@
               "🎮",
               "👾"
             ],
-            "prompt": "Roblox averages more than 135 million players a day in 2026",
+            "prompt": "Roblox reports more than 135 million daily players for its 2026 financial year",
             "short": "Roblox tops 135 million a day",
-            "context": "Roblox reports its daily player count four times a year.",
+            "context": "Roblox reports its daily active users four times a year.",
             "roastHigh": "{n} said {g}%. {n} {is} counting every account in the house.",
             "roastLow": "{n} said {g}%. {n} {has} never tried to get a kid off Roblox.",
             "source": {
@@ -1698,7 +1678,7 @@
               "🎬",
               "🛋️"
             ],
-            "prompt": "Timothée Chalamet is a guest on The Tonight Show before the year ends",
+            "prompt": "Timothée Chalamet is a guest on Jimmy Fallon’s show in 2026",
             "short": "Chalamet on The Tonight Show",
             "context": "Chalamet stars in Dune: Part Three, which opens in December.",
             "roastHigh": "{n} said {g}%. {n} booked him personally.",
@@ -1855,9 +1835,9 @@
               "⏱️",
               "🎮"
             ],
-            "prompt": "People spend more than 125 billion hours on Roblox in 2026",
+            "prompt": "Roblox reports more than 125 billion hours played for its 2026 financial year",
             "short": "125 billion hours on Roblox",
-            "context": "Roblox adds up every hour that every player spends in its games.",
+            "context": "Roblox reports the hours people spend on it four times a year.",
             "roastHigh": "{n} said {g}%. {n} {has} a kid who plays most of them.",
             "roastLow": "{n} said {g}%. {n} {has} not met many ten-year-olds.",
             "source": {
@@ -1874,7 +1854,7 @@
               "🏒",
               "🥅"
             ],
-            "prompt": "The Pittsburgh Penguins win a playoff round this season",
+            "prompt": "The Pittsburgh Penguins win a round of the 2027 Stanley Cup playoffs",
             "short": "Penguins win a round",
             "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
             "roastHigh": "{n} said {g}%. {n} {has} a Crosby jersey on right now.",
@@ -2170,7 +2150,7 @@
               "🎶",
               "🏆"
             ],
-            "prompt": "Madonna wins the Grammy for best dance pop recording",
+            "prompt": "Madonna’s “Danceteria” wins the Grammy for best dance pop recording",
             "short": "Madonna wins a Grammy",
             "context": "Madonna has seven Grammys. The awards are handed out in February.",
             "roastHigh": "{n} said {g}%. {n} {has} been dancing since 1984.",
@@ -2189,9 +2169,9 @@
               "📰",
               "📞"
             ],
-            "prompt": "The New York Times says “Wordle” on its next call with investors",
+            "prompt": "The New York Times says “Wordle” on its next earnings call",
             "short": "The Times says “Wordle”",
-            "context": "The Times bought Wordle in 2022. Companies hold these calls four times a year.",
+            "context": "The Times bought Wordle in 2022. An earnings call is where a company walks investors through its quarter.",
             "roastHigh": "{n} said {g}%. {n} think{s} everyone starts the day with ADIEU.",
             "roastLow": "{n} said {g}%. {n} lost a streak once and never forgave it.",
             "source": {
@@ -2384,33 +2364,14 @@
               "🚗",
               "📅"
             ],
-            "prompt": "A gallon of gas in New Jersey costs more than $3.70 at the end of the year",
+            "prompt": "New Jersey’s statewide figure for a gallon of gas is above $3.70 at the end of the year",
             "short": "New Jersey gas above $3.70",
-            "context": "The year has about a month left.",
+            "context": "This is one statewide figure for the last day of 2026, not what any one station charges.",
             "roastHigh": "{n} said {g}%. {n} {has} not filled a tank lately.",
             "roastLow": "{n} said {g}%. {n} think{s} gas only ever goes down.",
             "source": {
               "market_id": 65536426,
               "outcome_name": "Above 3.7000"
-            }
-          },
-          {
-            "id": "sh2",
-            "kind": "chance",
-            "topic": "Sports",
-            "emoji": "🏃",
-            "extras": [
-              "⏱️",
-              "🌍"
-            ],
-            "prompt": "The men’s marathon world record is broken in 2026",
-            "short": "A new men’s marathon record",
-            "context": "The record is 2 hours and 35 seconds, set by Kelvin Kiptum in Chicago in 2023.",
-            "roastHigh": "{n} said {g}%. {n} {has} not looked at a calendar.",
-            "roastLow": "{n} said {g}%. {n} {is} right that the year is nearly out.",
-            "source": {
-              "market_id": 52755899,
-              "outcome_name": "Men's Marathon"
             }
           },
           {
@@ -2796,7 +2757,7 @@
             ],
             "prompt": "Avengers: Doomsday gets an audience score of 85 or higher on Rotten Tomatoes",
             "short": "Doomsday scores 85 with audiences",
-            "context": "The audience score is the share of moviegoers who liked it. Doomsday opens in December.",
+            "context": "The audience score is the share of people who rated the film and liked it. Doomsday opens in December.",
             "roastHigh": "{n} said {g}%. {n} {has} seen the trailer forty times.",
             "roastLow": "{n} said {g}%. {n} {is} more of a DC fan.",
             "source": {
@@ -2970,7 +2931,7 @@
               "🏒",
               "🥅"
             ],
-            "prompt": "The Calgary Flames win a playoff round this season",
+            "prompt": "The Calgary Flames win a round of the 2027 Stanley Cup playoffs",
             "short": "Flames win a round",
             "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
             "roastHigh": "{n} said {g}%. {n} {has} a cowboy hat on for the occasion.",

@@ -4,6 +4,7 @@ Kalshi prediction market polling task.
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -7950,6 +7951,10 @@ async def _create_settled_market(
     return "created"
 
 
+KALSHI_HISTORY_CONSECUTIVE_FETCH_ERROR_STOP = 3
+KALSHI_HISTORY_BUDGET_S = 720.0
+
+
 async def _backfill_kalshi_price_history(
     limit: int = 500,
     mode: str = "resolved_zero",
@@ -8066,10 +8071,15 @@ async def _backfill_kalshi_price_history(
             await session.commit()
 
             service = KalshiAPIService()
+            loop_deadline = time.monotonic() + KALSHI_HISTORY_BUDGET_S
+            consecutive_fetch_errors = 0
             try:
                 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
                 for row in outcomes:
+                    if time.monotonic() >= loop_deadline:
+                        stats["stopped_reason"] = "deadline"
+                        break
                     try:
                         candles = await service.get_market_candlesticks(
                             ticker=row.ticker,
@@ -8077,7 +8087,12 @@ async def _backfill_kalshi_price_history(
                         )
                     except Exception as e:
                         stats["errors"].append(f"{row.ticker}: {str(e)[:80]}")
+                        consecutive_fetch_errors += 1
+                        if consecutive_fetch_errors >= KALSHI_HISTORY_CONSECUTIVE_FETCH_ERROR_STOP:
+                            stats["stopped_reason"] = "consecutive_fetch_errors"
+                            break
                         continue
+                    consecutive_fetch_errors = 0
 
                     if not candles:
                         stats["api_empty"] += 1
@@ -8422,8 +8437,15 @@ async def _backfill_kalshi_pregame_openings(limit: int = 500):
             await session.commit()
 
             service = KalshiAPIService()
+            loop_deadline = time.monotonic() + KALSHI_HISTORY_BUDGET_S
+            consecutive_fetch_errors = 0
+            had_fetch_error = False
+            last_cursor_row = None
             try:
                 for row in rows:
+                    if time.monotonic() >= loop_deadline:
+                        stats["stopped_reason"] = "deadline"
+                        break
                     commence = row.commence_time
                     if commence.tzinfo is None:
                         commence = commence.replace(tzinfo=timezone.utc)
@@ -8439,7 +8461,16 @@ async def _backfill_kalshi_pregame_openings(limit: int = 500):
                         )
                     except Exception as e:
                         stats["errors"].append(f"{row.ticker}: {str(e)[:80]}")
+                        had_fetch_error = True
+                        consecutive_fetch_errors += 1
+                        if consecutive_fetch_errors >= KALSHI_HISTORY_CONSECUTIVE_FETCH_ERROR_STOP:
+                            stats["stopped_reason"] = "consecutive_fetch_errors"
+                            break
                         continue
+
+                    consecutive_fetch_errors = 0
+                    if not had_fetch_error:
+                        last_cursor_row = row
 
                     stats["outcomes_processed"] += 1
 
@@ -8542,13 +8573,12 @@ async def _backfill_kalshi_pregame_openings(limit: int = 500):
             # `rows` is ordered by the keyset, so the last element is the
             # high-water mark. Written after the commit, and a failure to write
             # it is survivable — the next pass simply repeats this window.
-            if rc is not None and rows:
-                last = rows[-1]
-                last_ct = last.commence_time
+            if rc is not None and last_cursor_row is not None:
+                last_ct = last_cursor_row.commence_time
                 if last_ct.tzinfo is None:
                     last_ct = last_ct.replace(tzinfo=timezone.utc)
                 try:
-                    rc.set(cursor_key, f"{last_ct.isoformat()}|{last.outcome_id}")
+                    rc.set(cursor_key, f"{last_ct.isoformat()}|{last_cursor_row.outcome_id}")
                 except Exception:
                     logger.warning(
                         "pregame-opening cursor not persisted; next pass repeats "

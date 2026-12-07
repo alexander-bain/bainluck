@@ -75,7 +75,7 @@ struct MainTabView: View {
             if ReleaseSurfaces.dailyGameEnabled {
                 DailyGameTabHost12619()
                     .tabItem {
-                        Label("Play", systemImage: "percent")
+                        Label("Play", systemImage: "target")
                     }
                     .tag(AppTab.play)
                     .badge(
@@ -154,7 +154,7 @@ struct MainTabView: View {
 
                     if navCoordinator.dailyGameEnabledForTabRouting {
                         HStack {
-                            Label("Play", systemImage: "percent")
+                            Label("Play", systemImage: "target")
                             Spacer()
                             if let playBadge = DailyGameBadge625A.playTabBadgeText(
                                 dailyGameEnabled: navCoordinator.dailyGameEnabledForTabRouting,

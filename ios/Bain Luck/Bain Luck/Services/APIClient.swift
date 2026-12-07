@@ -57,6 +57,7 @@ actor APIClient {
     private let baseURL = "https://api.bainluck.com"
     private let session: URLSession
     private let decoder: JSONDecoder
+    private let rateLimitSleep: @Sendable (TimeInterval) async throws -> Void
 
     /// In-memory response cache with TTL
     private var responseCache: [String: CacheEntry] = [:]
@@ -322,12 +323,92 @@ actor APIClient {
         KeychainHelper.load(key: sessionTokenKeychainKey) != nil
     }
 
+    nonisolated static let defaultRateLimitRetryDelay: TimeInterval = 1.0
+    nonisolated static let maxQuietRateLimitRetryDelay: TimeInterval = 10.0
+
+    /// Computes how long a refused read (`HTTP 429`) should wait before one quiet retry,
+    /// or `nil` when the server asks for longer than `maxQuietRateLimitRetryDelay` (10s),
+    /// returning the refusal straight to the screen instead of holding a spinner.
+    nonisolated static func rateLimitRetryDelay(
+        response: HTTPURLResponse,
+        bodyData: Data,
+        now: Date = Date()
+    ) -> TimeInterval? {
+        if let header = response.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !header.isEmpty {
+            if let seconds = Double(header), seconds.isFinite, seconds >= 0 {
+                return seconds <= maxQuietRateLimitRetryDelay ? max(0.1, seconds) : nil
+            }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+            formatter.isLenient = false
+            if let date = formatter.date(from: header), formatter.string(from: date) == header {
+                let delta = date.timeIntervalSince(now)
+                if delta.isFinite, delta >= 0 {
+                    return delta <= maxQuietRateLimitRetryDelay ? max(0.1, delta) : nil
+                }
+            }
+        }
+
+        if let object = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any],
+           let raw = object["retry_after"] {
+            let numeric: Double? = {
+                if let num = raw as? NSNumber {
+                    if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+                    return num.doubleValue
+                }
+                if let text = raw as? String {
+                    return Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                return nil
+            }()
+            if let seconds = numeric, seconds.isFinite, seconds > 0 {
+                return seconds <= maxQuietRateLimitRetryDelay ? max(0.1, seconds) : nil
+            }
+        }
+
+        return defaultRateLimitRetryDelay
+    }
+
+    private func performReadWithSingleRateLimitRetry(
+        _ request: URLRequest
+    ) async throws -> (Data, URLResponse) {
+        let initial = try await session.data(for: request)
+        guard let http = initial.1 as? HTTPURLResponse, http.statusCode == 429 else {
+            return initial
+        }
+
+        guard let delay = Self.rateLimitRetryDelay(response: http, bodyData: initial.0) else {
+            return initial
+        }
+        do {
+            try await rateLimitSleep(delay)
+            try Task.checkCancellation()
+        } catch {
+            if error is CancellationError || Task.isCancelled {
+                throw URLError(.cancelled)
+            }
+            throw error
+        }
+
+        return try await session.data(for: request)
+    }
+
     /// Session injection keeps transport/cache behavior testable without real network calls.
-    init(session suppliedSession: URLSession? = nil) {
+    init(
+        session suppliedSession: URLSession? = nil,
+        rateLimitSleep: (@Sendable (TimeInterval) async throws -> Void)? = nil
+    ) {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60
         session = suppliedSession ?? URLSession(configuration: config)
+        self.rateLimitSleep = rateLimitSleep ?? { seconds in
+            try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+        }
 
         decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -510,7 +591,7 @@ actor APIClient {
                                                       nonce: exchange.nonce))
         }
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
         } catch {
             if let exchange {
                 ClockExchange.emit(ClockExchange.receivedLine(seq: exchange.seq, eventId: exchange.eventId,
@@ -607,7 +688,7 @@ actor APIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
         } catch {
             throw APIError.networkError(underlying: error)
         }
@@ -1929,7 +2010,7 @@ actor APIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
         } catch {
             throw APIError.networkError(underlying: error)
         }
@@ -1938,6 +2019,31 @@ actor APIClient {
         }
         do {
             return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
+
+    /// Fetches live-priced Stage 2 Rodeo cards (`GET /api/guess/rodeo/cards`, #14919).
+    func fetchRodeoCards14919(limit: Int = 120) async throws -> RodeoCardsResponse14919 {
+        var components = URLComponents(string: baseURL + "/api/guess/rodeo/cards")
+        components?.queryItems = [URLQueryItem(name: "limit", value: "\(limit)")]
+        guard let url = components?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(RodeoCardsResponse14919.self, from: data)
         } catch {
             throw APIError.decodingError(underlying: error)
         }
@@ -1960,7 +2066,7 @@ actor APIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
         } catch {
             throw APIError.networkError(underlying: error)
         }
@@ -1992,7 +2098,7 @@ actor APIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
         } catch {
             throw APIError.networkError(underlying: error)
         }
@@ -2060,7 +2166,7 @@ actor APIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
         } catch {
             throw APIError.networkError(underlying: error)
         }

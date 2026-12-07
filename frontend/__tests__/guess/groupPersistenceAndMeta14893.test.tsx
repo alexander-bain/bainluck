@@ -158,7 +158,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPageClient from "@/app/guess/GuessPageClient";
-import { generateMetadata } from "@/app/guess/page";
+import { generateMetadata } from "@/app/guess/shared/page";
 import BottomNav from "@/components/BottomNav";
 import DesktopNav from "@/components/DesktopNav";
 import { _resetFunnelQueueForTest } from "@/lib/funnelCount";
@@ -419,7 +419,7 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "/guess?group=grpfriend1&day=2026-12-05");
   });
 
-  it("does not prefill the name box with a signed-in visitor's account name", async () => {
+  it("offers a one-tap first-name suggestion beside the name box without prefilling the input", async () => {
     mockAuthState.isAuthenticated = true;
     mockAuthState.user = { uid: "u1", email: "jordan@example.com", displayName: "Jordan Lee", photoURL: null };
 
@@ -430,7 +430,23 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     await flushUi();
     expect(findByTestId(host, "name-input")?.value).toBe("");
 
-    // Remembered local player name still populates as before.
+    const chip = findByTestId(host, "name-suggestion-chip");
+    expect(chip).toBeDefined();
+    expect(chip?.textContent).toContain("Use Jordan");
+
+    // One tap adds "Jordan" as a player chip (without altering the empty box) and hides the offer.
+    await act(async () => {
+      const propsKey = chip ? Object.keys(chip).find((k) => k.startsWith("__reactProps$")) : undefined;
+      const onClick = propsKey ? (chip?.[propsKey] as { onClick?: () => void } | undefined)?.onClick : undefined;
+      expect(typeof onClick).toBe("function");
+      onClick?.();
+    });
+    await flushUi();
+    expect(findByTestId(host, "name-input")?.value).toBe("");
+    expect(findByTestId(host, "name-suggestion-chip")).toBeUndefined();
+    expect(findByTestId(host, "start-panel")?.textContent).toContain("Jordan");
+
+    // Remembered local player name still populates as before (and hides duplicate suggestion).
     await act(async () => {
       root?.unmount();
       root = null;
@@ -442,5 +458,6 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     });
     await flushUi();
     expect(findByTestId(host, "name-input")?.value).toBe("Sam");
+    expect(findByTestId(host, "name-suggestion-chip")?.textContent).toContain("Use Jordan");
   });
 });

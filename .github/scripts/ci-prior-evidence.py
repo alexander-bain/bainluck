@@ -402,23 +402,27 @@ def expected_steps(kind, value, count, block):
         compose,
         f"{scope} && {reuse} && {compose}",
         f"{scope} && {reuse} && {live} && {compose}",
+        # Decision 668: only pure frontend/ pull requests skip fast-gate Python
+        # setup/housekeeping; push (master / compose) and non-frontend PRs always execute.
+        "github.event_name != 'pull_request' || needs.change-scope.outputs.scope != 'frontend' || needs.change-scope.outputs.live == 'true'",
     }
     skipped = {
         "needs.change-scope.outputs.reuse == 'true'",
         "needs.change-scope.outputs.scope == 'frontend'",
         "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true'",
-        "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' || (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.pr_mode != 'full_pr')",
+        "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' || (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && !(needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards)))",
         "needs.change-scope.outputs.live == 'true'",
         "github.event_name == 'push' && github.ref == 'refs/heads/master'",
         "github.event_name == 'pull_request'",
         "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.pr_mode == 'subset'",
         "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.has_ios == 'true'",
+        "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.frontend_reader_tests != '[]' && needs.change-scope.outputs.frontend_reader_tests != ''",
         "needs.change-scope.outputs.scope == 'native' && needs.change-scope.outputs.live != 'true'",
     }
     # #10708: a push run is never native, so `scope != 'native'` beside
     # `scope != 'frontend'` executes exactly where the frontend clause alone did.
     native_clause = f"{scope} && needs.change-scope.outputs.scope != 'native'"
-    pr_full_clause = " && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')"
+    pr_full_clause = " && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))"
     required = []
     for definition in re.split(r"^      - ", block, flags=re.M)[1:]:
         match = re.match(r"name: (.+)\n", definition)
