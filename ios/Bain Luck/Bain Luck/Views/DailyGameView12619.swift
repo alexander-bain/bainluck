@@ -28,6 +28,8 @@ struct DailyGameView12619: View {
     @State private var canReloadExistingBoard = false
     @State private var keptGroupCodeState: String?
     @State private var savedBoardNameState: String?
+    @State private var activeBoardNicknameState: String?
+    @State private var boardNameSavedNote: String?
     @State private var draftBoardName: String = ""
     @State private var boardNamePromptPurpose: BoardNamePromptPurpose?
     @State private var pendingShareItem: DailyGameShareItem12619?
@@ -42,6 +44,7 @@ struct DailyGameView12619: View {
     private enum BoardNamePromptPurpose: String, Identifiable {
         case challenge
         case joinBoard
+        case changeName
         var id: String { rawValue }
     }
 
@@ -77,6 +80,7 @@ struct DailyGameView12619: View {
         self.crownSwitch = crownSwitch
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
+        self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
     }
 
     var body: some View {
@@ -1202,9 +1206,20 @@ struct DailyGameView12619: View {
                     vm: groupBoardVM,
                     groupCode: activeGroupCode,
                     day: effectiveGroupDay,
-                    currentPlayerNickname: savedBoardNameState ?? groupStore.boardName,
+                    currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
+                    senderNickname: groupStore.senderNickname(forGroupCode: activeGroupCode),
                     addScoreTitle: boardAddScoreTitle(for: activeGroupCode),
-                    onAddScore: boardAddScoreAction(for: activeGroupCode)
+                    onAddScore: boardAddScoreAction(for: activeGroupCode),
+                    onChangeName: {
+                        groupBoardVM.clearSubmissionError()
+                        boardNameSavedNote = nil
+                        draftBoardName = groupStore.prefilledChangeName(signedInGivenName: playerName)
+                        boardNamePromptPurpose = .changeName
+                    },
+                    nameSavedNote: boardNameSavedNote,
+                    onJoinFriendInput: { rawInput in
+                        await joinFriendBoard(rawInput: rawInput, pack: pack)
+                    }
                 )
                 .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
                     await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
@@ -1232,6 +1247,11 @@ struct DailyGameView12619: View {
                     )
                 }
             }
+            Color.clear
+                .frame(height: 0)
+                .task(id: "\(pack.id)|\(vm.edition?.day ?? "")") {
+                    await autoSyncFinishedBoard(pack: pack)
+                }
 
             DailyGamePublicBoardCard12619(
                 vm: publicBoardVM,
@@ -1396,9 +1416,20 @@ struct DailyGameView12619: View {
         vm.edition?.day ?? vm.pack?.id
     }
 
+    private func activeBoardDisplayNickname(for groupCode: String? = nil) -> String? {
+        if let code = groupCode ?? activeGroupBoardCode,
+           let dayPT = currentBoardDayPT,
+           let submitted = groupStore.submittedNickname(groupCode: code, dayPT: dayPT) {
+            return submitted
+        }
+        return activeBoardNicknameState
+            ?? savedBoardNameState
+            ?? groupStore.boardName
+    }
+
     private var currentPlayerPublicBoardEntryId: Int? {
         guard case .loaded(let board) = groupBoardVM.state else { return nil }
-        let boardNickname = savedBoardNameState ?? groupStore.boardName
+        let boardNickname = activeBoardDisplayNickname(for: board.groupCode)
         return DailyGamePublicBoardLogic12619.currentPlayerEntryId(
             from: board,
             playerNickname: boardNickname
@@ -1562,7 +1593,7 @@ struct DailyGameView12619: View {
 
     private var isCurrentBoardWinner: Bool {
         guard case .loaded(let board) = groupBoardVM.state else { return false }
-        let boardNickname = savedBoardNameState ?? groupStore.boardName
+        let boardNickname = activeBoardDisplayNickname(for: board.groupCode)
         let hasSubmitted = groupStore.hasSubmitted(groupCode: board.groupCode, dayPT: board.day)
         return DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
             entries: board.entries,
@@ -1754,13 +1785,9 @@ struct DailyGameView12619: View {
 
     private func challengeShareControl(fillWidth: Bool) -> some View {
         Button {
-            if let existingName = savedBoardNameState ?? groupStore.boardName {
-                Task { await runChallengeSend(usingName: existingName) }
-            } else {
-                groupBoardVM.clearSubmissionError()
-                draftBoardName = playerName ?? ""
-                boardNamePromptPurpose = .challenge
-            }
+            let shareName = activeBoardDisplayNickname()
+                ?? groupStore.effectiveBoardName()
+            Task { await runChallengeSend(usingName: shareName, persistExplicitName: groupStore.hasExplicitBoardName) }
         } label: {
             Text(DailyGameCopy12619.challengeShareCTA)
                 .font(.subheadline.weight(.semibold))
@@ -1800,11 +1827,13 @@ struct DailyGameView12619: View {
                     Task {
                         switch purpose {
                         case .challenge:
-                            await runChallengeSend(usingName: draftBoardName)
+                            await runChallengeSend(usingName: draftBoardName, persistExplicitName: true)
                         case .joinBoard:
                             if let code = activeGroupBoardCode {
                                 await runAddScore(usingName: draftBoardName, groupCode: code)
                             }
+                        case .changeName:
+                            await runChangeBoardName(usingName: draftBoardName)
                         }
                     }
                 } label: {
@@ -1837,7 +1866,79 @@ struct DailyGameView12619: View {
     }
 
     @MainActor
-    private func runChallengeSend(usingName rawName: String) async {
+    private func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
+        guard !vm.isPracticeReplay else { return }
+        let dayPT = vm.edition?.day ?? pack.id
+        let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
+        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
+        let result = await groupBoardVM.autoAddFinishedScore(
+            dayPT: dayPT,
+            answers: cleanAnswers,
+            stepTimes: vm.submissionStepTimes,
+            incomingGroupCode: incoming,
+            store: groupStore
+        )
+        keptGroupCodeState = result.groupCode
+        activeBoardNicknameState = result.nickname
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
+        syncWinnerCrownFromLoadedBoard()
+        await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
+    }
+
+    @MainActor
+    private func joinFriendBoard(rawInput: String, pack: DailyGamePack12619) async -> String? {
+        guard let parsed = DailyGameGroupBoardLogic12619.parseJoinInput(rawInput) else {
+            return DailyGameCopy12619.boardJoinInvalidError
+        }
+        groupStore.saveKeptGroupCode(parsed.groupCode)
+        keptGroupCodeState = parsed.groupCode
+        if let sender = parsed.senderNickname {
+            groupStore.saveSenderNickname(sender, forGroupCode: parsed.groupCode)
+        }
+        let dayPT = vm.edition?.day ?? pack.id
+        let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
+        let result = await groupBoardVM.autoAddFinishedScore(
+            dayPT: dayPT,
+            answers: cleanAnswers,
+            stepTimes: vm.submissionStepTimes,
+            incomingGroupCode: parsed.groupCode,
+            store: groupStore
+        )
+        activeBoardNicknameState = result.nickname
+        boardNameSavedNote = nil
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
+        if case .loaded(let loaded) = groupBoardVM.state, loaded.groupCode == result.groupCode {
+            // Already updated from submitter response.
+        } else {
+            await groupBoardVM.load(groupCode: result.groupCode, day: dayPT)
+        }
+        syncWinnerCrownFromLoadedBoard()
+        await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
+        return nil
+    }
+
+    @MainActor
+    private func runChangeBoardName(usingName rawName: String) async {
+        guard let pack = vm.pack else { return }
+        guard let cleaned = groupStore.saveBoardName(rawName) else {
+            await runAddScore(usingName: rawName, groupCode: activeGroupBoardCode ?? groupStore.ensureKeptGroupCode())
+            return
+        }
+        let dayPT = vm.edition?.day ?? pack.id
+        let targetCode = activeGroupBoardCode ?? groupStore.ensureKeptGroupCode()
+        if !groupStore.hasSubmitted(groupCode: targetCode, dayPT: dayPT) {
+            await runAddScore(usingName: cleaned, groupCode: targetCode)
+            return
+        }
+        savedBoardNameState = cleaned
+        boardNameSavedNote = DailyGameCopy12619.boardSavedForNextNote(cleaned)
+        boardNamePromptPurpose = nil
+    }
+
+    @MainActor
+    private func runChallengeSend(usingName rawName: String, persistExplicitName: Bool = true) async {
         guard !vm.isPracticeReplay else { return }
         guard !isPreparingChallenge else { return }
         guard let pack = vm.pack else { return }
@@ -1847,31 +1948,49 @@ struct DailyGameView12619: View {
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
-        let result = await groupBoardVM.prepareChallengeSend(
-            dayPT: dayPT,
-            answers: cleanAnswers,
-            stepTimes: vm.submissionStepTimes,
-            incomingGroupCode: incoming,
-            boardName: rawName,
-            store: groupStore
-        )
-        keptGroupCodeState = result.groupCode
-        if result.blockedByNameError {
-            boardNamePromptPurpose = .challenge
-            return
+        let shareCode: String
+        let shareNickname: String?
+        if persistExplicitName {
+            let result = await groupBoardVM.prepareChallengeSend(
+                dayPT: dayPT,
+                answers: cleanAnswers,
+                stepTimes: vm.submissionStepTimes,
+                incomingGroupCode: incoming,
+                boardName: rawName,
+                store: groupStore
+            )
+            keptGroupCodeState = result.groupCode
+            if result.blockedByNameError {
+                boardNamePromptPurpose = .challenge
+                return
+            }
+            savedBoardNameState = groupStore.boardName
+            shareCode = result.groupCode
+            shareNickname = groupStore.boardName
+        } else {
+            let result = await groupBoardVM.autoAddFinishedScore(
+                dayPT: dayPT,
+                answers: cleanAnswers,
+                stepTimes: vm.submissionStepTimes,
+                incomingGroupCode: incoming,
+                store: groupStore
+            )
+            keptGroupCodeState = result.groupCode
+            shareCode = result.groupCode
+            shareNickname = result.nickname
         }
-        savedBoardNameState = groupStore.boardName
+        activeBoardNicknameState = shareNickname
         canReloadExistingBoard = true
-        lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
+        lastLoadedBoardKey = "\(shareCode)|\(dayPT)"
         syncWinnerCrownFromLoadedBoard()
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
 
         let shareText = DailyGameCopy12619.challengeShareText(
             score: vm.totalPoints,
             maxScore: vm.maxPossiblePoints,
-            playerName: groupStore.boardName,
+            playerName: shareNickname,
             day: dayPT,
-            groupCode: result.groupCode
+            groupCode: shareCode
         )
         vm.recordChallengeInviteSent()
         let shareItem = DailyGameShareItem12619(text: shareText, dayPT: dayPT)
@@ -1903,6 +2022,7 @@ struct DailyGameView12619: View {
             return
         }
         savedBoardNameState = groupStore.boardName
+        activeBoardNicknameState = groupStore.boardName
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(targetGroupCode)|\(dayPT)"
         syncWinnerCrownFromLoadedBoard()
