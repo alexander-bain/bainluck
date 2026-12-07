@@ -1628,14 +1628,27 @@ def _template_fingerprint(template: Mapping[str, Any]) -> str:
 
 def _extract_schedule_bank(
     sched: Mapping[str, Any],
+    *,
+    before_day: Optional[date] = None,
 ) -> tuple[dict[str, list[tuple[str, dict[str, Any]]]], dict[str, dict[str, Any]]]:
-    """Collect deduplicated card templates across every day's ``step_cards`` and ``spares``."""
+    """Collect deduplicated card templates across ``step_cards`` and ``spares``.
+
+    When ``before_day`` is given, only scheduled days strictly before
+    ``before_day`` contribute templates so synthesis never draws from a coming
+    hand-written day before it has been played (#14358, Call 183).
+    """
     days = sched.get("days") or {}
     by_step: dict[str, list[tuple[str, dict[str, Any]]]] = {k: [] for k in _STEP_KEYS}
     seen_by_step: dict[str, set[str]] = {k: set() for k in _STEP_KEYS}
     ref_meta: dict[str, Any] = {}
 
     for day_key in sorted(days.keys()):
+        if before_day is not None:
+            try:
+                if date.fromisoformat(str(day_key)) >= before_day:
+                    continue
+            except ValueError:
+                continue
         day_obj = days[day_key]
         if not isinstance(day_obj, Mapping):
             continue
@@ -1741,7 +1754,7 @@ def synthesize_daily_schedule_day(
     extra_recent_fps: Optional[set[str]] = None,
 ) -> Optional[dict[str, Any]]:
     """Deterministically build a day's 15-card + spare bank entry when unscheduled (#14358)."""
-    bank, ref_meta = _extract_schedule_bank(sched)
+    bank, ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
     if not ref_meta or any(len(bank[step]) < 5 for step in _STEP_KEYS):
         return None
 
