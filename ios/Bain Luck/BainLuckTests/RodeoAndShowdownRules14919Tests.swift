@@ -362,4 +362,64 @@ final class RodeoAndShowdownRules14919Tests: XCTestCase {
             XCTAssertTrue(body?.contains("Rodeo card bank unavailable.") == true)
         }
     }
+
+    func testFetchRodeoCards14919SkipsMalformedOrUnknownTopicCardInsteadOfFailingDeck() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubRodeoURLProtocol.self]
+        let client = APIClient(session: URLSession(configuration: config))
+
+        let payload = """
+        {
+          "cards": [
+            {
+              "id": "srv-bad-topic",
+              "topic": "Unknown future topic",
+              "prompt": "Bad card should be skipped.",
+              "sub": "Malformed context",
+              "answer": 40
+            },
+            {
+              "id": "srv-bad-shape",
+              "prompt": 123
+            },
+            {
+              "id": "srv-good-1",
+              "topic": "Sports",
+              "prompt": "Team A reaches the final.",
+              "sub": "Good card stays readable.",
+              "answer": 55
+            }
+          ],
+          "read_at": "2026-12-07T06:00:00+00:00",
+          "count": 3,
+          "by_topic": {"Sports": 1},
+          "min_percent": 5,
+          "max_percent": 95,
+          "ready_for_switch": true
+        }
+        """.data(using: .utf8)!
+
+        StubRodeoURLProtocol.setNext(.init(
+            statusCode: 200,
+            headers: ["Content-Type": "application/json"],
+            body: payload
+        ))
+
+        let decoded = try await client.fetchRodeoCards14919()
+        XCTAssertEqual(decoded.cards.map(\.id), ["srv-good-1"])
+        XCTAssertEqual(decoded.cards.first?.topic, .sports)
+    }
+
+    func testReadAtLabelFormatsPacificTimeEndingInPT() {
+        XCTAssertEqual(RodeoRules14919.readAtLabel("2026-12-07T08:05:00Z"), "12:05 AM PT on Mon Dec 7")
+        XCTAssertEqual(RodeoRules14919.readAtLabel("2026-07-04T19:30:00Z"), "12:30 PM PT on Sat Jul 4")
+        XCTAssertEqual(RodeoRules14919.readAtLabel("2026-12-07T12:21:00.123Z"), "4:21 AM PT on Mon Dec 7")
+        XCTAssertEqual(
+            RodeoRules14919.numbersReadSentence("2026-12-07T12:21:00Z"),
+            "The numbers on these cards were read at 4:21 AM PT on Mon Dec 7."
+        )
+        XCTAssertNil(RodeoRules14919.readAtLabel(nil))
+        XCTAssertNil(RodeoRules14919.readAtLabel("this morning"))
+        XCTAssertNil(RodeoRules14919.numbersReadSentence("bad"))
+    }
 }

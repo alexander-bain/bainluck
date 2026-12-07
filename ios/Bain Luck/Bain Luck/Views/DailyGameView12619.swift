@@ -2161,27 +2161,36 @@ struct DailyGameTabHost12619: View {
 
     var body: some View {
         NavigationStack {
-            DailyGameView12619(
-                vm: vm,
-                isSignedIn: authManager.isAuthenticated,
-                playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
-                groupCode: navCoordinator.activeDailyGameGroupCode,
-                onRequestReminder: {
-                    let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
-                        options: [.alert, .sound, .badge]
-                    )) ?? false
-                    DailyGameBadge625A.setDailyReminderEnabled(granted)
-                    await DailyGameBadge625A.syncAppIconBadge(
-                        isPlayedToday: vm.isPlayedToday,
-                        dailyReminderEnabled: granted
-                    )
-                    return granted
-                }
-            )
-            .navigationTitle("Play")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+            if let groupCode = navCoordinator.activeDailyGameGroupCode, !groupCode.isEmpty {
+                dailyGameContent(groupCode: groupCode)
+                    .navigationTitle("Play")
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+            } else {
+                PlayDoorView14973(
+                    isPlayedToday: vm.isPlayedToday,
+                    isSignedIn: authManager.isAuthenticated,
+                    isSigningIn: authManager.isSigningIn,
+                    authErrorMessage: authManager.error,
+                    onClearAuthError: { authManager.error = nil },
+                    onAppleSignIn: { authManager.signInWithApple() },
+                    onGoogleSignIn: { authManager.signInWithGoogle() },
+                    dailyDestination: {
+                        dailyGameContent(groupCode: nil)
+                            .navigationTitle(PlayDoorCopy14973.navigationTitle)
+                            #if os(iOS)
+                            .navigationBarTitleDisplayMode(.inline)
+                            #endif
+                    },
+                    rodeoDestination: {
+                        RodeoView14973()
+                    },
+                    showdownDestination: {
+                        ShowdownView14973()
+                    }
+                )
+            }
         }
         .task {
             await reloadIfPacificDayChanged()
@@ -2199,6 +2208,26 @@ struct DailyGameTabHost12619: View {
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
         }
+    }
+
+    private func dailyGameContent(groupCode: String?) -> some View {
+        DailyGameView12619(
+            vm: vm,
+            isSignedIn: authManager.isAuthenticated,
+            playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
+            groupCode: groupCode,
+            onRequestReminder: {
+                let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
+                    options: [.alert, .sound, .badge]
+                )) ?? false
+                DailyGameBadge625A.setDailyReminderEnabled(granted)
+                await DailyGameBadge625A.syncAppIconBadge(
+                    isPlayedToday: vm.isPlayedToday,
+                    dailyReminderEnabled: granted
+                )
+                return granted
+            }
+        )
     }
 
     @MainActor

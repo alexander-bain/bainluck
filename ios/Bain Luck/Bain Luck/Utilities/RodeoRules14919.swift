@@ -202,6 +202,32 @@ nonisolated enum RodeoRules14919 {
         )
     }
 
+    static func readAtLabel(_ isoString: String?) -> String? {
+        guard let raw = isoString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        guard let date = frac.date(from: raw) ?? plain.date(from: raw) else {
+            return nil
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "America/Los_Angeles")
+        formatter.amSymbol = "AM"
+        formatter.pmSymbol = "PM"
+        formatter.dateFormat = "h:mm a 'PT on' EEE MMM d"
+        return formatter.string(from: date)
+    }
+
+    static func numbersReadSentence(_ isoString: String?) -> String? {
+        guard let label = readAtLabel(isoString) else { return nil }
+        return "The numbers on these cards were read at \(label)."
+    }
+
     private static func mean(_ values: [Double]) -> Double? {
         guard !values.isEmpty else { return nil }
         return values.reduce(0, +) / Double(values.count)

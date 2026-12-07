@@ -1,0 +1,373 @@
+import SwiftUI
+
+enum PlayDoorRoute14973: Hashable {
+    case daily
+    case rodeo
+    case showdown
+}
+
+/// Decision `674: A` (#14973, #14919) — One Play tab door:
+/// - Before the first Daily finishes: Today's game only.
+/// - After Daily finishes when signed out: Rodeo and Showdown appear and ask for sign-in
+///   using the exact website copy ("Sign in to play the Rodeo and Showdown" / "Free. Two more ways to play.").
+/// - After Daily finishes when signed in: Today's game + Rodeo + Showdown unlocked.
+struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent: View>: View {
+    let isPlayedToday: Bool
+    let isSignedIn: Bool
+    let isSigningIn: Bool
+    let authErrorMessage: String?
+    let onClearAuthError: () -> Void
+    let onAppleSignIn: () -> Void
+    let onGoogleSignIn: () -> Void
+    @ViewBuilder let dailyDestination: () -> DailyContent
+    @ViewBuilder let rodeoDestination: () -> RodeoContent
+    @ViewBuilder let showdownDestination: () -> ShowdownContent
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(
+        isPlayedToday: Bool,
+        isSignedIn: Bool,
+        isSigningIn: Bool = false,
+        authErrorMessage: String? = nil,
+        onClearAuthError: @escaping () -> Void = {},
+        onAppleSignIn: @escaping () -> Void = {},
+        onGoogleSignIn: @escaping () -> Void = {},
+        @ViewBuilder dailyDestination: @escaping () -> DailyContent,
+        @ViewBuilder rodeoDestination: @escaping () -> RodeoContent,
+        @ViewBuilder showdownDestination: @escaping () -> ShowdownContent
+    ) {
+        self.isPlayedToday = isPlayedToday
+        self.isSignedIn = isSignedIn
+        self.isSigningIn = isSigningIn
+        self.authErrorMessage = authErrorMessage
+        self.onClearAuthError = onClearAuthError
+        self.onAppleSignIn = onAppleSignIn
+        self.onGoogleSignIn = onGoogleSignIn
+        self.dailyDestination = dailyDestination
+        self.rodeoDestination = rodeoDestination
+        self.showdownDestination = showdownDestination
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    heroHeader
+                    todayCard
+
+                    if isPlayedToday {
+                        moreWaysSection(scrollProxy: proxy)
+                        if !isSignedIn {
+                            signInCard
+                                .id("playDoorSignIn14973")
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
+                .frame(maxWidth: 520, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .background(DS.surface.ignoresSafeArea())
+        .navigationTitle(PlayDoorCopy14973.navigationTitle)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .navigationDestination(for: PlayDoorRoute14973.self) { route in
+            switch route {
+            case .daily:
+                dailyDestination()
+            case .rodeo:
+                rodeoDestination()
+            case .showdown:
+                showdownDestination()
+            }
+        }
+        .onAppear {
+            AnalyticsService.trackScreen(name: "play_door", type: "guess_start")
+        }
+    }
+
+    // MARK: - Sections
+
+    private var heroHeader: some View {
+        VStack(spacing: 6) {
+            Text(PlayDoorCopy14973.title)
+                .font(.largeTitle.weight(.black))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !isPlayedToday {
+                Text(PlayDoorCopy14973.subtitle)
+                    .font(.body)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text(PlayDoorCopy14973.quizNote)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, isPlayedToday ? 2 : 12)
+    }
+
+    private var todayCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(isPlayedToday ? PlayDoorCopy14973.todayDonePill : PlayDoorCopy14973.todayPill)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(isPlayedToday ? DS.greenReadable : DS.blueReadable)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    (isPlayedToday ? DS.greenReadable : DS.blueReadable).opacity(0.12),
+                    in: Capsule()
+                )
+                .fixedSize(horizontal: false, vertical: true)
+
+            if isPlayedToday {
+                NavigationLink(value: PlayDoorRoute14973.daily) {
+                    Text(PlayDoorCopy14973.seeTodayButton)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(DS.border, lineWidth: 1.5)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("playDoor14973.seeToday")
+            } else {
+                NavigationLink(value: PlayDoorRoute14973.daily) {
+                    Text(PlayDoorCopy14973.playTodayButton)
+                        .font(.headline.weight(.black))
+                        .foregroundStyle(Color.white)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("playDoor14973.playToday")
+
+                Text(PlayDoorCopy14973.freeNoAccountNote)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+    }
+
+    private func moreWaysSection(scrollProxy: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(PlayDoorCopy14973.moreWaysHeading.uppercased())
+                .font(.caption.weight(.heavy))
+                .tracking(0.5)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+
+            wayRow(
+                title: PlayDoorCopy14973.rodeoTitle,
+                description: PlayDoorCopy14973.rodeoLine,
+                route: .rodeo,
+                accessibilityId: "playDoor14973.rodeo",
+                scrollProxy: scrollProxy
+            )
+
+            wayRow(
+                title: PlayDoorCopy14973.showdownTitle,
+                description: PlayDoorCopy14973.showdownLine,
+                route: .showdown,
+                accessibilityId: "playDoor14973.showdown",
+                scrollProxy: scrollProxy
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func wayRow(
+        title: String,
+        description: String,
+        route: PlayDoorRoute14973,
+        accessibilityId: String,
+        scrollProxy: ScrollViewProxy
+    ) -> some View {
+        let cardContent = VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if !isSignedIn {
+                        signInBadgeView
+                    }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !isSignedIn {
+                        signInBadgeView
+                    }
+                }
+            }
+
+            Text(description)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            isSignedIn ? DS.cardBg : DS.cardBg.opacity(0.85),
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+
+        if isSignedIn {
+            NavigationLink(value: route) {
+                cardContent
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(accessibilityId)
+        } else {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    scrollProxy.scrollTo("playDoorSignIn14973", anchor: .bottom)
+                }
+            } label: {
+                cardContent
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(accessibilityId)
+        }
+    }
+
+    private var signInBadgeView: some View {
+        Text(PlayDoorCopy14973.signInBadge)
+            .font(.caption.weight(.bold))
+            .foregroundStyle(DS.textSecondaryReadable)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(DS.trackBg, in: Capsule())
+            .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+            .fixedSize()
+    }
+
+    private var signInCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(PlayDoorCopy14973.signInHeadline)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(PlayDoorCopy14973.signInSubheadline)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button(action: onAppleSignIn) {
+                HStack(spacing: 8) {
+                    Image(systemName: "apple.logo")
+                        .font(.subheadline.weight(.semibold))
+                    Text(PlayDoorCopy14973.appleSignInButton)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .foregroundStyle(Color.white)
+                .background(
+                    Color.black,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isSigningIn)
+            .accessibilityIdentifier("playDoor14973.appleSignIn")
+
+            Button(action: onGoogleSignIn) {
+                HStack(spacing: 8) {
+                    Image(systemName: "g.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Text(PlayDoorCopy14973.googleSignInButton)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .foregroundStyle(DS.textPrimary)
+                .background(
+                    DS.trackBg,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isSigningIn)
+            .accessibilityIdentifier("playDoor14973.googleSignIn")
+
+            if let authErrorMessage, !authErrorMessage.isEmpty {
+                Text(authErrorMessage)
+                    .font(.caption)
+                    .foregroundStyle(DS.danger)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .onTapGesture {
+                        onClearAuthError()
+                    }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(DS.blueReadable, lineWidth: 1.5)
+        )
+        .accessibilityIdentifier("playDoor14973.signInCard")
+    }
+}

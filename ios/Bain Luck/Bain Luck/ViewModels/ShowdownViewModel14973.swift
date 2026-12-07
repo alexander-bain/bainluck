@@ -62,6 +62,7 @@ final class ShowdownViewModel14973: ObservableObject {
     @Published private(set) var guesses: [Int]
     @Published private(set) var history: [[Double]]
     @Published private(set) var seenIds: [String]
+    @Published private(set) var readAt: String?
 
     private let cardsFetcher: CardsFetcher
     private let randomSource: RandomSource
@@ -75,13 +76,15 @@ final class ShowdownViewModel14973: ObservableObject {
         winChanceRounds: Int = ShowdownViewModel14973.defaultMonteCarloRounds,
         seenStore: ShowdownSeenStore14973 = ShowdownSeenStore14973(),
         initialBank: [RodeoCard14919]? = nil,
-        initialPhase: Phase? = nil
+        initialPhase: Phase? = nil,
+        initialReadAt: String? = nil
     ) {
         self.cardsFetcher = cardsFetcher
         self.randomSource = randomSource
         self.winChanceRounds = winChanceRounds
         self.seenStore = seenStore
         self.bank = initialBank ?? []
+        self.readAt = initialReadAt
         self.typedNames = ["", ""]
         self.seats = []
         self.cards = []
@@ -163,6 +166,10 @@ final class ShowdownViewModel14973: ObservableObject {
         typedNames.count > 1
     }
 
+    var numbersReadLine: String? {
+        RodeoRules14919.numbersReadSentence(readAt)
+    }
+
     func guessValue(forSeat seatIndex: Int) -> Int {
         guard seatIndex >= 0 && seatIndex < guesses.count else {
             return ShowdownRules14919.pureLuckGuess
@@ -218,6 +225,7 @@ final class ShowdownViewModel14973: ObservableObject {
                 return
             }
             bank = response.cards
+            readAt = response.readAt
             phase = .setup
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? ShowdownCopy14973.loadErrorFallback
