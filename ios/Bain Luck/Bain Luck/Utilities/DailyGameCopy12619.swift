@@ -284,4 +284,9 @@ enum DailyGameCopy12619 {
     static func publicBoardPageLabel(page: Int, totalPages: Int) -> String {
         "Page \(page) of \(totalPages)"
     }
+
+    // MARK: - Daily Reveal Card Rating (`#15018`)
+    static let cardRatingPrompt = "Was this a good card?"
+    static let cardRatingUpAccessibilityLabel = "Thumbs up card"
+    static let cardRatingDownAccessibilityLabel = "Thumbs down card"
 }
