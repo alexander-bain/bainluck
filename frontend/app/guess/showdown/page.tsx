@@ -329,7 +329,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
 
         <p className="text-sm text-text-secondary" data-testid="showdown-footnote">
           {served
-            ? `A prototype. The numbers on these cards were read at ${readLabel}.`
+            ? `The numbers on these cards were read at ${readLabel}.`
             : `A prototype. The numbers on these cards were read at ${readLabel} and do not update.`}{" "}
           The names and the guesses stay on this device. Games are counted with no name on them.
         </p>

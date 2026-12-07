@@ -11,7 +11,7 @@
 //     an answer that does not come in time: the page deals its own cards and
 //     says when those were read, as before;
 //   • with served cards the page prints when they were read, in Pacific time,
-//     and no longer says the numbers "do not update";
+//     and no longer calls itself a prototype or says the numbers "do not update";
 //   • nothing is dealt before the page knows which cards it deals, and a person
 //     who is not signed in costs the server no read;
 //   • the promises the pages made on their starter bank still hold on it.
@@ -310,8 +310,9 @@ describe("the pages on the served deck", () => {
     expect(SERVED_PROMPTS.has(rodeoPrompt())).toBe(true);
     expect(BANK_PROMPTS.has(rodeoPrompt())).toBe(false);
     const note = byTestId(host, "rodeo-footnote")?.textContent ?? "";
-    expect(note).toContain(`A prototype. The numbers on these cards were read at ${READ_LABEL}.`);
+    expect(note).toContain(`The numbers on these cards were read at ${READ_LABEL}.`);
     expect(note).not.toContain("do not update");
+    expect(note).not.toContain("A prototype");
     expect(note).toContain("saved on this device");
     expect(findBannedCopy(host.textContent, ALL_COPY_BANS)).toEqual([]);
   });
@@ -407,6 +408,7 @@ describe("the pages on the served deck", () => {
     const note = byTestId(host, "showdown-footnote")?.textContent ?? "";
     expect(note).toContain(`read at ${READ_LABEL}.`);
     expect(note).not.toContain("do not update");
+    expect(note).not.toContain("A prototype");
 
     await tap(host, "showdown-start");
     const seen: string[] = [];
