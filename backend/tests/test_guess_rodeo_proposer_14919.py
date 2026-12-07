@@ -195,8 +195,14 @@ def test_rodeo_sub_label_faults_and_subject_screen_call_179():
     assert rodeo_sub_label_faults(good_sub) == []
     assert statement_faults("Dune wins Best Picture at the Oscars", good_sub) == []
 
-    # Disallowed subjects screened before calling model.
+    # Disallowed subjects screened before calling model (with sports-team exemption in both directions).
     assert is_disallowed_rodeo_subject("Next Presidential Election winner") is True
+    assert is_disallowed_rodeo_subject("Senate race winner") is True
+    assert is_disallowed_rodeo_subject("Senate race winner", category="NHL") is True
+    assert is_disallowed_rodeo_subject("US Senator re-election") is True
+    assert is_disallowed_rodeo_subject("Ottawa Senators win the Stanley Cup", category="NHL") is False
+    assert is_disallowed_rodeo_subject("Will the Ottawa Senators beat Boston?", category="NHL") is False
+    assert is_disallowed_rodeo_subject("Ottawa Senators win the Stanley Cup") is False
     assert is_disallowed_rodeo_subject("Russia military action against EU") is True
     assert is_disallowed_rodeo_subject("Middle East ceasefire agreement") is True
     assert is_disallowed_rodeo_subject("Severe earthquake strikes region") is True

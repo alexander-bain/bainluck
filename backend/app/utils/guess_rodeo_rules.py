@@ -435,25 +435,50 @@ _SUB_CLAUSE_VERB_RE = re.compile(
     r"open|opens|opened|close|closes|closed|run|runs|ran|end|ends|ended|"
     r"hold|holds|held|take|takes|took|decide|decides|decided|award|awards|"
     r"cover|covers|need|needs|require|requires|rank|ranks|score|scores|"
-    r"finish|finishes|last|lasts|meet|meets|count|counts|cover|covers)\b",
+    r"finish|finishes|last|lasts|meet|meets|count|counts)\b",
     re.I,
 )
 _HANDED_DISALLOWED_SOURCE_TOKENS: frozenset[str] = frozenset(
     {"memory", "prior", "prior_knowledge", "background", "general_knowledge", "assumed", "none", "unknown"}
 )
 
+_SPORTS_CATEGORY_TOKENS = (
+    "nhl",
+    "hockey",
+    "ncaa",
+    "college",
+    "football",
+    "basketball",
+    "baseball",
+    "mlb",
+    "nfl",
+    "nba",
+    "soccer",
+    "golf",
+    "tennis",
+    "sports",
+    "athletics",
+)
+_EXEMPT_SPORTS_MASCOT_RE = re.compile(
+    r"\b(?:(?:ottawa|belleville)\s+senators|(?:carolina|miami)\s+hurricanes?|"
+    r"(?:austin\s+peay|missouri\s+state)\s+governors?)\b",
+    re.I,
+)
 _RODEO_DISALLOWED_ELECTION_RE = re.compile(
     r"(?:"
     r"\b(?:elections?|primaries|caucus(?:es)?|referendum|ballot|runoff|electoral\s+(?:college|votes?))\b|"
     r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
     r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
     r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
-    r"\b(?:prime\s+minister|chancellor|governor|senators?|congress(?:man|woman|ional)|parliament)\b|"
     r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
     r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
     r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
     r"\b(?:us|u\.s\.)?\s*presidency\b"
     r")",
+    re.I,
+)
+_RODEO_AMBIGUOUS_OFFICEHOLDER_RE = re.compile(
+    r"\b(?:prime\s+minister|chancellor|governors?|senators?|congress(?:man|woman|ional)|parliament)\b",
     re.I,
 )
 _RODEO_DISALLOWED_WAR_RE = re.compile(
@@ -485,15 +510,21 @@ def is_disallowed_rodeo_subject(*texts: str, category: str = "") -> bool:
     cat_low = str(category or "").casefold()
     if not combined:
         return False
-    if _RODEO_DISALLOWED_ELECTION_RE.search(combined) or _RODEO_DISALLOWED_WAR_RE.search(combined):
+    is_sports_category = any(tok in cat_low for tok in _SPORTS_CATEGORY_TOKENS)
+    scrubbed = _EXEMPT_SPORTS_MASCOT_RE.sub(" ", combined)
+    if _RODEO_DISALLOWED_ELECTION_RE.search(scrubbed):
         return True
-    if _RODEO_DISALLOWED_DEATH_DISASTER_RE.search(combined):
-        if re.search(r"\bhurricanes?\b", combined, re.I) and not re.search(
+    if not is_sports_category and _RODEO_AMBIGUOUS_OFFICEHOLDER_RE.search(scrubbed):
+        return True
+    if _RODEO_DISALLOWED_WAR_RE.search(scrubbed):
+        return True
+    if _RODEO_DISALLOWED_DEATH_DISASTER_RE.search(scrubbed):
+        if re.search(r"\bhurricanes?\b", scrubbed, re.I) and not re.search(
             r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
-            combined,
+            scrubbed,
             re.I,
         ):
-            if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
+            if is_sports_category:
                 return False
         return True
     return False
