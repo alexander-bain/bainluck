@@ -1803,6 +1803,111 @@ async def test_hand_written_day_completes_through_real_evening_task_with_recordi
     assert stage_draft.await_count == 1
 
 
+def test_market_series_colon_prefix_and_league_labels_do_not_collide_684a():
+    now = _past_now()
+    details = _past_details()
+    stamp = (now - timedelta(hours=1)).isoformat()
+    details[940001] = _detail_for(940001, [("Yes", 0.34), ("No", 0.66)], stamp=stamp, name="Pro Football: 2025 Champion")
+    details[940002] = _detail_for(940002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Pro Football: MVP")
+    details[940003] = _detail_for(940003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Pro Football: AFC North Winner")
+
+    card_champ = {
+        "kind": "side",
+        "topic": "Sports",
+        "prompt": "Baltimore Ravens win the Pro Football 2025 Champion title",
+        "short": "Ravens win 2025 title",
+        "context": "Single-elimination playoffs follow a 17-game regular season.",
+        "emoji": "🏈",
+        "extras": ["🏆", "🏈"],
+        "source": {"market_id": 940001, "outcome_name": "Yes"},
+    }
+    card_mvp = {
+        "kind": "side",
+        "topic": "Sports",
+        "prompt": "Josh Allen wins the Pro Football MVP trophy",
+        "short": "Josh Allen MVP",
+        "context": "Fifty sports writers cast ranked MVP ballots at season end.",
+        "emoji": "🏈",
+        "extras": ["🏅", "🏈"],
+        "source": {"market_id": 940002, "outcome_name": "Yes"},
+    }
+    r_ok: list[str] = []
+    assert validate_written_card(card_champ, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), reasons_out=r_ok), r_ok
+    keys = _card_subject_keys(card_champ, details)
+    assert "pro football" not in keys
+    assert "baltimore ravens" in keys
+    r_ok2: list[str] = []
+    assert validate_written_card(
+        card_mvp,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+        used_market_ids={940001},
+        used_subject_keys=keys,
+        reasons_out=r_ok2,
+    ), r_ok2
+
+    same_team = {
+        "kind": "side",
+        "topic": "Sports",
+        "prompt": "Baltimore Ravens win the AFC North title",
+        "short": "Ravens AFC North",
+        "context": "Four teams play twice each inside the division.",
+        "emoji": "🏈",
+        "extras": ["🏆", "🏈"],
+        "source": {"market_id": 940003, "outcome_name": "Yes"},
+    }
+    r_dup: list[str] = []
+    assert not validate_written_card(
+        same_team,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+        used_market_ids={940001, 940002},
+        used_subject_keys=keys | _card_subject_keys(card_mvp, details),
+        reasons_out=r_dup,
+    )
+    assert r_dup == ["duplicate_day_subject"]
+
+
+def test_plural_and_count_threshold_outcome_grounding_684a():
+    now = _past_now()
+    details = _past_details()
+    stamp = (now - timedelta(hours=1)).isoformat()
+    details[940010] = _detail_for(
+        940010,
+        [("1+ championships", 0.38), ("No", 0.62)],
+        stamp=stamp,
+        name="Oklahoma City Thunder: Championships before Jul 1, 2026",
+        resolution_date="2026-07-01T00:00:00+00:00",
+    )
+    good_card = {
+        "kind": "side",
+        "topic": "Sports",
+        "prompt": "Oklahoma City Thunder wins a championship before July 2026",
+        "short": "Thunder win championship by July 2026",
+        "context": "The NBA Finals conclude every June after four playoff rounds.",
+        "emoji": "🏀",
+        "extras": ["🏆", "🏀"],
+        "source": {"market_id": 940010, "outcome_name": "1+ championships"},
+    }
+    r_ok: list[str] = []
+    assert validate_written_card(good_card, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), reasons_out=r_ok), r_ok
+
+    unrelated_card = dict(
+        good_card,
+        prompt="SpaceX launches Starship this autumn",
+        short="SpaceX Starship launch",
+    )
+    r_bad: list[str] = []
+    assert not validate_written_card(unrelated_card, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), reasons_out=r_bad)
+    assert r_bad == ["outcome_not_grounded"]
+
+
 def test_writer_brief_has_no_percent_figures_or_leaky_bad_examples_684a():
     from app.utils.guess_daily_writer import WRITER_BRIEF_PATH, _CONTEXT_LEAN_RE
 

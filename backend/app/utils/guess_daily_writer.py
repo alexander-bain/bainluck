@@ -830,6 +830,12 @@ _SUBJECT_GENERIC_MULTIWORD_PHRASES: frozenset[str] = frozenset(
         "album of the year",
         "song of the year",
         "game of the year",
+        "pro football",
+        "pro basketball",
+        "college football",
+        "college basketball",
+        "pro hockey",
+        "pro baseball",
     }
 )
 
@@ -862,7 +868,12 @@ def _card_subject_keys(
         for mid in _referenced_market_ids(template):
             detail = market_details.get(mid)
             if isinstance(detail, Mapping) and detail.get("name"):
-                texts.append(str(detail["name"]))
+                raw_mkt_name = str(detail["name"]).strip()
+                # Ignore leading series label before ':' (e.g. "Pro Football: 2027 Champion").
+                if ":" in raw_mkt_name:
+                    raw_mkt_name = raw_mkt_name.split(":", 1)[1].strip()
+                if raw_mkt_name:
+                    texts.append(raw_mkt_name)
 
     keys: set[str] = set()
     # Multi-word capitalized proper-name spans only (`\bWord1 Word2...\b`).
@@ -1089,25 +1100,51 @@ def _distinctive_words(text: str) -> set[str]:
     return words
 
 
+_COUNT_OR_THRESHOLD_OUTCOME_RE = re.compile(
+    r"^\s*(?:[<>≤≥]?\s*\d+(?:\.\d+)?\s*\+?|\d+(?:\.\d+)?\s*(?:\+|or\s+(?:more|higher|greater|less|fewer|lower)|to\s+\d+|-\s*\d+))\b",
+    re.IGNORECASE,
+)
+_SIBILANT_ES_RE = re.compile(r"(?:ch|sh|x|z|ss|o)es$")
+
+
+def _fold_plural_variants(words: set[str]) -> set[str]:
+    """Return `words` plus trailing 'es'/'s'-folded singular stems for comparison."""
+    folded = set(words)
+    for w in words:
+        if len(w) <= 3 or w.endswith(("ss", "us", "is")):
+            continue
+        if _SIBILANT_ES_RE.search(w):
+            folded.add(w[:-2])
+        elif w.endswith("s"):
+            folded.add(w[:-1])
+    return folded
+
+
+def _is_count_or_threshold_outcome(outcome_name: str) -> bool:
+    return bool(_THRESHOLD_MARKER_RE.search(outcome_name) or _COUNT_OR_THRESHOLD_OUTCOME_RE.search(outcome_name))
+
+
 def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> bool:
     low_text = str(text or "").casefold()
     oname = str(outcome_name or "").strip()
     if not oname:
         return False
     is_yes_no = oname.casefold() in _YES_NO_OUTCOMES
-    if not is_yes_no:
-        out_words = _distinctive_words(oname)
-        text_words = set(re.findall(r"[a-z0-9]+", low_text))
+    text_words = _fold_plural_variants(set(re.findall(r"[a-z0-9]+", low_text)))
+    if not is_yes_no and not _is_count_or_threshold_outcome(oname):
+        out_words = _fold_plural_variants(_distinctive_words(oname))
         if out_words:
             return any(w in text_words for w in out_words)
         return oname.casefold() in low_text
 
-    # Binary Yes/No outcomes: prompt/label must carry distinctive words from the market question/name.
-    mkt_words = _distinctive_words(market_name)
-    if not mkt_words:
+    # Binary Yes/No and count/threshold outcomes: ground against market words (+ count noun if any).
+    target_words = _distinctive_words(market_name)
+    if not is_yes_no:
+        target_words = target_words | _distinctive_words(oname)
+    target_words = _fold_plural_variants(target_words)
+    if not target_words:
         return True
-    text_words = set(re.findall(r"[a-z0-9]+", low_text))
-    return any(w in text_words for w in mkt_words)
+    return any(w in text_words for w in target_words)
 
 
 def _check_date_grounding_for_text(
@@ -2143,8 +2180,8 @@ async def load_candidate_markets_for_writer(
         bind = db.get_bind() if hasattr(db, "get_bind") else None
         if bind is not None and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
             await db.execute(text("SET LOCAL statement_timeout = '8000'"))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("guess_daily_writer_pool statement_timeout_skipped err=%s", type(exc).__name__)
 
     kind_expr = func.coalesce(
         func.nullif(func.trim(FuturesMarket.llm_sport_category), ""),
