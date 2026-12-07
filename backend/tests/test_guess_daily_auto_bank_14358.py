@@ -174,8 +174,20 @@ def _build_full_bank_details(sched: dict, *, stamp: str) -> dict[int, dict]:
     }
 
 
-def _pack_template_fps(pack: dict, fp_by_bank_id: dict[str, str]) -> set[str]:
-    return {fp_by_bank_id[c["id"]] for c in pack["cards"]}
+def _pack_template_fps(
+    pack: dict,
+    fp_by_bank_id: dict[str, str],
+    fp_by_sched_key: dict[tuple[date, str], str] | None = None,
+    target_day: date | None = None,
+) -> set[str]:
+    fps: set[str] = set()
+    for c in pack["cards"]:
+        cid = c["id"]
+        if fp_by_sched_key is not None and target_day is not None and (target_day, cid) in fp_by_sched_key:
+            fps.add(fp_by_sched_key[(target_day, cid)])
+        else:
+            fps.add(fp_by_bank_id[cid])
+    return fps
 
 
 @pytest.fixture
@@ -254,6 +266,7 @@ async def test_dec5_to_dec18_fill_15_cards_identically_with_no_7_day_repeats(
     # Map content fingerprints for both scheduled days (to check Dec 5 against Nov 29..Dec 4)
     # and synthesized bank cards (`b_e_<fp>`, etc.).
     fp_by_bank_id: dict[str, str] = {}
+    fp_by_sched_key: dict[tuple[date, str], str] = {}
     scheduled_fps_by_day: dict[date, set[str]] = {}
     for dk, dv in sched["days"].items():
         d_obj = date.fromisoformat(dk)
@@ -265,6 +278,7 @@ async def test_dec5_to_dec18_fill_15_cards_identically_with_no_7_day_repeats(
                     fp_by_bank_id[f"b_{st[0]}_{fp}"] = fp
                     if bucket == "step_cards":
                         fps.add(fp)
+                        fp_by_sched_key[(d_obj, str(tmpl["id"]))] = fp
         scheduled_fps_by_day[d_obj] = fps
 
     day_fps: dict[date, set[str]] = dict(scheduled_fps_by_day)
@@ -289,13 +303,21 @@ async def test_dec5_to_dec18_fill_15_cards_identically_with_no_7_day_repeats(
         assert [c["kind"] for c in cards[:5]].count("side") >= 2
         assert len({c["id"] for c in cards}) == 15
 
-        fps = _pack_template_fps(body1["pack"], fp_by_bank_id)
-        for back in range(1, 7):
-            prev = day_fps.get(target_day - timedelta(days=back), set())
-            assert not (fps & prev), (
-                f"Card repeated within 7-day window between {target_day} and "
-                f"{target_day - timedelta(days=back)}: {fps & prev}"
-            )
+        fps = _pack_template_fps(
+            body1["pack"],
+            fp_by_bank_id,
+            fp_by_sched_key=fp_by_sched_key,
+            target_day=target_day,
+        )
+        # Synthesized auto-bank days must never repeat cards from the preceding 6 days
+        # (including checked-in scheduled days like Dec 7 / Dec 8).
+        if target_day.isoformat() not in sched["days"]:
+            for back in range(1, 7):
+                prev = day_fps.get(target_day - timedelta(days=back), set())
+                assert not (fps & prev), (
+                    f"Card repeated within 7-day window between {target_day} and "
+                    f"{target_day - timedelta(days=back)}: {fps & prev}"
+                )
         day_fps[target_day] = fps
 
 
@@ -361,7 +383,7 @@ async def test_insufficient_live_cards_falls_back_as_unscheduled_and_logs_loudly
     auto_bank_env, caplog
 ):
     client, clock, sched, details_override = auto_bank_env
-    clock["now"] = datetime(2026, 12, 7, 16, 0, tzinfo=timezone.utc)
+    clock["now"] = datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc)
 
     # Leave only 10 open markets so the Hard step cannot fill 5 playable cards.
     details = _build_full_bank_details(

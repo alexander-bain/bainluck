@@ -3455,6 +3455,1031 @@
           }
         ]
       }
+    },
+    "2026-12-07": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "extras": [
+              "🔁",
+              "🏆"
+            ],
+            "prompt": "Patrick Mahomes is the NFL’s Comeback Player of the Year",
+            "short": "Mahomes is Comeback Player of the Year",
+            "context": "The award goes to a player who bounces back from an injury or a down year. It is handed out in February.",
+            "source": {
+              "market_id": 15203993,
+              "outcome_name": "Patrick Mahomes"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "🏆",
+            "prompt": "Which is more likely?",
+            "short": "Julianne Moore wins the Oscar, or Ella Langley wins the Grammy",
+            "context": "Moore already has one Oscar, for Still Alice. Langley is a country singer from Alabama.",
+            "options": [
+              {
+                "market_id": 5869748,
+                "outcome_name": "Julianne Moore",
+                "label": "Julianne Moore wins the Oscar for best actress",
+                "short": "Moore wins the Oscar",
+                "emoji": "🎬"
+              },
+              {
+                "market_id": 56775571,
+                "outcome_name": "Ella Langley",
+                "label": "Ella Langley wins the Grammy for best new artist",
+                "short": "Langley wins the Grammy",
+                "emoji": "🤠"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🚀",
+            "extras": [
+              "🔴",
+              "👨‍🚀"
+            ],
+            "prompt": "Elon Musk visits Mars in his lifetime",
+            "short": "Musk makes it to Mars",
+            "context": "Musk started SpaceX in 2002 to get people to Mars. Nobody has been there yet.",
+            "source": {
+              "market_id": 108218,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "⛳",
+            "prompt": "Which is more likely?",
+            "short": "A major in 2027: Scottie Scheffler wins one, or Rory McIlroy does",
+            "context": "Golf has four majors a year: the Masters, the PGA Championship, the U.S. Open and the Open.",
+            "options": [
+              {
+                "market_id": 56775495,
+                "outcome_name": "Scottie Scheffler",
+                "label": "Scottie Scheffler wins a major in 2027",
+                "short": "Scheffler wins one",
+                "emoji": "🇺🇸"
+              },
+              {
+                "market_id": 56775495,
+                "outcome_name": "Rory McIlroy",
+                "label": "Rory McIlroy wins a major in 2027",
+                "short": "McIlroy wins one",
+                "emoji": "☘️"
+              }
+            ]
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🐝",
+            "extras": [
+              "🎤",
+              "🏟️"
+            ],
+            "prompt": "Beyoncé performs in the Super Bowl halftime show in February",
+            "short": "Beyoncé at the halftime show",
+            "context": "JAY-Z is in the show. He and Beyoncé have been married since 2008.",
+            "source": {
+              "market_id": 56775565,
+              "outcome_name": "Beyoncé"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🤖",
+            "extras": [
+              "📈",
+              "🔔"
+            ],
+            "prompt": "OpenAI’s shares start trading on the stock market by June 30, 2027",
+            "short": "OpenAI goes public by June",
+            "context": "OpenAI makes ChatGPT. A company goes public when anyone can buy its shares.",
+            "source": {
+              "market_id": 113184,
+              "outcome_name": "June 30, 2027"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m2",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "extras": [
+              "🇪🇸",
+              "🏆"
+            ],
+            "prompt": "Carlos Alcaraz wins at least two Grand Slam titles in 2027",
+            "short": "Alcaraz wins two Grand Slams",
+            "context": "Tennis has four Grand Slams a year. Alcaraz won two of them in 2025.",
+            "source": {
+              "market_id": 66937562,
+              "outcome_name": "2+ Grand Slam wins"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🏜️",
+            "extras": [
+              "🪱",
+              "🏆"
+            ],
+            "prompt": "Dune: Part Three wins the Oscar for best visual effects",
+            "short": "Dune wins the effects Oscar",
+            "context": "The first two Dune movies both won this Oscar. The ceremony is in March.",
+            "source": {
+              "market_id": 58519936,
+              "outcome_name": "Dune: Part Three"
+            },
+            "answer_slot": 3
+          },
+          {
+            "id": "m4",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "independent": false,
+            "market_id": 181,
+            "prompt": "Which team wins college football’s national championship?",
+            "short": "College football’s champion",
+            "context": "Twelve teams make the playoff. The title game is in January.",
+            "options": [
+              {
+                "outcome_name": "Georgia",
+                "label": "Georgia",
+                "short": "Georgia",
+                "emoji": "🐶"
+              },
+              {
+                "outcome_name": "Notre Dame",
+                "label": "Notre Dame",
+                "short": "Notre Dame",
+                "emoji": "☘️"
+              },
+              {
+                "outcome_name": "Texas",
+                "label": "Texas",
+                "short": "Texas",
+                "emoji": "🤘"
+              },
+              {
+                "outcome_name": "Miami (FL)",
+                "label": "Miami",
+                "short": "Miami",
+                "emoji": "🌴"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "💿",
+            "independent": false,
+            "market_id": 58495138,
+            "prompt": "Which album wins the Grammy for album of the year?",
+            "short": "Album of the year",
+            "context": "The Grammys are in February. Eight albums are up for album of the year.",
+            "options": [
+              {
+                "outcome_name": "Lux",
+                "label": "Lux, by Rosalía",
+                "short": "Rosalía",
+                "emoji": "🕊️"
+              },
+              {
+                "outcome_name": "you seem pretty sad for a girl so in love",
+                "label": "you seem pretty sad for a girl so in love, by Olivia Rodrigo",
+                "short": "Olivia Rodrigo",
+                "emoji": "💜"
+              },
+              {
+                "outcome_name": "This Music May Contain Hope",
+                "label": "This Music May Contain Hope, by Raye",
+                "short": "Raye",
+                "emoji": "🎺"
+              },
+              {
+                "outcome_name": "The Life of a Showgirl",
+                "label": "The Life of a Showgirl, by Taylor Swift",
+                "short": "Taylor Swift",
+                "emoji": "💎"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "👽",
+            "extras": [
+              "🏀",
+              "🏆"
+            ],
+            "prompt": "Victor Wembanyama wins the NBA’s MVP award",
+            "short": "Wembanyama is MVP",
+            "context": "Wembanyama plays for San Antonio. The award is voted on when the regular season ends in April.",
+            "roastHigh": "{n} said {g}%. {n} {has} already cleared a shelf for him.",
+            "roastLow": "{n} said {g}%. He can block that from where he is standing.",
+            "source": {
+              "market_id": 52755650,
+              "outcome_name": "Victor Wembanyama"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🎲",
+            "extras": [
+              "🌴",
+              "🍅"
+            ],
+            "prompt": "The new Jumanji movie scores above 65 with critics on Rotten Tomatoes",
+            "short": "Jumanji scores above 65 with critics",
+            "context": "The score is the share of critics who liked the movie. Dwayne Johnson and Kevin Hart are back.",
+            "roastHigh": "{n} said {g}%. {n} {has} been stuck in the game since 1995.",
+            "roastLow": "{n} said {g}%. {n} {is} rooting for the jungle to lose.",
+            "source": {
+              "market_id": 67804441,
+              "outcome_name": "Above 65"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🏔️",
+            "extras": [
+              "❄️",
+              "📏"
+            ],
+            "prompt": "Mammoth Mountain’s snowfall total passes 95 inches by December 24",
+            "short": "95 inches of snow at Mammoth",
+            "context": "Mammoth is a ski resort in California’s Sierra Nevada. Its total has already passed 65 inches.",
+            "roastHigh": "{n} said {g}%. {n} {has} the skis waxed and the car packed.",
+            "roastLow": "{n} said {g}%. {n} {is} wearing shorts to the lodge.",
+            "source": {
+              "market_id": 67804432,
+              "outcome_name": "Above 95 inches"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "⚾",
+            "extras": [
+              "💙",
+              "🏆"
+            ],
+            "prompt": "The Los Angeles Dodgers win the 2027 World Series",
+            "short": "Dodgers win the 2027 World Series",
+            "context": "The Dodgers won the World Series in 2024 and 2025. Thirty teams start the season.",
+            "roastHigh": "{n} said {g}%. {n} think{s} the other 29 teams are there to watch.",
+            "roastLow": "{n} said {g}%. {n} should not say that in Los Angeles.",
+            "source": {
+              "market_id": 68100971,
+              "outcome_name": "Los Angeles Dodgers"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🏅",
+            "extras": [
+              "🌴",
+              "📅"
+            ],
+            "prompt": "The 2028 Olympics in Los Angeles go ahead as scheduled",
+            "short": "The LA Olympics run on schedule",
+            "context": "The opening ceremony is set for July 14, 2028. Los Angeles hosted in 1932 and 1984.",
+            "roastHigh": "{n} said {g}%. {n} {has} already picked an outfit for the opening ceremony.",
+            "roastLow": "{n} said {g}%. {n} {has} seen Los Angeles traffic.",
+            "source": {
+              "market_id": 56762760,
+              "outcome_name": "Yes"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏒",
+            "extras": [
+              "🛢️",
+              "🏆"
+            ],
+            "prompt": "Connor McDavid wins the NHL’s MVP award",
+            "short": "McDavid is the NHL’s MVP",
+            "context": "McDavid plays for the Edmonton Oilers. The MVP award, the Hart Trophy, is handed out in June.",
+            "source": {
+              "market_id": 52755679,
+              "outcome_name": "Connor McDavid"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "extras": [
+              "🇷🇸",
+              "👋"
+            ],
+            "prompt": "Novak Djokovic retires before the 2028 tennis season",
+            "short": "Djokovic retires before 2028",
+            "context": "Djokovic turns 40 in May 2027. He turned professional in 2003.",
+            "source": {
+              "market_id": 25922484,
+              "outcome_name": "Before the 2028 season"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "prompt": "Which is more likely?",
+            "short": "A division title: the Giants in the NFC East, or the Bears in the NFC North",
+            "context": "Each division has four teams. The regular season ends in early January.",
+            "options": [
+              {
+                "market_id": 53674,
+                "outcome_name": "New York Giants",
+                "label": "The New York Giants win the NFC East",
+                "short": "Giants win the East",
+                "emoji": "🗽"
+              },
+              {
+                "market_id": 53673,
+                "outcome_name": "Chicago",
+                "label": "The Chicago Bears win the NFC North",
+                "short": "Bears win the North",
+                "emoji": "🐻"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "⛳",
+            "extras": [
+              "🇪🇺",
+              "🏆"
+            ],
+            "prompt": "Europe wins the 2027 Ryder Cup",
+            "short": "Europe wins the Ryder Cup",
+            "context": "The 2027 Ryder Cup is at Adare Manor in Ireland. Europe won in 2023 and 2025.",
+            "source": {
+              "market_id": 59703247,
+              "outcome_name": "Europe"
+            }
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "independent": false,
+            "market_id": 68948333,
+            "prompt": "Which team wins the women’s college basketball championship in 2027?",
+            "short": "Women’s college basketball champion",
+            "context": "Sixty-eight teams make the tournament. The title game is in April.",
+            "options": [
+              {
+                "outcome_name": "South Carolina",
+                "label": "South Carolina",
+                "short": "South Carolina",
+                "emoji": "🐔"
+              },
+              {
+                "outcome_name": "UConn",
+                "label": "UConn",
+                "short": "UConn",
+                "emoji": "🐺"
+              },
+              {
+                "outcome_name": "LSU",
+                "label": "LSU",
+                "short": "LSU",
+                "emoji": "🐯"
+              },
+              {
+                "outcome_name": "USC",
+                "label": "USC",
+                "short": "USC",
+                "emoji": "✌️"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "extras": [
+              "🟠",
+              "🏆"
+            ],
+            "prompt": "Illinois wins the 2027 men’s college basketball championship",
+            "short": "Illinois wins the men’s title",
+            "context": "Sixty-eight teams make the tournament. Illinois has never won it.",
+            "roastHigh": "{n} said {g}%. {n} {has} the orange and blue face paint on already.",
+            "roastLow": "{n} said {g}%. {n} should not say that in Champaign.",
+            "source": {
+              "market_id": 9459614,
+              "outcome_name": "Illinois"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "extras": [
+              "🇸🇮",
+              "📊"
+            ],
+            "prompt": "Luka Dončić leads the NBA in points per game",
+            "short": "Luka leads the NBA in scoring",
+            "context": "The scoring title is settled when the regular season ends in April. Dončić won it in 2024.",
+            "roastHigh": "{n} said {g}%. {n} think{s} nobody else is allowed to shoot.",
+            "roastLow": "{n} said {g}%. Luka just made a step-back three about it.",
+            "source": {
+              "market_id": 65521771,
+              "outcome_name": "Luka Dončić"
+            }
+          }
+        ]
+      }
+    },
+    "2026-12-08": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "extras": [
+              "🏆",
+              "🌉"
+            ],
+            "prompt": "Brock Purdy is the NFL’s Most Valuable Player this season",
+            "short": "Purdy is the NFL’s MVP",
+            "context": "Purdy was the very last pick of the 2022 draft. The award is announced in February.",
+            "source": {
+              "market_id": 7585490,
+              "outcome_name": "Brock Purdy"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "prompt": "Which is more likely?",
+            "short": "The Australian Open: Carlos Alcaraz wins the men’s title, or Aryna Sabalenka wins the women’s",
+            "context": "Alcaraz is 23 and from Spain. Sabalenka won this tournament in 2023 and 2024. It starts in January.",
+            "options": [
+              {
+                "market_id": 72081895,
+                "outcome_name": "Carlos Alcaraz",
+                "label": "Carlos Alcaraz wins the men’s Australian Open",
+                "short": "Alcaraz wins the men’s title",
+                "emoji": "🇪🇸"
+              },
+              {
+                "market_id": 72081893,
+                "outcome_name": "Aryna Sabalenka",
+                "label": "Aryna Sabalenka wins the women’s Australian Open",
+                "short": "Sabalenka wins the women’s title",
+                "emoji": "🐅"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🕷️",
+            "extras": [
+              "🎬",
+              "🍿"
+            ],
+            "prompt": "Spider-Man: Brand New Day is the highest-grossing movie of 2026",
+            "short": "Spider-Man is 2026’s biggest movie",
+            "context": "It opened in the summer. Avengers: Doomsday opens in December.",
+            "source": {
+              "market_id": 113355,
+              "outcome_name": "Spider-Man: Brand New Day"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "versus",
+            "topic": "Odd stuff",
+            "emoji": "⏳",
+            "prompt": "Which is more likely?",
+            "short": "By 2030: Max Verstappen retires, or a Chicago team wins a title",
+            "context": "Verstappen is 29 and won his first Formula 1 title in 2021. The Bears’ one Super Bowl win came in 1986.",
+            "options": [
+              {
+                "market_id": 8061950,
+                "outcome_name": "Before the 2030 season",
+                "label": "Max Verstappen retires from Formula 1 before the 2030 season",
+                "short": "Verstappen retires",
+                "emoji": "🏎️"
+              },
+              {
+                "market_id": 52755545,
+                "outcome_name": "1+ championships",
+                "label": "A Chicago team wins a championship before July 2030",
+                "short": "Chicago wins a title",
+                "emoji": "🌬️"
+              }
+            ]
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🌕",
+            "extras": [
+              "👩‍🚀",
+              "🚀"
+            ],
+            "prompt": "NASA lands on the moon before 2029",
+            "short": "NASA is back on the moon before 2029",
+            "context": "Nobody has walked on the moon since December 1972. NASA’s program to go back is called Artemis.",
+            "source": {
+              "market_id": 109473,
+              "outcome_name": "Before 2029"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🦬",
+            "extras": [
+              "🏈",
+              "🏆"
+            ],
+            "prompt": "The Buffalo Bills win the Super Bowl",
+            "short": "The Bills win the Super Bowl",
+            "context": "Buffalo has reached four Super Bowls, from 1991 to 1994, and lost all four.",
+            "source": {
+              "market_id": 129037,
+              "outcome_name": "Buffalo Bills"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m2",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎭",
+            "extras": [
+              "🏆",
+              "🎬"
+            ],
+            "prompt": "John Malkovich wins the Oscar for best actor",
+            "short": "Malkovich wins best actor",
+            "context": "Malkovich has two Oscar nominations and no wins. The ceremony is in March.",
+            "source": {
+              "market_id": 5869749,
+              "outcome_name": "John Malkovich"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "☄️",
+            "extras": [
+              "🔭",
+              "🌌"
+            ],
+            "prompt": "Astronomers confirm a new visitor from another star system before 2027",
+            "short": "A new interstellar visitor this year",
+            "context": "Only three such objects have ever been confirmed, the last one in 2025.",
+            "source": {
+              "market_id": 109599,
+              "outcome_name": "Yes"
+            },
+            "answer_slot": 0
+          },
+          {
+            "id": "m4",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "independent": false,
+            "market_id": 20569230,
+            "prompt": "Which team wins the NBA title?",
+            "short": "The NBA’s champion",
+            "context": "Thirty teams started the season. The Finals are in June.",
+            "options": [
+              {
+                "outcome_name": "San Antonio Spurs",
+                "label": "San Antonio Spurs",
+                "short": "Spurs",
+                "emoji": "🤠"
+              },
+              {
+                "outcome_name": "Oklahoma City Thunder",
+                "label": "Oklahoma City Thunder",
+                "short": "Thunder",
+                "emoji": "⚡"
+              },
+              {
+                "outcome_name": "Boston Celtics",
+                "label": "Boston Celtics",
+                "short": "Celtics",
+                "emoji": "☘️"
+              },
+              {
+                "outcome_name": "New York Knicks",
+                "label": "New York Knicks",
+                "short": "Knicks",
+                "emoji": "🗽"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🍸",
+            "independent": false,
+            "market_id": 108263,
+            "prompt": "Which actress is cast as the Bond girl in the next James Bond film?",
+            "short": "The next Bond girl",
+            "context": "Denis Villeneuve, who made the Dune films, is directing the next James Bond film.",
+            "options": [
+              {
+                "outcome_name": "Margaret Qualley",
+                "label": "Margaret Qualley",
+                "short": "Qualley",
+                "emoji": "🎬"
+              },
+              {
+                "outcome_name": "Zendaya",
+                "label": "Zendaya",
+                "short": "Zendaya",
+                "emoji": "🌟"
+              },
+              {
+                "outcome_name": "Florence Pugh",
+                "label": "Florence Pugh",
+                "short": "Pugh",
+                "emoji": "🎭"
+              },
+              {
+                "outcome_name": "Anya Taylor-Joy",
+                "label": "Anya Taylor-Joy",
+                "short": "Taylor-Joy",
+                "emoji": "♟️"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🌀",
+            "extras": [
+              "🏒",
+              "🏆"
+            ],
+            "prompt": "The Carolina Hurricanes win the Stanley Cup",
+            "short": "The Hurricanes win the Stanley Cup",
+            "context": "The Hurricanes play in Raleigh, North Carolina. Sixteen of the NHL’s 32 teams make the playoffs.",
+            "roastHigh": "{n} said {g}%. {n} {has} already booked the parade route.",
+            "roastLow": "{n} said {g}%. The forecast in Raleigh is stormier than that.",
+            "source": {
+              "market_id": 35961638,
+              "outcome_name": "Carolina Hurricanes"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🎬",
+            "extras": [
+              "🏆",
+              "⛵"
+            ],
+            "prompt": "Christopher Nolan wins the Oscar for best director",
+            "short": "Nolan wins best director",
+            "context": "His new film is The Odyssey, from Homer’s poem. He won this Oscar once before, for Oppenheimer.",
+            "roastHigh": "{n} said {g}%. {n} {has} the speech written already.",
+            "roastLow": "{n} said {g}%. Odysseus took ten years to get home, too.",
+            "source": {
+              "market_id": 58519933,
+              "outcome_name": "Christopher Nolan"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🚀",
+            "extras": [
+              "🛰️",
+              "🔥"
+            ],
+            "prompt": "SpaceX makes more than 140 launches in 2026",
+            "short": "More than 140 SpaceX launches",
+            "context": "That would be a launch about every two and a half days, all year.",
+            "roastHigh": "{n} said {g}%. {n} {is} counting down out loud.",
+            "roastLow": "{n} said {g}%. Somebody has not looked up lately.",
+            "source": {
+              "market_id": 109529,
+              "outcome_name": "Above 140"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🏹",
+            "extras": [
+              "🏈",
+              "🏆"
+            ],
+            "prompt": "The Kansas City Chiefs win the AFC this season",
+            "short": "The Chiefs win the AFC",
+            "context": "The AFC’s champion plays in the Super Bowl. Sixteen teams start the season with a chance.",
+            "roastHigh": "{n} said {g}%. {n} {has} a red jersey for every day of the week.",
+            "roastLow": "{n} said {g}%. Nobody tell Kansas City.",
+            "source": {
+              "market_id": 31616,
+              "outcome_name": "Kansas City"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "⚾",
+            "extras": [
+              "🗽",
+              "🏟️"
+            ],
+            "prompt": "The New York Yankees reach the 2027 World Series",
+            "short": "The Yankees reach the World Series",
+            "context": "To get there a team has to win the American League, which has 15 teams.",
+            "roastHigh": "{n} said {g}%. {n} {has} pinstripes in the closet.",
+            "roastLow": "{n} said {g}%. The Bronx would like a word.",
+            "source": {
+              "market_id": 68954932,
+              "outcome_name": "Yes"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏒",
+            "extras": [
+              "🍁",
+              "🥇"
+            ],
+            "prompt": "Canada wins hockey’s World Juniors",
+            "short": "Canada wins the World Juniors",
+            "context": "It is the under-20 world championship, played over the holidays. Canada has won it more often than any other country.",
+            "source": {
+              "market_id": 65702533,
+              "outcome_name": "Canada"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🌡️",
+            "extras": [
+              "☀️",
+              "🌍"
+            ],
+            "prompt": "2026 goes down as the hottest year on record",
+            "short": "2026 is the hottest year on record",
+            "context": "The record belongs to 2024. The final numbers come out in January.",
+            "source": {
+              "market_id": 109358,
+              "outcome_name": "Hottest"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "prompt": "Which is more likely?",
+            "short": "First place in the regular season: Illinois in the Big Ten, or Florida in the SEC",
+            "context": "Illinois plays in the Big Ten and Florida in the SEC. Each league’s regular season ends in March.",
+            "options": [
+              {
+                "market_id": 56775520,
+                "outcome_name": "Illinois",
+                "label": "Illinois finishes first in the Big Ten’s regular season",
+                "short": "Illinois tops the Big Ten",
+                "emoji": "🟧"
+              },
+              {
+                "market_id": 55674228,
+                "outcome_name": "Florida",
+                "label": "Florida finishes first in the SEC’s regular season",
+                "short": "Florida tops the SEC",
+                "emoji": "🐊"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🧢",
+            "extras": [
+              "🏈",
+              "🏆"
+            ],
+            "prompt": "Kyle Shanahan is the NFL’s Coach of the Year",
+            "short": "Shanahan is Coach of the Year",
+            "context": "Shanahan has coached the San Francisco 49ers since 2017. The award is announced in February.",
+            "source": {
+              "market_id": 8122712,
+              "outcome_name": "Kyle Shanahan"
+            },
+            "answer_slot": 3
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "independent": false,
+            "market_id": 31615,
+            "prompt": "Which team wins the NFC?",
+            "short": "The NFC’s champion",
+            "context": "The NFC’s champion plays in the Super Bowl. Sixteen teams start the season with a chance.",
+            "options": [
+              {
+                "outcome_name": "San Francisco",
+                "label": "San Francisco 49ers",
+                "short": "49ers",
+                "emoji": "🌉"
+              },
+              {
+                "outcome_name": "Chicago",
+                "label": "Chicago Bears",
+                "short": "Bears",
+                "emoji": "🐻"
+              },
+              {
+                "outcome_name": "Minnesota",
+                "label": "Minnesota Vikings",
+                "short": "Vikings",
+                "emoji": "⚔️"
+              },
+              {
+                "outcome_name": "Detroit",
+                "label": "Detroit Lions",
+                "short": "Lions",
+                "emoji": "🦁"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "😈",
+            "extras": [
+              "🏀",
+              "🏆"
+            ],
+            "prompt": "Duke finishes first in the ACC’s regular season",
+            "short": "Duke tops the ACC",
+            "context": "Duke plays in the ACC, which has 18 teams. The regular season ends in March.",
+            "roastHigh": "{n} said {g}%. {n} {has} a tent in line outside the arena.",
+            "roastLow": "{n} said {g}%. Durham has noticed.",
+            "source": {
+              "market_id": 56775528,
+              "outcome_name": "Duke"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "❄️",
+            "extras": [
+              "🌬️",
+              "🏙️"
+            ],
+            "prompt": "Chicago gets more than 4 inches of snow in December",
+            "short": "More than 4 inches of snow in Chicago",
+            "context": "The count is for the whole month of December.",
+            "roastHigh": "{n} said {g}%. {n} {has} the shovel by the door.",
+            "roastLow": "{n} said {g}%. {n} {has} not met a Chicago winter.",
+            "source": {
+              "market_id": 65536374,
+              "outcome_name": "Above 4 inches"
+            }
+          }
+        ]
+      }
     }
   }
 }

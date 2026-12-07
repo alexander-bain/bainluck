@@ -255,12 +255,16 @@ async def test_failed_writer_stages_reason_for_morning_fallback_heartbeat_log_an
         bank_details = _build_full_bank_details(
             sched, stamp=(now_morning - timedelta(hours=1)).isoformat()
         )
+        fallback_sched = {
+            **sched,
+            "days": {k: v for k, v in sched["days"].items() if k != target_day.isoformat()},
+        }
         orig_freeze = gd_mod.get_or_freeze_daily_edition
         monkeypatch.setattr(
             guess_tasks,
             "get_or_freeze_daily_edition",
             lambda db, req_day, now_utc=None: orig_freeze(
-                db, req_day, now_utc=now_utc, schedule=sched, market_details=bank_details
+                db, req_day, now_utc=now_utc, schedule=fallback_sched, market_details=bank_details
             ),
         )
 
@@ -367,12 +371,16 @@ async def test_no_client_night_stages_reason_for_morning_fallback_and_preserves_
         bank_details = _build_full_bank_details(
             sched, stamp=(now_morning - timedelta(hours=1)).isoformat()
         )
+        fallback_sched = {
+            **sched,
+            "days": {k: v for k, v in sched["days"].items() if k != target_day.isoformat()},
+        }
         orig_freeze = gd_mod.get_or_freeze_daily_edition
         monkeypatch.setattr(
             guess_tasks,
             "get_or_freeze_daily_edition",
             lambda db, req_day, now_utc=None: orig_freeze(
-                db, req_day, now_utc=now_utc, schedule=sched, market_details=bank_details
+                db, req_day, now_utc=now_utc, schedule=fallback_sched, market_details=bank_details
             ),
         )
         monkeypatch.setattr(
