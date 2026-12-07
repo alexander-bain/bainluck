@@ -39,6 +39,7 @@ test("the served health answer with empty sources reads not known", async () => 
     headers: { "Content-Type": "application/json" },
   }));
   const data = await readPreviewLamp(url);
+  expect(jest.mocked(globalThis.fetch).mock.calls.map(([address]) => address)).toEqual([url]);
   expect(data).toEqual({ state: "not known", at: new Date(today).toISOString() });
 
   jest.mocked(useSWR).mockReturnValue({
