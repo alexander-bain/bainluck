@@ -56,7 +56,23 @@ _TOPIC_MAP: dict[str, str] = {
     "world_and_money": "World and money",
 }
 
-_PERCENT_OR_DECIMAL_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b|\d+\.\d+)", re.I)
+_PERCENT_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b)", re.I)
+_DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
+_VERSION_BEARING_NOUNS = (
+    "Opus|Sonnet|Haiku|Claude|GPT|Gemini|Llama|Grok|Qwen|Mistral|DeepSeek|"
+    "Sora|Veo|iOS|iPadOS|macOS|watchOS|visionOS|Android|Windows|Linux|Python|"
+    "Swift|Starship|Falcon|FSD"
+)
+_VERSION_WORD_DECIMAL_RE = re.compile(
+    r"\b(?:v|version\s+|numbered\s+|release\s+)\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
+    re.I,
+)
+_MODEL_VERSION_DECIMAL_RE = re.compile(
+    rf"\b(?:{_VERSION_BEARING_NOUNS})[\s-]+\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
+    re.I,
+)
 _DASH_JOINER_RE = re.compile(r"[—–]")
 _LEADING_NOT_COLON_RE = re.compile(r"^\s*not\s*:", re.I)
 # Intentionally conservative: also drops real titles carrying a colon (e.g. "Avatar: Fire and Ash wins...")
@@ -73,6 +89,19 @@ _RELATIVE_TIME_RE = re.compile(
     re.I,
 )
 _NOMINEE_MARKET_RE = re.compile(r"\bnominees?\b|\bnominated\b", re.I)
+_ORDER_WORD_RE = re.compile(r"\b(first|again|another|only)\b", re.I)
+_PAREN_NARROWING_INT_OR_V_RE = re.compile(
+    r"\(\s*(?:(v\d+(?:\.\d+)?)|(\d+)\+)\s*\)", re.I
+)
+_SQUARE_BRACKET_INT_OR_V_RE = re.compile(
+    r"\[\s*(?:(v\d+(?:\.\d+)?)|(\d+))\+?\s*\]", re.I
+)
+_MARKET_VERSION_WORD_RE = re.compile(
+    r"\b(?:(v\d+(?:\.\d+)?)|(?:version|numbered|release)\s+(\d+(?:\.\d+)?))\b", re.I
+)
+_MARKET_MODEL_VERSION_RE = re.compile(
+    rf"\b(?:{_VERSION_BEARING_NOUNS})(?:[\s-]+|\s*[\(\[]\s*)(\d+\.\d+)\b", re.I
+)
 _WINNER_MARKET_RE = re.compile(r"\bwins?\b|\bwinner\b", re.I)
 _STAGE_PLAYOFFS_RE = re.compile(r"\bplayoffs?\b", re.I)
 _STAGE_FINAL_RE = re.compile(r"\bfinals?\b", re.I)
@@ -251,6 +280,15 @@ def rodeo_topic(profile: Any) -> Optional[str]:
     return None
 
 
+def _has_disallowed_percent_or_decimal(text: str) -> bool:
+    """Ban percentages and rate/odds decimals while sparing named software/model versions."""
+    if _PERCENT_RE.search(text):
+        return True
+    stripped = _VERSION_WORD_DECIMAL_RE.sub(" ", text)
+    stripped = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped)
+    return bool(_DECIMAL_RE.search(stripped))
+
+
 def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
     """Return a list of faults for a Rodeo statement, or ``[]`` when publication-safe."""
     faults: list[str] = []
@@ -271,7 +309,7 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
     elif sub_clean and _SENTENCE_SPLIT_RE.search(sub_clean):
         faults.append("multiple_sentences")
 
-    if _PERCENT_OR_DECIMAL_RE.search(combined):
+    if _has_disallowed_percent_or_decimal(combined):
         faults.append("percent_or_decimal")
 
     if _DASH_JOINER_RE.search(combined):
@@ -386,5 +424,43 @@ def statement_market_faults(
         and _WINNER_MARKET_RE.search(prompt_clean)
     ):
         faults.append("nominee_written_as_winner")
+
+    # 8. Preserve order/narrowing words from the market name ("first", "again", "another", "only").
+    seen_order_words: list[str] = []
+    for raw_word in _ORDER_WORD_RE.findall(market_name or ""):
+        low = raw_word.lower()
+        if low not in seen_order_words:
+            seen_order_words.append(low)
+    for word in seen_order_words:
+        if not re.search(rf"\b{re.escape(word)}\b", prompt_clean, re.I):
+            faults.append("missing_order_word")
+            break
+
+    # 9. Preserve named version numbers or integer/v-prefixed narrowing brackets.
+    # Symmetric with statement_faults: non-version decimals (e.g. "Over 3.5 goals")
+    # stay exempt here so statements can express them without decimals ("at least 4 goals").
+    required_version_or_bracketed: list[str] = []
+    market_text = market_name or ""
+    for pat in (
+        _PAREN_NARROWING_INT_OR_V_RE,
+        _SQUARE_BRACKET_INT_OR_V_RE,
+        _MARKET_VERSION_WORD_RE,
+        _MARKET_MODEL_VERSION_RE,
+    ):
+        for m in pat.finditer(market_text):
+            tok = next((g for g in m.groups() if g), "")
+            if tok and tok not in required_version_or_bracketed:
+                required_version_or_bracketed.append(tok)
+    for tok in required_version_or_bracketed:
+        if tok.lower().startswith("v"):
+            has_tok = bool(
+                re.search(rf"\b{re.escape(tok)}\b", prompt_clean, re.I)
+                or re.search(rf"(?<!\d){re.escape(tok[1:])}(?!\d)", prompt_clean)
+            )
+        else:
+            has_tok = bool(re.search(rf"(?<!\d){re.escape(tok)}(?!\d)", prompt_clean))
+        if not has_tok:
+            faults.append("missing_version_or_bracketed_number")
+            break
 
     return faults
