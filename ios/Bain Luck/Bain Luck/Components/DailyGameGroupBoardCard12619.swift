@@ -237,12 +237,14 @@ struct DailyGameGroupBoardCard12619: View {
                             .foregroundStyle(DS.amber)
                             .accessibilityHidden(true)
                     }
-                    Text(nameText)
-                        .font(.subheadline.weight(row.isLeader ? .bold : .medium))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if row.isSender {
-                        senderBadge
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(nameText)
+                            .font(.subheadline.weight(row.isLeader ? .bold : .medium))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if row.isSender {
+                            senderBadge
+                        }
                     }
                     Spacer(minLength: 8)
                     Text(pointsText)
@@ -276,6 +278,7 @@ struct DailyGameGroupBoardCard12619: View {
         Text(DailyGameCopy12619.boardSenderBadge)
             .font(.caption2.weight(.bold))
             .foregroundStyle(DS.blueReadable)
+            .fixedSize(horizontal: true, vertical: true)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(DS.blueReadable.opacity(0.12))
