@@ -1,0 +1,209 @@
+import Foundation
+
+/// Pure Rodeo rules matching `frontend/lib/guess/rodeo.ts` (#14919, #14963, #14964).
+/// No UI, no network, no storage.
+nonisolated enum RodeoRules14919 {
+    static let window = 20
+    static let handicapCards = 20
+    static let keptPlays = 300
+    static let minCardsForALine = 3
+    static let minCardsForALean = 5
+    static let leanPoints = 4
+    static let luckGuess = 50
+    static let coinName = "Pure Luck"
+
+    /// JavaScript `Math.round(value)` rounds halves (`x.5`) toward `+infinity`.
+    static func jsRound(_ value: Double) -> Double {
+        floor(value + 0.5)
+    }
+
+    static func missOf(answer: Int, guess: Int) -> Int {
+        abs(guess - answer)
+    }
+
+    static func missOf(_ play: RodeoPlay14919) -> Int {
+        abs(play.guess - play.answer)
+    }
+
+    static func isSafe(_ miss: Int) -> Bool {
+        miss <= window
+    }
+
+    static func oneDecimal(_ value: Double) -> String {
+        let rounded = jsRound(value * 10.0) / 10.0
+        return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), rounded)
+    }
+
+    static func handicap(_ plays: [RodeoPlay14919]) -> Double? {
+        mean(plays.suffix(handicapCards).map { Double(missOf($0)) })
+    }
+
+    static func luckHandicap(_ plays: [RodeoPlay14919]) -> Double? {
+        mean(plays.suffix(handicapCards).map { Double(abs(luckGuess - $0.answer)) })
+    }
+
+    static func yardstickLine(_ plays: [RodeoPlay14919]) -> String? {
+        guard let mine = handicap(plays), let luck = luckHandicap(plays) else {
+            return nil
+        }
+        let counted = min(handicapCards, plays.count)
+        let cards = counted == 1 ? "the same card" : "the same cards"
+        let average = counted == 1 ? "" : " on average"
+        let mineRounded = Double(oneDecimal(mine)) ?? mine
+        let luckRounded = Double(oneDecimal(luck)) ?? luck
+        let gap = luckRounded - mineRounded
+        let verdict: String
+        if abs(gap) < 0.05 {
+            verdict = "You are level."
+        } else if gap > 0 {
+            verdict = "You are ahead by \(oneDecimal(gap))."
+        } else {
+            verdict = "You are behind by \(oneDecimal(abs(gap)))."
+        }
+        return "\(coinName), who always says \(luckGuess)%, missed \(cards) by \(oneDecimal(luck))\(average). \(verdict)"
+    }
+
+    static func byTopic(_ plays: [RodeoPlay14919]) -> [RodeoTopicLine14919] {
+        var lines: [RodeoTopicLine14919] = []
+        for topic in RodeoTopic14919.allCases {
+            let misses = plays.filter { $0.topic == topic }.map { Double(missOf($0)) }
+            if let average = mean(misses) {
+                lines.append(RodeoTopicLine14919(topic: topic, cards: misses.count, averageMiss: average))
+            }
+        }
+        // Swift `.sorted` preserves relative order on ties? Use explicit indexed tie-breaker to match JS stable sort.
+        return lines.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.averageMiss != rhs.element.averageMiss {
+                    return lhs.element.averageMiss > rhs.element.averageMiss
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
+    static func leanOf(_ plays: [RodeoPlay14919]) -> RodeoLeanLine14919? {
+        let recent = Array(plays.suffix(handicapCards))
+        guard recent.count >= minCardsForALean else { return nil }
+        guard let signed = mean(recent.map { Double($0.guess - $0.answer) }),
+              abs(signed) >= Double(leanPoints) else {
+            return nil
+        }
+        return RodeoLeanLine14919(
+            lean: signed > 0 ? .high : .low,
+            by: abs(signed),
+            cards: recent.count
+        )
+    }
+
+    static func rangeOf(_ answer: Int) -> RodeoRangeName14919 {
+        if answer <= 20 { return .longShots }
+        if answer >= 80 { return .favorites }
+        return .tossUps
+    }
+
+    static func byRange(_ plays: [RodeoPlay14919]) -> [RodeoRangeLine14919] {
+        var lines: [RodeoRangeLine14919] = []
+        for range in RodeoRangeName14919.allCases {
+            let inRange = plays.filter { rangeOf($0.answer) == range }
+            if let average = mean(inRange.map { Double(missOf($0)) }),
+               let signed = mean(inRange.map { Double($0.guess - $0.answer) }) {
+                lines.append(RodeoRangeLine14919(
+                    range: range,
+                    cards: inRange.count,
+                    averageMiss: average,
+                    signed: signed
+                ))
+            }
+        }
+        return lines
+    }
+
+    static func insightLines(_ plays: [RodeoPlay14919]) -> [String] {
+        var lines: [String] = []
+        let topics = byTopic(plays).filter { $0.cards >= minCardsForALine }
+        if topics.count >= 2, let worst = topics.first, let best = topics.last {
+            if worst.averageMiss - best.averageMiss >= 1 {
+                lines.append("Your best topic is \(best.topic.rawValue): off by \(oneDecimal(best.averageMiss)) on average over \(best.cards) cards.")
+                lines.append("\(worst.topic.rawValue) costs you the most: off by \(oneDecimal(worst.averageMiss)) on average over \(worst.cards) cards.")
+            }
+        }
+        if let lean = leanOf(plays) {
+            switch lean.lean {
+            case .high:
+                lines.append("You guess high: \(oneDecimal(lean.by)) points over the world on average. Try sliding a little lower.")
+            case .low:
+                lines.append("You guess low: \(oneDecimal(lean.by)) points under the world on average. Try sliding a little higher.")
+            }
+        }
+        let ranges = byRange(plays)
+        if let longShots = ranges.first(where: { $0.range == .longShots }),
+           longShots.cards >= minCardsForALine,
+           longShots.signed >= Double(window) / 2.0 {
+            lines.append("You overrate unlikely things: when the world gives 20% or less, you guess \(oneDecimal(longShots.signed)) points too high.")
+        }
+        if let favorites = ranges.first(where: { $0.range == .favorites }),
+           favorites.cards >= minCardsForALine,
+           favorites.signed <= -Double(window) / 2.0 {
+            lines.append("You underrate likely things: when the world gives 80% or more, you guess \(oneDecimal(abs(favorites.signed))) points too low.")
+        }
+        return lines
+    }
+
+    static func currentRun(_ plays: [RodeoPlay14919]) -> Int {
+        var run = 0
+        for play in plays.reversed() {
+            if !isSafe(missOf(play)) { break }
+            run += 1
+        }
+        return run
+    }
+
+    static func dealOrder(count: Int, random: () -> Double = { Double.random(in: 0..<1) }) -> [Int] {
+        guard count > 0 else { return [] }
+        var order = Array(0..<count)
+        for i in stride(from: count - 1, through: 1, by: -1) {
+            let j = Int(floor(random() * Double(i + 1)))
+            if i != j {
+                order.swapAt(i, j)
+            }
+        }
+        return order
+    }
+
+    static func dealUnplayedFirst(
+        bankIds: [String],
+        playedIds: [String],
+        random: () -> Double = { Double.random(in: 0..<1) }
+    ) -> [Int] {
+        let played = Set(playedIds)
+        let shuffled = dealOrder(count: bankIds.count, random: random)
+        let unplayedIndices = shuffled.filter { !played.contains(bankIds[$0]) }
+        let playedIndices = shuffled.filter { played.contains(bankIds[$0]) }
+        return unplayedIndices + playedIndices
+    }
+
+    static func resumeRodeo(
+        plays: [RodeoPlay14919],
+        savedBest: Int,
+        bankIds: [String],
+        random: () -> Double = { Double.random(in: 0..<1) },
+        alsoSeenIds: [String] = []
+    ) -> RodeoResume14919 {
+        let run = currentRun(plays)
+        return RodeoResume14919(
+            run: run,
+            best: max(savedBest, run),
+            order: dealUnplayedFirst(
+                bankIds: bankIds,
+                playedIds: plays.map(\.cardId) + alsoSeenIds,
+                random: random
+            )
+        )
+    }
+
+    private static func mean(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        return values.reduce(0, +) / Double(values.count)
+    }
+}
