@@ -416,6 +416,7 @@ def expected_steps(kind, value, count, block):
         "github.event_name == 'pull_request'",
         "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.pr_mode == 'subset'",
         "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.has_ios == 'true'",
+        "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.frontend_reader_tests != '[]' && needs.change-scope.outputs.frontend_reader_tests != ''",
         "needs.change-scope.outputs.scope == 'native' && needs.change-scope.outputs.live != 'true'",
     }
     # #10708: a push run is never native, so `scope != 'native'` beside

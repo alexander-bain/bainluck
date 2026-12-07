@@ -68,6 +68,7 @@ jobs:
       pr_shards: ${{ steps.pr_impact.outputs.pr_shards }}
       run_db_groups: ${{ steps.pr_impact.outputs.run_db_groups }}
       has_frontend: ${{ steps.pr_impact.outputs.has_frontend }}
+      frontend_reader_tests: ${{ steps.pr_impact.outputs.frontend_reader_tests }}
       has_ios: ${{ steps.pr_impact.outputs.has_ios }}
       reuse: ${{ steps.prior.outputs.reuse }}
       reuse_run: ${{ steps.prior.outputs.reuse_run }}
@@ -87,6 +88,7 @@ jobs:
           sparse-checkout: |
             .github
             backend
+            frontend/__tests__
             tools/release
             tools/speed
 
@@ -368,6 +370,18 @@ jobs:
           set -o pipefail
           npm ci
           npx jest --ci __tests__/ios/
+      - name: Setup Node for cross-tier website reader tests
+        if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.frontend_reader_tests != '[]' && needs.change-scope.outputs.frontend_reader_tests != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Run website tests that read changed server or app files
+        if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.frontend_reader_tests != '[]' && needs.change-scope.outputs.frontend_reader_tests != ''
+        env:
+          FRONTEND_READER_TESTS: ${{ needs.change-scope.outputs.frontend_reader_tests }}
+        run: bash .github/scripts/run-frontend-reader-tests.sh
       - name: Python 3.11 syntax, smoke test and change-scope selected tests
         if: needs.change-scope.outputs.live == 'true'
         env:
