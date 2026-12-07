@@ -3044,38 +3044,35 @@ def _run_day_subject_overlap_check(
     return pairs, (p_tok, c_tok, cost_delta), None
 
 
+def _coerce_plan_market_id(value: Any) -> Optional[int]:
+    """Coerce a plan entry market identifier to int, returning None when invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _plan_entry_market_ids(entry: Mapping[str, Any]) -> list[int]:
     """Extract referenced integer market IDs from a Stage-1 plan entry."""
-    mids: list[int] = []
+    raw_values: list[Any] = []
     raw_list = entry.get("market_ids")
     if isinstance(raw_list, Sequence) and not isinstance(raw_list, (str, bytes)):
-        for item in raw_list:
-            try:
-                mids.append(int(item))
-            except (TypeError, ValueError):
-                continue
-    raw_single = entry.get("market_id")
-    if raw_single is not None:
-        try:
-            mids.append(int(raw_single))
-        except (TypeError, ValueError):
-            pass
+        raw_values.extend(raw_list)
+    raw_values.append(entry.get("market_id"))
     src = entry.get("source")
-    if isinstance(src, Mapping) and src.get("market_id") is not None:
-        try:
-            mids.append(int(src["market_id"]))
-        except (TypeError, ValueError):
-            pass
+    if isinstance(src, Mapping):
+        raw_values.append(src.get("market_id"))
     for opt in entry.get("options") or ():
-        if isinstance(opt, Mapping) and opt.get("market_id") is not None:
-            try:
-                mids.append(int(opt["market_id"]))
-            except (TypeError, ValueError):
-                pass
+        if isinstance(opt, Mapping):
+            raw_values.append(opt.get("market_id"))
+
     deduped: list[int] = []
     seen: set[int] = set()
-    for mid in mids:
-        if mid not in seen:
+    for raw in raw_values:
+        mid = _coerce_plan_market_id(raw)
+        if mid is not None and mid not in seen:
             seen.add(mid)
             deduped.append(mid)
     return deduped
