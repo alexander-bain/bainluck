@@ -131,6 +131,8 @@ def _seed_market(
     event_id: int | None = None,
     market_commence_time: datetime | None = None,
     group_type: str | None = None,
+    group_id: str | None = None,
+    canonical_market_key: str | None = None,
     yes_bid: float | None = None,
     yes_ask: float | None = None,
 ) -> FuturesOutcome:
@@ -147,6 +149,8 @@ def _seed_market(
         event_id=event_id,
         commence_time=market_commence_time,
         group_type=group_type,
+        group_id=group_id,
+        canonical_market_key=canonical_market_key,
         mutually_exclusive=True,
     )
     outcome = FuturesOutcome(
@@ -1699,5 +1703,162 @@ async def test_future_schedule_days_excluded_from_rodeo_stock_until_next_day_150
         assert summary_after["stock_cards_synced"] == 3
         served_after = await load_served_rodeo_cards(db, now_utc=day_after)
         assert {c["market_id"] for c in served_after["cards"]} == {7401, 7402, 7403}
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_stock_keeps_distinct_markets_sharing_coarse_canonical_key_15008():
+    """Call 181 (#15008): stock keeps distinct markets/groups sharing a coarse canonical key;
+
+    same group_id is still deduped for stock and machine loop still enforces seen_canonical_keys.
+    """
+    now = datetime(2026, 3, 14, 20, 0, 0, tzinfo=timezone.utc)
+    res_dt = now + timedelta(days=300)
+    db, sync_db = _make_session()
+    try:
+        # Pair 1: distinct Grammy markets & group_ids sharing entertainment:AWARDS:championship:2027.
+        _seed_market(
+            sync_db,
+            market_id=7501,
+            name="Grammy Country Album 2027",
+            probability=0.41,
+            metadata=_profile("entertainment"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXGRAMMY-BCCA69",
+            canonical_market_key="entertainment:AWARDS:championship:2027",
+        )
+        _seed_market(
+            sync_db,
+            market_id=7502,
+            name="Grammy Pop Vocal Album 2027",
+            probability=0.33,
+            metadata=_profile("entertainment"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXGRAMMY-BPVA69",
+            canonical_market_key="entertainment:AWARDS:championship:2027",
+        )
+        # Same group_id as 7501 must still be deduped in stock.
+        _seed_market(
+            sync_db,
+            market_id=7503,
+            name="Grammy Country Album Alt Market 2027",
+            probability=0.52,
+            metadata=_profile("entertainment"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXGRAMMY-BCCA69",
+            canonical_market_key="entertainment:AWARDS:championship:2027",
+        )
+        # Pair 2: distinct Roblox markets & group_ids sharing economics::economics:2026.
+        _seed_market(
+            sync_db,
+            market_id=7511,
+            name="Roblox daily users fiscal 2026",
+            probability=0.44,
+            metadata=_profile("economics"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXRBLXA-27FEBDAU",
+            canonical_market_key="economics::economics:2026",
+        )
+        _seed_market(
+            sync_db,
+            market_id=7512,
+            name="Roblox hours engaged fiscal 2026",
+            probability=0.29,
+            metadata=_profile("economics"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXRBLXA-27FEBHOURS",
+            canonical_market_key="economics::economics:2026",
+        )
+        # Non-stock machine candidates sharing one coarse key still dedup in machine loop.
+        _seed_market(
+            sync_db,
+            market_id=7521,
+            name="NBA Finals winner 2027",
+            probability=0.25,
+            metadata=_profile("sports"),
+            last_updated=now,
+            resolution_date=res_dt,
+            volume=5000.0,
+            group_id="kalshi:KXNBA-27-A",
+            canonical_market_key="sports:NBA:championship:2027",
+        )
+        _seed_market(
+            sync_db,
+            market_id=7522,
+            name="NBA Eastern Conference winner 2027",
+            probability=0.38,
+            metadata=_profile("sports"),
+            last_updated=now,
+            resolution_date=res_dt,
+            volume=4000.0,
+            group_id="kalshi:KXNBA-27-B",
+            canonical_market_key="sports:NBA:championship:2027",
+        )
+
+        stock_cards = [
+            {
+                "market_id": 7501,
+                "outcome_name": "Yes",
+                "prompt": "Country album winner takes home the 2027 Grammy",
+                "sub": "One of the music awards.",
+                "daily_topic": "Stars",
+            },
+            {
+                "market_id": 7502,
+                "outcome_name": "Yes",
+                "prompt": "Pop album winner takes home the 2027 Grammy",
+                "sub": "Another music award.",
+                "daily_topic": "Stars",
+            },
+            {
+                "market_id": 7503,
+                "outcome_name": "Yes",
+                "prompt": "Duplicate group country album takes home the 2027 Grammy",
+                "sub": "Same market group should be skipped.",
+                "daily_topic": "Stars",
+            },
+            {
+                "market_id": 7511,
+                "outcome_name": "Yes",
+                "prompt": "Roblox tops 135 million daily users for 2026",
+                "sub": "Daily player count metric.",
+                "daily_topic": "Odd stuff",
+            },
+            {
+                "market_id": 7512,
+                "outcome_name": "Yes",
+                "prompt": "Roblox tops 125 billion hours engaged for 2026",
+                "sub": "Total hours engaged metric.",
+                "daily_topic": "Odd stuff",
+            },
+        ]
+
+        def _respond(user_msg: str) -> dict:
+            if "Eastern Conference" in user_msg:
+                return {"prompt": "NBA East pick wins in 2027", "sub": "Conference market."}
+            return {"prompt": "NBA Finals pick wins in 2027", "sub": "League title."}
+
+        summary = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=_fake_client(_respond, db),
+            stock_cards=stock_cards,
+        )
+        assert summary["stock_cards_synced"] == 4
+        assert summary["cards_written_new"] == 1
+
+        active_rows = sync_db.scalars(
+            select(GuessRodeoCard).where(GuessRodeoCard.active.is_(True))
+        ).all()
+        assert {c.market_id for c in active_rows} == {7501, 7502, 7511, 7512, 7521}
+
+        served = await load_served_rodeo_cards(db, now_utc=now)
+        assert {c["market_id"] for c in served["cards"]} == {7501, 7502, 7511, 7512}
     finally:
         sync_db.close()
