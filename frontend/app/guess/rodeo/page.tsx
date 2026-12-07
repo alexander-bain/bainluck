@@ -197,7 +197,7 @@ export default function RodeoPage() {
           <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
         </div>
 
-        <SignInGate>
+        <SignInGate game="rodeo">
         <div className="grid grid-cols-3 gap-2">
           <Stat label="This run" value={String(run)} testId="rodeo-run" />
           <Stat label="Best run" value={String(best)} testId="rodeo-best" />

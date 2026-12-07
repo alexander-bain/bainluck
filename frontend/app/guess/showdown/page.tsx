@@ -200,7 +200,7 @@ export default function ShowdownPage() {
           <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
         </div>
 
-        <SignInGate>
+        <SignInGate game="showdown">
         {phase === "setup" && (
           <div className={`${PANEL} space-y-3`} data-testid="showdown-setup">
             <ul className="list-disc space-y-1 pl-5 text-base text-text-primary">
