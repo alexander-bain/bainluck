@@ -13,7 +13,7 @@ from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, select, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
@@ -50,6 +50,11 @@ _MIGRATION_PATH = _BACKEND_DIR / "alembic" / "versions" / "guess_user_games_answ
 
 @compiles(JSONB, "sqlite")
 def _compile_jsonb_sqlite(_type, compiler, **_kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
+@compiles(ARRAY, "sqlite")
+def _compile_array_sqlite(_type, compiler, **_kw):  # pragma: no cover - DDL shim
     return "JSON"
 
 
