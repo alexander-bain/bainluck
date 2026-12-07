@@ -19,6 +19,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     let onClearAuthError: () -> Void
     let onAppleSignIn: () -> Void
     let onGoogleSignIn: () -> Void
+    let preloadedExamples: [GuessFirstScreenExample14966]?
+    let examplesLoader: @Sendable () async throws -> [GuessFirstScreenExample14966]
     @ViewBuilder let dailyDestination: () -> DailyContent
     @ViewBuilder let rodeoDestination: () -> RodeoContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
@@ -28,6 +30,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @ScaledMetric(relativeTo: .caption) private var badgeHorizontalPadding: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var badgeVerticalPadding: CGFloat = 4
     @State private var showQuietSignInSheet = false
+    @State private var loadedExamples: [GuessFirstScreenExample14966] = []
 
     init(
         isPlayedToday: Bool,
@@ -37,6 +40,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         onClearAuthError: @escaping () -> Void = {},
         onAppleSignIn: @escaping () -> Void = {},
         onGoogleSignIn: @escaping () -> Void = {},
+        preloadedExamples: [GuessFirstScreenExample14966]? = nil,
+        examplesLoader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil,
         @ViewBuilder dailyDestination: @escaping () -> DailyContent,
         @ViewBuilder rodeoDestination: @escaping () -> RodeoContent,
         @ViewBuilder showdownDestination: @escaping () -> ShowdownContent
@@ -48,9 +53,15 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.onClearAuthError = onClearAuthError
         self.onAppleSignIn = onAppleSignIn
         self.onGoogleSignIn = onGoogleSignIn
+        self.preloadedExamples = preloadedExamples
+        self.examplesLoader = examplesLoader ?? { try await APIClient.shared.fetchGuessFirstScreenExamples() }
         self.dailyDestination = dailyDestination
         self.rodeoDestination = rodeoDestination
         self.showdownDestination = showdownDestination
+    }
+
+    private var examplesSentence: String? {
+        PlayDoorCopy14973.examplesSentence(from: preloadedExamples ?? loadedExamples)
     }
 
     var body: some View {
@@ -95,6 +106,11 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         }
         .onAppear {
             AnalyticsService.trackScreen(name: "play_door", type: "guess_start")
+        }
+        .task(id: isPlayedToday) {
+            guard !isPlayedToday, preloadedExamples == nil else { return }
+            let fetched = (try? await examplesLoader()) ?? []
+            loadedExamples = GuessFirstScreenExample14966.validatedThree(fetched)
         }
         .onChange(of: isSignedIn) { _, signedIn in
             if signedIn {
@@ -146,11 +162,21 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .fixedSize(horizontal: false, vertical: true)
 
             if !isPlayedToday {
-                Text(PlayDoorCopy14973.subtitle)
+                (Text(PlayDoorCopy14973.subtitleLead).fontWeight(.heavy) + Text(PlayDoorCopy14973.subtitleRest))
                     .font(.body)
-                    .foregroundStyle(DS.textSecondaryReadable)
+                    .foregroundStyle(DS.textPrimary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if let examplesSentence {
+                    Text(examplesSentence)
+                        .font(.body)
+                        .fontWeight(.regular)
+                        .foregroundStyle(DS.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("playDoor14973.examplesSentence")
+                }
             }
 
             Text(PlayDoorCopy14973.quizNote)

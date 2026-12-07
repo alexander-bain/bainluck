@@ -10,6 +10,11 @@ struct DailyGameView12619: View {
     let isSignedIn: Bool
     let playerName: String?
     let groupCode: String?
+    let isSigningIn: Bool
+    let authErrorMessage: String?
+    let onClearAuthError: () -> Void
+    let onAppleSignIn: () -> Void
+    let onGoogleSignIn: () -> Void
     let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
@@ -60,6 +65,11 @@ struct DailyGameView12619: View {
         isSignedIn: Bool = false,
         playerName: String? = nil,
         groupCode: String? = nil,
+        isSigningIn: Bool = false,
+        authErrorMessage: String? = nil,
+        onClearAuthError: @escaping () -> Void = {},
+        onAppleSignIn: @escaping () -> Void = {},
+        onGoogleSignIn: @escaping () -> Void = {},
         onRequestSignIn: (() async -> Bool)? = nil,
         onRequestReminder: (() async -> Bool)? = nil,
         groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
@@ -73,6 +83,11 @@ struct DailyGameView12619: View {
         self.isSignedIn = isSignedIn
         self.playerName = playerName
         self.groupCode = groupCode
+        self.isSigningIn = isSigningIn
+        self.authErrorMessage = authErrorMessage
+        self.onClearAuthError = onClearAuthError
+        self.onAppleSignIn = onAppleSignIn
+        self.onGoogleSignIn = onGoogleSignIn
         self.onRequestSignIn = onRequestSignIn
         self.onRequestReminder = onRequestReminder
         self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
@@ -1204,6 +1219,12 @@ struct DailyGameView12619: View {
 
             postResultAskCard(pack: pack)
 
+            Text(postResultBoardContextLine)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dailyGame14966.boardContext")
+
             if let activeGroupCode = activeGroupBoardCode {
                 DailyGameGroupBoardCard12619(
                     vm: groupBoardVM,
@@ -1287,6 +1308,15 @@ struct DailyGameView12619: View {
                     entryId: currentPlayerPublicBoardEntryId
                 )
             }
+
+            DailyGamePostResultPanel14966(
+                isSignedIn: isSignedIn,
+                isSigningIn: isSigningIn,
+                authErrorMessage: authErrorMessage,
+                onClearAuthError: onClearAuthError,
+                onAppleSignIn: onAppleSignIn,
+                onGoogleSignIn: onGoogleSignIn
+            )
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(DailyGameCopy12619.stepBreakdownHeading)
@@ -1632,6 +1662,16 @@ struct DailyGameView12619: View {
             }
             crownOfferApplying = false
         }
+    }
+
+    private var postResultBoardContextLine: String {
+        if let activeGroupCode = activeGroupBoardCode,
+           let sender = groupStore.senderNickname(forGroupCode: activeGroupCode)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !sender.isEmpty {
+            return DailyGameCopy12619.postResultBoardInviteContext(sender: sender)
+        }
+        return DailyGameCopy12619.postResultBoardSoloContext
     }
 
     // MARK: - Post-Result Cards (`627: A` & `633`)
@@ -2388,6 +2428,11 @@ struct DailyGameTabHost12619: View {
             isSignedIn: authManager.isAuthenticated,
             playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
             groupCode: groupCode,
+            isSigningIn: authManager.isSigningIn,
+            authErrorMessage: authManager.error,
+            onClearAuthError: { authManager.error = nil },
+            onAppleSignIn: { authManager.signInWithApple() },
+            onGoogleSignIn: { authManager.signInWithGoogle() },
             onRequestReminder: {
                 let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
                     options: [.alert, .sound, .badge]

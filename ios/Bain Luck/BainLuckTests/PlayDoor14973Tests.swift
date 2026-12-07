@@ -17,7 +17,15 @@ import Vision
 @MainActor
 final class PlayDoor14973Tests: XCTestCase {
 
-    func testCopyMatchesDecision674AAndOmitsSaveOrDeviceLanguage() {
+    func testCopyMatchesDecision674A678AndCall191() {
+        XCTAssertEqual(PlayDoorCopy14973.subtitleLead, "Just for fun")
+        XCTAssertEqual(
+            PlayDoorCopy14973.subtitle,
+            "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
+        )
+        XCTAssertEqual(PlayDoorCopy14973.quizNote, "Nothing to bet, nothing to buy.")
+        XCTAssertEqual(RodeoCopy14973.quizNote, "Nothing to bet, nothing to buy. Just a fun quiz.")
+        XCTAssertEqual(ShowdownCopy14973.quizNote, "Nothing to bet, nothing to buy. Just a fun quiz.")
         XCTAssertEqual(PlayDoorCopy14973.signInHeadline, "Sign in to play the Rodeo and Showdown")
         XCTAssertEqual(PlayDoorCopy14973.signInSubheadline, "Free. Two more ways to play.")
         XCTAssertEqual(PlayDoorCopy14973.alreadyHaveAccountSignInLine, "Already have an account? Sign in.")
@@ -40,8 +48,8 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "play-door-signin-signed-out-390-light.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "Play today's game", "Already have an account? Sign in."],
-            forbiddenWords: ["Keep going: the Rodeo"],
+            expectedWords: ["Oddly Fun", "Just for fun", "Nothing to bet, nothing to buy.", "Play today's game", "Already have an account? Sign in."],
+            forbiddenWords: ["Keep going: the Rodeo", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
         try renderAndVerify(
@@ -49,8 +57,8 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "play-door-signin-signed-out-390-ax5-light.png",
             dynamicType: .accessibility5,
             height: 1550,
-            expectedWords: ["Oddly Fun", "Already have an account?", "Sign in."],
-            forbiddenWords: ["Keep going: the Rodeo"],
+            expectedWords: ["Oddly Fun", "Just for fun", "Already have an account?", "Sign in."],
+            forbiddenWords: ["Keep going: the Rodeo", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
 
@@ -94,16 +102,16 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "door-before-daily-default-390.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "Nothing to bet, nothing to buy", "Play today's game", "A new set every day"],
-            forbiddenWords: ["Keep going: the Rodeo", "Play it with someone: Showdown", "Sign in to play"]
+            expectedWords: ["Oddly Fun", "Just for fun", "Beat Pure Luck", "Nothing to bet, nothing to buy.", "Play today's game", "A new set every day"],
+            forbiddenWords: ["Keep going: the Rodeo", "Play it with someone: Showdown", "Sign in to play", "Just a fun quiz"]
         )
         try renderAndVerify(
             view: beforeView,
             fileName: "door-before-daily-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 1150,
-            expectedWords: ["Oddly Fun", "Play today's game", "new set every day"],
-            forbiddenWords: ["Keep going: the Rodeo", "Sign in to play"]
+            height: 1400,
+            expectedWords: ["Oddly Fun", "Just for fun", "Play today's game", "new set every day"],
+            forbiddenWords: ["Keep going: the Rodeo", "Sign in to play", "Just a fun quiz"]
         )
 
         // 2) After Daily (signed out — asks for sign-in)

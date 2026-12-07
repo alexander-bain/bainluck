@@ -308,6 +308,16 @@ enum DailyGameCopy12619 {
         "Page \(page) of \(totalPages)"
     }
 
+    // MARK: - First Run Post-Result (`#14966`, Decisions `679: A`, `692: C`, Calls 192 & 196)
+    static let postResultBoardSoloContext = "Your score is on today's board."
+    static func postResultBoardInviteContext(sender: String) -> String {
+        "See how you and \(sender) did."
+    }
+    static let postResultMoreWaysHeading = "Two more ways to play"
+    static let postResultRodeoLine = "Sliders, one after another. Stay within 20 points and the run goes on."
+    static let postResultSignInPlayFreeLine = "Sign in to play. Free."
+    static let postResultAddAnswersProfileLine = "Add today's answers to your profile."
+
     // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
     static let boardReportButton = "Report"
     static let boardReportConfirmPrompt = "Report this name?"
@@ -315,15 +325,15 @@ enum DailyGameCopy12619 {
     static let boardReportCancel = "Cancel"
     static let boardReportSending = "Sending…"
     static let boardReportConfirmed = "Reported. Thank you."
-    static let boardReportError = "Could not send that report right now. Try again."
+    static let boardReportError = "Could not send that report right now."
     static let boardReportRetry = "Try again"
 
-    // MARK: - Daily Reveal Card Rating (`#15018`, `#15020`)
+    // MARK: - Daily Reveal Card Rating (`#15018`, `#15020`, Decision `691: A`)
     static let cardRatingPrompt = "Was this a good card?"
     static let cardRatingUpAccessibilityLabel = "Good card"
     static let cardRatingDownAccessibilityLabel = "Not a good card"
     static let cardRatingReasonUnknownSubject = "Didn't know the subject"
-    static let cardRatingReasonTooObvious = "Too obvious"
+    static let cardRatingReasonTooHard = "Too hard to guess"
     static let cardRatingReasonConfusing = "Confusing"
     static let cardRatingReasonNotInteresting = "Not interesting"
     static let cardRatingReasonThanks = "Thanks."
@@ -331,7 +341,7 @@ enum DailyGameCopy12619 {
     static func cardRatingReasonTitle(_ reason: DailyGameCardDownvoteReason15020) -> String {
         switch reason {
         case .unknownSubject: return cardRatingReasonUnknownSubject
-        case .tooObvious: return cardRatingReasonTooObvious
+        case .tooHard: return cardRatingReasonTooHard
         case .confusing: return cardRatingReasonConfusing
         case .notInteresting: return cardRatingReasonNotInteresting
         }
