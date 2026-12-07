@@ -638,7 +638,12 @@ async def refresh_guess_rodeo_cards_bank(
         stock_sub = re.sub(r"\s+", " ", str(stock_cand.get("sub") or "").strip())
         is_cum_ladder = _is_cumulative_date_ladder(market, outcomes)
         ev_commence = getattr(event, "commence_time", None) if event is not None else None
-        if statement_faults(stock_prompt, stock_sub) or statement_market_faults(
+        if statement_faults(
+            stock_prompt,
+            stock_sub,
+            market_name=str(market.name or ""),
+            outcome_name=str(selected.name or ""),
+        ) or statement_market_faults(
             stock_prompt,
             market_name=str(market.name or ""),
             outcome_name=str(selected.name or ""),
@@ -773,7 +778,12 @@ async def refresh_guess_rodeo_cards_bank(
         if existing is not None:
             if (
                 (existing.tags or {}).get("rejected_faults")
-                or statement_faults(existing.prompt, existing.sub)
+                or statement_faults(
+                    existing.prompt,
+                    existing.sub,
+                    market_name=str(market.name or ""),
+                    outcome_name=str(selected.name or ""),
+                )
                 or statement_market_faults(
                     existing.prompt,
                     market_name=str(market.name or ""),
@@ -915,7 +925,12 @@ async def refresh_guess_rodeo_cards_bank(
 
             ev = cand["event"]
             ev_commence = getattr(ev, "commence_time", None) if ev is not None else None
-            faults = statement_faults(card_prompt, card_sub) + statement_market_faults(
+            faults = statement_faults(
+                card_prompt,
+                card_sub,
+                market_name=cand["market_name"],
+                outcome_name=cand["outcome_name"],
+            ) + statement_market_faults(
                 card_prompt,
                 market_name=cand["market_name"],
                 outcome_name=cand["outcome_name"],
@@ -1124,7 +1139,12 @@ async def load_served_rodeo_cards(
             continue
 
         ev_commence = getattr(event, "commence_time", None) if event is not None else None
-        if statement_faults(card.prompt, card.sub) or statement_market_faults(
+        if statement_faults(
+            card.prompt,
+            card.sub,
+            market_name=str(market.name or ""),
+            outcome_name=str(outcome.name or ""),
+        ) or statement_market_faults(
             card.prompt,
             market_name=str(market.name or ""),
             outcome_name=str(outcome.name or ""),
