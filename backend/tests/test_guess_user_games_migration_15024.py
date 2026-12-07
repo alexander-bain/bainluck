@@ -13,7 +13,7 @@ from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, select, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
@@ -50,6 +50,11 @@ _MIGRATION_PATH = _BACKEND_DIR / "alembic" / "versions" / "guess_user_games_answ
 
 @compiles(JSONB, "sqlite")
 def _compile_jsonb_sqlite(_type, compiler, **_kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
+@compiles(ARRAY, "sqlite")
+def _compile_array_sqlite(_type, compiler, **_kw):  # pragma: no cover - DDL shim
     return "JSON"
 
 
@@ -135,7 +140,7 @@ def test_alembic_single_head_includes_guess_user_games_answers_15024():
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["guess_user_games_answers_15024"]
+    assert len(heads) == 1
     history_revs = {rev.revision for rev in script.walk_revisions(base="base", head=heads[0])}
     assert "guess_user_games_answers_15024" in history_revs
     assert "guess_card_rate_reasons_15020" in history_revs

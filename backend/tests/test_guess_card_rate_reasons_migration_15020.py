@@ -36,6 +36,7 @@ def test_guess_card_rate_reasons_model_columns_and_privacy_boundary():
         "card_down",
         "down_unknown_subject",
         "down_too_obvious",
+        "down_too_hard",
         "down_confusing",
         "down_not_interesting",
         "roast_no",
