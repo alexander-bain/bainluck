@@ -585,3 +585,39 @@ async def test_rodeo_writer_uses_strongest_model_and_anthropic_client(monkeypatc
         )
     assert res == {"terminal": "complete", "reason": "ok"}
     assert captured["client"] is marker_client
+
+
+@pytest.mark.asyncio
+async def test_rodeo_writer_degrades_cleanly_when_anthropic_key_missing(monkeypatch, caplog):
+    import logging
+    from contextlib import asynccontextmanager
+    from unittest.mock import patch
+
+    from app.tasks import guess_daily as tasks_guess_daily
+    from app.utils import guess_daily_writer
+
+    captured: dict[str, object] = {}
+
+    def _raise_missing_key():
+        raise RuntimeError("missing ANTHROPIC_API_KEY")
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield "fake-db"
+
+    async def _fake_refresh(db, *, now_utc, client, max_per_topic, max_new_cards):
+        captured["db"] = db
+        captured["client"] = client
+        return {"terminal": "complete", "reason": "llm_client_unavailable"}
+
+    monkeypatch.setattr(guess_daily_writer, "build_writer_anthropic_client", _raise_missing_key)
+    monkeypatch.setattr(tasks_guess_daily, "get_task_session", _fake_session)
+    with caplog.at_level(logging.WARNING, logger="app.tasks.guess_daily"):
+        with patch("app.utils.guess_rodeo_bank.refresh_guess_rodeo_cards_bank", side_effect=_fake_refresh):
+            res = await tasks_guess_daily.run_refresh_guess_rodeo_cards(
+                now_utc=datetime(2025, 11, 15, 22, 0, tzinfo=timezone.utc)
+            )
+
+    assert res == {"terminal": "complete", "reason": "llm_client_unavailable"}
+    assert captured["client"] is None
+    assert "Rodeo card writer Anthropic client unavailable" in caplog.text
