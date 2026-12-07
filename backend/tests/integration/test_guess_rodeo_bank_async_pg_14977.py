@@ -91,7 +91,7 @@ def _fake_client():
     def _create(**_kwargs):
         payload = {
             "prompt": "San Antonio wins the title",
-            "sub": "Pro basketball futures",
+            "sub": "San Antonio competes for the pro basketball title.",
         }
         return SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
