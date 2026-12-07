@@ -9,6 +9,35 @@
     "skipped": 0
   },
   "artifacts": {
+    "guess_card_quality": {
+      "case_sources": [
+        {
+          "path": "backend/scripts/evals/guess_cards/gold.json",
+          "selector": ["hand_written", "days"],
+          "unit": "reference days"
+        },
+        {
+          "path": "backend/scripts/evals/guess_cards/gold.json",
+          "selector": ["writer_review", "cases"],
+          "unit": "labeled cards"
+        },
+        {
+          "path": "backend/scripts/evals/guess_cards/gold.json",
+          "selector": ["retired_writer_review", "cases"],
+          "unit": "labeled cards"
+        },
+        {
+          "path": "backend/scripts/evals/guess_cards/gold.json",
+          "selector": ["hand_written_edits", "pairs"],
+          "unit": "copy reviews"
+        },
+        {
+          "path": "backend/scripts/evals/guess_cards/gold.json",
+          "selector": ["owner_ratings", "cases"],
+          "unit": "labeled cards"
+        }
+      ]
+    },
     "eval_registry_contract": {
       "case_sources": [
         {
