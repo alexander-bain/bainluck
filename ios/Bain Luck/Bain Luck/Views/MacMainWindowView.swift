@@ -50,7 +50,7 @@ enum MacMainWindow10878 {
             SidebarItem(tab: .discover, title: "Discover", systemImage: "safari"),
         ]
         if dailyGameEnabled {
-            items.append(SidebarItem(tab: .play, title: "Play", systemImage: "percent"))
+            items.append(SidebarItem(tab: .play, title: "Play", systemImage: "target"))
         }
         items.append(contentsOf: [
             SidebarItem(tab: .feed, title: "Sports", systemImage: "rectangle.stack.fill"),

@@ -10,8 +10,9 @@ import type {
   GuessRodeoStartOverParams,
   GuessShowdownFinishParams,
   GuessShowdownStartParams,
+  GuessSignInGateShownParams,
+  GuessSignInGateTapParams,
   GuessStartDoorTapParams,
-  GuessStartMoreWaysOpenParams,
   GuessStepCardAnswerParams,
 } from "@/lib/analytics/types";
 
@@ -43,8 +44,12 @@ export function trackGuessStartDoorTap(params: GuessStartDoorTapParams): void {
   trackEvent("guess_start_door_tap", params);
 }
 
-export function trackGuessStartMoreWaysOpen(params: GuessStartMoreWaysOpenParams): void {
-  trackEvent("guess_start_more_ways_open", params);
+export function trackGuessSignInGateShown(params: GuessSignInGateShownParams): void {
+  trackEvent("guess_sign_in_gate_shown", params);
+}
+
+export function trackGuessSignInGateTap(params: GuessSignInGateTapParams): void {
+  trackEvent("guess_sign_in_gate_tap", params);
 }
 
 export function trackGuessRodeoCardLock(params: GuessRodeoCardLockParams): void {

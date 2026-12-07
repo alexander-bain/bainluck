@@ -173,10 +173,11 @@ describe("#14919 analytics for /guess/start, /guess/rodeo, /guess/showdown", () 
     await settle();
   }
 
-  it("registers all 7 new events in the sanitizer allowlist and preserves every key", () => {
+  it("registers all 8 guess events in the sanitizer allowlist and preserves every key", () => {
     const samples: Array<[AnalyticsEventName, Record<string, unknown>]> = [
       ["guess_start_door_tap", { door: "today", played_today: false }],
-      ["guess_start_more_ways_open", { played_today: false }],
+      ["guess_sign_in_gate_shown", { game: "rodeo" }],
+      ["guess_sign_in_gate_tap", { game: "showdown", action: "apple" }],
       ["guess_rodeo_card_lock", { topic: "Sports", miss: 5, is_safe: true, run_length: 1 }],
       ["guess_rodeo_run_end", { run_length: 2, cards_played: 3, handicap: 12.3 }],
       ["guess_rodeo_start_over", { cards_played: 4, run_length: 1 }],
@@ -215,8 +216,6 @@ describe("#14919 analytics for /guess/start, /guess/rodeo, /guess/showdown", () 
       { door: "showdown", played_today: true },
       { door: "together", played_today: true },
     ]);
-    // The page no longer has a control that opens the other ways early.
-    expect(trackedOf("guess_start_more_ways_open")).toEqual([]);
   });
 
   it("fires Rodeo lock, run-end, and start-over events without leaking anything else", async () => {

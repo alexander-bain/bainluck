@@ -86,9 +86,258 @@ _BANNED_LANGUAGE_RE = re.compile(
     r"\bbetting\s+markets?\b|"
     r"\bprediction\s+markets?\b|"
     r"\bfutures\s+markets?\b|"
+    r"\b(?:un)?pric(?:e|es|ed|ing)\b|"
     r"(?<!\w)[+-]\d{3,4}(?!\w)"
     r")",
     re.IGNORECASE,
+)
+
+#: Lean words banned in card hint lines (`context` / `sub`) per #14989.
+_CONTEXT_LEAN_RE = re.compile(
+    r"\b(?:"
+    r"favor(?:ite|ites|ed)|"
+    r"front[\s-]?runners?|"
+    r"unlikely|"
+    r"likely|"
+    r"expected|"
+    r"leads|"
+    r"leading|"
+    r"top\s+picks?|"
+    r"long[\s-]?shots?|"
+    r"(?:few|most)\s+think|"
+    r"most\s+expect|"
+    r"a\s+lock"
+    r")\b",
+    re.IGNORECASE,
+)
+
+#: Disallowed daily subjects per Call 179 / #14989: elections/nominations, wars/attacks/ceasefires, deaths, disasters.
+_DISALLOWED_ELECTION_RE = re.compile(
+    r"(?:"
+    r"\b(?:elections?|primaries|caucus(?:es)?|referendum|ballot|runoff|electoral\s+(?:college|votes?))\b|"
+    r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
+    r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
+    r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
+    r"\b(?:prime\s+minister|chancellor|governor|senators?|congress(?:man|woman|ional)|parliament)\b|"
+    r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
+    r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
+    r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
+    r"\b(?:us|u\.s\.)?\s*presidency\b"
+    r")",
+    re.IGNORECASE,
+)
+_DISALLOWED_WAR_RE = re.compile(
+    r"(?:"
+    r"(?<!star\s)(?<!tug\s)(?<!tug\sof\s)\b(?:war|wars|warfare)\b|"
+    r"\b(?:ceasefire|cease-fire|airstrikes?|air\s+strikes?|missile\s+strikes?|"
+    r"military\s+(?:action|strikes?|operations?|offensive)|armed\s+conflict|"
+    r"invasion|invad(?:e|es|ed|ing)|bombing|bombardment|deploy\s+troops)\b|"
+    r"\b(?:military|drone|missile|cyber|nuclear|armed|terror|terrorist)\s+attacks?\b|"
+    r"\battacks?\s+(?:on|against)\b|"
+    r"\bstrikes?\s+(?:on|against)\s+(?:iran|israel|ukraine|russia|gaza|taiwan|china|lebanon|syria|yemen)\b"
+    r")",
+    re.IGNORECASE,
+)
+_DISALLOWED_DEATH_DISASTER_RE = re.compile(
+    r"(?:"
+    r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat(?:e|ed|es|ion))\b|"
+    r"\b(?:earthquake|earthquakes|wildfire|wildfires|pandemic|tsunami|famine|(?:natural|nuclear)\s+disaster)\b|"
+    r"\bhurricane\s+[a-z]+\b|"
+    r"(?<!carolina\s)(?<!miami\s)\bhurricanes?\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_OPTION_GENERIC_TOKENS: frozenset[str] = frozenset(
+    {
+        "team",
+        "club",
+        "film",
+        "movie",
+        "album",
+        "song",
+        "show",
+        "best",
+        "award",
+        "awards",
+        "series",
+        "city",
+        "state",
+        "east",
+        "west",
+        "north",
+        "south",
+        "league",
+        "finals",
+        "final",
+        "game",
+        "games",
+        "world",
+        "open",
+        "make",
+        "makes",
+        "reach",
+        "reaches",
+        "wins",
+        "take",
+        "takes",
+        "championship",
+        "conference",
+        "division",
+        "season",
+    }
+)
+
+_SUBJECT_GENERIC_PHRASES: frozenset[str] = frozenset(
+    {
+        "will",
+        "which",
+        "who",
+        "what",
+        "when",
+        "where",
+        "why",
+        "how",
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "into",
+        "over",
+        "under",
+        "above",
+        "below",
+        "this",
+        "that",
+        "these",
+        "those",
+        "both",
+        "all",
+        "most",
+        "some",
+        "any",
+        "every",
+        "each",
+        "another",
+        "next",
+        "last",
+        "first",
+        "second",
+        "third",
+        "new",
+        "old",
+        "high",
+        "low",
+        "top",
+        "best",
+        "big",
+        "major",
+        "minor",
+        "open",
+        "close",
+        "win",
+        "wins",
+        "winner",
+        "lose",
+        "yes",
+        "no",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "spring",
+        "summer",
+        "fall",
+        "winter",
+        "east",
+        "west",
+        "north",
+        "south",
+        "eastern",
+        "western",
+        "northern",
+        "southern",
+        "conference",
+        "division",
+        "league",
+        "season",
+        "series",
+        "finals",
+        "final",
+        "game",
+        "games",
+        "world",
+        "cup",
+        "championship",
+        "award",
+        "awards",
+        "selection",
+        "selection sunday",
+        "city",
+        "council",
+        "vote",
+        "weekend",
+        "box",
+        "office",
+        "market",
+        "markets",
+        "current",
+        "nuclear",
+        "high-speed",
+        "robotaxi",
+        "battery",
+        "cell",
+        "critics",
+        "flight",
+        "rumored",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "twelve",
+        "nba",
+        "nfl",
+        "mlb",
+        "nhl",
+        "wnba",
+        "mls",
+        "ufc",
+        "pga",
+        "atp",
+        "wta",
+        "f1",
+        "ncaa",
+        "oscar",
+        "oscars",
+        "grammy",
+        "grammys",
+        "emmy",
+        "emmys",
+        "year",
+        "years",
+    }
 )
 
 _STOP_WORDS = frozenset(
@@ -284,6 +533,137 @@ def _iter_schedule_day_cards(
 
 def has_banned_reader_language(text: str) -> bool:
     return bool(_BANNED_LANGUAGE_RE.search(str(text or "")))
+
+
+def has_context_lean_language(text: str) -> bool:
+    """Return True when a hint line under a card gives away which side leans."""
+    return bool(_CONTEXT_LEAN_RE.search(str(text or "")))
+
+
+def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
+    """Return True when card or market subject is off-limits under Call 179 (#14989)."""
+    combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
+    cat_low = str(category or "").casefold()
+    if not combined:
+        return False
+    if _DISALLOWED_ELECTION_RE.search(combined) or _DISALLOWED_WAR_RE.search(combined):
+        return True
+    if _DISALLOWED_DEATH_DISASTER_RE.search(combined):
+        # Allow Carolina/Miami Hurricanes sports markets when category confirms sports.
+        if re.search(r"\bhurricanes?\b", combined, re.IGNORECASE) and not re.search(
+            r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
+            combined,
+            re.IGNORECASE,
+        ):
+            if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
+                return False
+        return True
+    if cat_low and any(tok in cat_low for tok in ("politic", "election")):
+        return True
+    return False
+
+
+def _context_lines(template: Mapping[str, Any]) -> list[str]:
+    return [
+        str(template.get(k) or "").strip()
+        for k in ("context", "sub")
+        if str(template.get(k) or "").strip()
+    ]
+
+
+def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bool:
+    """Return True on leader/versus when `line` names one/some options and omits others."""
+    kind = str(template.get("kind") or "").strip()
+    if kind not in ("leader", "versus"):
+        return False
+    options = [opt for opt in (template.get("options") or ()) if isinstance(opt, Mapping)]
+    if len(options) < 2:
+        return False
+
+    low_line = str(line or "").casefold()
+    if not low_line.strip():
+        return False
+
+    option_phrases: list[list[str]] = []
+    option_tokens: list[set[str]] = []
+    for opt in options:
+        phrases: list[str] = []
+        toks: set[str] = set()
+        for key in ("label", "short", "outcome_name"):
+            raw = str(opt.get(key) or "").strip()
+            if not raw or raw.casefold() in _YES_NO_OUTCOMES:
+                continue
+            cleaned_phrase = " ".join(raw.casefold().split())
+            if len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
+                phrases.append(cleaned_phrase)
+            for tok in re.findall(r"[a-z0-9]{4,}", raw.casefold()):
+                if tok not in _STOP_WORDS and tok not in _OPTION_GENERIC_TOKENS:
+                    toks.add(tok)
+        option_phrases.append(phrases)
+        option_tokens.append(toks)
+
+    phrase_counts: dict[str, int] = {}
+    for plist in option_phrases:
+        for p in set(plist):
+            phrase_counts[p] = phrase_counts.get(p, 0) + 1
+    token_counts: dict[str, int] = {}
+    for tset in option_tokens:
+        for t in tset:
+            token_counts[t] = token_counts.get(t, 0) + 1
+
+    matched_options = 0
+    for idx in range(len(options)):
+        unique_phrases = [p for p in set(option_phrases[idx]) if phrase_counts.get(p, 0) == 1]
+        unique_tokens = [t for t in option_tokens[idx] if token_counts.get(t, 0) == 1]
+        hit = any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases) or any(
+            re.search(rf"\b{re.escape(t)}\b", low_line) for t in unique_tokens
+        )
+        if hit:
+            matched_options += 1
+
+    return 0 < matched_options < len(options)
+
+
+def _card_subject_keys(
+    template: Mapping[str, Any],
+    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
+) -> set[str]:
+    """Extract normalized named-subject keys for day-level dedup (#14989)."""
+    texts: list[str] = [
+        str(template.get("prompt") or ""),
+        str(template.get("short") or ""),
+    ]
+    for opt in template.get("options") or ():
+        if isinstance(opt, Mapping):
+            for key in ("label", "short", "outcome_name"):
+                val = str(opt.get(key) or "").strip()
+                if val and val.casefold() not in _YES_NO_OUTCOMES:
+                    texts.append(val)
+    src = template.get("source")
+    if isinstance(src, Mapping):
+        oname = str(src.get("outcome_name") or "").strip()
+        if oname and oname.casefold() not in _YES_NO_OUTCOMES:
+            texts.append(oname)
+    if market_details:
+        for mid in _referenced_market_ids(template):
+            detail = market_details.get(mid)
+            if isinstance(detail, Mapping) and detail.get("name"):
+                texts.append(str(detail["name"]))
+
+    keys: set[str] = set()
+    span_re = re.compile(r"\b[A-Z][A-Za-z0-9'’.-]+(?:\s+[A-Z][A-Za-z0-9'’.-]+)*\b")
+    for text in texts:
+        for raw_span in span_re.findall(text):
+            cleaned = re.sub(r"^the\s+", "", " ".join(raw_span.casefold().split())).strip(" .'’-")
+            if not cleaned or len(cleaned) < 3 or cleaned in _SUBJECT_GENERIC_PHRASES:
+                continue
+            parts = [p for p in cleaned.split() if p not in _SUBJECT_GENERIC_PHRASES]
+            if not parts:
+                continue
+            norm = " ".join(parts)
+            if len(norm) >= 3 and norm not in _SUBJECT_GENERIC_PHRASES:
+                keys.add(norm)
+    return keys
 
 
 def _subject_tokens(prompt: str, short: str) -> set[str]:
@@ -557,9 +937,11 @@ def validate_written_card(
     day_seed: str,
     played_fps: Mapping[str, Any] | set[str],
     allowed_candidate_outcomes: Optional[Mapping[int, set[str]]] = None,
+    used_market_ids: Optional[set[int]] = None,
+    used_subject_keys: Optional[set[str]] = None,
     reasons_out: Optional[list[str]] = None,
 ) -> bool:
-    """Return True iff `template` passes zero-repeat, truth-grounding, copy, roast, and live market checks."""
+    """Return True iff `template` passes zero-repeat, truth-grounding, copy, lean, subject, and live market checks."""
 
     def _reject(reason: str) -> bool:
         if reasons_out is not None:
@@ -593,6 +975,37 @@ def validate_written_card(
     for txt in _all_card_strings(template):
         if has_banned_reader_language(txt):
             return _reject("banned_reader_language")
+
+    for line in _context_lines(template):
+        if has_context_lean_language(line):
+            return _reject("context_gives_away_lean")
+        if _context_names_partial_options(template, line):
+            return _reject("context_names_partial_options")
+
+    ref_mids = _referenced_market_ids(template)
+    subject_texts = list(_all_card_strings(template))
+    subject_cats: list[str] = []
+    for mid in ref_mids:
+        detail = market_details.get(mid)
+        if isinstance(detail, Mapping):
+            if detail.get("name"):
+                subject_texts.append(str(detail["name"]))
+            cat = " ".join(
+                str(detail.get(k) or "").strip()
+                for k in ("llm_sport_category", "sport_category", "category")
+                if detail.get(k)
+            )
+            if cat:
+                subject_cats.append(cat)
+    if is_disallowed_daily_subject(*subject_texts, category=" ".join(subject_cats)):
+        return _reject("disallowed_subject")
+
+    if used_market_ids and any(mid in used_market_ids for mid in ref_mids):
+        return _reject("duplicate_day_market")
+    if used_subject_keys:
+        subj_keys = _card_subject_keys(template, market_details)
+        if subj_keys & used_subject_keys:
+            return _reject("duplicate_day_subject")
 
     claim_fp = card_claim_fingerprint(template)
     tmpl_fp = template_content_fingerprint(template)
@@ -697,7 +1110,23 @@ def _assemble_day_entry(
 
     chosen_primaries: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
     used_claim_fps: set[str] = set()
+    used_market_ids: set[int] = set()
+    used_subject_keys: set[str] = set()
     topic_counts = {t: 0 for t in ALLOWED_TOPICS}
+
+    def _cand_is_fresh(cand: Mapping[str, Any], allowed_kinds: set[str], target_kind: Optional[str] = None) -> bool:
+        if card_claim_fingerprint(cand) in used_claim_fps:
+            return False
+        if target_kind is not None and cand.get("kind") != target_kind:
+            return False
+        if target_kind is None and cand.get("kind") not in allowed_kinds:
+            return False
+        mids = _referenced_market_ids(cand)
+        if any(mid in used_market_ids for mid in mids):
+            return False
+        if _card_subject_keys(cand, market_details) & used_subject_keys:
+            return False
+        return True
 
     for step_key in ("easy", "medium", "hard"):
         for target_kind in STEP_DESIRED_KINDS[step_key]:
@@ -706,19 +1135,9 @@ def _assemble_day_entry(
                 if step_key == "easy"
                 else ({"four", "leader"} if step_key == "medium" else {"chance"})
             )
-            candidates = [
-                c
-                for c in pools[step_key]
-                if card_claim_fingerprint(c) not in used_claim_fps
-                and c.get("kind") == target_kind
-            ]
+            candidates = [c for c in pools[step_key] if _cand_is_fresh(c, allowed, target_kind)]
             if not candidates:
-                candidates = [
-                    c
-                    for c in pools[step_key]
-                    if card_claim_fingerprint(c) not in used_claim_fps
-                    and c.get("kind") in allowed
-                ]
+                candidates = [c for c in pools[step_key] if _cand_is_fresh(c, allowed)]
             if not candidates:
                 return None
 
@@ -732,6 +1151,8 @@ def _assemble_day_entry(
             )
             pick = candidates[0]
             used_claim_fps.add(card_claim_fingerprint(pick))
+            used_market_ids.update(_referenced_market_ids(pick))
+            used_subject_keys.update(_card_subject_keys(pick, market_details))
             chosen_primaries[step_key].append(pick)
             t = str(pick.get("topic") or "")
             if t in topic_counts:
@@ -882,16 +1303,17 @@ def _build_writer_messages(
         "You write original, witty, plain-English prediction cards for Bain Luck's daily /guess game.\n"
         'Return compact strict JSON ONLY (no markdown fences, no commentary): {"cards":[...]}.\n'
         "Rules:\n"
-        f"1. Step focus: {step_guidance}\n"
-        '2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n'
-        "3. Balance across all 3 topics using candidate field `t`. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market title), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n"
-        "4. TRUTH rules (strictly enforced in code):\n"
-        "   - Every `outcome_name` MUST copy an EXACT verbatim outcome string from that market's `o` list — never paraphrase or invent an outcome name.\n"
-        "   - Use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for versus/leader), or key words from `q` for Yes/No.\n"
-        "   - NEVER invent a month or year deadline; mention a month or year ONLY if `end` is non-null and matches that exact month and year.\n"
-        "5. NO jargon (never use: implied probability, american odds, moneyline, vig, juice, parlay, kalshi, polymarket, sportsbook, betting market, prediction market, futures market).\n"
-        '6. Roast rules for `chance`: BOTH `roastHigh` AND `roastLow` MUST each repeat at least one exact 4+ letter keyword from `prompt`/`short`, include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n'
-        "7. Include original comparison (`versus` / `leader`) cards; do not repeat `already_accepted_market_ids`."
+        f"1. Step focus: {step_guidance}"
+        + '\n2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n3. Balance across all 3 topics using candidate field `t`. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market title), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n4. TRUTH rules (strictly enforced in code):\n   - Every `outcome_name` MUST copy an EXACT verbatim outcome string from that market\'s `o` list — never paraphrase or invent an outcome name.\n   - Use the named `outcome_name`\'s own words in `prompt`/`short` (or option `label`/`short` for versus/leader), or key words from `q` for Yes/No.\n   - NEVER invent a month or year deadline; mention a month or year ONLY if `end` is non-null and matches that exact month and year.\n5. NO jargon (never use: implied probability, american odds, moneyline, vig, juice, parlay, kalshi, polymarket, sportsbook, betting market, prediction market, futures market).\n6. Roast rules for `chance`: BOTH `roastHigh` AND `roastLow` MUST each repeat at least one exact 4+ letter keyword from `prompt`/`short`, include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n7. Include original comparison (`versus` / `leader`) cards; do not repeat `already_accepted_market_ids`.'
+        + "\n8. CONTEXT rules (line under card — strictly enforced in code):\n"
+        "   - Give ONE factual clue a person can guess with (who, when, how the rule works) and NEVER say which way the answer leans.\n"
+        "   - NEVER use lean words in `context` (favorite, favored, front-runner, frontrunner, likely, unlikely, expected, leads, leading, top pick, long shot, few think, most think, most expect, a lock).\n"
+        "   - On `leader` and `versus` cards, NEVER name one option in `context` without naming all options.\n"
+        "9. SUBJECT & NAMING rules (Call 179 — strictly enforced in code):\n"
+        "   - Choose subjects a casual fan knows by name; use the well-known name people use for an event (e.g., \"Super Bowl LXI\", not a stadium/venue stand-in).\n"
+        "   - NEVER select markets about who wins an election/nomination, a war or attack, a ceasefire, a death, or a disaster.\n"
+        "   - NEVER write two cards of the same day that share a market or a named subject.\n"
+        "10. NEVER use the `price` word family (`price`/`prices`/`priced`/`pricing`) anywhere in any card field."
     )
     primaries_remaining = max(0, int(needed_count) - 2) if int(needed_count) > 2 else 0
     spares_remaining = int(needed_count) - primaries_remaining
@@ -1014,6 +1436,16 @@ def filter_candidate_pool_for_day(
             continue
         detail = market_details.get(mid)
         if not isinstance(detail, Mapping):
+            continue
+        detail_cat = " ".join(
+            str(detail.get(k) or "").strip()
+            for k in ("llm_sport_category", "sport_category", "category")
+            if detail.get(k)
+        )
+        if is_disallowed_daily_subject(
+            str(detail.get("name") or raw_cand.get("q") or ""),
+            category=detail_cat,
+        ):
             continue
         if not _detail_is_open(detail, ref_utc) or not _detail_is_open(detail, day_end_utc):
             continue
@@ -1149,6 +1581,11 @@ async def load_candidate_markets_for_writer(
     pre_by_topic: dict[str, list[tuple[Any, list[dict[str, Any]]]]] = {t: [] for t in ALLOWED_TOPICS}
     for r in rows:
         mid = int(r.id)
+        if is_disallowed_daily_subject(
+            str(r.name or ""),
+            category=f"{getattr(r, 'llm_sport_category', '') or ''} {getattr(r, 'category', '') or ''}",
+        ):
+            continue
         outs = by_market.get(mid) or []
         if not outs:
             continue
@@ -1561,6 +1998,7 @@ async def write_guess_daily_day(
     validated_by_step: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
     accepted_fps: set[str] = set(played_fps.keys() if isinstance(played_fps, Mapping) else played_fps)
     accepted_market_ids: set[int] = set()
+    accepted_subject_keys: set[str] = set()
     rejection_counts: dict[str, int] = {}
 
     candidates = filter_candidate_pool_for_day(
@@ -1713,6 +2151,8 @@ async def write_guess_daily_day(
             rejection_counts["answer cut off"] = rejection_counts.get("answer cut off", 0) + 1
             cutoff_reported_this_call = True
         batch_seen_fps = set(accepted_fps)
+        batch_seen_market_ids = set(accepted_market_ids)
+        batch_seen_subjects = set(accepted_subject_keys)
         pending_batch: list[tuple[str, dict[str, Any], str, str]] = []
         for raw_card in extracted_cards:
             card = copy.deepcopy(dict(raw_card))
@@ -1747,10 +2187,14 @@ async def write_guess_daily_day(
                 day_seed=target_day.isoformat(),
                 played_fps=batch_seen_fps,
                 allowed_candidate_outcomes=allowed_candidate_outcomes,
+                used_market_ids=batch_seen_market_ids,
+                used_subject_keys=batch_seen_subjects,
                 reasons_out=reasons,
             ):
                 batch_seen_fps.add(claim_fp)
                 batch_seen_fps.add(tmpl_fp)
+                batch_seen_market_ids.update(_referenced_market_ids(card))
+                batch_seen_subjects.update(_card_subject_keys(card, market_details))
                 pending_batch.append((step_key, card, claim_fp, tmpl_fp))
             else:
                 r = reasons[0] if reasons else "rejected"
@@ -1774,6 +2218,7 @@ async def write_guess_daily_day(
                     accepted_fps.add(claim_fp)
                     accepted_fps.add(tmpl_fp)
                     accepted_market_ids.update(_referenced_market_ids(card))
+                    accepted_subject_keys.update(_card_subject_keys(card, market_details))
                     validated_by_step[step_key].append(card)
                     _log_writer_card(
                         target_day,
@@ -1866,6 +2311,7 @@ async def write_guess_daily_day(
                         accepted_fps.add(claim_fp)
                         accepted_fps.add(tmpl_fp)
                         accepted_market_ids.update(_referenced_market_ids(card))
+                        accepted_subject_keys.update(_card_subject_keys(card, market_details))
                         validated_by_step[step_key].append(card)
                         _log_writer_card(
                             target_day,
