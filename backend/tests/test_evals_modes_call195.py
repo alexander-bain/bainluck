@@ -184,9 +184,9 @@ def test_agreement_mode_splits_0_9_tuning_a_f_held_out_and_fails_closed(tmp_path
         json.dumps(
             {
                 "rows": [
-                    {"h": "0123456789abcdef", "why": [], "card": card_tune_ok, "day": "2025-06-10"},
-                    {"h": "9876543210fedcba", "why": ["subject", "hard"], "card": card_tune_fail, "day": "2025-06-10"},
-                    {"h": "abcdef0123456789", "why": ["subject", "boring", "confusing"], "card": card_held_fail, "day": "2025-06-10"},
+                    {"h": "0123456789abcdef", "v": "good", "why": [], "card": card_tune_ok, "day": "2025-06-10"},
+                    {"h": "9876543210fedcba", "v": "meh", "why": ["subject", "hard"], "card": card_tune_fail, "day": "2025-06-10"},
+                    {"h": "abcdef0123456789", "v": "bad", "why": ["subject", "boring", "confusing"], "card": card_held_fail, "day": "2025-06-10"},
                 ]
             }
         ),
@@ -249,10 +249,78 @@ def test_agreement_mode_splits_0_9_tuning_a_f_held_out_and_fails_closed(tmp_path
     # 1 of 2 tuning rows returned not_judged on can_be_reasoned -> 50% judged < 80% threshold -> suppressed.
     assert report["owner_tuning"]["can_be_reasoned"]["judged_share"] == pytest.approx(0.5)
     assert report["owner_tuning"]["can_be_reasoned"]["fail_recall"] is None
+    assert report["owner_tuning"]["can_be_reasoned"]["gold_pass"] == 1
+    assert report["owner_tuning"]["worth_guessing"]["gold_fail"] == 0
+    assert report["owner_tuning"]["worth_guessing"]["gold_pass"] == 1
+    assert report["judge_effort"] == "high"
+    assert report["rodeo_archive_commit"].startswith("39812bdd18")
     assert "suppressed" in output
     assert report["owner_held_out"]["familiar_subject"]["agreed_fail"] == 1
     assert report["checker"]["familiar_subject"]["agreed_fail"] == 1
     assert report["checker"]["familiar_subject"]["agreed_pass"] == 1
+
+
+def test_agreement_mode_builder_b_inputs_good_vs_meh_checker_labels_and_pinned_rodeo(tmp_path):
+    archived = runner._load_archived_cards_by_hash({})
+    # Pinned commit 39812bdd18 rodeoBank.ts cards are indexed without needing working-tree rodeoPath.
+    assert any(rec.get("day") == "rodeo" for rec in archived.values())
+
+    sample_rec = next(rec for rec in archived.values() if rec.get("day") == "rodeo")
+    sample_h = sample_rec["h"]
+    assert runner._owner_row_expected_labels({"v": "good", "why": []}, ["familiar_subject", "can_be_reasoned"]) == {
+        "familiar_subject": True,
+        "can_be_reasoned": True,
+    }
+    # Meh/Bad taps count ONLY the tapped reason as No; untouched reasons remain unlabelled.
+    assert runner._owner_row_expected_labels(
+        {"v": "meh", "why": ["subject"]},
+        ["familiar_subject", "can_be_reasoned", "worth_guessing", "clear_on_one_read"],
+    ) == {"familiar_subject": False}
+
+    ratings_file = tmp_path / "owner_ratings.json"
+    ratings_file.write_text(
+        json.dumps({"rows": [{"h": sample_h, "v": "meh", "why": ["boring"]}]}),
+        encoding="utf-8",
+    )
+    gold_with_checker = {
+        "checker_review": {
+            "labels": {
+                sample_h: {
+                    "familiar_subject": True,
+                    "can_be_reasoned": True,
+                }
+            }
+        }
+    }
+
+    def _judge_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        ans = {
+            q: {"yes": (q != "worth_guessing"), "reason": "Checked"}
+            for q in up["questions"]
+        }
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps(ans))],
+            usage=SimpleNamespace(input_tokens=200, output_tokens=50),
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_judge_create))
+    rc, report, output = runner.run_agreement_mode(
+        client=client,
+        call_day=date(2025, 6, 15),
+        ratings_path=ratings_file,
+        gold=gold_with_checker,
+    )
+    assert rc == 0
+    assert "$" not in output and "cost" not in output.lower()
+    assert report["owner_cards_judged"] == 1
+    assert report["checker_cards_judged"] == 1
+    owner_slice = report["owner_tuning"] if sample_h[0] in "0123456789" else report["owner_held_out"]
+    assert owner_slice["worth_guessing"]["agreed_fail"] == 1
+    assert owner_slice["familiar_subject"]["total"] == 0
+    assert report["checker"]["familiar_subject"]["agreed_pass"] == 1
+    assert report["checker"]["can_be_reasoned"]["agreed_pass"] == 1
 
 
 def test_levels_mode_runs_five_levels_without_db_or_cost(monkeypatch):

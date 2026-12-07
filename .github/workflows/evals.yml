@@ -115,7 +115,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.ref }}
-          fetch-depth: 1
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         if: inputs.mode == 'levels'

@@ -25,6 +25,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -82,6 +83,8 @@ _FORBIDDEN_PATH_TOKENS = ("/admin", "/api/admin", "/internal", "/debug")
 _SMOKE_DAILY_LEDGER_CAP_USD = 25.00
 _EVAL_DAILY_LEDGER_CAP_USD = 250.00
 _SMOKE_INPUT_TOKEN_ALLOWANCE = 120_000
+_PINNED_RODEO_ARCHIVE_COMMIT = "39812bdd185540c20a73d3e09feeac8eb719638c"
+_PINNED_JUDGE_EFFORT = "high"
 _DEFAULT_AGREEMENT_MAX_CALLS = 160
 _DEFAULT_AGREEMENT_MAX_TOKENS = 400_000
 _DEFAULT_LEVELS_MAX_CALLS_PER_LEVEL = 12
@@ -550,6 +553,8 @@ class AnthropicCardJudgeClient:
 
     client: Any
     call_day: date = field(default_factory=lambda: datetime.now(timezone.utc).date())
+    model_override: Optional[str] = None
+    effort: Optional[str] = _PINNED_JUDGE_EFFORT
     max_calls: int = _DEFAULT_JUDGE_MAX_CALLS
     max_tokens: int = _DEFAULT_JUDGE_MAX_TOKENS
     max_output_tokens: int = 2048
@@ -557,11 +562,19 @@ class AnthropicCardJudgeClient:
     input_tokens: int = 0
     output_tokens: int = 0
     elapsed_seconds: float = 0.0
+    last_model: Optional[str] = None
     _budget: JobBudget = field(default_factory=lambda: JobBudget(100.0))
 
     @property
     def total_tokens(self) -> int:
         return self.input_tokens + self.output_tokens
+
+    def resolved_model(self) -> str:
+        return self.last_model or resolve_model(
+            "guess_daily_second_look",
+            today=self.call_day,
+            model_override=self.model_override,
+        )
 
     def _call_raw(self, prompt: str, payload: Mapping[str, Any]) -> object:
         if self.calls >= self.max_calls:
@@ -582,9 +595,11 @@ class AnthropicCardJudgeClient:
             max_retries=1,
             job_budget=self._budget,
             today=self.call_day,
-            effort_override="high",
+            model_override=self.model_override,
+            effort_override=self.effort,
             response_format={"type": "json_object"},
         )
+        self.last_model = res.model
         self.elapsed_seconds += max(0.0, time.monotonic() - t0)
         self.calls += 1
         p_tok, c_tok = gw._extract_usage_tokens(res.response)
@@ -697,7 +712,7 @@ def _load_archived_cards_by_hash(
                         if isinstance(c, Mapping):
                             _register(c, day=day_iso, step=str(step_key), card_id=str(c.get("id") or ""))
 
-    for section in ("writer_review", "retired_writer_review", "owner_ratings"):
+    for section in ("checker_review", "writer_review", "retired_writer_review", "owner_ratings"):
         sec = gold.get(section) or {}
         for case in sec.get("cases") or ():
             if isinstance(case, Mapping) and isinstance(case.get("card"), Mapping):
@@ -708,18 +723,44 @@ def _load_archived_cards_by_hash(
                     card_id=str(case.get("id") or ""),
                 )
 
-    rodeo_file = rodeo_path or (REPO_ROOT / "frontend" / "lib" / "guess" / "rodeoBank.ts")
-    if rodeo_file.exists():
-        rodeo_text = rodeo_file.read_text(encoding="utf-8")
-        # Parse exported card objects `{ id: "...", ..., prompt: "...", short: "...", context: "..." }`.
-        for match in re.finditer(
-            r'id:\s*"([^"]+)"[^}]*?prompt:\s*"((?:[^"\\]|\\.)*)"[^}]*?short:\s*"((?:[^"\\]|\\.)*)"[^}]*?context:\s*"((?:[^"\\]|\\.)*)"',
-            rodeo_text,
-            re.DOTALL,
-        ):
-            rid, rprompt, rshort, rctx = match.groups()
+    rodeo_text = ""
+    if rodeo_path is not None:
+        if rodeo_path.exists():
+            rodeo_text = rodeo_path.read_text(encoding="utf-8")
+    else:
+        try:
+            rodeo_text = subprocess.check_output(
+                ["git", "show", f"{_PINNED_RODEO_ARCHIVE_COMMIT}:frontend/lib/guess/rodeoBank.ts"],
+                cwd=str(REPO_ROOT),
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            rodeo_file = REPO_ROOT / "frontend" / "lib" / "guess" / "rodeoBank.ts"
+            if rodeo_file.exists():
+                rodeo_text = rodeo_file.read_text(encoding="utf-8")
+    if rodeo_text:
+        # Parse exported RodeoCard objects `{ id: "...", ..., prompt: "...", sub: "..." }`
+        # (and optional `short:` / `context:` variants if present).
+        for obj_match in re.finditer(r'\{[^{}]*\bid:\s*"([^"]+)"[^{}]*\}', rodeo_text, re.DOTALL):
+            obj_txt = obj_match.group(0)
+            rid = obj_match.group(1)
+            pm = re.search(r'\bprompt:\s*"((?:[^"\\]|\\.)*)"', obj_txt)
+            if not pm:
+                continue
+            sm = re.search(r'\bshort:\s*"((?:[^"\\]|\\.)*)"', obj_txt)
+            cm = re.search(r'\b(?:context|sub):\s*"((?:[^"\\]|\\.)*)"', obj_txt)
+            raw_prompt = pm.group(1)
+            raw_short = sm.group(1) if sm else raw_prompt
+            raw_ctx = cm.group(1) if cm else ""
+            try:
+                rprompt_u = json.loads(f'"{raw_prompt}"')
+                rshort_u = json.loads(f'"{raw_short}"')
+                rctx_u = json.loads(f'"{raw_ctx}"')
+            except Exception:
+                rprompt_u, rshort_u, rctx_u = raw_prompt, raw_short, raw_ctx
             _register(
-                {"kind": "side", "prompt": rprompt, "short": rshort, "context": rctx},
+                {"kind": "side", "prompt": rprompt_u, "short": rshort_u, "context": rctx_u},
                 day="rodeo",
                 step="side",
                 card_id=rid,
@@ -763,16 +804,130 @@ def _tally_question_agreement(
 
 
 def _owner_row_expected_labels(row: Mapping[str, Any], questions: Sequence[str]) -> dict[str, bool]:
-    """Derive per-question gold booleans from owner `why` codes (or pre-joined `expected`)."""
+    """Derive per-question gold booleans from Call 189 owner ratings (Good=Yes; tapped Meh/Bad why=No; other=unlabelled)."""
     if isinstance(row.get("expected"), Mapping):
         return {
             str(k): bool(v)
             for k, v in row["expected"].items()
             if k in questions and isinstance(v, bool)
         }
+    verdict = str(row.get("v") or "").strip().lower()
     why_codes = {str(w).strip().lower() for w in (row.get("why") or ()) if str(w).strip()}
     failed_qs = {_OWNER_WHY_TO_QUESTION[w] for w in why_codes if w in _OWNER_WHY_TO_QUESTION}
-    return {q: (q not in failed_qs) for q in questions}
+    if verdict == "good" or (not verdict and not failed_qs):
+        return {q: True for q in questions}
+    return {q: False for q in questions if q in failed_qs}
+
+
+def _collect_checker_entries(
+    gold_data: Mapping[str, Any],
+    archived_by_hash: Mapping[str, Mapping[str, Any]],
+    rubric_questions: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    """Collect checker cases preferring `checker_review.labels` (with fallback to `writer_review.cases`)."""
+    entries: list[dict[str, Any]] = []
+    checker_sec = gold_data.get("checker_review")
+    raw_labels = checker_sec.get("labels") if isinstance(checker_sec, Mapping) else None
+
+    def _resolve_card(raw_key: str, item: Mapping[str, Any]) -> tuple[Optional[Mapping[str, Any]], str, str]:
+        if isinstance(item.get("card"), Mapping):
+            c = item["card"]
+            return c, str(item.get("day") or ""), str(item.get("id") or raw_key or "")
+        for cand_h in (item.get("h"), item.get("hash"), raw_key, item.get("id")):
+            h_clean = str(cand_h or "").strip().lower()
+            if h_clean and h_clean in archived_by_hash:
+                rec = archived_by_hash[h_clean]
+                return rec["card"], str(item.get("day") or rec.get("day") or ""), str(item.get("id") or rec.get("id") or h_clean)
+        return None, "", ""
+
+    if isinstance(raw_labels, Mapping):
+        for raw_key, raw_val in raw_labels.items():
+            if not isinstance(raw_val, Mapping):
+                continue
+            label_map = (
+                raw_val.get("labels")
+                if isinstance(raw_val.get("labels"), Mapping)
+                else (raw_val.get("expected") if isinstance(raw_val.get("expected"), Mapping) else raw_val)
+            )
+            card_obj, day_val, cid_val = _resolve_card(str(raw_key), raw_val)
+            if card_obj is None:
+                continue
+            expected = {
+                str(k): v
+                for k, v in label_map.items()
+                if str(k) in rubric_questions and isinstance(v, bool)
+            }
+            if expected:
+                entries.append(
+                    {
+                        "id": cid_val,
+                        "day": day_val,
+                        "card": card_obj,
+                        "expected": expected,
+                        "markets": raw_val.get("markets") if isinstance(raw_val.get("markets"), Sequence) else (),
+                    }
+                )
+    elif isinstance(raw_labels, Sequence) and not isinstance(raw_labels, (str, bytes)):
+        for idx, raw_val in enumerate(raw_labels):
+            if not isinstance(raw_val, Mapping):
+                continue
+            label_map = (
+                raw_val.get("labels")
+                if isinstance(raw_val.get("labels"), Mapping)
+                else (raw_val.get("expected") if isinstance(raw_val.get("expected"), Mapping) else raw_val)
+            )
+            card_obj, day_val, cid_val = _resolve_card(f"checker_{idx}", raw_val)
+            if card_obj is None:
+                continue
+            expected = {
+                str(k): v
+                for k, v in label_map.items()
+                if str(k) in rubric_questions and isinstance(v, bool)
+            }
+            if expected:
+                entries.append(
+                    {
+                        "id": cid_val,
+                        "day": day_val,
+                        "card": card_obj,
+                        "expected": expected,
+                        "markets": raw_val.get("markets") if isinstance(raw_val.get("markets"), Sequence) else (),
+                    }
+                )
+
+    if entries:
+        return entries
+
+    for section in ("checker_review", "writer_review"):
+        sec = gold_data.get(section)
+        if not isinstance(sec, Mapping):
+            continue
+        for case in sec.get("cases") or ():
+            if not isinstance(case, Mapping) or not isinstance(case.get("card"), Mapping):
+                continue
+            label_map = (
+                case.get("labels")
+                if isinstance(case.get("labels"), Mapping)
+                else (case.get("expected") if isinstance(case.get("expected"), Mapping) else {})
+            )
+            expected = {
+                str(k): v
+                for k, v in label_map.items()
+                if str(k) in rubric_questions and isinstance(v, bool)
+            }
+            if expected:
+                entries.append(
+                    {
+                        "id": str(case.get("id") or ""),
+                        "day": str(case.get("day") or ""),
+                        "card": case["card"],
+                        "expected": expected,
+                        "markets": case.get("markets") if isinstance(case.get("markets"), Sequence) else (),
+                    }
+                )
+        if entries:
+            return entries
+    return entries
 
 
 def _fmt_agreement_cell(stats: Mapping[str, Any]) -> str:
@@ -819,7 +974,12 @@ def run_agreement_mode(
         rodeo_path=rodeo_path,
     )
 
-    ratings_file = ratings_path or (BACKEND_DIR / "scripts" / "evals" / "guess_cards" / "owner_card_ratings.json")
+    if ratings_path is not None:
+        ratings_file = ratings_path
+    else:
+        data_ratings = BACKEND_DIR / "data" / "guess" / "owner_card_ratings.json"
+        eval_ratings = BACKEND_DIR / "scripts" / "evals" / "guess_cards" / "owner_card_ratings.json"
+        ratings_file = data_ratings if data_ratings.exists() else eval_ratings
     owner_rows: list[Mapping[str, Any]] = []
     if ratings_file.exists():
         raw_ratings = json.loads(ratings_file.read_text(encoding="utf-8"))
@@ -886,11 +1046,7 @@ def run_agreement_mode(
                 if q in expected:
                     bucket[q].append((expected[q], ans.get(q)))
 
-        checker_cases = [
-            c
-            for c in ((gold_data.get("writer_review") or {}).get("cases") or ())
-            if isinstance(c, Mapping) and isinstance(c.get("card"), Mapping) and isinstance(c.get("expected"), Mapping)
-        ]
+        checker_cases = _collect_checker_entries(gold_data, archived_by_hash, rubric.questions)
         checker_questions = sorted(
             {
                 str(q)
@@ -902,11 +1058,7 @@ def run_agreement_mode(
         checker_pairs: dict[str, list[tuple[bool, Optional[bool]]]] = {q: [] for q in checker_questions}
         checker_judged_cards = 0
         for case in checker_cases:
-            c_expected = {
-                str(k): bool(v)
-                for k, v in case["expected"].items()
-                if str(k) in rubric.questions and isinstance(v, bool)
-            }
+            c_expected = dict(case["expected"])
             if not c_expected:
                 continue
             case_markets = case.get("markets") if isinstance(case.get("markets"), Sequence) else ()
@@ -932,9 +1084,14 @@ def run_agreement_mode(
         if judge_adapter.calls == 0:
             return 1, {"calls": 0}, "eval_agreement calls=0 (failed closed)"
 
+        judge_model_used = judge_adapter.resolved_model()
         report = {
             "mode": "agreement",
             "rubric_version": rubric.version,
+            "judge_model": judge_model_used,
+            "judge_effort": judge_adapter.effort,
+            "rodeo_archive_commit": _PINNED_RODEO_ARCHIVE_COMMIT if rodeo_path is None else "custom",
+            "ratings_source": str(ratings_file),
             "owner_cards_judged": owner_judged_cards,
             "checker_cards_judged": checker_judged_cards,
             "calls": judge_adapter.calls,
@@ -946,8 +1103,9 @@ def run_agreement_mode(
             "checker": {q: _tally_question_agreement(checker_pairs[q]) for q in checker_questions},
         }
         lines = [
-            f"guess_eval_agreement rubric={rubric.version} owner_cards={owner_judged_cards} "
-            f"checker_cards={checker_judged_cards} calls={report['calls']} "
+            f"guess_eval_agreement rubric={rubric.version} judge={judge_model_used}:{judge_adapter.effort} "
+            f"rodeo_commit={_PINNED_RODEO_ARCHIVE_COMMIT[:10] if rodeo_path is None else 'custom'} "
+            f"owner_cards={owner_judged_cards} checker_cards={checker_judged_cards} calls={report['calls']} "
             f"input_tokens={report['input_tokens']} output_tokens={report['output_tokens']} seconds={report['seconds']:.3f}"
         ]
         for q in owner_questions:
