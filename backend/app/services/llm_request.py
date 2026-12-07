@@ -58,6 +58,21 @@ logger = logging.getLogger(__name__)
 DAILY_BUDGET_ENV = "LLM_DAILY_BUDGET_USD"
 DEFAULT_DAILY_BUDGET_USD = 10.0
 
+CARD_WRITER_BUDGET_ENV = "LLM_CARD_WRITER_DAILY_BUDGET_USD"
+#: Generous runaway-fault safety stop for card writers (Decision 687: A),
+#: isolated from the shared daily ceiling. Never a tuning target.
+DEFAULT_CARD_WRITER_DAILY_BUDGET_USD = 25.0
+CARD_WRITER_BUDGET_TASKS: frozenset[str] = frozenset({
+    "guess_daily_writer",
+    "guess_daily_second_look",
+    "guess_rodeo_writer",
+})
+
+
+def budget_pool_for_task(task: str) -> str:
+    """Return the daily budget pool name for ``task`` (``'card_writers'`` or ``'shared'``)."""
+    return "card_writers" if task in CARD_WRITER_BUDGET_TASKS else "shared"
+
 CONCURRENCY_ENV = "LLM_MAX_CONCURRENCY"
 #: Twice ``app.utils.async_llm.MAX_CONCURRENT_LLM_CALLS``: that pool's four
 #: workers plus as many direct callers in the same process never wait.
@@ -157,10 +172,10 @@ return 1
 
 
 class RedisBudgetLedger:
-    """Micro-dollars reserved per UTC day, shared by every process of both apps.
+    """Micro-dollars reserved per UTC day, partitioned by pool across processes.
 
-    ``bainluck:llm_budget:<day>`` is the day's total; ``…:<day>:tasks`` holds
-    each task's total and attempt count. The check and the increment are one
+    Shared tasks book ``bainluck:llm_budget:<day>``; card-writer tasks book
+    ``bainluck:llm_budget:card_writers:<day>``. Check and increment run in one
     Lua script, so two dynos cannot both squeeze into the last dollar.
     """
 
@@ -172,17 +187,24 @@ class RedisBudgetLedger:
 
         return get_redis_client()
 
+    @staticmethod
+    def _day_key(day: str, task: str) -> str:
+        pool = budget_pool_for_task(task)
+        if pool == "shared":
+            return f"{_KEY_PREFIX}:{day}"
+        return f"{_KEY_PREFIX}:{pool}:{day}"
+
     def reserve(self, day: str, task: str, micros: int, cap_micros: int) -> bool:
         client = self._client()
         if self._script is None:
             self._script = client.register_script(_RESERVE_LUA)
-        key = f"{_KEY_PREFIX}:{day}"
+        key = self._day_key(day, task)
         return bool(
             self._script(keys=[key, f"{key}:tasks"], args=[micros, cap_micros, _LEDGER_TTL_S, task], client=client)
         )
 
     def adjust(self, day: str, task: str, delta: int) -> None:
-        key = f"{_KEY_PREFIX}:{day}"
+        key = self._day_key(day, task)
         pipe = self._client().pipeline()
         pipe.incrby(key, delta)
         pipe.hincrby(f"{key}:tasks", task, delta)
@@ -194,20 +216,33 @@ class MemoryBudgetLedger:
 
     def __init__(self):
         self.totals: dict[str, int] = {}
+        self.card_writer_totals: dict[str, int] = {}
+        self.pool_totals: dict[tuple[str, str], int] = {}
         self.tasks: dict[tuple[str, str], int] = {}
         self._lock = threading.Lock()
 
+    def _pool_bucket(self, pool: str) -> dict[str, int]:
+        return self.card_writer_totals if pool == "card_writers" else self.totals
+
     def reserve(self, day: str, task: str, micros: int, cap_micros: int) -> bool:
+        pool = budget_pool_for_task(task)
         with self._lock:
-            if self.totals.get(day, 0) + micros > cap_micros:
+            bucket = self._pool_bucket(pool)
+            if bucket.get(day, 0) + micros > cap_micros:
                 return False
-            self.totals[day] = self.totals.get(day, 0) + micros
+            new_total = bucket.get(day, 0) + micros
+            bucket[day] = new_total
+            self.pool_totals[(pool, day)] = new_total
             self.tasks[(day, task)] = self.tasks.get((day, task), 0) + micros
             return True
 
     def adjust(self, day: str, task: str, delta: int) -> None:
+        pool = budget_pool_for_task(task)
         with self._lock:
-            self.totals[day] = self.totals.get(day, 0) + delta
+            bucket = self._pool_bucket(pool)
+            new_total = bucket.get(day, 0) + delta
+            bucket[day] = new_total
+            self.pool_totals[(pool, day)] = new_total
             self.tasks[(day, task)] = self.tasks.get((day, task), 0) + delta
 
 
@@ -229,17 +264,31 @@ def _get_ledger():
         return _ledger
 
 
-def daily_budget_micros() -> int:
-    raw = os.getenv(DAILY_BUDGET_ENV)
+def _parse_budget_micros(env_name: str, default_usd: float) -> int:
+    raw = os.getenv(env_name)
     if raw is None or not raw.strip():
-        return _to_micros(DEFAULT_DAILY_BUDGET_USD)
+        return _to_micros(default_usd)
     try:
         value = float(raw)
     except ValueError:
         value = float("nan")
     if not math.isfinite(value) or value < 0:
-        raise LLMBudgetUnavailable(f"{DAILY_BUDGET_ENV}={raw!r} is not a non-negative number")
+        raise LLMBudgetUnavailable(f"{env_name}={raw!r} is not a non-negative number")
     return _to_micros(value)
+
+
+def daily_budget_micros() -> int:
+    return _parse_budget_micros(DAILY_BUDGET_ENV, DEFAULT_DAILY_BUDGET_USD)
+
+
+def card_writer_daily_budget_micros() -> int:
+    return _parse_budget_micros(CARD_WRITER_BUDGET_ENV, DEFAULT_CARD_WRITER_DAILY_BUDGET_USD)
+
+
+def daily_budget_micros_for_task(task: str) -> int:
+    if budget_pool_for_task(task) == "card_writers":
+        return card_writer_daily_budget_micros()
+    return daily_budget_micros()
 
 
 class _Hold:
@@ -280,8 +329,9 @@ def _reserve(task: str, micros: int, cap: int, job: Optional[JobBudget], day: st
     if not ok:
         if job is not None:
             job._adjust(-micros)
-        logger.warning("LLM task %s refused: shared daily budget exhausted (%s)", task, day)
-        raise LLMBudgetExceeded(f"LLM task {task}: shared daily budget exhausted")
+        pool_label = "card-writers daily budget" if budget_pool_for_task(task) == "card_writers" else "shared daily budget"
+        logger.warning("LLM task %s refused: %s exhausted (%s)", task, pool_label, day)
+        raise LLMBudgetExceeded(f"LLM task {task}: {pool_label} exhausted")
     return _Hold(ledger, day, task, micros, job)
 
 
@@ -441,7 +491,7 @@ def complete_chat_detailed(
         )["model"],
         messages, max_output_tokens,
     )
-    cap = daily_budget_micros()
+    cap = daily_budget_micros_for_task(task)
     retries = max(0, min(int(max_retries), MAX_RETRIES_CEILING))
     status_errors, transport_errors = _provider_errors()
 
@@ -510,6 +560,9 @@ def complete_chat(task: str, client: Any, **kwargs: Any) -> Any:
 
 
 __all__ = [
+    "CARD_WRITER_BUDGET_ENV",
+    "CARD_WRITER_BUDGET_TASKS",
+    "DEFAULT_CARD_WRITER_DAILY_BUDGET_USD",
     "ChatResult",
     "JobBudget",
     "LLMBudgetExceeded",
@@ -518,7 +571,11 @@ __all__ = [
     "LLMConcurrencyExhausted",
     "MemoryBudgetLedger",
     "RedisBudgetLedger",
+    "budget_pool_for_task",
+    "card_writer_daily_budget_micros",
     "complete_chat",
     "complete_chat_detailed",
+    "daily_budget_micros",
+    "daily_budget_micros_for_task",
     "set_ledger",
 ]
