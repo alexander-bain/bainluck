@@ -168,6 +168,7 @@ def build_guess_quality_table(
             "roast_funny": max(0, int(_row_field(r_row, "roast_funny", 0) or 0)),
             "roast_too_good": max(0, int(_row_field(r_row, "roast_too_good", 0) or 0)),
             "down_unknown_subject": max(0, int(_row_field(r_row, "down_unknown_subject", 0) or 0)),
+            "down_too_hard": max(0, int(_row_field(r_row, "down_too_hard", 0) or 0)),
             "down_too_obvious": max(0, int(_row_field(r_row, "down_too_obvious", 0) or 0)),
             "down_confusing": max(0, int(_row_field(r_row, "down_confusing", 0) or 0)),
             "down_not_interesting": max(0, int(_row_field(r_row, "down_not_interesting", 0) or 0)),
@@ -195,6 +196,7 @@ def build_guess_quality_table(
     agg_card_up = 0
     agg_card_down = 0
     agg_down_unknown_subject = 0
+    agg_down_too_hard = 0
     agg_down_too_obvious = 0
     agg_down_confusing = 0
     agg_down_not_interesting = 0
@@ -375,6 +377,7 @@ def build_guess_quality_table(
                     "card_up": int(c_ratings.get("card_up", 0)),
                     "card_down": int(c_ratings.get("card_down", 0)),
                     "down_unknown_subject": int(c_ratings.get("down_unknown_subject", 0)),
+                    "down_too_hard": int(c_ratings.get("down_too_hard", 0)),
                     "down_too_obvious": int(c_ratings.get("down_too_obvious", 0)),
                     "down_confusing": int(c_ratings.get("down_confusing", 0)),
                     "down_not_interesting": int(c_ratings.get("down_not_interesting", 0)),
@@ -399,6 +402,7 @@ def build_guess_quality_table(
         day_card_up = sum(c["card_up"] for c in day_ratings.values())
         day_card_down = sum(c["card_down"] for c in day_ratings.values())
         day_down_unknown_subject = sum(c["down_unknown_subject"] for c in day_ratings.values())
+        day_down_too_hard = sum(c["down_too_hard"] for c in day_ratings.values())
         day_down_too_obvious = sum(c["down_too_obvious"] for c in day_ratings.values())
         day_down_confusing = sum(c["down_confusing"] for c in day_ratings.values())
         day_down_not_interesting = sum(c["down_not_interesting"] for c in day_ratings.values())
@@ -423,6 +427,7 @@ def build_guess_quality_table(
         agg_card_up += day_card_up
         agg_card_down += day_card_down
         agg_down_unknown_subject += day_down_unknown_subject
+        agg_down_too_hard += day_down_too_hard
         agg_down_too_obvious += day_down_too_obvious
         agg_down_confusing += day_down_confusing
         agg_down_not_interesting += day_down_not_interesting
@@ -461,6 +466,7 @@ def build_guess_quality_table(
                     "card_down": day_card_down,
                     "card_up_share": _share(day_card_up, day_card_up + day_card_down),
                     "down_unknown_subject": day_down_unknown_subject,
+                    "down_too_hard": day_down_too_hard,
                     "down_too_obvious": day_down_too_obvious,
                     "down_confusing": day_down_confusing,
                     "down_not_interesting": day_down_not_interesting,
@@ -496,6 +502,7 @@ def build_guess_quality_table(
             "card_down": agg_card_down,
             "card_up_share": _share(agg_card_up, agg_card_up + agg_card_down),
             "down_unknown_subject": agg_down_unknown_subject,
+            "down_too_hard": agg_down_too_hard,
             "down_too_obvious": agg_down_too_obvious,
             "down_confusing": agg_down_confusing,
             "down_not_interesting": agg_down_not_interesting,

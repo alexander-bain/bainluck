@@ -348,12 +348,14 @@ class GuessEntrySubmission(BaseModel):
 
 VALID_CARD_DOWN_REASONS: tuple[str, ...] = (
     "unknown_subject",
+    "too_hard",
     "too_obvious",
     "confusing",
     "not_interesting",
 )
 _DOWN_REASON_COL_BY_NAME: dict[str, str] = {
     "unknown_subject": "down_unknown_subject",
+    "too_hard": "down_too_hard",
     "too_obvious": "down_too_obvious",
     "confusing": "down_confusing",
     "not_interesting": "down_not_interesting",
@@ -367,6 +369,7 @@ _ALL_AGGREGATE_COUNT_COLS: tuple[str, ...] = (
     "roast_funny",
     "roast_too_good",
     "down_unknown_subject",
+    "down_too_hard",
     "down_too_obvious",
     "down_confusing",
     "down_not_interesting",
@@ -384,7 +387,7 @@ class GuessCardRatingRequest(BaseModel):
     target: Literal["card", "roast"]
     vote: Literal["up", "down", "no", "okay", "good", "funny", "too_good"]
     reason: Optional[
-        Literal["unknown_subject", "too_obvious", "confusing", "not_interesting"]
+        Literal["unknown_subject", "too_hard", "too_obvious", "confusing", "not_interesting"]
     ] = None
 
     @model_validator(mode="after")
