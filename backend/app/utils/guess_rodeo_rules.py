@@ -152,13 +152,19 @@ _ON_EXACT_DATE_RE = re.compile(
 _UNDER_LINE_CONTEXT_RE = re.compile(
     r"\b(?:under|below|fewer\s+than|less\s+than|at\s+most)\b", re.I
 )
-_COUNT_UNIT_RE = re.compile(
-    r"\b(?:goals?|points?|pts|runs?|games?|wins?|sets?|rounds?|maps?|touchdowns?|tds?|"
+_SUFFIX_COUNT_UNIT_RE = re.compile(
+    r"^\s+(?:goals?|points?|pts|runs?|games?|wins?|sets?|rounds?|maps?|touchdowns?|tds?|"
     r"assists?|rebounds?|hits?|strikeouts?|ks?|corners?|cards?|sacks?|interceptions?|"
     r"saves?|fouls?|shots?|tackles?|home\s+runs?|threes?|receptions?)\b",
     re.I,
 )
 _SPREAD_MARKER_RE = re.compile(r"\b(?:spread|wins?\s+by|loses?\s+by)\b", re.I)
+_COUNT_UNIT_PREFIX_RE = re.compile(
+    r"\b(?:goals?|points?|pts|runs?|games?|wins?|sets?|rounds?|maps?|touchdowns?|tds?|"
+    r"assists?|rebounds?|hits?|strikeouts?|ks?|corners?|cards?|sacks?|interceptions?|"
+    r"saves?|fouls?|shots?|tackles?|home\s+runs?|threes?|receptions?)\b",
+    re.I,
+)
 _MEASURE_NEAR_DECIMAL_RE = re.compile(
     r"(?:%|percent|°|degrees?|dollars?|cents?|million|billion|trillion|"
     r"\brate\b|\bprice\b|\bmagnitude\b|\btemperature\b|\banomaly\b|\bearthquakes?\b)",
@@ -516,8 +522,9 @@ def statement_market_faults(
     stripped_decimal_source = _VERSION_WORD_DECIMAL_RE.sub(" ", source_text)
     stripped_decimal_source = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped_decimal_source)
     stripped_decimal_source = _MARKET_MODEL_VERSION_RE.sub(" ", stripped_decimal_source)
+    stripped_decimal_source = re.sub(r"\bv\d+\.\d+\b", " ", stripped_decimal_source, flags=re.I)
     has_spread_context = bool(_SPREAD_MARKER_RE.search(stripped_decimal_source))
-    for dec_match in _DECIMAL_RE.finditer(stripped_decimal_source):
+    for dec_match in re.finditer(r"(?<![A-Za-z0-9.])(\d+\.\d+)", stripped_decimal_source):
         int_part, frac_part = dec_match.group(0).split(".", 1)
         if not frac_part or int(frac_part) == 0:
             continue
@@ -531,14 +538,14 @@ def statement_market_faults(
         ]
         if (
             re.search(r"[$£€]\s*$", prefix_window)
-            or re.match(r"^\s*[%°]", suffix_window)
+            or re.match(r"^[A-Za-z%°]", suffix_window)
             or _MEASURE_NEAR_DECIMAL_RE.search(nearby_window)
         ):
             faults.append("unexpressible_decimal_line")
             break
         is_whole_count = bool(
-            _COUNT_UNIT_RE.search(prefix_window)
-            or _COUNT_UNIT_RE.search(suffix_window)
+            _COUNT_UNIT_PREFIX_RE.search(prefix_window)
+            or _SUFFIX_COUNT_UNIT_RE.match(suffix_window)
             or has_spread_context
         )
         if not is_whole_count:

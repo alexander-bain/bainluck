@@ -496,6 +496,29 @@ def test_decimal_line_requires_whole_number_equal_or_refuses_unexpressible_line_
         market_name="New Jersey gas price at year-end 2026",
         outcome_name="Above 3.5000",
     )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "Bitcoin tops 150 thousand in 2027",
+        market_name="Bitcoin above 149.5k in 2027?",
+        outcome_name="Yes",
+    )
+
+    # Space-separated count units ("Over 6.5 Ks") still carry a whole-number equal.
+    assert (
+        statement_market_faults(
+            "Pitcher records seven strikeouts",
+            market_name="Over 6.5 Ks",
+            outcome_name="Yes",
+        )
+        == []
+    )
+    assert (
+        statement_market_faults(
+            "Pitcher records at least 7 Ks",
+            market_name="Over 6.5 Ks",
+            outcome_name="Yes",
+        )
+        == []
+    )
 
     # Spread lines in games still have a whole-number equal.
     assert "missing_decimal_line_whole_number" in statement_market_faults(
