@@ -25,6 +25,8 @@ from app.models.models import (
     DiscoverInteraction,
     GuessCardUserRating,
     GuessReturnUserForecast,
+    GuessUserAnswer,
+    GuessUserGame,
     OscarsPoolMember,
     PredictionChallenge,
     RankingGrade,
@@ -74,6 +76,9 @@ _ACCOUNT_OWNED_ROWS = [
     (GuessCardUserRating, GuessCardUserRating.user_id),
     # 609: A (#14564) — signed-in daily return forecasts and settlement rows.
     (GuessReturnUserForecast, GuessReturnUserForecast.user_id),
+    # #15024 (688) — signed-in per-card answers and finished games (children first).
+    (GuessUserAnswer, GuessUserAnswer.user_id),
+    (GuessUserGame, GuessUserGame.user_id),
 ]
 
 #: Rows that belong to something other than the account and would damage
