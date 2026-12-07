@@ -135,7 +135,7 @@ def test_alembic_single_head_includes_guess_user_games_answers_15024():
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["guess_user_games_answers_15024"]
+    assert len(heads) == 1
     history_revs = {rev.revision for rev in script.walk_revisions(base="base", head=heads[0])}
     assert "guess_user_games_answers_15024" in history_revs
     assert "guess_card_rate_reasons_15020" in history_revs
