@@ -242,7 +242,7 @@ describe("#14353 Proposed machinery grouping controls", () => {
       {
         grouping_id: "roundup:machinery-ai-model-leaderboard-2026",
         label: "keep",
-        review_day: "2026-12-03",
+        review_day: "2025-11-10",
         title: "AI Model Leaderboard 2026",
         member_ids: [701, 702],
         member_names: ["Model A leads benchmarks?", "Model B shipped first?"],
@@ -260,7 +260,7 @@ describe("#14353 Proposed machinery grouping controls", () => {
       {
         grouping_id: "roundup:machinery-ai-model-leaderboard-2026",
         label: "keep",
-        review_day: "2026-12-03",
+        review_day: "2025-11-10",
         title: "AI Model Leaderboard 2026",
         member_ids: [701, 702],
         member_names: ["Model A leads benchmarks?", "Model B shipped first?"],
