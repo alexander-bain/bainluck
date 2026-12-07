@@ -3998,6 +3998,146 @@ class GuessGroupEntry(Base):
     )
 
 
+class GuessUserGame(Base):
+    """Signed-in player's finished or uploaded game summary across Daily, Rodeo, and Showdown (#15024, Building on #14590).
+
+    Separated from `guess_group_entries` (optional `board_entry_id` SET NULL)
+    so group/public board rows remain strictly zero-PII and zero guest rows are
+    stored here.
+    """
+
+    __tablename__ = "guess_user_games"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    game_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    day_pt: Mapped[date] = mapped_column(Date, nullable=False)
+    client_game_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    edition_code: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    board_entry_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("guess_group_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    score: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    correct_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cards_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    avg_miss: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    step_times: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    meta_json: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    completed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_guess_user_games_user_day_daily",
+            "user_id",
+            "day_pt",
+            unique=True,
+            postgresql_where=text("game_kind = 'daily'"),
+            sqlite_where=text("game_kind = 'daily'"),
+        ),
+        Index(
+            "uq_guess_user_games_user_kind_client_id",
+            "user_id",
+            "game_kind",
+            "client_game_id",
+            unique=True,
+            postgresql_where=text("client_game_id IS NOT NULL"),
+            sqlite_where=text("client_game_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_guess_user_games_user_kind_completed",
+            "user_id",
+            "game_kind",
+            "completed_at",
+        ),
+        Index("ix_guess_user_games_day_board_entry", "day_pt", "board_entry_id"),
+    )
+
+
+class GuessUserAnswer(Base):
+    """Per-card signed-in answer across Daily, Rodeo, and Showdown (#15024 4a & 3b).
+
+    Captures the market/outcome, the world's number at play time (`answer_value`),
+    and the Content Understanding `categories_snapshot` at that moment so user
+    acumen and Rodeo handicap never drift if markets settle or re-tag later.
+    """
+
+    __tablename__ = "guess_user_answers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    game_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("guess_user_games.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    game_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    day_pt: Mapped[date] = mapped_column(Date, nullable=False)
+    card_index: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    card_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    card_kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    market_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("futures_markets.id", ondelete="SET NULL"), nullable=True
+    )
+    outcome_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("futures_outcomes.id", ondelete="SET NULL"), nullable=True
+    )
+    topic: Mapped[str] = mapped_column(String(40), nullable=False)
+    categories_snapshot: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    guess_value: Mapped[int] = mapped_column(Integer, nullable=False)
+    answer_value: Mapped[int] = mapped_column(Integer, nullable=False)
+    abs_error: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    signed_bias: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    is_correct: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    points: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    answered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        UniqueConstraint("game_id", "card_index", name="uq_guess_user_answers_game_card"),
+        Index(
+            "ix_guess_user_answers_user_kind_answered",
+            "user_id",
+            "game_kind",
+            "answered_at",
+        ),
+        Index("ix_guess_user_answers_user_answered", "user_id", "answered_at"),
+    )
+
+
 class GuessCardRating(Base):
     """Aggregate per-card and per-roast player rating counters (#14482 Part 2, #14495, 588: A).
 
