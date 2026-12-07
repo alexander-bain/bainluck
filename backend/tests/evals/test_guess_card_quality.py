@@ -213,14 +213,19 @@ def test_statement_slider_and_subject_rules_report_their_own_answers(example_day
     day_entry, markets = example_day
     easy = day_entry["step_cards"]["easy"]
     easy[0]["prompt"] = "Will Juniper win the cup?"
+    easy[1]["prompt"] = easy[1]["short"] = "Willow Falcons win the cup"
+    markets[2]["name"] = "Will Willow Falcons win the cup?"
     easy[2]["prompt"] = easy[2]["short"] = easy[1]["prompt"]
     markets[3]["name"] = markets[2]["name"]
+    easy[3]["prompt"] = easy[3]["short"] = "Willow Wolves win the cup"
+    markets[4]["name"] = "Will Willow Wolves win the cup?"
     markets[11]["outcomes"][0].update(probability=0.96, rendered_percent=96)
 
     result = score(example_day, StandIn())
 
     assert result.cards[0].fixed_checks["statement_form"] is False
     assert result.cards[2].fixed_checks["unique_subject"] is False
+    assert result.cards[3].fixed_checks["unique_subject"] is True
     assert result.cards[10].fixed_checks["slider_in_range"] is False
     assert result.pass_rates["statement_form"]["yes"] == 14
     assert result.pass_rates["unique_subject"]["yes"] == 14
@@ -239,6 +244,8 @@ def test_statement_slider_and_subject_rules_report_their_own_answers(example_day
 def test_reuses_the_writers_day_and_history_repeat_checks(example_day):
     day_entry, markets = example_day
     easy = day_entry["step_cards"]["easy"]
+    easy[0]["prompt"] = easy[0]["short"] = "Juniper Hawks win the cup"
+    markets[1]["name"] = "Will Juniper Hawks win the cup?"
     easy[1]["source"]["market_id"] = easy[0]["source"]["market_id"]
     easy[2]["prompt"] = easy[2]["short"] = easy[0]["prompt"]
     markets[3]["name"] = markets[1]["name"]
