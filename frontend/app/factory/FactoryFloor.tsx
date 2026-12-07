@@ -872,6 +872,7 @@ export default function FactoryFloor(initial: {
             </dl>
           </details>
         )}
+        <p className={styles.floorSwipe}>Scroll across to follow the line.</p>
         <div className={styles.floorScroll} tabIndex={0} role="region" aria-label="Factory floor">
           <div className={styles.floorGrid}>
             <div className={styles.stationHeadings}>

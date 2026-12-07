@@ -290,6 +290,7 @@
   outline: 2px solid var(--green);
   outline-offset: -3px;
 }
+.floorSwipe { display: none; }
 .floorGrid {
   min-width: 820px;
 }
@@ -2944,7 +2945,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 }
 
 
-@media (max-width: 999px) {
+@media (min-width: 641px) and (max-width: 999px),
+  (max-width: 640px) and (max-width: 18em) {
   .floorScroll { overflow: visible; }
   .floorGrid { min-width: 0; }
   .stationHeadings { display: none; }
@@ -2971,8 +2973,20 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .belts { inset-inline: 0; }
 }
 
-@media (max-width: 540px) {
-  .machines { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 640px) and (width > 18em) {
+  .floorSwipe {
+    display: block;
+    margin: 6px var(--floor-inset);
+    color: var(--secondary);
+    font-size: 13px;
+  }
+  .lineRail,
+  .stationHeadings > span {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 2;
+    background-color: var(--paper);
+  }
 }
 
 @media (min-width: 1600px) and (min-height: 900px) and (orientation: landscape) {
