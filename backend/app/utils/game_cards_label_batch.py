@@ -443,7 +443,6 @@ def build_game_cards_triage_spec(items: Sequence[dict[str, Any]]) -> dict[str, A
         "intro": GAME_CARDS_BATCH_INTRO,
         "instructions": list(GAME_CARDS_INSTRUCTIONS),
         "choices": [dict(c) for c in GAME_CARDS_CHOICES],
-        "admin_only": True,
         "custom_mixer": "sequential",
         "skip_category_filter": True,
         "real_items": list(items),

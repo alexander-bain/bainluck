@@ -638,50 +638,84 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
 
 
 @pytest.mark.asyncio
-async def test_game_cards_batch_owner_admin_only_and_ios_compatible_round_trip(game_cards_env):
+async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribution(game_cards_env):
     SessionLocal = game_cards_env
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        # Labeler and reader cannot see or open the game cards batch.
+        # 697: A — Reader cannot see or open the Game cards batch (403 on all four).
+        for method, path, kwargs in (
+            ("get", "/api/admin/ranking/label/batches", {}),
+            ("get", f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}", {}),
+            (
+                "post",
+                "/api/admin/ranking/label/answers",
+                {
+                    "json": {
+                        "batch_id": BATCH_GAME_CARDS_TRIAGE,
+                        "position": 1,
+                        "item_key": "daily:2025-11-14:e1",
+                        "answer": "keep",
+                    }
+                },
+            ),
+            (
+                "get",
+                "/api/admin/ranking/label/summary",
+                {"params": {"batch_id": BATCH_GAME_CARDS_TRIAGE}},
+            ),
+        ):
+            r_reader = await getattr(client, method)(
+                path, headers={"Authorization": "Bearer tok-reader"}, **kwargs
+            )
+            assert r_reader.status_code == 403
+
+        # 697: A — Labeler sees the batch, opens it, submits an answer (under user:103),
+        # and opens its summary.
         r_lbl_list = await client.get(
             "/api/admin/ranking/label/batches",
             headers={"Authorization": "Bearer tok-labeler"},
         )
         assert r_lbl_list.status_code == 200
-        assert BATCH_GAME_CARDS_TRIAGE not in [b["batch_id"] for b in r_lbl_list.json()["batches"]]
+        assert BATCH_GAME_CARDS_TRIAGE in [b["batch_id"] for b in r_lbl_list.json()["batches"]]
 
-        assert (
-            await client.get(
-                f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
-                headers={"Authorization": "Bearer tok-labeler"},
-            )
-        ).status_code == 403
-        assert (
-            await client.post(
-                "/api/admin/ranking/label/answers",
-                headers={"Authorization": "Bearer tok-labeler"},
-                json={
-                    "batch_id": BATCH_GAME_CARDS_TRIAGE,
-                    "position": 1,
-                    "item_key": "daily:2025-11-14:e1",
-                    "answer": "keep",
-                },
-            )
-        ).status_code == 403
-        assert (
-            await client.get(
-                "/api/admin/ranking/label/summary",
-                params={"batch_id": BATCH_GAME_CARDS_TRIAGE},
-                headers={"Authorization": "Bearer tok-labeler"},
-            )
-        ).status_code == 403
-        assert (
-            await client.get(
-                "/api/admin/ranking/label/batches",
-                headers={"Authorization": "Bearer tok-reader"},
-            )
-        ).status_code == 403
+        r_lbl_detail = await client.get(
+            f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+            headers={"Authorization": "Bearer tok-labeler"},
+        )
+        assert r_lbl_detail.status_code == 200, r_lbl_detail.text
+        lbl_detail = r_lbl_detail.json()
+        assert lbl_detail["total_items"] == 11
+        lbl_item = next(it for it in lbl_detail["items"] if it["item_key"] == "daily:2025-11-14:e1")
+
+        r_lbl_post = await client.post(
+            "/api/admin/ranking/label/answers",
+            headers={"Authorization": "Bearer tok-labeler"},
+            json={
+                "batch_id": BATCH_GAME_CARDS_TRIAGE,
+                "position": lbl_item["position"],
+                "item_key": lbl_item["item_key"],
+                "answer": "keep",
+                "grader": "spoofed-other-rater",
+            },
+        )
+        assert r_lbl_post.status_code == 200, r_lbl_post.text
+        assert r_lbl_post.json()["grader"] == "user:103"
+        assert r_lbl_post.json()["expert"] is False
+
+        r_lbl_summary = await client.get(
+            "/api/admin/ranking/label/summary",
+            params={"batch_id": BATCH_GAME_CARDS_TRIAGE},
+            headers={"Authorization": "Bearer tok-labeler"},
+        )
+        assert r_lbl_summary.status_code == 200, r_lbl_summary.text
+        lbl_sum = r_lbl_summary.json()
+        assert lbl_sum["batch_id"] == BATCH_GAME_CARDS_TRIAGE
+        assert lbl_sum["total_items"] == 11
+        assert lbl_sum["grader"] == "user:103"
+        assert lbl_sum["grader_expert"] is False
+        assert lbl_sum["done_count"] == 1
+        assert [row["grader"] for row in lbl_sum["labelers"]] == ["user:103"]
 
         # Admin sees the batch in the batch picker.
         r_admin_list = await client.get(
@@ -691,7 +725,8 @@ async def test_game_cards_batch_owner_admin_only_and_ios_compatible_round_trip(g
         assert r_admin_list.status_code == 200
         assert BATCH_GAME_CARDS_TRIAGE in [b["batch_id"] for b in r_admin_list.json()["batches"]]
 
-        # Owner sees the batch, loads cards, and submits keep/fix/drop + free-text note.
+        # Owner sees only their own completion count (0) despite labeler answering above,
+        # loads cards, and submits keep/fix/drop + free-text note under user:101.
         r_owner_list = await client.get(
             "/api/admin/ranking/label/batches",
             headers={"Authorization": "Bearer tok-owner"},
@@ -742,6 +777,18 @@ async def test_game_cards_batch_owner_admin_only_and_ios_compatible_round_trip(g
         )
         assert r_post.status_code == 200, r_post.text
         assert r_post.json()["answer"] == "fix"
+        assert r_post.json()["grader"] == "user:101"
+        assert r_post.json()["expert"] is True
+
+        # Labeler's completed count remains scoped to labeler's own answer (1).
+        r_lbl_list_after = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-labeler"},
+        )
+        lbl_opt_after = next(
+            b for b in r_lbl_list_after.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE
+        )
+        assert lbl_opt_after["completed_count"] == 1
 
         r_results = await client.get(
             "/api/admin/ranking/label/results",
@@ -751,12 +798,34 @@ async def test_game_cards_batch_owner_admin_only_and_ios_compatible_round_trip(g
         gc_res = next(
             b for b in r_results.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE
         )
+        lbl_answered = next(c for c in gc_res["cards"] if c["item_key"] == "daily:2025-11-14:e1")
+        assert len(lbl_answered["answers"]) == 1
+        assert lbl_answered["answers"][0]["grader"] == "user:103"
+        assert lbl_answered["answers"][0]["answer"] == "keep"
+
         answered = next(c for c in gc_res["cards"] if c["item_key"] == "rodeo:srv-501")
+        assert len(answered["answers"]) == 1
+        assert answered["answers"][0]["grader"] == "user:101"
         assert answered["answers"][0]["answer"] == "fix"
         assert answered["answers"][0]["note"] == "Tighten the subtitle wording."
 
     with SessionLocal() as check_s:
-        row = check_s.query(RankingGrade).filter_by(slate_id=BATCH_GAME_CARDS_TRIAGE).one()
+        rows = (
+            check_s.query(RankingGrade)
+            .filter_by(slate_id=BATCH_GAME_CARDS_TRIAGE)
+            .order_by(RankingGrade.id.asc())
+            .all()
+        )
+        assert len(rows) == 2
+        by_grader = {r.grader: r for r in rows}
+        assert set(by_grader) == {"user:103", "user:101"}
+        lbl_row = by_grader["user:103"]
+        assert lbl_row.surface == "label_triage"
+        assert lbl_row.item_key == "daily:2025-11-14:e1"
+        assert lbl_row.grade == "shareable"
+        assert lbl_row.expert is False
+
+        row = by_grader["user:101"]
         assert row.surface == "label_triage"
         assert row.item_key == "rodeo:srv-501"
         assert row.grade == "interesting"
