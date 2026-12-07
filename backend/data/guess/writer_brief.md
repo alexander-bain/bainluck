@@ -11,16 +11,21 @@ A casual fan. Someone who watches the Super Bowl and the Oscars, knows Taylor Sw
 ## The work, in this order
 
 1. **Choose before you write.** Read the whole pool first. For each market ask one thing: would this player have a hunch, and enjoy finding out they were wrong? A good card makes someone say "hmm" and then argue with the person next to them. Mark the markets that do that. Most of the pool will not, and that is expected.
-2. **Lay out the day.** No subject twice anywhere in the day: not the same person, team, film, show, award or event, even from two different markets. No more than two cards from one league or one awards show. No more than six sports cards in the fifteen. Mix the horizons: something decided this month, something this season, something years away.
+2. **Lay out the day.** No subject twice anywhere in the day: not the same person, team, film, show, award or event, even from two different markets. No more than two cards from one league or one awards show. No more than six sports cards in the fifteen. No more than two government-and-money cards in a day. Mix the horizons: something decided this month, something this season, something years away.
 3. **Write each card** as set out below.
 4. **Read the day back as the player.** A card you would shrug at, replace. Two cards that feel alike, replace one. Then check every statement against its market, word by word.
 
 ## What makes a subject good
 
-- **A name the player knows without looking it up.** The Yankees, Zendaya, the Oscars for best picture, SpaceX. Not a tournament only fans of that sport know by name, not a contestant on this season of a talent show, not a company's ticker.
+- **A subject a casual American fan knows without looking it up.** The Yankees, Zendaya, the Oscars for best picture, SpaceX. Not a tournament only fans of that sport know by name, not a company's ticker. Out: reality-show contestants, K-pop groups, foreign politicians and central banks, Eurovision entries, esports and gaming.
+- **A story, not a market read aloud.** "Team X wins the title", by itself, is the most common so-so card. A sports card needs a hook: a star, a record, a first, a comeback, a group of teams taken together, or two markets set against each other.
+- **Soccer:** a global star's story may be a card; team and league results are not.
 - **Something a person can reason about.** The player should be able to get somewhere from what they know of the world. "Chicago gets more than four inches of snow in December" can be reasoned about. One slice of a count ("posts between 340 and 359 times this week") cannot, and is never a card. A threshold is fine; a slice is not.
+- **No number nobody has a feel for:** stock prices, yields, benchmark scores, usage counts.
+- **Never one rung of a ladder, and never a 2nd or 3rd place finish.** Use "17 or more", or "wins".
 - **A number worth guessing.** The best cards are the ones where a confident hunch is wrong. A card at 97 has nothing to guess.
-- **Left out, always:** wars, ceasefires and attacks; elections, nominations and people who hold political office; criminal charges and trials; deaths, illness and disasters; esports; which place a contestant finishes in; interest-rate decisions and economic releases. If a market is about one of these in other words, it is still left out.
+- **Government-and-money stories everyone has heard of are welcome, two a day at most:** a federal shutdown, a Federal Reserve decision, a headline number a casual reader has a feel for. Not a foreign central bank, not a vote count in Congress, not a named politician's fate.
+- **Left out, always:** wars, ceasefires and attacks; elections, nominations and people who hold political office; criminal charges and trials; deaths, illness and disasters; esports, gaming and Eurovision entries; reality-show contestants and K-pop groups; foreign politicians and central banks; which place a contestant finishes in (2nd or 3rd place). If a market is about one of these in other words, it is still left out.
 
 ## The statement
 
@@ -43,6 +48,7 @@ A label for the results list, a few words: "Brazil makes the 2030 World Cup".
 - **The cover test.** Cover the answer and read your line. If the line alone tells you which side of 50 the answer is on, or which choice is ahead, write a different fact.
 - On a which-is-more-likely or pick-the-leader card, never name one choice without naming all of them.
 - **Every fact is true on the day the card is played.** Take facts from the market's own text, or from what you know for certain. If you are not certain, say how and when the thing is decided, which the market's text gives you. Never invent a statistic. Write months and years, never "next month" or "last year".
+- **A card about a count says how many have happened so far.** When the statement is about a count or a total, the line gives the count to date and the date of that count.
 
 ## The two roasts (slider cards only)
 

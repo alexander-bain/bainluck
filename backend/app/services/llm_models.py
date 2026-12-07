@@ -271,12 +271,38 @@ def resolve_model(task: str, *, today: Optional[date] = None) -> str:
     return model
 
 
+_UNSET: Any = object()
+VALID_ANTHROPIC_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+
+def validate_effort_override(model: str, effort_override: Any) -> Optional[str]:
+    """Validate an explicit Anthropic effort override against ``VALID_ANTHROPIC_EFFORTS``."""
+    if effort_override is None:
+        return None
+    if not isinstance(effort_override, str):
+        raise UnsupportedModelError(f"invalid effort override {effort_override!r} for model {model!r}")
+    stripped = effort_override.strip()
+    if not stripped:
+        return None
+    spec = MODELS.get(model)
+    if spec is None:
+        raise UnsupportedModelError(f"no recorded request shape/price for model {model!r}")
+    if spec.provider != "anthropic":
+        raise UnsupportedModelError(f"effort override {stripped!r} is only supported for Anthropic models, not {model!r}")
+    if stripped not in VALID_ANTHROPIC_EFFORTS:
+        raise UnsupportedModelError(
+            f"unsupported Anthropic effort {stripped!r} for model {model!r}; expected one of {sorted(VALID_ANTHROPIC_EFFORTS)}"
+        )
+    return stripped
+
+
 def chat_request_kwargs(
     task: str,
     *,
     max_output_tokens: int,
     temperature: float,
     today: Optional[date] = None,
+    effort_override: Any = _UNSET,
 ) -> dict[str, Any]:
     """Chat Completions arguments for ``task``: model, token limit, sampling.
 
@@ -301,8 +327,13 @@ def chat_request_kwargs(
     kwargs_out: dict[str, Any] = {"model": model, "max_tokens": max_output_tokens}
     if spec.supports_sampling:
         kwargs_out["temperature"] = temperature
-    if spec.effort is not None:
-        kwargs_out["output_config"] = {"effort": spec.effort}
+    effective_effort = (
+        spec.effort
+        if effort_override is _UNSET
+        else validate_effort_override(model, effort_override)
+    )
+    if effective_effort is not None:
+        kwargs_out["output_config"] = {"effort": effective_effort}
     return kwargs_out
 
 
