@@ -33,6 +33,8 @@ describe("/admin/guess-quality page contracts (#14495)", () => {
     expect(src).toContain("fallback_reason");
     expect(src).toContain('data-testid="fallback-reason"');
     expect(src).toContain("down_unknown_subject");
+    expect(src).toContain("down_too_hard");
+    expect(src).toContain("too hard");
     expect(src).toContain("down_too_obvious");
     expect(src).toContain("down_confusing");
     expect(src).toContain("down_not_interesting");
