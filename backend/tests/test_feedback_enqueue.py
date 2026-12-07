@@ -185,3 +185,45 @@ async def test_a_dead_broker_in_the_scheduled_task_still_returns_ok(
     assert any(
         r.levelno == logging.WARNING and "456" in r.getMessage() for r in caplog.records
     )
+
+
+async def test_guess_board_name_report_stores_report_without_scheduling_github_issue(
+    monkeypatch,
+):
+    """#15010: board-name reports stay in admin DB queue and never enqueue GitHub issues."""
+    stub = _install_stub_celery(lambda *a, **k: Mock(), monkeypatch)
+    added = []
+    base_db = _report_db()
+    db = SimpleNamespace(
+        add=added.append,
+        commit=base_db.commit,
+        refresh=base_db.refresh,
+    )
+    background = BackgroundTasks()
+    payload = {
+        "kind": "guess_board_name_report",
+        "day": "2025-01-15",
+        "board": "group",
+        "group_code": "SECRET12",
+        "entry_id": 42,
+    }
+
+    response = await submit_bug_report(
+        request=SimpleNamespace(headers={}),
+        body=BugReportSubmission(
+            description="Reported board name",
+            app_state=payload,
+        ),
+        db=db,
+        user=None,
+        background_tasks=background,
+    )
+    await background()
+
+    assert response["status"] == "ok"
+    assert response["id"] == 456
+    assert len(added) == 1
+    assert added[0].description == "Reported board name"
+    assert added[0].app_state == payload
+    assert background.tasks == []
+    stub.send_task_mock.assert_not_called()

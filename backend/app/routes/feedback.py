@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dependencies.auth import get_optional_user
 from app.models.models import BugReport, User
 from app.services import get_db, get_db_rw
+from app.utils.bug_report_privacy import is_private_only_bug_report
 
 logger = logging.getLogger(__name__)
 
@@ -271,7 +272,8 @@ async def submit_bug_report(
     # publishes can still make other threadpool work queue behind them. And it
     # is best-effort, not durable: a background task is process-local and dies
     # with the dyno, which is why the helper logs loudly instead of pretending.
-    background_tasks.add_task(_enqueue_bug_report_github_issue, report.id)
+    if not is_private_only_bug_report(report.app_state):
+        background_tasks.add_task(_enqueue_bug_report_github_issue, report.id)
 
     return {"status": "ok", "id": report.id, "category": report.category}
 
