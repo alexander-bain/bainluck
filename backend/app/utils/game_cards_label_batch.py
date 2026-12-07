@@ -271,12 +271,9 @@ def _unended_daily_market_ids(editions: Sequence[GuessDailyEdition], today: date
         for entry in edition.source_snapshot or ():
             if not isinstance(entry, Mapping):
                 continue
-            raw_mid = entry.get("market_id")
-            if raw_mid is not None and not isinstance(raw_mid, bool):
-                try:
-                    blocked.add(int(raw_mid))
-                except (TypeError, ValueError):
-                    pass
+            mid = _safe_int(entry.get("market_id"))
+            if mid is not None:
+                blocked.add(mid)
     return blocked
 
 
