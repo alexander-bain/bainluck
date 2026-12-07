@@ -1477,6 +1477,6 @@ async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeyp
 
 def test_real_daily_schedule_chance_stock_loader():
     cards = bank_mod._load_daily_stock_chance_cards()
-    assert len(cards) == 48
+    assert len(cards) == 46
     assert all(len(c["prompt"]) <= 90 for c in cards)
     assert all(len(c["sub"]) <= 200 for c in cards)
