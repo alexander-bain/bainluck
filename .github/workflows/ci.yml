@@ -5122,6 +5122,10 @@ jobs:
         id: db_14564_guess_return_forecast_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label forecast14564 --junit /tmp/forecast14564-junit.xml --log /tmp/forecast14564.txt --expected 1 -- tests/integration/test_guess_return_forecast_14564_pg.py -v -rs -p no:cacheprovider
+      - name: "#14919 Rodeo 30-day history and reveal chart loader (real Postgres)"
+        id: db_14919_guess_rodeo_history_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-pg-junit-gate.sh --label rodeohist14919 --junit /tmp/rodeohist14919-junit.xml --log /tmp/rodeohist14919.txt --expected 6 -- tests/integration/test_guess_rodeo_history_14919_pg.py -v -rs -p no:cacheprovider
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.
