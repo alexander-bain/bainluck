@@ -427,3 +427,128 @@ def test_sub_allows_up_to_two_sentences_within_limit_and_keeps_every_ban():
         "Megan Thee Stallion releases a new album",
         "Her last album came out in 2024. The market priced a summer drop.",
     )
+
+
+def test_decimal_line_requires_whole_number_equal_or_refuses_unexpressible_line_14972():
+    # 1. Dropping the whole-number equal of a half-point line ("Over 3.5 goals") is rejected.
+    assert "missing_decimal_line_whole_number" in statement_market_faults(
+        "The match has plenty of goals",
+        market_name="Arsenal vs Chelsea: Over 3.5 goals?",
+        outcome_name="Yes",
+    )
+    assert (
+        statement_faults("Arsenal and Chelsea score at least 4 goals", "Premier League match") == []
+        and statement_market_faults(
+            "Arsenal and Chelsea score at least 4 goals",
+            market_name="Arsenal vs Chelsea: Over 3.5 goals?",
+            outcome_name="Yes",
+        )
+        == []
+    )
+    assert (
+        statement_market_faults(
+            "Arsenal and Chelsea score at least four goals",
+            market_name="Arsenal vs Chelsea: Over 3.5 goals?",
+            outcome_name="Yes",
+        )
+        == []
+    )
+
+    # Under 3.5 accepts 3 or fewer / fewer than 4, refuses vague copy.
+    assert "missing_decimal_line_whole_number" in statement_market_faults(
+        "Arsenal and Chelsea keep the match low scoring",
+        market_name="Arsenal vs Chelsea: Under 3.5 goals?",
+        outcome_name="Yes",
+    )
+    assert (
+        statement_market_faults(
+            "Arsenal and Chelsea combine for 3 or fewer goals",
+            market_name="Arsenal vs Chelsea: Under 3.5 goals?",
+            outcome_name="Yes",
+        )
+        == []
+    )
+
+    # 2. Continuous / non-half decimal lines AND half-point measures (rates, degrees,
+    #    magnitudes, money, prices, ambiguous units) have no whole-number equal and are refused.
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "The Fed keeps rates high in March",
+        market_name="Fed funds rate above 4.25% in March?",
+        outcome_name="Yes",
+    )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "US unemployment is 5 or higher in March",
+        market_name="US unemployment rate above 4.5% in March?",
+        outcome_name="Yes",
+    )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "The world warms by 2 degrees in 2027",
+        market_name="Global temperature anomaly above 1.5°C in 2027?",
+        outcome_name="Yes",
+    )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "An earthquake of magnitude 8 or more strikes in 2027",
+        market_name="Will there be a 7.5 or above earthquake in 2027?",
+        outcome_name="Yes",
+    )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "New Jersey gas is above 4 dollars at the end of the year",
+        market_name="New Jersey gas price at year-end 2026",
+        outcome_name="Above 3.5000",
+    )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "Bitcoin tops 150 thousand in 2027",
+        market_name="Bitcoin above 149.5k in 2027?",
+        outcome_name="Yes",
+    )
+
+    # Space-separated count units ("Over 6.5 Ks") still carry a whole-number equal.
+    assert (
+        statement_market_faults(
+            "Pitcher records seven strikeouts",
+            market_name="Over 6.5 Ks",
+            outcome_name="Yes",
+        )
+        == []
+    )
+    assert (
+        statement_market_faults(
+            "Pitcher records at least 7 Ks",
+            market_name="Over 6.5 Ks",
+            outcome_name="Yes",
+        )
+        == []
+    )
+
+    # Spread lines in games still have a whole-number equal.
+    assert "missing_decimal_line_whole_number" in statement_market_faults(
+        "Chicago wins easily against Detroit",
+        market_name="Chicago vs Detroit: Spread",
+        outcome_name="Chicago -3.5",
+    )
+    assert (
+        statement_market_faults(
+            "Chicago wins by at least 4 against Detroit",
+            market_name="Chicago vs Detroit: Spread",
+            outcome_name="Chicago -3.5",
+        )
+        == []
+    )
+
+    # 3. Exact .0 integer lines (magnitude 7.0) and model versions (Starship v3.1, Opus 4.5) stay unaffected.
+    assert (
+        statement_market_faults(
+            "The world has 17, 18 or 19 big earthquakes in 2026",
+            market_name="How many 7.0 or above earthquakes in 2026?",
+            outcome_name="17–19",
+        )
+        == []
+    )
+    assert (
+        statement_market_faults(
+            "Anthropic releases Claude Opus 4.5 before July 2026",
+            market_name="Anthropic releases Claude Opus 4.5 before July 2026?",
+            outcome_name="Yes",
+        )
+        == []
+    )
