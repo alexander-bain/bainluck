@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import re
 
 import pytest
 
+import app.utils.guess_rodeo_card_kinds as guess_rodeo_card_kinds
 from app.utils.guess_rodeo_card_kinds import (
     ALLOWED_PERSON_FACT_KEYS,
     FORBIDDEN_PERSON_FACT_KEYS,
@@ -24,6 +25,19 @@ from app.utils.guess_rodeo_card_kinds import (
     validate_person_fact,
 )
 from app.utils.guess_rodeo_rules import statement_faults
+
+
+@pytest.fixture(autouse=True)
+def _freeze_rodeo_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin any wall-clock read inside guess_rodeo_card_kinds to Dec 7, 2026."""
+    fixed_now = datetime(2026, 12, 7, 0, 15, tzinfo=timezone.utc)
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now if tz is not None else fixed_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(guess_rodeo_card_kinds, "datetime", _FrozenDatetime)
 
 
 def _m(
@@ -335,32 +349,36 @@ class TestTwentyOneRealCardsFixtureSuite:
         )
         assert (unk12, unk13, unk14) == (0, 0, 0)
 
+        t_nov7_2 = datetime(2026, 11, 7, 2, 4, 15, tzinfo=timezone.utc).isoformat()
+        t_nov8 = datetime(2026, 11, 8, 8, 46, 35, tzinfo=timezone.utc).isoformat()
+        t_nov7_0 = datetime(2026, 11, 7, 0, 20, 45, tzinfo=timezone.utc).isoformat()
+
         c15, ctx15, _ = compute_then_and_now(
-            m58, 216821107, [{"timestamp": "2026-11-07T02:04:15Z", "probability": 0.2088}], now=now
+            m58, 216821107, [{"timestamp": t_nov7_2, "probability": 0.2088}], now=now
         )
         c16, ctx16, _ = compute_then_and_now(
-            m611, 229924964, [{"timestamp": "2026-11-08T08:46:35Z", "probability": 0.42}], now=now
+            m611, 229924964, [{"timestamp": t_nov8, "probability": 0.42}], now=now
         )
         c17, ctx17, _ = compute_then_and_now(
-            m95, 52607152, [{"timestamp": "2026-11-07T00:20:45Z", "probability": 0.35}], now=now
+            m95, 52607152, [{"timestamp": t_nov7_0, "probability": 0.35}], now=now
         )
         c18, ctx18, _ = compute_then_and_now(
-            m58, 216821110, [{"timestamp": "2026-11-07T02:04:15Z", "probability": 0.2146}], now=now
+            m58, 216821110, [{"timestamp": t_nov7_2, "probability": 0.2146}], now=now
         )
 
         ev19 = {
             "status": "scheduled",
-            "commence_time": "2026-12-07T01:20:00Z",
+            "commence_time": datetime(2026, 12, 7, 1, 20, tzinfo=timezone.utc).isoformat(),
             "current_odds": {"home_rendered_percent": 46, "away_rendered_percent": 54},
         }
         ev20 = {
             "status": "scheduled",
-            "commence_time": "2026-12-07T01:00:00Z",
+            "commence_time": datetime(2026, 12, 7, 1, 0, tzinfo=timezone.utc).isoformat(),
             "current_odds": {"home_rendered_percent": 59, "away_rendered_percent": 41},
         }
         ev21 = {
             "status": "scheduled",
-            "commence_time": "2026-12-07T02:00:00Z",
+            "commence_time": datetime(2026, 12, 7, 2, 0, tzinfo=timezone.utc).isoformat(),
             "current_odds": {"home_rendered_percent": 88, "away_rendered_percent": 12},
         }
         c19 = compute_tonights_game(ev19, side="away", now=now)
@@ -508,7 +526,11 @@ class TestMarketRefusalsAndTolerances:
         now = datetime(2026, 12, 7, 1, 30, tzinfo=timezone.utc)
         with pytest.raises(CardEligibilityError) as exc_live:
             compute_tonights_game(
-                {"status": "live", "commence_time": "2026-12-07T02:00:00Z", "current_odds": {"home_rendered_percent": 60}},
+                {
+                    "status": "live",
+                    "commence_time": (now + timedelta(minutes=30)).isoformat(),
+                    "current_odds": {"home_rendered_percent": 60},
+                },
                 side="home",
                 now=now,
             )
@@ -516,7 +538,11 @@ class TestMarketRefusalsAndTolerances:
 
         with pytest.raises(CardEligibilityError) as exc_started:
             compute_tonights_game(
-                {"status": "scheduled", "commence_time": "2026-12-07T01:20:00Z", "current_odds": {"home_rendered_percent": 60}},
+                {
+                    "status": "scheduled",
+                    "commence_time": (now - timedelta(minutes=10)).isoformat(),
+                    "current_odds": {"home_rendered_percent": 60},
+                },
                 side="home",
                 now=now,
             )
@@ -550,6 +576,7 @@ class TestContextChecksAndPersonFactAllowList:
         assert facts[("alexandria ocasio-cortez", "gender")].value == "woman"
         for key in ALLOWED_PERSON_FACT_KEYS:
             assert key not in FORBIDDEN_PERSON_FACT_KEYS
+        sample_day = date(2026, 12, 6).isoformat()
         for bad_key in ("religion", "race", "ethnicity", "health", "orientation", "wealth", "immigration", "criminal_history"):
             with pytest.raises(CardEligibilityError) as exc:
                 validate_person_fact(
@@ -559,7 +586,7 @@ class TestContextChecksAndPersonFactAllowList:
                         "value": "x",
                         "source_type": "public_bio",
                         "source_url": "https://en.wikipedia.org/wiki/Sample",
-                        "verified_at": "2026-12-06",
+                        "verified_at": sample_day,
                     }
                 )
             assert exc.value.reason == "forbidden_person_fact"
@@ -572,7 +599,7 @@ class TestContextChecksAndPersonFactAllowList:
                     "value": "woman",
                     "source_type": "model_inferred",
                     "source_url": "https://en.wikipedia.org/wiki/Sample",
-                    "verified_at": "2026-12-06",
+                    "verified_at": sample_day,
                 }
             )
         assert exc_src.value.reason == "disallowed_fact_source_type"
