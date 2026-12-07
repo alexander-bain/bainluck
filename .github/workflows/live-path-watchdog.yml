@@ -213,6 +213,7 @@ jobs:
         - shared-middle-2
         - shared-tail
         - isolated
+        - isolated-2
         - shared-suffix
         - shared-tail-2
         - shared-tail-3
@@ -1464,6 +1465,10 @@ jobs:
       name: '#10090 a live game''s prop publishes while an unrelated future is locked (real Postgres)'
       if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label liveprop10090 --junit /tmp/liveprop10090-junit.xml --log /tmp/liveprop10090.txt --expected 1 -- tests/integration/test_kalshi_live_prop_beside_locked_future_10090_pg.py -v -rs -p no:cacheprovider
+    - name: "#14829 skipped-lock sibling rerank tracking and quiet-book convergence (real Postgres)"
+      id: db_14829_skipped_rerank_pg
+      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      run: bash ../.github/scripts/run-12612-pg-gates.sh rerank14829 tests/integration/test_ws_skipped_rerank_drain_pg_14829.py
     - id: db_004a_55a_shared_tail_retry_once_plugin_3
       name: "#55-A shared tail 3 \u2014 provision the pinned retry-once plugin"
       if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
@@ -1782,7 +1787,7 @@ jobs:
         \ repair round trip SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
     - id: db_249_7594_canonical_ownership_provision_the_d
       name: "#7594 canonical ownership \u2014 provision the disposable database"
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython - <<'PY' >> \"$GITHUB_ENV\"\nimport asyncio, asyncpg\n\nDB = \"bl_canonical_own_7594\"\n\nasync def go():\n\
         \    c = await asyncpg.connect(\n        user=\"postgres\", password=\"postgres\", database=\"postgres\",\n        host=\"localhost\"\
         , port=5432)\n    await c.execute(f'DROP DATABASE IF EXISTS {DB}')\n    await c.execute(f'CREATE DATABASE {DB}')\n    await c.close()\n\
@@ -1790,14 +1795,14 @@ jobs:
         \n)\nPY\necho \"provisioned bl_canonical_own_7594\"\n"
     - id: db_250_7594_the_take_back_cannot_empty_a_fixtur
       name: '#7594 the take-back cannot empty a fixture, and the beat takes back the twin (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_7594_canonical_ownership_pg.py \\\n  -v -rs 2>&1 | tee /tmp/own7594.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/own7594.txt; then\n  echo \"::error::#7594 ownership contract SKIPPED \u2014 the gate did not run\"\
         \n  exit 1\nfi\n# `[^0-9]` so a future `114 passed` cannot satisfy a gate asking for 14.\ngrep -qE \"[^0-9]14 passed[,[:space:]]\" /tmp/own7594.txt\
         \ || {\n  echo \"::error::#7594 contract did not run all fourteen cases\"\n  exit 1\n}\n"
     - id: db_251_7617_delay_contract_provision_the_dispos
       name: "#7617 delay contract \u2014 provision the disposable database"
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython - <<'PY' >> \"$GITHUB_ENV\"\nimport asyncio, asyncpg\n\nDB = \"bl_delay_contract_7617\"\n\nasync def go():\n\
         \    c = await asyncpg.connect(\n        user=\"postgres\", password=\"postgres\", database=\"postgres\",\n        host=\"localhost\"\
         , port=5432)\n    await c.execute(f'DROP DATABASE IF EXISTS {DB}')\n    await c.execute(f'CREATE DATABASE {DB}')\n    await c.close()\n\
@@ -1805,35 +1810,35 @@ jobs:
         \n)\nPY\necho \"provisioned bl_delay_contract_7617\"\n"
     - id: db_252_7617_a_delay_is_not_silence_real_postgre
       name: '#7617 a delay is not silence (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_a_delay_is_not_silence_pg_7617.py \\\n  -v -rs 2>&1 | tee /tmp/delay7617.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/delay7617.txt; then\n  echo \"::error::#7617 delay contract SKIPPED \u2014 the gate did not run\"\
         \n  exit 1\nfi\n# `[^0-9]` so a future `16 passed` cannot satisfy a gate asking for 6.\ngrep -qE \"[^0-9]6 passed[,[:space:]]\" /tmp/delay7617.txt\
         \ || {\n  echo \"::error::#7617 delay contract did not run all six cases\"\n  exit 1\n}\n"
     - id: db_253_8755_a_withdrawn_listing_is_not_a_start_
       name: '#8755 a withdrawn listing is not a start (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_a_withdrawn_listing_is_not_a_start_pg_8755.py \\\n  -v -rs 2>&1 | tee /tmp/withdrawn8755.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/withdrawn8755.txt; then\n  echo \"::error::#8755 withdrawn-listing contract SKIPPED \u2014 the gate\
         \ did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]6 passed[,[:space:]]\" /tmp/withdrawn8755.txt || {\n  echo \"::error::#8755 withdrawn-listing\
         \ contract did not run all six cases\"\n  exit 1\n}\n"
     - id: db_254_9588_a_venue_stamp_does_not_start_a_late
       name: '#9588 a venue stamp does not start a later StatPal session (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_a_venue_stamp_later_session_pg_9588.py \\\n  -v -rs 2>&1 | tee /tmp/latersession9588.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/latersession9588.txt; then\n  echo \"::error::#9588 later-session contract SKIPPED \u2014 the gate\
         \ did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]14 passed[,[:space:]]\" /tmp/latersession9588.txt || {\n  echo \"::error::#9588 later-session\
         \ contract did not run all fourteen cases\"\n  exit 1\n}\n"
     - id: db_255_10300_a_live_row_with_a_future_reported_
       name: '#10300 a live row with a future reported start and no play goes back to scheduled (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_future_unplayed_live_row_returns_to_scheduled_10300_pg.py \\\n  -v -rs 2>&1\
         \ | tee /tmp/futurelive10300.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/futurelive10300.txt; then\n  echo \"::error::#10300 future-start\
         \ live contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]8 passed[,[:space:]]\" /tmp/futurelive10300.txt\
         \ || {\n  echo \"::error::#10300 future-start live contract did not run all eight cases\"\n  exit 1\n}\n"
     - id: db_256_10090_the_status_task_lets_go_of_a_row_i
       name: '#10090 the status task lets go of a row it has just promoted (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_status_task_releases_started_rows_pg_10090.py \\\n  tests/integration/test_status_task_releases_phase_rows_before_history_reads_pg_10090.py\
         \ \\\n  tests/integration/test_last_post_commence_snapshot_source_ranges_pg_10090.py \\\n  -v -rs 2>&1 | tee /tmp/statusrelease10090.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/statusrelease10090.txt; then\n  echo \"::error::#10090 status-release contract SKIPPED \u2014 the\
@@ -1846,18 +1851,18 @@ jobs:
         \ /tmp/statussettlehooks10090.txt || {\n  echo \"::error::#10090 settlement and hook contract did not run both cases\"\n  exit 1\n}\n"
     - id: db_257_10022_an_open_contract_leg_the_socket_se
       name: '#10022 an open-contract leg the socket sees finalize is graded alone (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_open_contract_leg_grade_pg_10022.py \\\n  -v -rs 2>&1 | tee /tmp/openleg10022.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/openleg10022.txt; then\n  echo \"::error::#10022 open-contract leg-grade contract SKIPPED \u2014\
         \ the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]8 passed[,[:space:]]\" /tmp/openleg10022.txt || {\n  echo \"::error::#10022 open-contract\
         \ leg-grade contract did not run all eight cases\"\n  exit 1\n}\n"
     - id: db_258_10734_a_deferred_open_contract_grade_end
       name: '#10734 a deferred open-contract grade ends where the inline grade ended (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label deferredgrade10734 --junit /tmp/deferredgrade10734-junit.xml --log /tmp/deferredgrade10734.txt --expected 4 -- tests/integration/test_open_contract_deferred_grade_pg_10734.py -v -rs -p no:cacheprovider
     - id: db_259_7878_win_prob_evidence_collapse_provisio
       name: "#7878 win-prob evidence collapse \u2014 provision the disposable database"
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython - <<'PY' >> \"$GITHUB_ENV\"\nimport asyncio, asyncpg\n\nDB = \"bl_evidence_collapse_7878\"\n\nasync def go():\n\
         \    c = await asyncpg.connect(\n        user=\"postgres\", password=\"postgres\", database=\"postgres\",\n        host=\"localhost\"\
         , port=5432)\n    await c.execute(f'DROP DATABASE IF EXISTS {DB}')\n    await c.execute(f'CREATE DATABASE {DB}')\n    await c.close()\n\
@@ -1865,7 +1870,7 @@ jobs:
         \n)\nPY\necho \"provisioned bl_evidence_collapse_7878\"\n"
     - id: db_260_7878_win_prob_retention_keeps_observatio
       name: '#7878 win-prob retention keeps observation evidence (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_winprob_evidence_collapse_pg_7878.py \\\n  -v -rs 2>&1 | tee /tmp/evidence7878.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/evidence7878.txt; then\n  echo \"::error::#7878 evidence collapse SKIPPED \u2014 the gate did not\
         \ run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]22 passed[,[:space:]]\" /tmp/evidence7878.txt || {\n  echo \"::error::#7878 evidence collapse\
@@ -1873,7 +1878,7 @@ jobs:
         \n  exit 1\n}\n"
     - id: db_261_11286_odds_retention_provision_the_dispo
       name: "#11286 odds retention \u2014 provision the disposable database"
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython - <<'PY' >> \"$GITHUB_ENV\"\nimport asyncio, asyncpg\n\nDB = \"bl_odds_retention_11286\"\n\nasync def go():\n\
         \    c = await asyncpg.connect(\n        user=\"postgres\", password=\"postgres\", database=\"postgres\",\n        host=\"localhost\"\
         , port=5432)\n    await c.execute(f'DROP DATABASE IF EXISTS {DB}')\n    await c.execute(f'CREATE DATABASE {DB}')\n    await c.close()\n\
@@ -1881,7 +1886,7 @@ jobs:
         \n)\nPY\necho \"provisioned bl_odds_retention_11286\"\n"
     - id: db_262_11286_odds_retention_keeps_a_spread_tota
       name: '#11286 odds retention keeps a spread/total move under a flat home price (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label oddsretention11286 --junit /tmp/oddsretention11286-junit.xml --log /tmp/oddsretention11286.txt --expected 14 -- tests/integration/test_odds_retention_tuple_pg_11286.py -v -rs -p no:cacheprovider
     - id: db_263_7878_win_prob_evidence_crosses_the_histo
       name: '#7878 win-prob evidence crosses the history response (real Postgres, real route)'
@@ -1892,21 +1897,21 @@ jobs:
         \ (#8514 added the two ESPN backfill cases)\"\n  exit 1\n}\n"
     - id: db_264_8796_one_failed_statement_does_not_disca
       name: '#8796 one failed statement does not discard the ESPN pass (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_espn_pass_survives_one_failed_statement_pg_8796.py \\\n  -v -rs 2>&1 | tee\
         \ /tmp/espnpass8796.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/espnpass8796.txt; then\n  echo \"::error::#8796 ESPN-pass contract SKIPPED\
         \ \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]5 passed[,[:space:]]\" /tmp/espnpass8796.txt || {\n  echo \"::error::#8796\
         \ ESPN-pass contract did not run all five cases\"\n  exit 1\n}\n"
     - id: db_265_9797_a_failed_replaced_player_release_co
       name: '#9797 a failed replaced-player release costs its own row, not the tennis pass (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_tennis_release_savepoint_pg_9797.py \\\n  -v -rs 2>&1 | tee /tmp/tennisrelease9797.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/tennisrelease9797.txt; then\n  echo \"::error::#9797 tennis release-savepoint contract SKIPPED \u2014\
         \ the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]2 passed[,[:space:]]\" /tmp/tennisrelease9797.txt || {\n  echo \"::error::#9797\
         \ tennis release-savepoint contract did not run both cases\"\n  exit 1\n}\n"
     - id: db_266_9049_the_espn_pass_lets_go_of_each_game_
       name: '#9049 the ESPN pass lets go of each game''s row before its next ESPN call (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_espn_pass_releases_rows_pg_9049.py \\\n  -v -rs 2>&1 | tee /tmp/espnrelease9049.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/espnrelease9049.txt; then\n  echo \"::error::#9049 ESPN row-release gate SKIPPED \u2014 the gate\
         \ did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]18 passed[,[:space:]]\" /tmp/espnrelease9049.txt || {\n  echo \"::error::#9049 ESPN row-release\
@@ -1914,35 +1919,35 @@ jobs:
         \ controls)\"\n  exit 1\n}\n"
     - id: db_267_9602_a_certain_postseason_game_s_row_rea
       name: '#9602 a certain postseason game''s row reads as a playoff game before game day (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_certain_postseason_playoff_pg_9602.py \\\n  -v -rs 2>&1 | tee /tmp/playoff9602.txt\n\
         if grep -qiE \"[0-9]+ skipped\" /tmp/playoff9602.txt; then\n  echo \"::error::#9602 playoff-mark gate SKIPPED \u2014 the gate did not\
         \ run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]2 passed[,[:space:]]\" /tmp/playoff9602.txt || {\n  echo \"::error::#9602 playoff-mark gate did\
         \ not run both cases\"\n  exit 1\n}\n"
     - id: db_268_9713_one_refused_box_does_not_discard_th
       name: '#9713 one refused box does not discard the settled box-score pass (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_settled_box_pass_survives_one_refused_box_pg_9713.py \\\n  -v -rs 2>&1 |\
         \ tee /tmp/settledbox9713.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/settledbox9713.txt; then\n  echo \"::error::#9713 settled box-score\
         \ gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]2 passed[,[:space:]]\" /tmp/settledbox9713.txt || {\n  echo\
         \ \"::error::#9713 settled box-score gate did not run both cases\"\n  exit 1\n}\n"
     - id: db_269_8913_one_game_s_failed_write_does_not_di
       name: '#8913 one game''s failed write does not discard the live box-score pass (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_live_box_pass_survives_one_failed_write_pg_8913.py \\\n  -v -rs 2>&1 | tee\
         \ /tmp/livebox8913.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/livebox8913.txt; then\n  echo \"::error::#8913 live box-score gate SKIPPED\
         \ \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]2 passed[,[:space:]]\" /tmp/livebox8913.txt || {\n  echo \"::error::#8913\
         \ live box-score gate did not run both cases\"\n  exit 1\n}\n"
     - id: db_270_9067_the_live_box_score_pass_spends_its_
       name: '#9067 the live box-score pass spends its slots on games it will fetch (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython -m pytest tests/integration/test_live_box_pass_reaches_every_fetchable_game_pg_9067.py \\\n  -v -rs 2>&1 |\
         \ tee /tmp/livebox9067.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/livebox9067.txt; then\n  echo \"::error::#9067 live box-score reach gate\
         \ SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\ngrep -qE \"[^0-9]2 passed[,[:space:]]\" /tmp/livebox9067.txt || {\n  echo \"::error::#9067\
         \ live box-score reach gate did not run both cases\"\n  exit 1\n}\n"
     - id: db_271_837_subscription_slate_provision_the_dis
       name: "#837 subscription slate \u2014 provision the disposable database"
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: "set -o pipefail\npython - <<'PY' >> \"$GITHUB_ENV\"\nimport asyncio, asyncpg\n\nDB = \"bl_ws_slate_837\"\n\nasync def go():\n    c\
         \ = await asyncpg.connect(\n        user=\"postgres\", password=\"postgres\", database=\"postgres\",\n        host=\"localhost\", port=5432)\n\
         \    await c.execute(f'DROP DATABASE IF EXISTS {DB}')\n    await c.execute(f'CREATE DATABASE {DB}')\n    await c.close()\n\nasyncio.run(go())\n\
@@ -1950,11 +1955,11 @@ jobs:
         \ bl_ws_slate_837\"\n"
     - id: db_272_837_the_socket_does_not_subscribe_to_fin
       name: '#837 the socket does not subscribe to finished sport (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label slate837 --junit /tmp/slate837-junit.xml --log /tmp/slate837.txt --expected 16 -- tests/integration/test_ws_slate_age_floor_pg_837.py -v -rs -p no:cacheprovider
     - id: db_273_9484_a_suspended_match_whose_market_stil
       name: '#9484 a suspended match whose market still trades keeps its stream (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label slate9484 --junit /tmp/slate9484-junit.xml --log /tmp/slate9484.txt --expected 12 -- tests/integration/test_ws_slate_suspended_open_market_pg_9484.py -v -rs -p no:cacheprovider
     - id: db_274_7867_a_team_s_championship_path_reads_th
       name: '#7867 a team''s Championship Path reads the sport family''s roster (real Postgres)'
@@ -1965,7 +1970,7 @@ jobs:
         \ not run all three cases\"\n  exit 1\n}\n"
     - id: db_275_10319_women_s_serie_a_identity_and_seaso
       name: '#10319 women''s Serie A identity and season context stay separate from men''s (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: |
         bash ../.github/scripts/run-pg-junit-gate.sh --label "#10319" --junit /tmp/seriea10319-junit.xml --log /tmp/seriea10319.txt --min-tests 32 --require-file test_serie_a_femminile_identity_10319_pg --require-file test_serie_a_femminile_seed_10319_pg -- tests/integration/test_serie_a_femminile_identity_10319_pg.py tests/integration/test_serie_a_femminile_seed_10319_pg.py -v -rs --tb=short
     - id: db_276_8430_a_polymarket_child_reuses_the_row_i
@@ -2049,123 +2054,119 @@ jobs:
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label bp --junit /tmp/bp-junit.xml --log /tmp/bp.txt --expected 16 -- tests/integration/test_bundled_pair_current_book_overlay_10090_pg.py tests/integration/test_bundled_pair_held_overlay_concurrency_10090_pg.py tests/integration/test_bundled_pair_offask_trade_10090_pg.py tests/integration/test_bundled_pair_quote_transition_10090_pg.py tests/integration/test_bundled_pair_thin_book_10090_pg.py -v -rs -p no:cacheprovider
     - id: db_293_8910_a_newer_websocket_stamp_survives_th
       name: '#8910 a newer WebSocket stamp survives the two-minute poll (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label stamprace8910 --junit /tmp/stamprace8910-junit.xml --log /tmp/stamprace8910.txt --expected 4 -- tests/integration/test_live_poll_stamp_race_8910_pg.py -v -rs -p no:cacheprovider
     - id: db_294_8910_no_live_writer_puts_an_older_readin
       name: '#8910 no live writer puts an older reading over a newer one (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label writers8910 --junit /tmp/writers8910-junit.xml --log /tmp/writers8910.txt --expected 19 -- tests/integration/test_live_writers_observation_order_8910_pg.py -v -rs -p no:cacheprovider
     - id: db_295_837_every_benchmark_price_reaches_the_nu
       name: '#837 every benchmark price reaches the number at the default floor (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label benchmark837 --junit /tmp/benchmark837-junit.xml --log /tmp/benchmark837.txt --expected 2 -- tests/integration/test_live_blend_rapid_benchmark_837_pg.py -v -rs -p no:cacheprovider
     - id: db_296_9050_source_retirement_preserves_concurr
       name: '#9050 source retirement preserves concurrent live prices (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label retirement9050 --junit /tmp/retirement9050-junit.xml --log /tmp/retirement9050.txt --expected 9 -- tests/integration/test_retirement_preserves_live_sources_9050_pg.py -v -rs -p no:cacheprovider
     - id: db_297_9051_the_fold_s_revision_vector_orders_t
       name: '#9051 the fold''s revision vector orders two reads of a folded blend (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label foldrev9051 --junit /tmp/foldrev9051-junit.xml --log /tmp/foldrev9051.txt --expected 6 -- tests/integration/test_fold_revision_9051_pg.py -v -rs -p no:cacheprovider
     - id: db_298_10090_a_tagged_twin_page_s_stream_remova
       name: '#10090 a tagged-twin page''s stream removal floor equals its detail''s revision vector; each fold path holds alone; a reversed twin
         is in neither (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label twin-floor10090 --junit /tmp/twin-floor10090-junit.xml --log /tmp/twin-floor10090.txt --expected 7 -- tests/integration/test_tagged_twin_stream_detail_removal_floor_10090_pg.py -v -rs -p no:cacheprovider
     - id: db_299_10090_history_fold_revision_certifies_on
       name: '#10090 history_fold_revision certifies only what a fresh build read past (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label historycoverage10090 --junit /tmp/historycoverage10090-junit.xml --log /tmp/historycoverage10090.txt --expected 15 -- tests/integration/test_history_fold_revision_10090_pg.py -v -rs -p no:cacheprovider
     - id: db_300_10542_activitykit_registration_ownership
       name: '#10542 ActivityKit registration ownership (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label activitykit-registration10542 --junit /tmp/activitykit-registration10542-junit.xml --log /tmp/activitykit-registration10542.txt --expected 5 -- tests/integration/test_activitykit_registration_pg.py -v -rs -p no:cacheprovider
     - id: db_177a_push_devices_without_an_account
       name: '#177-A a phone registers its pins and push tokens without an account (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label pushdevices177a --junit /tmp/pushdevices177a-junit.xml --log /tmp/pushdevices177a.txt --expected 13 -- tests/integration/test_push_devices_177a_pg.py -v -rs -p no:cacheprovider
     - id: db_301_10556_durable_activitykit_reservations_r
       name: '#10556 durable ActivityKit reservations (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label activitykit-worker10556 --junit /tmp/activitykit-worker10556-junit.xml --log /tmp/activitykit-worker10556.txt --expected 18 -- tests/integration/test_activitykit_worker_pg.py -v -rs -p no:cacheprovider
     - id: db_302_10564_abandoned_activitykit_credentials_
       name: '#10564 abandoned ActivityKit credentials expire (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label activitykit-expiry10564 --junit /tmp/activitykit-expiry10564-junit.xml --log /tmp/activitykit-expiry10564.txt --expected 17 -- tests/integration/test_activitykit_credential_expiry_pg.py -v -rs -p no:cacheprovider
     - id: db_303_10568_canonical_activitykit_observation_
       name: '#10568 canonical ActivityKit observation ordering (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label activitykit-observation10568 --junit /tmp/activitykit-observation10568-junit.xml --log /tmp/activitykit-observation10568.txt --expected 20 -- tests/integration/test_activitykit_observation_pg.py -v -rs -p no:cacheprovider
     - id: db_304_10542_serialized_activitykit_runtime_cur
       name: '#10542 serialized ActivityKit runtime cursor (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label activitykit-runtime10542 --junit /tmp/activitykit-runtime10542-junit.xml --log /tmp/activitykit-runtime10542.txt --expected 5 -- tests/integration/test_activitykit_runtime_pg.py -v -rs -p no:cacheprovider
     - id: db_305_10090_event_detail_state_read_window_on_
       name: '#10090 event detail state read window on the database clock (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label state-read-window10090 --junit /tmp/state-read-window10090-junit.xml --log /tmp/state-read-window10090.txt --expected 3 -- tests/integration/test_event_state_read_window_10090_pg.py -v -rs -p no:cacheprovider
     - id: db_306_11315_the_exact_market_grade_s_roster_lo
       name: '#11315 the exact-market grade''s roster locks hold a concurrent writer out (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label roster11315 --junit /tmp/roster11315-junit.xml --log /tmp/roster11315.txt --expected 19 -- tests/integration/test_repair_11315_roster_lock_pg.py -v -rs -p no:cacheprovider
     - id: db_307_4437_open_markets_outcome_copy_maintainer
       name: '#4437 open markets'' outcome copy: maintainer and both routes (real Postgres)'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label openoutcomes4437 --junit /tmp/openoutcomes4437-junit.xml --log /tmp/openoutcomes4437.txt --expected 15 -- tests/integration/test_open_futures_outcomes_pg_4437.py -v -rs -p no:cacheprovider
     - id: db_308_12288_grouping_preview_loads_every_candid
       name: '#12288 grouping preview loads every candidate definition on real Postgres'
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label machinerysnapshot12288 --junit /tmp/machinerysnapshot12288-junit.xml --log /tmp/machinerysnapshot12288.txt --expected 7 -- tests/integration/test_container_machinery_snapshot_12288_pg.py -v -rs -p no:cacheprovider
     - name: "#12612 feed static tag filter (real Postgres)"
       id: db_12612_feed_static_tag_filter
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-12612-pg-gates.sh tagfilter tests/integration/test_feed_static_tag_filter_pg.py
     - name: "#12612 calibration real-Postgres contracts"
       id: db_12612_calibration_contracts
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       env:
         CALIBRATION_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/bl_cal12612
       run: bash ../.github/scripts/run-12612-pg-gates.sh cal tests/test_calibration_examples_canonical_262.py tests/test_calibration_canonical_pg.py tests/test_calibration_horizon_honest_263.py tests/test_time_horizon_bounded_chunks.py
     - name: "#13606 history since_start SQL pushdown plans and oracle equivalence (real Postgres)"
       id: db_13606_history_since_start_pushdown
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label historysince13606 --junit /tmp/historysince13606-junit.xml --log /tmp/historysince13606.txt --expected 5 -- tests/integration/test_history_since_start_pushdown_13606_pg.py -v -rs -p no:cacheprovider
     - name: "#13573 team futures Q1 rewrite equivalence (real Postgres)"
       id: db_13573_team_futures_q1_pg
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label teamfuturesq113573 --junit /tmp/teamfuturesq113573-junit.xml --log /tmp/teamfuturesq113573.txt --expected 2 -- tests/integration/test_team_futures_q1_pg_13573.py -v -rs -p no:cacheprovider
     - name: "#12818 search untraded 60-row window guard (real Postgres)"
       id: db_12818_search_untraded_window_guard
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-12612-pg-gates.sh search12818 tests/test_search_untraded_window_guard_12818.py
     - name: "#13426 golf blended timeline SQL pushdown and index plans (real Postgres)"
       id: db_13426_golf_blended_timeline_pg
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-12612-pg-gates.sh golf13426 tests/integration/test_golf_blended_timeline_13426_pg.py
     - name: "#14002 single-outcome futures history parity and extrema (real Postgres)"
       id: db_14002_futures_history_single_outcome_pg
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-12612-pg-gates.sh hist14002 tests/integration/test_route_futures_history_single_outcome_14002_pg.py
     - name: "#14164 exact-copy futures snapshot dedup (real Postgres)"
       id: db_14164_futures_snapshot_dedup_pg
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-12612-pg-gates.sh dedup14164 tests/integration/test_futures_snapshot_dedup_14164_pg.py
     - name: "#14002 Order #3 futures_chart_cache equivalence, guards and ceilings (real Postgres)"
       id: db_14002_futures_chart_cache_pg
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-12612-pg-gates.sh ccache14002 tests/integration/test_futures_chart_cache_14002_pg.py tests/integration/test_futures_chart_cache_race_moments_14291_pg.py
     - name: "#14324 search trending entities resolver uses indexed SQL (real Postgres)"
       id: db_14324_search_trending_entities_pg
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label trending14324 --junit /tmp/trending14324-junit.xml --log /tmp/trending14324.txt --expected 2 -- tests/integration/test_search_trending_pg_14324.py -v -rs -p no:cacheprovider
     - name: "#14564 nightly return forecast and morning grade survive missing optional tables (real Postgres)"
       id: db_14564_guess_return_forecast_pg
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label forecast14564 --junit /tmp/forecast14564-junit.xml --log /tmp/forecast14564.txt --expected 1 -- tests/integration/test_guess_return_forecast_14564_pg.py -v -rs -p no:cacheprovider
-    - name: "#14829 skipped-lock sibling rerank tracking and quiet-book convergence (real Postgres)"
-      id: db_14829_skipped_rerank_pg
-      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
-      run: bash ../.github/scripts/run-12612-pg-gates.sh rerank14829 tests/integration/test_ws_skipped_rerank_drain_pg_14829.py
 
     - name: "#12252 shared tail \u2014 upload this attempt's 55-A retries for the flake sentinel"
       id: db_flaky_retries_upload
