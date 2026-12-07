@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 
+import GuessRetryScope from "./GuessRetryScope";
+
 const DESCRIPTION = "Fifteen cards in three steps. Guess what the world thinks will happen, then send it to your group.";
 const SHARE_TITLE = "Oddly Fun · Bain Luck";
 const SHARE_IMAGE = "/guess/opengraph-image";
@@ -33,5 +35,5 @@ export const metadata: Metadata = {
 };
 
 export default function GuessLayout({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
+  return <GuessRetryScope>{children}</GuessRetryScope>;
 }

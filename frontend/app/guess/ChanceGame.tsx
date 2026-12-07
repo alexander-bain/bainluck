@@ -890,15 +890,11 @@ function AdminHiddenPanel({
 function EditionNotices({
   earlierDayNotice,
   expiredDayNotice,
-  fallbackNotice,
-  onRetryLive,
 }: {
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
-  fallbackNotice: string | null;
-  onRetryLive: (() => void) | null;
 }) {
-  if (!earlierDayNotice && !expiredDayNotice && !fallbackNotice) return null;
+  if (!earlierDayNotice && !expiredDayNotice) return null;
   return (
     <>
       {earlierDayNotice && (
@@ -912,16 +908,6 @@ function EditionNotices({
       {expiredDayNotice && (
         <div className={PANEL} data-testid="expired-day-banner">
           <p className="text-sm font-semibold text-text-primary">{expiredDayNotice}</p>
-        </div>
-      )}
-      {fallbackNotice && (
-        <div className={PANEL} data-testid="fallback-edition-banner">
-          <p className="text-sm font-semibold text-text-primary">{fallbackNotice}</p>
-          {onRetryLive && (
-            <button type="button" className={`${QUIET} mt-2`} onClick={onRetryLive} data-testid="retry-live-button">
-              Try live cards again
-            </button>
-          )}
         </div>
       )}
     </>
@@ -989,8 +975,6 @@ export default function ChanceGame({
   initialGroupError = null,
   earlierDayNotice = null,
   expiredDayNotice = null,
-  fallbackNotice = null,
-  onRetryLive = null,
 }: {
   pack: GamePack;
   initialGroupCode?: string | null;
@@ -999,8 +983,6 @@ export default function ChanceGame({
   initialGroupError?: string | null;
   earlierDayNotice?: string | null;
   expiredDayNotice?: string | null;
-  fallbackNotice?: string | null;
-  onRetryLive?: (() => void) | null;
 }) {
   const isDesktop = useIsDesktopGuess();
   const [game, setGame] = useState<Game>(FRESH);
@@ -2009,8 +1991,6 @@ export default function ChanceGame({
           <EditionNotices
             earlierDayNotice={earlierDayNotice}
             expiredDayNotice={expiredDayNotice}
-            fallbackNotice={fallbackNotice}
-            onRetryLive={onRetryLive}
           />
 
           {boardLoading && !boardError && (
@@ -2753,8 +2733,6 @@ export default function ChanceGame({
         <EditionNotices
           earlierDayNotice={earlierDayNotice}
           expiredDayNotice={expiredDayNotice}
-          fallbackNotice={fallbackNotice}
-          onRetryLive={onRetryLive}
         />
         {boardError && (
           <BoardErrorBanner

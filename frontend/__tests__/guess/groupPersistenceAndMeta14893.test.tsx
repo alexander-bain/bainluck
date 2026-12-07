@@ -158,7 +158,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPageClient from "@/app/guess/GuessPageClient";
-import { generateMetadata } from "@/app/guess/page";
+import { generateMetadata } from "@/app/guess/shared/page";
 import BottomNav from "@/components/BottomNav";
 import DesktopNav from "@/components/DesktopNav";
 import { _resetFunnelQueueForTest } from "@/lib/funnelCount";

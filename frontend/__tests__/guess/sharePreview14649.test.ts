@@ -1,4 +1,4 @@
-import { generateMetadata } from "@/app/guess/page";
+import { generateMetadata } from "@/app/guess/shared/page";
 import {
   buildGuessShareMetadata,
   cutToHalfSentence,

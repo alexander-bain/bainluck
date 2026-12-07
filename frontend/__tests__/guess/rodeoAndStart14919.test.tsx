@@ -286,14 +286,17 @@ describe("the two new pages keep /guess's promises", () => {
       expect(og?.url).not.toBe((parent.openGraph as { url?: string }).url);
       expect(findBannedCopy(`${og?.title}. ${metadata.description}`, ALL_COPY_BANS)).toEqual([]);
     }
-    // The rule can fail: a folder under app/guess with a layout that sets no
-    // openGraph is exactly what this guards.
+    // The share rewrite keeps the public /guess URL and provides its own
+    // request-specific metadata in the page. The three play pages above
+    // have a canonical address of their own.
+    const shared = await import("@/app/guess/shared/page");
+    expect(typeof shared.generateMetadata).toBe("function");
     const folders = fs
       .readdirSync(path.join(ROOT, "app/guess"), { withFileTypes: true })
       .filter((d) => d.isDirectory() && fs.existsSync(path.join(ROOT, "app/guess", d.name, "page.tsx")))
       .map((d) => d.name)
       .sort();
-    expect(folders).toEqual(pages.map(([, folder]) => folder).sort());
+    expect(folders).toEqual([...pages.map(([, folder]) => folder), "shared"].sort());
   });
 
   it("call the three GA4 hooks above their first return, in page.tsx itself (`ga4HookCompliance` reads that file)", () => {
