@@ -423,6 +423,24 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     expect(rodeoDesc?.className).not.toContain("text-text-secondary");
     expect(showdownDesc?.className).toContain("text-text-primary");
     expect(showdownDesc?.className).not.toContain("text-text-secondary");
+
+    // Signed out: each game row is still a working link to /guess/rodeo and /guess/showdown.
+    const signedOutRodeo = panel!.querySelector<HTMLAnchorElement>('[data-testid="results-way-rodeo"]');
+    const signedOutShowdown = panel!.querySelector<HTMLAnchorElement>('[data-testid="results-way-showdown"]');
+    expect(signedOutRodeo?.tagName).toBe("A");
+    expect(signedOutRodeo?.getAttribute("href")).toBe("/guess/rodeo");
+    expect(signedOutShowdown?.tagName).toBe("A");
+    expect(signedOutShowdown?.getAttribute("href")).toBe("/guess/showdown");
+    signedOutRodeo!.addEventListener("click", (e) => e.preventDefault());
+    signedOutShowdown!.addEventListener("click", (e) => e.preventDefault());
+    await act(async () => {
+      signedOutRodeo!.click();
+    });
+    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "rodeo", played_today: true });
+    await act(async () => {
+      signedOutShowdown!.click();
+    });
+    expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "showdown", played_today: true });
     expect(panel!.textContent).not.toMatch(/Discover|teams/i);
 
     // Order: board precedes "Two more ways to play".

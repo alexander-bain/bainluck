@@ -17,8 +17,8 @@ const PRIMARY =
 const QUIET =
   "min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-5 text-base font-black text-text-primary transition-transform active:scale-95";
 const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
-const WAY_CARD = "block rounded-2xl border border-surface-border bg-surface-elevated p-3";
-const WAY_LINK = `${WAY_CARD} transition-transform active:scale-95`;
+const WAY_LINK =
+  "block rounded-2xl border border-surface-border bg-surface-elevated p-3 transition-transform active:scale-95";
 
 const TWO_WAYS = [
   {
@@ -36,34 +36,24 @@ export default function ResultsMoreWaysPanel({
   const auth = useOptionalAuthContext();
   const [choicesOpen, setChoicesOpen] = useState(false);
 
-  const authAvailable = Boolean(auth && auth.isAuthAvailable);
-  const signedIn = Boolean(auth && auth.isAuthenticated);
   const showAsk = Boolean(auth && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated);
-  const rowsOpenGames = signedIn || !authAvailable;
 
   return (
     <section className={`${PANEL} space-y-3`} data-testid="results-more-ways">
       <h2 className="text-base font-black text-text-primary">Two more ways to play</h2>
       <div className="space-y-2">
-        {TWO_WAYS.map((way) =>
-          rowsOpenGames ? (
-            <a
-              key={way.door}
-              href={way.href}
-              className={WAY_LINK}
-              data-testid={`results-way-${way.door}`}
-              onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: true })}
-            >
-              <span className="block text-sm font-black text-text-primary">{way.title}</span>
-              <span className="mt-0.5 block text-sm text-text-primary">{way.line}</span>
-            </a>
-          ) : (
-            <div key={way.door} className={WAY_CARD} data-testid={`results-way-${way.door}`}>
-              <span className="block text-sm font-black text-text-primary">{way.title}</span>
-              <span className="mt-0.5 block text-sm text-text-primary">{way.line}</span>
-            </div>
-          ),
-        )}
+        {TWO_WAYS.map((way) => (
+          <a
+            key={way.door}
+            href={way.href}
+            className={WAY_LINK}
+            data-testid={`results-way-${way.door}`}
+            onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: true })}
+          >
+            <span className="block text-sm font-black text-text-primary">{way.title}</span>
+            <span className="mt-0.5 block text-sm text-text-primary">{way.line}</span>
+          </a>
+        ))}
       </div>
 
       {showAsk && auth && (
