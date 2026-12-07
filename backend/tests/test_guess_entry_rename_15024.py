@@ -263,3 +263,154 @@ async def test_entry_rename_fails_closed_when_no_server_secret_is_set(
         json={"entry_key": "0" * 64, "nickname": "Devon"},
     )
     assert patch_res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_rename_uses_separate_12_per_300s_window_and_never_consumes_games_quota(
+    guess_test_env,  # noqa: F811
+    monkeypatch,
+):
+    monkeypatch.setenv("ADMIN_SECRET", "test-guess-rename-secret-15024")
+    client, _db, _details, _sched, _clock = guess_test_env
+    today_payload = (await client.get("/api/guess/today")).json()
+    pack = today_payload["pack"]
+    day = today_payload["day"]
+    answers = _winning_answers_for_pack(pack)
+
+    # Address 1: submit 8 finished games (full games quota), then rename -> 200.
+    ip_one = "198.51.100.41"
+    last_id = None
+    last_key = None
+    for idx in range(8):
+        res = await client.post(
+            "/api/guess/groups/alpha12345/entries",
+            json={
+                "day": day,
+                "nickname": f"Player {4000 + idx}",
+                "answers": answers,
+                "step_times": [10, 10, 10],
+            },
+            headers={"X-Forwarded-For": ip_one},
+        )
+        assert res.status_code == 201
+        last_id = res.json()["entry_id"]
+        last_key = res.json()["entry_key"]
+
+    # 9th finished game from ip_one is still capped at 8.
+    ninth_game = await client.post(
+        "/api/guess/groups/alpha12345/entries",
+        json={
+            "day": day,
+            "nickname": "Player 4099",
+            "answers": answers,
+            "step_times": [10, 10, 10],
+        },
+        headers={"X-Forwarded-For": ip_one},
+    )
+    assert ninth_game.status_code == 429
+    assert "Too many games sent from here right now" in ninth_game.json()["detail"]
+
+    # Rename from the SAME ip_one STILL succeeds (separate rename window).
+    rename_after_eight = await client.patch(
+        f"/api/guess/groups/alpha12345/entries/{last_id}",
+        json={"entry_key": last_key, "nickname": "Maya"},
+        headers={"X-Forwarded-For": ip_one},
+    )
+    assert rename_after_eight.status_code == 200
+    assert any(e["nickname"] == "Maya" for e in rename_after_eight.json()["entries"])
+
+    # Address 2: exhaust all 12 rename slots (mixing valid, 403, 409, and 422 refused),
+    # verify 13th returns 429 with exact rename sentence, AND all 8 game submissions
+    # from Address 2 still succeed afterwards.
+    ip_two = "198.51.100.42"
+    setup_res = await client.post(
+        "/api/guess/groups/bravo67890/entries",
+        json={
+            "day": day,
+            "nickname": "Player 5100",
+            "answers": answers,
+            "step_times": [10, 10, 10],
+        },
+        headers={"X-Forwarded-For": "198.51.100.43"},
+    )
+    assert setup_res.status_code == 201
+    target_id = setup_res.json()["entry_id"]
+    target_key = setup_res.json()["entry_key"]
+
+    other_res = await client.post(
+        "/api/guess/groups/bravo67890/entries",
+        json={
+            "day": day,
+            "nickname": "Jordan",
+            "answers": answers,
+            "step_times": [10, 10, 10],
+        },
+        headers={"X-Forwarded-For": "198.51.100.44"},
+    )
+    assert other_res.status_code == 201
+
+    # 9 valid renames + 1 bad key (403) + 1 collision (409) + 1 refused nick (422) = 12 writes.
+    for i in range(9):
+        r = await client.patch(
+            f"/api/guess/groups/bravo67890/entries/{target_id}",
+            json={"entry_key": target_key, "nickname": f"Devon {i}"},
+            headers={"X-Forwarded-For": ip_two},
+        )
+        assert r.status_code == 200
+    r_403 = await client.patch(
+        f"/api/guess/groups/bravo67890/entries/{target_id}",
+        json={"entry_key": "0" * 64, "nickname": "Devon X"},
+        headers={"X-Forwarded-For": ip_two},
+    )
+    assert r_403.status_code == 403
+    r_409 = await client.patch(
+        f"/api/guess/groups/bravo67890/entries/{target_id}",
+        json={"entry_key": target_key, "nickname": "Jordan"},
+        headers={"X-Forwarded-For": ip_two},
+    )
+    assert r_409.status_code == 409
+    r_422 = await client.patch(
+        f"/api/guess/groups/bravo67890/entries/{target_id}",
+        json={"entry_key": target_key, "nickname": "Together"},
+        headers={"X-Forwarded-For": ip_two},
+    )
+    assert r_422.status_code == 422
+
+    # 13th rename hits the 12-per-300s rename cap with Fable's exact sentence.
+    r_13 = await client.patch(
+        f"/api/guess/groups/bravo67890/entries/{target_id}",
+        json={"entry_key": target_key, "nickname": "Devon Z"},
+        headers={"X-Forwarded-For": ip_two},
+    )
+    assert r_13.status_code == 429
+    assert (
+        r_13.json()["detail"]
+        == "Too many name changes from here right now. Please try again in a few minutes."
+    )
+
+    # All 8 finished games from ip_two still succeed cleanly (renames never moved c:).
+    for idx in range(8):
+        g = await client.post(
+            "/api/guess/groups/charlie123/entries",
+            json={
+                "day": day,
+                "nickname": f"Player {6000 + idx}",
+                "answers": answers,
+                "step_times": [10, 10, 10],
+            },
+            headers={"X-Forwarded-For": ip_two},
+        )
+        assert g.status_code == 201
+    g_9 = await client.post(
+        "/api/guess/groups/charlie123/entries",
+        json={
+            "day": day,
+            "nickname": "Player 6099",
+            "answers": answers,
+            "step_times": [10, 10, 10],
+        },
+        headers={"X-Forwarded-For": ip_two},
+    )
+    assert g_9.status_code == 429
+    assert "Too many games sent from here right now" in g_9.json()["detail"]
+

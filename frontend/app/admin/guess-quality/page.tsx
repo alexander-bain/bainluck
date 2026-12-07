@@ -23,6 +23,10 @@ interface GuessQualityPerCard {
   within_10_share: number | null;
   card_up: number;
   card_down: number;
+  down_unknown_subject: number;
+  down_too_obvious: number;
+  down_confusing: number;
+  down_not_interesting: number;
   roast_no: number;
   roast_okay: number;
   roast_good: number;
@@ -70,6 +74,10 @@ interface GuessQualityRow {
     card_up: number;
     card_down: number;
     card_up_share: number | null;
+    down_unknown_subject: number;
+    down_too_obvious: number;
+    down_confusing: number;
+    down_not_interesting: number;
     roast_no: number;
     roast_okay: number;
     roast_good: number;
@@ -103,6 +111,10 @@ interface GuessQualityResponse {
     card_up: number;
     card_down: number;
     card_up_share: number | null;
+    down_unknown_subject: number;
+    down_too_obvious: number;
+    down_confusing: number;
+    down_not_interesting: number;
     roast_no: number;
     roast_okay: number;
     roast_good: number;
@@ -565,7 +577,39 @@ export default function GuessQualityPage() {
                                             : pct(card.within_10_share)}
                                         </td>
                                         <td className="py-1.5 px-2.5 tabular-nums text-text-secondary-strong">
-                                          {ratingsUnavailable ? "Unavailable" : `${card.card_up} up / ${card.card_down} down`}
+                                          {ratingsUnavailable ? (
+                                            "Unavailable"
+                                          ) : (
+                                            <div>
+                                              <div>{`${card.card_up} up / ${card.card_down} down`}</div>
+                                              {(card.down_unknown_subject > 0 ||
+                                                card.down_too_obvious > 0 ||
+                                                card.down_confusing > 0 ||
+                                                card.down_not_interesting > 0) && (
+                                                <div
+                                                  className="text-[11px] text-text-muted mt-0.5"
+                                                  data-testid={`down-reasons-${card.card_id}`}
+                                                >
+                                                  {[
+                                                    card.down_unknown_subject > 0
+                                                      ? `${card.down_unknown_subject} unknown subject`
+                                                      : null,
+                                                    card.down_too_obvious > 0
+                                                      ? `${card.down_too_obvious} too obvious`
+                                                      : null,
+                                                    card.down_confusing > 0
+                                                      ? `${card.down_confusing} confusing`
+                                                      : null,
+                                                    card.down_not_interesting > 0
+                                                      ? `${card.down_not_interesting} not interesting`
+                                                      : null,
+                                                  ]
+                                                    .filter(Boolean)
+                                                    .join(" · ")}
+                                                </div>
+                                              )}
+                                            </div>
+                                          )}
                                         </td>
                                         <td className="py-1.5 px-2.5 tabular-nums text-text-secondary-strong">
                                           {ratingsUnavailable
