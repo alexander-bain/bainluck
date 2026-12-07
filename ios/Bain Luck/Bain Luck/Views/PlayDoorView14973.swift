@@ -24,6 +24,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
 
     @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .caption) private var badgeHorizontalPadding: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) private var badgeVerticalPadding: CGFloat = 4
 
     init(
         isPlayedToday: Bool,
@@ -278,11 +280,13 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         Text(PlayDoorCopy14973.signInBadge)
             .font(.caption.weight(.bold))
             .foregroundStyle(DS.textSecondaryReadable)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(DS.trackBg, in: Capsule())
-            .overlay(Capsule().stroke(DS.border, lineWidth: 1))
-            .fixedSize()
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: true)
+            .padding(.horizontal, badgeHorizontalPadding)
+            .padding(.vertical, badgeVerticalPadding)
+            .background(DS.trackBg)
+            .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(DS.border, lineWidth: 1))
     }
 
     private var signInCard: some View {
