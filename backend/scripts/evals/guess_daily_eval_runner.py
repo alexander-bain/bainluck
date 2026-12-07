@@ -87,8 +87,6 @@ LEVELS_RUN_STOP = 40.0
 _SMOKE_INPUT_TOKEN_ALLOWANCE = 120_000
 _PINNED_RODEO_ARCHIVE_COMMIT = "39812bdd185540c20a73d3e09feeac8eb719638c"
 _PINNED_JUDGE_EFFORT = "high"
-_DEFAULT_AGREEMENT_MAX_CALLS = 160
-_DEFAULT_AGREEMENT_MAX_TOKENS = 400_000
 _DEFAULT_LEVELS_MAX_CALLS_PER_LEVEL = 12
 _DEFAULT_LEVELS_MAX_TOKENS_PER_LEVEL = 450_000
 _DEFAULT_JUDGE_MAX_CALLS = 120
@@ -1766,13 +1764,18 @@ def run_levels_mode(
         if total_calls == 0:
             return 1, {"rows": rows}, "eval_levels calls=0 (failed closed)"
 
+        completed_levels = sum(1 for r in rows if r.get("complete"))
         report = {
             "mode": "levels",
             "target_day": target_day.isoformat(),
             "pool_candidates": len(candidates),
             "total_calls": total_calls,
+            "completed_levels": completed_levels,
             "rows": rows,
         }
+        if completed_levels == 0:
+            lines.append(f"eval_levels_none_completed completed=0 of {len(rows)}")
+            return 1, report, "\n".join(lines)
         return 0, report, "\n".join(lines)
     finally:
         _exit_eval_run_ledger(ledger_state)

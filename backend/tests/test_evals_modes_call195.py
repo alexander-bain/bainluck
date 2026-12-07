@@ -894,3 +894,54 @@ def test_call205_default_writer_high_to_medium_and_levels_keeps_five():
         )
         assert recorded == expected
         assert all(eff != "max" for _, eff in recorded)
+
+    # Levels exits 1 when no level writes a whole day (all choose calls cut off).
+    now = _past_now()
+    details = _market_details_for_sample(now)
+    lvl_pool = {
+        "target_day": (now.date() + timedelta(days=1)).isoformat(),
+        "candidates": [
+            {
+                "id": mid,
+                "t": "Sports",
+                "cat": "basketball",
+                "q": d["name"],
+                "end": (now.date() + timedelta(days=30)).isoformat(),
+                "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]],
+            }
+            for mid, d in sorted(details.items())
+        ],
+    }
+    levels_efforts_seen: list[tuple[str, object]] = []
+
+    def _levels_all_cutoff(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if "questions" in up:
+            ans = {q: {"yes": True, "reason": "ok"} for q in up["questions"]}
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps(ans))],
+                usage=SimpleNamespace(input_tokens=100, output_tokens=50),
+            )
+        levels_efforts_seen.append(
+            (str(kwargs.get("model")), (kwargs.get("output_config") or {}).get("effort"))
+        )
+        return SimpleNamespace(
+            stop_reason="max_tokens",
+            content=[],
+            usage=SimpleNamespace(input_tokens=500, output_tokens=2000),
+        )
+
+    rc_none, rep_none, out_none = runner.run_levels_mode(
+        lvl_pool,
+        client=SimpleNamespace(messages=SimpleNamespace(create=_levels_all_cutoff)),
+        call_day=date(2025, 6, 15),
+    )
+    assert rc_none == 1
+    assert rep_none["completed_levels"] == 0
+    assert len(rep_none["rows"]) == 5
+    assert all(not r["complete"] for r in rep_none["rows"])
+    assert out_none.count("complete=no") == 5
+    assert "eval_levels_none_completed completed=0 of 5" in out_none
+    assert (STRONGEST_MODEL, "max") in levels_efforts_seen
+    assert (STRONGEST_MODEL, "high") in levels_efforts_seen
