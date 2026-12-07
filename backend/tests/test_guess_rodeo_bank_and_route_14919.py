@@ -20,6 +20,7 @@ from app.models.models import (
     Base,
     Event,
     FuturesMarket,
+    FuturesOddsSnapshot,
     FuturesOutcome,
     GuessRodeoCard,
     Sport,
@@ -79,6 +80,7 @@ def _make_session():
             Team.__table__,
             FuturesMarket.__table__,
             FuturesOutcome.__table__,
+            FuturesOddsSnapshot.__table__,
             GuessRodeoCard.__table__,
         ],
     )
@@ -127,6 +129,8 @@ def _seed_market(
     event_id: int | None = None,
     market_commence_time: datetime | None = None,
     group_type: str | None = None,
+    yes_bid: float | None = None,
+    yes_ask: float | None = None,
 ) -> FuturesOutcome:
     market = FuturesMarket(
         id=market_id,
@@ -149,6 +153,8 @@ def _seed_market(
         external_id=f"out-{market_id}",
         name=outcome_name,
         current_probability=probability,
+        current_yes_bid=yes_bid,
+        current_yes_ask=yes_ask,
         last_updated=last_updated,
     )
     sync_db.add(market)
@@ -808,5 +814,160 @@ async def test_writer_prompt_carries_market_facts_and_post_writer_rejects_invent
         row = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 801))
         assert row is not None and row.active is False
         assert "invented_year" in row.tags.get("rejected_faults", [])
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_empty_book_withheld_by_price_screen_refused_on_build_and_serve():
+    now = datetime(2026, 3, 15, 22, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        # 1. Empty book on both Yes and No -> withheld_price_outcome_ids_for_markets refuses both.
+        _seed_market(
+            sync_db,
+            market_id=901,
+            name="Will inflation finish above 3% in 2027?",
+            probability=0.50,
+            no_probability=0.50,
+            metadata=_profile("economics"),
+            last_updated=now,
+            yes_bid=0.0,
+            yes_ask=1.0,
+            resolution_date=now + timedelta(days=30),
+        )
+        # 2. Mixed 3-outcome board: first leg is higher prob (0.50) but empty book (0.0/1.0);
+        # second leg is clean (0.38 with 0.37/0.39) -> must skip the empty-book leg and pick clean leg.
+        m2 = FuturesMarket(
+            id=902,
+            source="kalshi",
+            external_id="ext-902",
+            name="Who will direct the next Bond film?",
+            status="open",
+            volume_24h=900.0,
+            market_metadata=_profile("entertainment"),
+            resolution_date=now + timedelta(days=60),
+            mutually_exclusive=True,
+        )
+        sync_db.add(m2)
+        sync_db.add_all(
+            [
+                FuturesOutcome(
+                    id=9021,
+                    market_id=902,
+                    external_id="out-902-1",
+                    name="Director Alpha",
+                    current_probability=0.50,
+                    current_yes_bid=0.0,
+                    current_yes_ask=1.0,
+                    last_updated=now,
+                ),
+                FuturesOutcome(
+                    id=9022,
+                    market_id=902,
+                    external_id="out-902-2",
+                    name="Director Beta",
+                    current_probability=0.38,
+                    current_yes_bid=0.37,
+                    current_yes_ask=0.39,
+                    last_updated=now,
+                ),
+                FuturesOutcome(
+                    id=9023,
+                    market_id=902,
+                    external_id="out-902-3",
+                    name="Director Gamma",
+                    current_probability=0.12,
+                    current_yes_bid=0.11,
+                    current_yes_ask=0.13,
+                    last_updated=now,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        client = _fake_client(
+            lambda _m: {"prompt": "Director Beta directs the next Bond film", "sub": "Film news"},
+            db,
+        )
+        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=client)
+        assert summary["cards_written_new"] == 1
+        saved = sync_db.scalars(select(GuessRodeoCard)).all()
+        assert len(saved) == 1
+        assert saved[0].market_id == 902
+        assert saved[0].outcome_id == 9022
+
+        # Seed a pre-existing active card pointing at the empty-book leg of 901 -> serve refuses it.
+        sync_db.add(
+            GuessRodeoCard(
+                id=9901,
+                market_id=901,
+                outcome_id=9011,
+                topic="World and money",
+                prompt="Inflation finishes above 3% in 2027",
+                sub="Economic forecast",
+                tags={},
+                active=True,
+                version=1,
+            )
+        )
+        sync_db.commit()
+
+        payload = await load_served_rodeo_cards(db, now_utc=now)
+        assert [c["market_id"] for c in payload["cards"]] == [902]
+
+        # Deactivate 902 -> only 901 remains, so load_served_rodeo_cards must fail closed.
+        sync_db.get(GuessRodeoCard, saved[0].id).active = False
+        sync_db.commit()
+        with pytest.raises(RodeoBankUnavailableError):
+            await load_served_rodeo_cards(db, now_utc=now)
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_unlinked_game_market_refused_even_with_future_market_commence_time():
+    now = datetime(2026, 3, 15, 22, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        # group_type="game" with event_id=None MUST fail closed even when
+        # FuturesMarket.commence_time claims the game is 3 hours away (gotcha #14).
+        _seed_market(
+            sync_db,
+            market_id=903,
+            name="Chicago vs Detroit on March 15, 2026",
+            probability=0.58,
+            no_probability=0.42,
+            metadata=_profile("sports"),
+            last_updated=now,
+            event_id=None,
+            market_commence_time=now + timedelta(hours=3),
+            resolution_date=now + timedelta(days=2),
+            group_type="game",
+        )
+        client = _fake_client(
+            lambda _m: {"prompt": "Chicago beats Detroit on March 15, 2026", "sub": "Pro basketball"},
+            db,
+        )
+        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=client)
+        assert summary["cards_written_new"] == 0
+        assert summary["llm_calls"] == 0
+
+        sync_db.add(
+            GuessRodeoCard(
+                id=9903,
+                market_id=903,
+                outcome_id=9031,
+                topic="Sports",
+                prompt="Chicago beats Detroit on March 15, 2026",
+                sub="Pro basketball",
+                tags={},
+                active=True,
+                version=1,
+            )
+        )
+        sync_db.commit()
+        with pytest.raises(RodeoBankUnavailableError):
+            await load_served_rodeo_cards(db, now_utc=now)
     finally:
         sync_db.close()

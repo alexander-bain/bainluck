@@ -27,6 +27,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from app.models.models import Event, FuturesMarket, FuturesOutcome, GuessRodeoCard
 from app.services.llm_request import complete_chat_detailed
 from app.utils.discover_llm_view import get_discover_llm_view
+from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
 from app.utils.guess_daily import MAX_OUTCOME_AGE
 from app.utils.guess_rodeo_rules import (
     RODEO_MAX_NEW_CARDS_PER_RUN,
@@ -98,8 +99,8 @@ def _market_is_live_or_settling_soon(
         return True
 
     if str(getattr(market, "group_type", "") or "").strip().lower() == "game":
-        mk_commence = _as_utc(getattr(market, "commence_time", None))
-        if mk_commence is not None and mk_commence <= now + buffer:
+        # Gotcha #14: never trust FuturesMarket.commence_time when event_id is absent.
+        if getattr(market, "event_id", None) is None:
             return True
 
     return False
@@ -110,11 +111,13 @@ def _market_route_outcome_percents(
     outcomes: Sequence[FuturesOutcome],
     *,
     now: datetime,
+    extra_withheld_ids: Optional[set[int]] = None,
 ) -> dict[int, int]:
     """Compute displayed integer percents using the market route's exact code (#14919).
 
-    Withholds stale legs, lone quotes on 3+ outcome boards, scaled/complement ties,
-    and any leg for which ``_format_market_detail`` omits a whole ``rendered_percent``.
+    Withholds stale legs, withheld-price screen legs, lone quotes on 3+ outcome
+    boards, scaled/complement ties, and any leg for which ``_format_market_detail``
+    omits a whole ``rendered_percent``.
     """
     if not outcomes:
         return {}
@@ -128,17 +131,22 @@ def _market_route_outcome_percents(
         if updated is None or (now - updated) > MAX_OUTCOME_AGE or raw_prob is None:
             stale_or_unpriced_ids.add(int(out.id))
 
+    withheld_ids = stale_or_unpriced_ids | {
+        int(oid) for oid in (extra_withheld_ids or ())
+    }
+
     set_committed_value(market, "outcomes", list(outcomes))
     detail = _format_market_detail(
         market,
-        unsupported_price_outcome_ids=stale_or_unpriced_ids,
+        unsupported_price_outcome_ids=withheld_ids,
+        # Using now can only withhold more (never less) and matches MAX_OUTCOME_AGE above.
         fleet_newest_observation=now,
     )
     lone_id = detail.get("lone_quote_withheld_outcome_id")
     percents: dict[int, int] = {}
     for row in detail.get("outcomes") or ():
         oid = row.get("id")
-        if oid is None or oid == lone_id or int(oid) in stale_or_unpriced_ids:
+        if oid is None or oid == lone_id or int(oid) in withheld_ids:
             continue
         rp = row.get("rendered_percent")
         if isinstance(rp, int) and not isinstance(rp, bool) and is_dealable(rp):
@@ -151,9 +159,12 @@ def _select_market_outcome(
     outcomes: list[FuturesOutcome],
     *,
     now: datetime,
+    extra_withheld_ids: Optional[set[int]] = None,
 ) -> Optional[tuple[FuturesOutcome, int]]:
     """Pick the dealable outcome and its market-route percent without inverting Yes/No."""
-    percents = _market_route_outcome_percents(market, outcomes, now=now)
+    percents = _market_route_outcome_percents(
+        market, outcomes, now=now, extra_withheld_ids=extra_withheld_ids
+    )
     if not percents:
         return None
 
@@ -340,6 +351,19 @@ async def refresh_guess_rodeo_cards_bank(
         for out in all_outcomes:
             outcomes_by_market.setdefault(int(out.market_id), []).append(out)
 
+    markets_with_outcomes: list[FuturesMarket] = []
+    for market in markets:
+        m_outcomes = outcomes_by_market.get(int(market.id))
+        if m_outcomes:
+            set_committed_value(market, "outcomes", m_outcomes)
+            markets_with_outcomes.append(market)
+
+    withheld_by_market = (
+        await withheld_price_outcome_ids_for_markets(db, markets_with_outcomes)
+        if markets_with_outcomes
+        else {}
+    )
+
     event_ids = sorted(
         {int(m.event_id) for m in markets if getattr(m, "event_id", None) is not None}
     )
@@ -384,7 +408,15 @@ async def refresh_guess_rodeo_cards_bank(
         if topic is None or profile is None:
             continue
 
-        selection = _select_market_outcome(market, outcomes, now=now)
+        if int(market.id) not in withheld_by_market:
+            continue
+
+        selection = _select_market_outcome(
+            market,
+            outcomes,
+            now=now,
+            extra_withheld_ids=withheld_by_market[int(market.id)],
+        )
         if selection is None:
             continue
         selected, _ = selection
@@ -679,6 +711,24 @@ async def load_served_rodeo_cards(
     for out in all_outcomes:
         outcomes_by_market.setdefault(int(out.market_id), []).append(out)
 
+    markets_with_outcomes: list[FuturesMarket] = []
+    seen_market_ids: set[int] = set()
+    for _, market in rows:
+        mid = int(market.id)
+        if mid in seen_market_ids:
+            continue
+        seen_market_ids.add(mid)
+        m_outcomes = outcomes_by_market.get(mid)
+        if m_outcomes:
+            set_committed_value(market, "outcomes", m_outcomes)
+            markets_with_outcomes.append(market)
+
+    withheld_by_market = (
+        await withheld_price_outcome_ids_for_markets(db, markets_with_outcomes)
+        if markets_with_outcomes
+        else {}
+    )
+
     event_ids = sorted(
         {int(m.event_id) for _, m in rows if getattr(m, "event_id", None) is not None}
     )
@@ -730,9 +780,15 @@ async def load_served_rodeo_cards(
         ):
             continue
 
+        if mid not in withheld_by_market:
+            continue
+
         if mid not in route_percents_by_market:
             route_percents_by_market[mid] = _market_route_outcome_percents(
-                market, outcomes, now=now
+                market,
+                outcomes,
+                now=now,
+                extra_withheld_ids=withheld_by_market[mid],
             )
         pct = route_percents_by_market[mid].get(int(outcome.id))
         if pct is None:
