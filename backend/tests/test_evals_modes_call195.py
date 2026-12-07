@@ -794,3 +794,103 @@ def test_agreement_dynamic_sizing_stops_fail_closed_and_preflight_checks(tmp_pat
     assert lvl_calls["n"] == 1
     assert rep_lpf["preflight_failed"] is True
     assert "eval_judge_preflight_failed mode=levels" in out_lpf
+
+
+def test_call205_default_writer_high_to_medium_and_levels_keeps_five():
+    specs = runner.default_call195_levels()
+    assert len(specs) == 5
+    assert [s["effort"] for s in specs[:2]] == ["max", "high"]
+    assert [s["model"] for s in specs[2:]] == [
+        CLAUDE_OPUS_MODEL,
+        CLAUDE_SONNET_MODEL,
+        CLAUDE_SONNET_MODEL,
+    ]
+    assert specs[-1]["advisor_config"] is not None
+
+    # Smoke without cutoff tries choose(high) -> write(high) and never sends max;
+    # with cutoff on choose(high), falls back to choose(medium) -> write(medium) and never sends max.
+    for force_cutoff in (False, True):
+        recorded: list[tuple[str, object]] = []
+
+        def _mk_create(should_cut: bool, rec: list[tuple[str, object]]):
+            def _create(**kwargs):
+                up = json.loads(kwargs["messages"][-1]["content"])
+                eff = (kwargs.get("output_config") or {}).get("effort")
+                stg = up.get("stage", "write")
+                rec.append((stg, eff))
+                if stg == "choose" and should_cut and eff == "high":
+                    return SimpleNamespace(
+                        stop_reason="max_tokens",
+                        content=[],
+                        usage=SimpleNamespace(input_tokens=200, output_tokens=1000),
+                    )
+                if stg == "choose":
+                    return SimpleNamespace(
+                        stop_reason="end_turn",
+                        content=[
+                            SimpleNamespace(
+                                type="text",
+                                text=json.dumps(
+                                    {"plan": {"easy": [{"kind": "side", "market_id": 1, "outcome_name": "Yes", "reason": "a"}], "medium": [], "hard": []}}
+                                ),
+                            )
+                        ],
+                        usage=SimpleNamespace(input_tokens=200, output_tokens=100),
+                    )
+                if stg == "advisor_smoke":
+                    return SimpleNamespace(
+                        stop_reason="end_turn",
+                        content=[
+                            SimpleNamespace(type="server_tool_use", name="advisor", id="srvu_1"),
+                            SimpleNamespace(type="advisor_tool_result", content="Focus on clarity."),
+                            SimpleNamespace(type="text", text=json.dumps({"cards": [{"kind": "side"}]})),
+                        ],
+                        usage=SimpleNamespace(
+                            input_tokens=200,
+                            output_tokens=100,
+                            iterations=[{"type": "advisor_message", "input_tokens": 50, "output_tokens": 30}],
+                        ),
+                    )
+                return SimpleNamespace(
+                    stop_reason="end_turn",
+                    content=[SimpleNamespace(type="text", text=json.dumps({"cards": [{"kind": "side"}]}))],
+                    usage=SimpleNamespace(input_tokens=200, output_tokens=100),
+                )
+
+            return _create
+
+        create_fn = _mk_create(force_cutoff, recorded)
+
+        def _stream_fn(**kwargs):
+            msg = create_fn(**kwargs)
+
+            class _S:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def get_final_message(self):
+                    return msg
+
+            return _S()
+
+        pool = {
+            "target_day": "2025-06-16",
+            "candidates": [{"id": 1, "t": "Sports", "cat": "basketball", "q": "Team A wins 2025 title?", "end": "2025-07-15", "o": [["Yes", 60], ["No", 40]]}],
+        }
+        rc, _, _ = runner.run_smoke_mode(
+            pool,
+            step="easy",
+            client=SimpleNamespace(messages=SimpleNamespace(create=create_fn, stream=_stream_fn)),
+            call_day=date(2025, 6, 15),
+        )
+        assert rc == 0
+        expected = (
+            [("choose", "high"), ("choose", "medium"), ("write", "medium"), ("advisor_smoke", None)]
+            if force_cutoff
+            else [("choose", "high"), ("write", "high"), ("advisor_smoke", None)]
+        )
+        assert recorded == expected
+        assert all(eff != "max" for _, eff in recorded)

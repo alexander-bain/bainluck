@@ -76,6 +76,11 @@ WRITER_TEMPERATURE = 0.4
 MAX_CANDIDATES_PER_TOPIC = 60
 SECOND_LOOK_MAX_OUTPUT_TOKENS = 16_000
 SECOND_LOOK_EFFORT = "high"
+# Call 205 (amending Call 187): default writer calls start at high, with medium on cutoff retry;
+# max leaves the default writer path until a levels run shows it finishing within room.
+WRITER_PRIMARY_EFFORT = "high"
+WRITER_RETRY_EFFORT = "medium"
+WRITER_DEFAULT_EFFORT_ORDER: tuple[str, str] = (WRITER_PRIMARY_EFFORT, WRITER_RETRY_EFFORT)
 WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS = 300.0
 WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS = 900.0
 
@@ -3434,7 +3439,7 @@ async def write_guess_daily_day(
             recent_refused_cards=refused_cards_feedback,
         )
         choose_efforts: tuple[Optional[str], ...] = (
-            ("max", "high") if effort_override is _UNSET else (resolved_writer_effort,)
+            WRITER_DEFAULT_EFFORT_ORDER if effort_override is _UNSET else (resolved_writer_effort,)
         )
         for effort_choice in choose_efforts:
             if total_tokens >= max_tokens:
@@ -3504,7 +3509,7 @@ async def write_guess_daily_day(
                     effort_choice,
                     stop_reason or "max_tokens",
                 )
-                if effort_override is _UNSET and effort_choice == "max":
+                if effort_override is _UNSET and effort_choice == WRITER_PRIMARY_EFFORT:
                     continue
                 stopped_reason = "cut off before any plan was written"
                 return None
@@ -3707,7 +3712,7 @@ async def write_guess_daily_day(
         )
         if effort_override is _UNSET:
             current_write_effort: Optional[str] = (
-                "high" if (write_effort_stepped_down or spare_only_pass) else "max"
+                WRITER_RETRY_EFFORT if (write_effort_stepped_down or spare_only_pass) else WRITER_PRIMARY_EFFORT
             )
             write_effort_arg = (
                 current_write_effort if MODELS[write_model].provider == "anthropic" else _UNSET
@@ -3798,7 +3803,7 @@ async def write_guess_daily_day(
                     cutoff_reason,
                     c_tok,
                 )
-                if effort_override is _UNSET and current_write_effort == "max":
+                if effort_override is _UNSET and current_write_effort == WRITER_PRIMARY_EFFORT:
                     write_effort_stepped_down = True
                     write_high_cutoff_retry_step = target_step
                     continue

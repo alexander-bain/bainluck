@@ -5,10 +5,10 @@ admin routes, never production secrets) at <= 1 request per 9 seconds, saves the
 pool as JSON (for Actions artifact upload), and runs ``--mode smoke`` using the
 nightly writer's own ``_build_choose_messages`` / ``_build_writer_messages`` and
 ``complete_chat_detailed`` pipeline:
-- Stage 1 (``choose``): full saved pool, ``CHOOSE_MAX_OUTPUT_TOKENS``, ``max``
-  effort with at most 1 retry at ``high`` on empty cutoff.
+- Stage 1 (``choose``): full saved pool, ``CHOOSE_MAX_OUTPUT_TOKENS``, ``high``
+  effort with at most 1 retry at ``medium`` on empty cutoff (Call 205).
 - Stage 2 (``write``): ONE step only on its planned markets, step room from
-  ``WRITER_STEP_MAX_OUTPUT_TOKENS``, at most 1 retry at ``high`` on empty cutoff.
+  ``WRITER_STEP_MAX_OUTPUT_TOKENS``, ``high`` effort with at most 1 retry at ``medium`` on empty cutoff (Call 205).
 
 Prints one ``guess_daily_writer_call`` line per call (never any cost or secret).
 """
@@ -392,7 +392,7 @@ def run_smoke_mode(
     step_down_effort = False
 
     try:
-        # Stage 1: real CHOOSE call on the entire saved pool (max effort, at most 1 retry at high).
+        # Stage 1: real CHOOSE call on the entire saved pool (Call 205: high effort, at most 1 retry at medium).
         choose_msgs = gw._build_choose_messages(
             target_day=target_day,
             candidates=candidates,
@@ -402,7 +402,7 @@ def run_smoke_mode(
         choose_model = resolve_model("guess_daily_writer", today=today_date)
         plan_by_step: dict[str, list[dict[str, Any]]] = {}
 
-        for effort_choice in ("max", "high"):
+        for effort_choice in gw.WRITER_DEFAULT_EFFORT_ORDER:
             if total_tokens >= max_tokens:
                 break
             choose_room = min(gw.CHOOSE_MAX_OUTPUT_TOKENS, max(1, max_tokens - total_tokens))
@@ -472,7 +472,7 @@ def run_smoke_mode(
             if any(extracted.get(s) for s in step_cycle):
                 plan_by_step = extracted
                 break
-            if truncated and effort_choice == "max":
+            if truncated and effort_choice == gw.WRITER_PRIMARY_EFFORT:
                 step_down_effort = True
                 continue
             break
@@ -493,7 +493,7 @@ def run_smoke_mode(
             lines.append(f"stage=write step={chosen_step} skipped=no_planned_candidates")
             return 1, rows, "\n".join(lines)
 
-        # Stage 2: real WRITE call for ONE step on its planned markets (at most 1 retry at high).
+        # Stage 2: real WRITE call for ONE step on its planned markets (Call 205: high, at most 1 retry at medium).
         write_msgs = gw._build_writer_messages(
             target_day=target_day,
             target_step=chosen_step,
@@ -502,7 +502,7 @@ def run_smoke_mode(
             planned_cards=step_plan_entries,
         )
         write_model = resolve_model("guess_daily_writer", today=today_date)
-        write_efforts = ("high",) if step_down_effort else ("max", "high")
+        write_efforts = (gw.WRITER_RETRY_EFFORT,) if step_down_effort else gw.WRITER_DEFAULT_EFFORT_ORDER
         step_room = gw.WRITER_STEP_MAX_OUTPUT_TOKENS.get(chosen_step, gw.WRITER_MAX_OUTPUT_TOKENS)
 
         for effort_choice in write_efforts:
@@ -568,7 +568,7 @@ def run_smoke_mode(
                 }
             )
             extracted_cards = gw._extract_json_cards(content)
-            if extracted_cards or not truncated or effort_choice == "high":
+            if extracted_cards or not truncated or effort_choice == gw.WRITER_RETRY_EFFORT:
                 break
 
         # Stage 3 (lesson 524): ONE real call with advisor_20260301 + response_format

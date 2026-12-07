@@ -125,7 +125,7 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
     assert "\n" not in msg_missing
     assert runner.EVALS_ANTHROPIC_API_KEY_ENV in msg_missing
 
-    # Stand-in SDK: first choose call at max cuts off empty -> retry at high picks ONLY markets 1,2 -> single step write at max.
+    # Stand-in SDK: first choose call at high cuts off empty -> retry at medium picks ONLY markets 1,2 -> single step write at medium (never sends max).
     recorded: list[dict] = []
 
     def _msg_create(**kwargs):
@@ -133,7 +133,7 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
         user_payload = json.loads(kwargs["messages"][-1]["content"])
         effort = (kwargs.get("output_config") or {}).get("effort")
         if user_payload.get("stage") == "choose":
-            if effort == "max":
+            if effort == "high":
                 return SimpleNamespace(
                     stop_reason="max_tokens",
                     content=[SimpleNamespace(type="thinking", thinking="thinking hard")],
@@ -200,11 +200,13 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
     assert rc_ok == 0
     assert len(recorded) == 4
     assert recorded[0]["max_tokens"] == gw.CHOOSE_MAX_OUTPUT_TOKENS
-    assert recorded[0]["output_config"] == {"effort": "max"}
+    assert recorded[0]["output_config"] == {"effort": "high"}
     assert len(json.loads(recorded[0]["messages"][-1]["content"])["candidates"]) == 4
     assert recorded[1]["max_tokens"] == gw.CHOOSE_MAX_OUTPUT_TOKENS
-    assert recorded[1]["output_config"] == {"effort": "high"}
+    assert recorded[1]["output_config"] == {"effort": "medium"}
     assert recorded[2]["max_tokens"] == gw.WRITER_STEP_MAX_OUTPUT_TOKENS["easy"]
+    assert recorded[2]["output_config"] == {"effort": "medium"}
+    assert all((r.get("output_config") or {}).get("effort") != "max" for r in recorded)
     # Step write sees ONLY the chosen planned markets (1 and 2) and writer brief system prompt.
     write_payload = json.loads(recorded[2]["messages"][-1]["content"])
     assert [c["id"] for c in write_payload["candidates"]] == [1, 2]
