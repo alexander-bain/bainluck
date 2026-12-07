@@ -429,3 +429,94 @@ async def test_no_client_night_stages_reason_for_morning_fallback_and_preserves_
     finally:
         db_sess.close()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_scheduled_day_overrides_writer_frozen_edition_until_group_entry_exists_676(
+    caplog,
+):
+    """676: A — scheduled day overrides writer/fallback today edition unless GuessGroupEntry exists."""
+    from app.models.models import GuessGroupEntry
+    from tests.test_guess_daily_auto_bank_14358 import _build_full_bank_details
+
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    GuessGroupEntry.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    try:
+        now = datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0)
+        today = gd_mod.today_pt(now)
+        sched = gd_mod.load_daily_schedule()
+        sched_template = sched["days"][sorted(sched["days"])[0]]
+        details = _build_full_bank_details(sched, stamp=(now - timedelta(hours=1)).isoformat())
+        cards = [
+            {**card, "id": f"w{idx}"}
+            for idx, card in enumerate(_sample_written_cards(), start=1)
+        ]
+        draft_details = _market_details_for_sample(now)
+        merged_details = {**draft_details, **details}
+
+        draft_entry = {
+            "steps": sched_template["steps"],
+            "topics": sched_template["topics"],
+            "step_cards": {"easy": cards[:5], "medium": cards[5:10], "hard": cards[10:15]},
+            "spares": {"easy": [], "medium": [], "hard": []},
+        }
+        await gd_mod.stage_written_daily_draft(
+            async_db, today, draft_entry, written_at=now - timedelta(hours=12)
+        )
+        frozen_writer = await gd_mod.get_or_freeze_daily_edition(
+            async_db,
+            today,
+            now_utc=now - timedelta(hours=2),
+            schedule={"days": {}},
+            market_details=merged_details,
+        )
+        writer_first_id = frozen_writer.pack_json["cards"][0]["id"]
+
+        # Schedule holds today and 0 entries exist -> replaced by scheduled set, idempotent thereafter.
+        today_sched = {"days": {today.isoformat(): sched_template}}
+        overridden = await gd_mod.get_or_freeze_daily_edition(
+            async_db,
+            today,
+            now_utc=now,
+            schedule=today_sched,
+            market_details=merged_details,
+        )
+        assert overridden.pack_json["cards"][0]["id"] == sched_template["step_cards"]["easy"][0]["id"]
+        assert overridden.pack_json["cards"][0]["id"] != writer_first_id
+        assert gd_mod.extract_edition_writer_meta(overridden).get("scheduled_override") is True
+
+        # Reset back to writer-frozen on today + store 1 GuessGroupEntry -> refuses override & logs ERROR.
+        overridden.pack_json = {**overridden.pack_json, "cards": [{**overridden.pack_json["cards"][0], "id": "writer_keep"}]}
+        overridden.source_snapshot = [{"_writer_meta": True, "status": "frozen", "draft_used": True, "fallback_used": False}]
+        db_sess.add(
+            GuessGroupEntry(
+                day_pt=today,
+                group_code="GRP676",
+                nickname="PlayerOne",
+                nickname_lower="playerone",
+                answers=[],
+                step_times=[1, 1, 1],
+            )
+        )
+        db_sess.commit()
+
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            refused = await gd_mod.get_or_freeze_daily_edition(
+                async_db,
+                today,
+                now_utc=now + timedelta(minutes=10),
+                schedule=today_sched,
+                market_details=merged_details,
+            )
+        assert refused.pack_json["cards"][0]["id"] == "writer_keep"
+        assert any(
+            rec.levelno >= logging.ERROR and "GuessGroupEntry" in rec.getMessage()
+            for rec in caplog.records
+        )
+    finally:
+        db_sess.close()
+        engine.dispose()
