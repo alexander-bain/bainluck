@@ -15,6 +15,8 @@ from typing import Any, Mapping, Optional
 RODEO_MIN_PERCENT = 5
 RODEO_MAX_PERCENT = 95
 RODEO_STATEMENT_MAX_CHARS = 90
+RODEO_SUB_MAX_CHARS = 200
+RODEO_SUB_MAX_SENTENCES = 2
 RODEO_MIN_LIVE_CARDS = 60
 RODEO_MIN_PER_TOPIC = 10
 RODEO_MAX_PER_TOPIC = 50
@@ -56,12 +58,33 @@ _TOPIC_MAP: dict[str, str] = {
     "world_and_money": "World and money",
 }
 
-_PERCENT_OR_DECIMAL_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b|\d+\.\d+)", re.I)
+_PERCENT_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b)", re.I)
+_DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
+_VERSION_BEARING_NOUNS = (
+    "Opus|Sonnet|Haiku|Claude|GPT|Gemini|Llama|Grok|Qwen|Mistral|DeepSeek|"
+    "Sora|Veo|iOS|iPadOS|macOS|watchOS|visionOS|Android|Windows|Linux|Python|"
+    "Swift|Starship|Falcon|FSD"
+)
+_VERSION_WORD_DECIMAL_RE = re.compile(
+    r"\b(?:v|version\s+|numbered\s+|release\s+)\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
+    re.I,
+)
+_MODEL_VERSION_DECIMAL_RE = re.compile(
+    rf"\b(?:{_VERSION_BEARING_NOUNS})[\s-]+\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
+    re.I,
+)
 _DASH_JOINER_RE = re.compile(r"[—–]")
 _LEADING_NOT_COLON_RE = re.compile(r"^\s*not\s*:", re.I)
 # Intentionally conservative: also drops real titles carrying a colon (e.g. "Avatar: Fire and Ash wins...")
 # so no `Name: label` card can reach players (#14931).
 _COLON_LABEL_RE = re.compile(r"^[^:]{1,60}:\s+\S")
+_INTERROGATIVE_START_RE = re.compile(
+    r"^\s*(?:will|would|could|should|can|do|does|did|is|are|was|were|has|have|had|"
+    r"who|what|when|where|why|how|which)\b",
+    re.I,
+)
 _SENTENCE_SPLIT_RE = re.compile(
     r"(?<!\bU\.S)(?<!\bU\.K)(?<!\bD\.C)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)"
     r"[.!]\s+[A-Za-z0-9\"'(]"
@@ -73,11 +96,28 @@ _RELATIVE_TIME_RE = re.compile(
     re.I,
 )
 _NOMINEE_MARKET_RE = re.compile(r"\bnominees?\b|\bnominated\b", re.I)
+_ORDER_WORD_RE = re.compile(r"\b(first|again|another|only)\b", re.I)
+_PAREN_NARROWING_INT_OR_V_RE = re.compile(
+    r"\(\s*(?:(v\d+(?:\.\d+)?)|(\d+)\+)\s*\)", re.I
+)
+_SQUARE_BRACKET_INT_OR_V_RE = re.compile(
+    r"\[\s*(?:(v\d+(?:\.\d+)?)|(\d+))\+?\s*\]", re.I
+)
+_MARKET_VERSION_WORD_RE = re.compile(
+    r"\b(?:(v\d+(?:\.\d+)?)|(?:version|numbered|release)\s+(\d+(?:\.\d+)?))\b", re.I
+)
+_MARKET_MODEL_VERSION_RE = re.compile(
+    rf"\b(?:{_VERSION_BEARING_NOUNS})(?:[\s-]+|\s*[\(\[]\s*)(\d+\.\d+)\b", re.I
+)
 _WINNER_MARKET_RE = re.compile(r"\bwins?\b|\bwinner\b", re.I)
 _STAGE_PLAYOFFS_RE = re.compile(r"\bplayoffs?\b", re.I)
 _STAGE_FINAL_RE = re.compile(r"\bfinals?\b", re.I)
 _STAGE_CHAMPIONSHIP_RE = re.compile(r"\bchampionship\b", re.I)
 _CHAMPION_IN_MARKET_RE = re.compile(r"\bchampion(?:ship)?\b", re.I)
+_NAMED_TOURNAMENT_CHAMPIONSHIP_RE = re.compile(
+    r"\b(?:open|pga)\s+championship\b",
+    re.I,
+)
 _REASON_CONSEQUENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r",\s*(?:leading\s+to|resulting\s+in|causing|triggering|sparking)\b", re.I),
     re.compile(r"\bbecause\s+of\b", re.I),
@@ -117,6 +157,51 @@ _ON_EXACT_DATE_RE = re.compile(
     r"Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2}\b",
     re.I,
 )
+
+_UNDER_LINE_CONTEXT_RE = re.compile(
+    r"\b(?:under|below|fewer\s+than|less\s+than|at\s+most)\b", re.I
+)
+_SUFFIX_COUNT_UNIT_RE = re.compile(
+    r"^\s+(?:goals?|points?|pts|runs?|games?|wins?|sets?|rounds?|maps?|touchdowns?|tds?|"
+    r"assists?|rebounds?|hits?|strikeouts?|ks?|corners?|cards?|sacks?|interceptions?|"
+    r"saves?|fouls?|shots?|tackles?|home\s+runs?|threes?|receptions?)\b",
+    re.I,
+)
+_SPREAD_MARKER_RE = re.compile(r"\b(?:spread|wins?\s+by|loses?\s+by)\b", re.I)
+_COUNT_UNIT_PREFIX_RE = re.compile(
+    r"\b(?:goals?|points?|pts|runs?|games?|wins?|sets?|rounds?|maps?|touchdowns?|tds?|"
+    r"assists?|rebounds?|hits?|strikeouts?|ks?|corners?|cards?|sacks?|interceptions?|"
+    r"saves?|fouls?|shots?|tackles?|home\s+runs?|threes?|receptions?)\b",
+    re.I,
+)
+_MEASURE_NEAR_DECIMAL_RE = re.compile(
+    r"(?:%|percent|°|degrees?|dollars?|cents?|million|billion|trillion|"
+    r"\brate\b|\bprice\b|\bmagnitude\b|\btemperature\b|\banomaly\b|\bearthquakes?\b)",
+    re.I,
+)
+_WHOLE_NUMBER_WORDS: dict[int, str] = {
+    0: "zero",
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+    11: "eleven",
+    12: "twelve",
+    13: "thirteen",
+    14: "fourteen",
+    15: "fifteen",
+    16: "sixteen",
+    17: "seventeen",
+    18: "eighteen",
+    19: "nineteen",
+    20: "twenty",
+}
 
 _VENUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("venue-kalshi", re.compile(r"\bKalshi\b", re.I)),
@@ -251,7 +336,102 @@ def rodeo_topic(profile: Any) -> Optional[str]:
     return None
 
 
-def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
+def _has_disallowed_percent_or_decimal(text: str) -> bool:
+    """Ban percentages and rate/odds decimals while sparing named software/model versions."""
+    if _PERCENT_RE.search(text):
+        return True
+    stripped = _VERSION_WORD_DECIMAL_RE.sub(" ", text)
+    stripped = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped)
+    return bool(_DECIMAL_RE.search(stripped))
+
+
+_QUOTED_SPAN_RE = re.compile(r'"([^"]+)"|“([^”]+)”')
+
+
+def _source_contains_verbatim_phrase(phrase: str, source_text: str) -> bool:
+    clean = re.sub(r"\s+", " ", phrase.strip()).lower()
+    src = re.sub(r"\s+", " ", (source_text or "").strip()).lower()
+    if not clean or not src or len(clean) < 3:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(clean)}(?!\w)", src))
+
+
+def _title_sources(market_name: str, outcome_name: str) -> tuple[str, ...]:
+    """Return outcome_name plus only quoted spans (straight or curly) from market_name."""
+    sources: list[str] = []
+    if outcome_name:
+        sources.append(outcome_name)
+    if market_name:
+        for straight, curly in _QUOTED_SPAN_RE.findall(market_name):
+            span = (straight or curly).strip()
+            if span:
+                sources.append(span)
+    return tuple(sources)
+
+
+def _colon_belongs_to_source_title(
+    prompt_clean: str, market_name: str, outcome_name: str
+) -> bool:
+    sources = _title_sources(market_name, outcome_name)
+    if not sources or not _COLON_LABEL_RE.match(prompt_clean):
+        return False
+    colon_idx = prompt_clean.find(":")
+    prefix_tokens = prompt_clean[:colon_idx].strip().split()
+    after_tokens = prompt_clean[colon_idx + 1 :].strip().split()
+    if not prefix_tokens or not after_tokens:
+        return False
+    for p_take in range(len(prefix_tokens), 0, -1):
+        prefix = " ".join(prefix_tokens[-p_take:]).lstrip("\"'“‘(")
+        for take in range(1, min(len(after_tokens), 8) + 1):
+            snippet = f"{prefix}: {' '.join(after_tokens[:take])}".rstrip(".,!?;:\"'’”")
+            if any(_source_contains_verbatim_phrase(snippet, src) for src in sources):
+                return True
+    return False
+
+
+def _question_marks_belong_to_source_titles(
+    text: str, market_name: str, outcome_name: str
+) -> bool:
+    if "?" not in text:
+        return False
+    sources = _title_sources(market_name, outcome_name)
+    if not sources or _INTERROGATIVE_START_RE.match(text):
+        return False
+    cursor = 0
+    while True:
+        q_idx = text.find("?", cursor)
+        if q_idx == -1:
+            return True
+        if q_idx == len(text.rstrip()) - 1 and "?" not in text[:-1]:
+            if len(text[:q_idx].strip().split()) < 2:
+                return False
+        segment_start = max(
+            0,
+            max((text.rfind(sep, 0, q_idx) + 1 for sep in (".", "!", "\n", '"', "“")), default=0),
+        )
+        words = text[segment_start:q_idx].strip().split()
+        matched_here = False
+        for take in range(1, min(len(words), 8) + 1):
+            candidate = f"{' '.join(words[-take:])}?".lstrip("\"'“‘(")
+            if _INTERROGATIVE_START_RE.match(candidate) and take == len(words):
+                continue
+            if any(_source_contains_verbatim_phrase(candidate, src) for src in sources):
+                if len(candidate) >= len(text.strip()) - 1:
+                    continue
+                matched_here = True
+                break
+        if not matched_here:
+            return False
+        cursor = q_idx + 1
+
+
+def statement_faults(
+    prompt: Any,
+    sub: Any = "",
+    *,
+    market_name: str = "",
+    outcome_name: str = "",
+) -> list[str]:
     """Return a list of faults for a Rodeo statement, or ``[]`` when publication-safe."""
     faults: list[str] = []
     if not isinstance(prompt, str) or not prompt.strip():
@@ -261,17 +441,24 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
 
     if len(prompt_clean) > RODEO_STATEMENT_MAX_CHARS:
         faults.append("prompt_too_long")
+    if sub_clean and len(sub_clean) > RODEO_SUB_MAX_CHARS:
+        faults.append("sub_too_long")
 
     combined = f"{prompt_clean} {sub_clean}".strip() if sub_clean else prompt_clean
-    if "?" in combined:
+    if "?" in combined and not _question_marks_belong_to_source_titles(
+        combined, market_name, outcome_name
+    ):
         faults.append("question_mark")
 
     if "\n" in prompt.strip() or _SENTENCE_SPLIT_RE.search(prompt_clean):
         faults.append("multiple_sentences")
-    elif sub_clean and _SENTENCE_SPLIT_RE.search(sub_clean):
+    elif sub_clean and (
+        "\n" in sub.strip()
+        or len(_SENTENCE_SPLIT_RE.findall(sub_clean)) >= RODEO_SUB_MAX_SENTENCES
+    ):
         faults.append("multiple_sentences")
 
-    if _PERCENT_OR_DECIMAL_RE.search(combined):
+    if _has_disallowed_percent_or_decimal(combined):
         faults.append("percent_or_decimal")
 
     if _DASH_JOINER_RE.search(combined):
@@ -282,7 +469,9 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
     ):
         faults.append("leading_not_colon")
 
-    if _COLON_LABEL_RE.match(prompt_clean):
+    if _COLON_LABEL_RE.match(prompt_clean) and not _colon_belongs_to_source_title(
+        prompt_clean, market_name, outcome_name
+    ):
         faults.append("colon_label")
 
     for rule_id, pattern in _VENUE_PATTERNS:
@@ -297,6 +486,10 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
 
 
 def _coerce_dt_year(value: Any) -> Optional[str]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if 2000 <= value <= 2099 else None
     if isinstance(value, datetime):
         return str(value.year)
     if isinstance(value, str) and value.strip():
@@ -313,6 +506,7 @@ def statement_market_faults(
     outcome_name: str = "",
     resolution_date: Any = None,
     event_commence_time: Any = None,
+    edition_year: Any = None,
     is_cumulative_date_ladder: bool = False,
 ) -> list[str]:
     """Check statement facts against its market/outcome inputs (#14919, 6:39 PM PT)."""
@@ -322,9 +516,9 @@ def statement_market_faults(
     source_text = f"{market_name or ''} {outcome_name or ''}".strip()
     faults: list[str] = []
 
-    # 1. Every year in the statement must come from the market, outcome, resolution date, or event date.
+    # 1. Every year in the statement must come from the market, outcome, edition year, resolution date, or event date.
     allowed_years = set(_YEAR_RE.findall(source_text))
-    for dt_val in (resolution_date, event_commence_time):
+    for dt_val in (edition_year, resolution_date, event_commence_time):
         yr = _coerce_dt_year(dt_val)
         if yr is not None:
             allowed_years.add(yr)
@@ -369,7 +563,10 @@ def statement_market_faults(
         faults.append("invented_stage")
     elif _STAGE_FINAL_RE.search(prompt_clean) and not _STAGE_FINAL_RE.search(source_text):
         faults.append("invented_stage")
-    elif _STAGE_CHAMPIONSHIP_RE.search(prompt_clean) and not _CHAMPION_IN_MARKET_RE.search(source_text):
+    elif (
+        _STAGE_CHAMPIONSHIP_RE.search(_NAMED_TOURNAMENT_CHAMPIONSHIP_RE.sub(" ", prompt_clean))
+        and not _CHAMPION_IN_MARKET_RE.search(source_text)
+    ):
         faults.append("invented_stage")
 
     # 6. No invented clause of reason or consequence.
@@ -386,5 +583,98 @@ def statement_market_faults(
         and _WINNER_MARKET_RE.search(prompt_clean)
     ):
         faults.append("nominee_written_as_winner")
+
+    # 8. Preserve order/narrowing words from the market name ("first", "again", "another", "only").
+    seen_order_words: list[str] = []
+    for raw_word in _ORDER_WORD_RE.findall(market_name or ""):
+        low = raw_word.lower()
+        if low not in seen_order_words:
+            seen_order_words.append(low)
+    for word in seen_order_words:
+        if not re.search(rf"\b{re.escape(word)}\b", prompt_clean, re.I):
+            faults.append("missing_order_word")
+            break
+
+    # 9. Preserve named version numbers or integer/v-prefixed narrowing brackets.
+    # Symmetric with statement_faults: non-version decimals (e.g. "Over 3.5 goals")
+    # stay exempt here so statements can express them without decimals ("at least 4 goals").
+    required_version_or_bracketed: list[str] = []
+    market_text = market_name or ""
+    for pat in (
+        _PAREN_NARROWING_INT_OR_V_RE,
+        _SQUARE_BRACKET_INT_OR_V_RE,
+        _MARKET_VERSION_WORD_RE,
+        _MARKET_MODEL_VERSION_RE,
+    ):
+        for m in pat.finditer(market_text):
+            tok = next((g for g in m.groups() if g), "")
+            if tok and tok not in required_version_or_bracketed:
+                required_version_or_bracketed.append(tok)
+    for tok in required_version_or_bracketed:
+        if tok.lower().startswith("v"):
+            has_tok = bool(
+                re.search(rf"\b{re.escape(tok)}\b", prompt_clean, re.I)
+                or re.search(rf"(?<!\d){re.escape(tok[1:])}(?!\d)", prompt_clean)
+            )
+        else:
+            has_tok = bool(re.search(rf"(?<!\d){re.escape(tok)}(?!\d)", prompt_clean))
+        if not has_tok:
+            faults.append("missing_version_or_bracketed_number")
+            break
+
+    # 10. Decimal-line markets (#14972): non-version fractional decimals in the market/outcome
+    #     either require their whole-number equal in the statement (half-point lines counting
+    #     whole things like Over 3.5 goals or a spread -> 4) or have no whole-number equal at
+    #     all (measures like 4.5%, 1.5°C, 7.5 magnitude, $3.50, 4.25%) and must be refused.
+    stripped_decimal_source = _VERSION_WORD_DECIMAL_RE.sub(" ", source_text)
+    stripped_decimal_source = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped_decimal_source)
+    stripped_decimal_source = _MARKET_MODEL_VERSION_RE.sub(" ", stripped_decimal_source)
+    stripped_decimal_source = re.sub(r"\bv\d+\.\d+\b", " ", stripped_decimal_source, flags=re.I)
+    has_spread_context = bool(_SPREAD_MARKER_RE.search(stripped_decimal_source))
+    for dec_match in re.finditer(r"(?<![A-Za-z0-9.])(\d+\.\d+)", stripped_decimal_source):
+        int_part, frac_part = dec_match.group(0).split(".", 1)
+        if not frac_part or int(frac_part) == 0:
+            continue
+        if frac_part.rstrip("0") != "5":
+            faults.append("unexpressible_decimal_line")
+            break
+        prefix_window = stripped_decimal_source[max(0, dec_match.start() - 12) : dec_match.start()]
+        suffix_window = stripped_decimal_source[dec_match.end() : dec_match.end() + 28]
+        nearby_window = stripped_decimal_source[
+            max(0, dec_match.start() - 30) : dec_match.end() + 28
+        ]
+        if (
+            re.search(r"[$£€]\s*$", prefix_window)
+            or re.match(r"^[A-Za-z%°]", suffix_window)
+            or _MEASURE_NEAR_DECIMAL_RE.search(nearby_window)
+        ):
+            faults.append("unexpressible_decimal_line")
+            break
+        is_whole_count = bool(
+            _COUNT_UNIT_PREFIX_RE.search(prefix_window)
+            or _SUFFIX_COUNT_UNIT_RE.match(suffix_window)
+            or has_spread_context
+        )
+        if not is_whole_count:
+            faults.append("unexpressible_decimal_line")
+            break
+        floor_n = int(int_part)
+        ceil_n = floor_n + 1
+        ctx_window = stripped_decimal_source[max(0, dec_match.start() - 25) : dec_match.end() + 10]
+        allowed_whole = (
+            (floor_n, ceil_n) if _UNDER_LINE_CONTEXT_RE.search(ctx_window) else (ceil_n,)
+        )
+        matched_whole = False
+        for whole_n in allowed_whole:
+            if re.search(rf"(?<!\d){whole_n}(?!\d)", prompt_clean):
+                matched_whole = True
+                break
+            word = _WHOLE_NUMBER_WORDS.get(whole_n)
+            if word and re.search(rf"\b{word}\b", prompt_clean, re.I):
+                matched_whole = True
+                break
+        if not matched_whole:
+            faults.append("missing_decimal_line_whole_number")
+            break
 
     return faults

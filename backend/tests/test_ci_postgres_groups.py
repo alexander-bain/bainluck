@@ -30,6 +30,7 @@ MIDDLE_PROVISIONER = "#10717 shared middle — provision pg_trgm on the fresh da
 SECOND_MIDDLE_PROVISIONER = MIDDLE_PROVISIONER.replace("shared middle ", "shared middle 2 ")
 SHARED_2_PROVISIONER = "#10717 shared 2 — provision pg_trgm on the fresh database"
 SHARED_2_BOUNDARY = "Search finished games newest-day first over the card leader (real Postgres)"
+ISOLATED_2_BOUNDARY = "#7594 canonical ownership — provision the disposable database"
 SECOND_MIDDLE_BOUNDARY = "#6073 the re-date declines a row that moved under it (real Postgres)"
 MIDDLE_FIRST_GATE = "#8466 a Polymarket leg resolves on its own date, and a re-ingest repairs it (real Postgres)"
 TAIL_FIRST_GATE = "#2927 container assembly writes and re-writes (real Postgres)"
@@ -358,7 +359,7 @@ def test_common_setup_services_and_intentional_scope_skip():
     # #412: D: skipped on draft PRs too (runs on ready_for_review and after).
     assert worker["if"] == "needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.run_db_groups != 'true')) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')"
     assert worker["strategy"]["fail-fast"] is False
-    assert worker["strategy"]["matrix"]["group"] == ["shared", "shared-2", "shared-middle", "shared-middle-2", "shared-tail", "isolated", "shared-suffix", "shared-tail-2", "shared-tail-3"]
+    assert worker["strategy"]["matrix"]["group"] == ["shared", "shared-2", "shared-middle", "shared-middle-2", "shared-tail", "isolated", "isolated-2", "shared-suffix", "shared-tail-2", "shared-tail-3"]
     assert worker["services"]["postgres"]["image"] == "postgres:15"
     assert worker["services"]["postgres"]["env"]["POSTGRES_DB"] == "bl_searchtest"
     assert worker["services"]["redis"]["ports"] == ["56379:6379"]
@@ -413,7 +414,8 @@ def test_disposable_consumers_keep_their_provisioner_on_the_same_runner():
             assert len(matches) == 1
             index, step = matches[0]
             assert provision_index < index
-            assert provision["if"] == step["if"] == "matrix.group == 'isolated'"
+            assert provision["if"] == step["if"]
+            assert provision["if"] in ("matrix.group == 'isolated'", "matrix.group == 'isolated-2'")
 
 
 def _env_group_splits(steps):
@@ -946,3 +948,43 @@ def test_shared_2_boundary_refuses_unsafe_assignment_or_fixture(mutation):
         by[SHARED_2_BOUNDARY]["if"] = "matrix.group == 'shared'"
     with pytest.raises((AssertionError, KeyError, StopIteration, ValueError)):
         _validate_shared_2(worker, source, provisioner_source=provisioner_source)
+
+
+def _validate_isolated_2(worker):
+    steps = worker["steps"]
+    names = [s.get("name") for s in steps]
+    first = [s for s in steps if s.get("if") == "matrix.group == 'isolated'"]
+    second = [s for s in steps if s.get("if") == "matrix.group == 'isolated-2'"]
+    assert first and second
+    assert second[0]["name"] == ISOLATED_2_BOUNDARY
+    assert 'DB = "bl_canonical_own_7594"' in second[0]["run"]
+    a = [names.index(s["name"]) for s in first]
+    b = [names.index(s["name"]) for s in second]
+    assert max(a) < min(b)
+    assert names[min(b)] == ISOLATED_2_BOUNDARY
+    between = [
+        s for s in steps[max(a) + 1 : min(b)]
+        if s.get("if") in ("matrix.group == 'isolated'", "matrix.group == 'isolated-2'")
+    ]
+    assert between == []
+    assert _env_group_splits(steps) == []
+
+
+def test_isolated_2_runner_keeps_the_chain_order_and_disposable_chains():
+    jobs, _ = _inputs()
+    _validate_isolated_2(jobs["database-integration"])
+
+
+@pytest.mark.parametrize("mutation", ["early_step_moved", "late_step_back", "boundary_moved"])
+def test_isolated_2_boundary_refuses_unsafe_assignment(mutation):
+    jobs, _ = _inputs()
+    worker = jobs["database-integration"]
+    by = {s.get("name"): s for s in worker["steps"]}
+    if mutation == "early_step_moved":
+        by["#7548 a ~$45 trade print is not a championship probability"]["if"] = "matrix.group == 'isolated-2'"
+    elif mutation == "late_step_back":
+        by["#7594 the take-back cannot empty a fixture, and the beat takes back the twin (real Postgres)"]["if"] = "matrix.group == 'isolated'"
+    else:
+        by[ISOLATED_2_BOUNDARY]["if"] = "matrix.group == 'isolated'"
+    with pytest.raises((AssertionError, KeyError, StopIteration, ValueError)):
+        _validate_isolated_2(worker)

@@ -145,9 +145,23 @@ function sourceBadgeClass(sourceKind: string): string {
 
 function sourceLabel(sourceKind: string): string {
   if (sourceKind === "writer") return "Writer";
-  if (sourceKind === "bank_fallback") return "Bank fallback";
+  if (sourceKind === "bank_fallback") return "Stock cards";
   if (sourceKind === "scheduled") return "Scheduled";
   return "Missing";
+}
+
+function formatFallbackReason(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  if (reason === "no_written_draft") return "Why: no written draft was staged";
+  if (reason.startsWith("writer_failed:")) {
+    const detail = reason.slice("writer_failed:".length).trim();
+    return detail ? `Why: writer failed (${detail})` : "Why: writer failed";
+  }
+  if (reason.startsWith("draft_freeze_failed:")) {
+    const detail = reason.slice("draft_freeze_failed:".length).trim();
+    return detail ? `Why: draft freeze failed (${detail})` : "Why: draft freeze failed";
+  }
+  return `Why: ${reason}`;
 }
 
 export default function GuessQualityPage() {
@@ -426,6 +440,15 @@ export default function GuessQualityPage() {
                           <div className="mt-0.5 text-[11px] text-text-secondary-strong tabular-nums">
                             {row.layer1.cards_written} cards + {row.layer1.spares_written} spares · {usdText(row.layer1.estimated_cost_usd)}
                           </div>
+                          {row.layer1.fallback_reason ? (
+                            <div
+                              data-testid="fallback-reason"
+                              className="mt-0.5 text-[11px] text-amber-800"
+                              title={row.layer1.fallback_reason}
+                            >
+                              {formatFallbackReason(row.layer1.fallback_reason)}
+                            </div>
+                          ) : null}
                         </td>
 
                         <td className="py-2.5 px-2 tabular-nums">

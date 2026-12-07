@@ -1110,9 +1110,10 @@ export interface AnalyticsEventMap {
   // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A)
   guess_daily_prompt: GuessDailyPromptParams;
 
-  // Unlisted /guess/start, /guess/rodeo, /guess/showdown (#14919)
+  // Unlisted /guess/start, /guess/rodeo, /guess/showdown (#14919, #14984)
   guess_start_door_tap: GuessStartDoorTapParams;
-  guess_start_more_ways_open: GuessStartMoreWaysOpenParams;
+  guess_sign_in_gate_shown: GuessSignInGateShownParams;
+  guess_sign_in_gate_tap: GuessSignInGateTapParams;
   guess_rodeo_card_lock: GuessRodeoCardLockParams;
   guess_rodeo_run_end: GuessRodeoRunEndParams;
   guess_rodeo_start_over: GuessRodeoStartOverParams;
@@ -1125,8 +1126,13 @@ export interface GuessStartDoorTapParams {
   played_today: boolean;
 }
 
-export interface GuessStartMoreWaysOpenParams {
-  played_today: boolean;
+export interface GuessSignInGateShownParams {
+  game: 'rodeo' | 'showdown';
+}
+
+export interface GuessSignInGateTapParams {
+  game: 'rodeo' | 'showdown';
+  action: 'apple' | 'google' | 'daily';
 }
 
 export interface GuessRodeoCardLockParams {

@@ -286,14 +286,17 @@ describe("the two new pages keep /guess's promises", () => {
       expect(og?.url).not.toBe((parent.openGraph as { url?: string }).url);
       expect(findBannedCopy(`${og?.title}. ${metadata.description}`, ALL_COPY_BANS)).toEqual([]);
     }
-    // The rule can fail: a folder under app/guess with a layout that sets no
-    // openGraph is exactly what this guards.
+    // The share rewrite keeps the public /guess URL and provides its own
+    // request-specific metadata in the page. The three play pages above
+    // have a canonical address of their own.
+    const shared = await import("@/app/guess/shared/page");
+    expect(typeof shared.generateMetadata).toBe("function");
     const folders = fs
       .readdirSync(path.join(ROOT, "app/guess"), { withFileTypes: true })
       .filter((d) => d.isDirectory() && fs.existsSync(path.join(ROOT, "app/guess", d.name, "page.tsx")))
       .map((d) => d.name)
       .sort();
-    expect(folders).toEqual(pages.map(([, folder]) => folder).sort());
+    expect(folders).toEqual([...pages.map(([, folder]) => folder), "shared"].sort());
   });
 
   it("call the three GA4 hooks above their first return, in page.tsx itself (`ga4HookCompliance` reads that file)", () => {
@@ -343,7 +346,9 @@ describe("what a first visit prints", () => {
     expect(text).toContain("Play today's game");
     expect(text).toContain(NOT_BETTING);
     expect(html).toContain('href="/guess"');
-    expect(html).toContain('data-testid="start-open-more"');
+    // 674: A: nothing else is offered to a new visitor, and nothing is tucked behind a control.
+    expect(html).not.toContain('data-testid="start-open-more"');
+    expect(text).not.toContain("Other ways to play");
     expect(html).not.toContain('data-testid="start-more-ways"');
     expect(html).not.toContain("/guess/rodeo");
     expect(text).not.toMatch(/Rodeo|Showdown/);
@@ -352,16 +357,18 @@ describe("what a first visit prints", () => {
     expect(html.indexOf(NOT_BETTING)).toBeLessThan(html.indexOf('data-testid="start-today"'));
   });
 
-  it("the Rodeo opens on a card and a slider at 50%, says it is not betting, and says its numbers do not update", () => {
+  // The card, the slider at 50% and the line about the numbers are held in
+  // `servedDeck14961.test.tsx`, on a mounted page: since #14961 the page deals
+  // nothing until it knows whether the served cards or its own are in play.
+  it("the Rodeo's first paint says what it is and that it is not betting, and deals nothing yet", () => {
     const html = renderToStaticMarkup(<RodeoPage />);
     const text = visibleTextFromHtml(html);
-    expect(text).toContain(RODEO_BANK[0].prompt);
-    expect(text).toContain("What chance does the world give this?");
-    expect(text).toContain("50%");
+    expect(text).toContain("Oddly Fun Rodeo");
     expect(text).toContain(NOT_BETTING);
-    expect(text).toContain(`read at ${RODEO_BANK_READ} and do not update`);
-    expect(text).toContain("saved on this device");
-    expect(html).toContain('data-testid="rodeo-lock"');
+    expect(text).toContain("Opening.");
+    expect(html).toContain('data-testid="guess-deck-opening"');
+    expect(html).not.toContain('data-testid="rodeo-card"');
+    expect(html).not.toContain('data-testid="rodeo-lock"');
     expect(html).not.toContain('data-testid="rodeo-verdict"');
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
   });
@@ -428,14 +435,16 @@ describe("Showdown, the ten-slider version", () => {
     expect(seatName("Bartholomew the Third", 0)).toBe("Bartholomew");
   });
 
-  it("opens on who is playing, says it is not betting, and has no clock", () => {
+  // "Who is playing?" and the rules list are held in `servedDeck14961.test.tsx`,
+  // on a mounted page (see the note on the Rodeo's first paint above).
+  it("its first paint says it is not betting and has no clock, and the game itself has none", () => {
     const html = renderToStaticMarkup(<ShowdownPage />);
     const text = visibleTextFromHtml(html);
-    expect(text).toContain("Who is playing?");
+    expect(text).toContain("Oddly Fun Showdown");
     expect(text).toContain(NOT_BETTING);
     expect(text).toContain("No clock");
-    expect(text).toContain("Pure Luck plays too, and always says 50%.");
-    expect(html).toContain('data-testid="showdown-start"');
+    expect(text).toContain("Opening.");
+    expect(html).not.toContain('data-testid="showdown-start"');
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
     const code = stripComments(read("app/guess/showdown/page.tsx"));
     expect(/setInterval|setTimeout|countdown|secondsRemaining/i.test(code)).toBe(false);

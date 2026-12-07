@@ -38,6 +38,7 @@ import StartPage from "@/app/guess/start/page";
 import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
 import type { AnalyticsEventName } from "@/lib/analytics/types";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
+import { pacificTodayPackId } from "@/lib/guess/storage";
 import { SHOWDOWN_CARDS } from "@/lib/guess/showdown";
 
 type DomNode = {
@@ -172,10 +173,11 @@ describe("#14919 analytics for /guess/start, /guess/rodeo, /guess/showdown", () 
     await settle();
   }
 
-  it("registers all 7 new events in the sanitizer allowlist and preserves every key", () => {
+  it("registers all 8 guess events in the sanitizer allowlist and preserves every key", () => {
     const samples: Array<[AnalyticsEventName, Record<string, unknown>]> = [
       ["guess_start_door_tap", { door: "today", played_today: false }],
-      ["guess_start_more_ways_open", { played_today: false }],
+      ["guess_sign_in_gate_shown", { game: "rodeo" }],
+      ["guess_sign_in_gate_tap", { game: "showdown", action: "apple" }],
       ["guess_rodeo_card_lock", { topic: "Sports", miss: 5, is_safe: true, run_length: 1 }],
       ["guess_rodeo_run_end", { run_length: 2, cards_played: 3, handicap: 12.3 }],
       ["guess_rodeo_start_over", { cards_played: 4, run_length: 1 }],
@@ -191,23 +193,28 @@ describe("#14919 analytics for /guess/start, /guess/rodeo, /guess/showdown", () 
     }
   });
 
-  it("fires typed events for every door and 'Other ways to play' on /guess/start", async () => {
+  it("fires a typed event for every door on /guess/start, and the doors past the first appear only after today's game (674: A)", async () => {
     await mount(<StartPage />);
-
     await tapTestId(host, "start-today");
-    await tapTestId(host, "start-open-more");
+    expect(trackedOf("guess_start_door_tap")).toEqual([{ door: "today", played_today: false }]);
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
 
-    expect(trackedOf("guess_start_more_ways_open")).toEqual([{ played_today: false }]);
-
+    // Once this device has finished today's game the other doors are there to tap.
+    const today = pacificTodayPackId();
+    localStorageShim.setItem(`bainluck_guess_v1:${today}`, JSON.stringify({ packId: today, phase: "results" }));
+    await mount(<StartPage />);
     await tapTestId(host, "start-way-rodeo");
     await tapTestId(host, "start-way-showdown");
     await tapTestId(host, "start-way-together");
 
     expect(trackedOf("guess_start_door_tap")).toEqual([
       { door: "today", played_today: false },
-      { door: "rodeo", played_today: false },
-      { door: "showdown", played_today: false },
-      { door: "together", played_today: false },
+      { door: "rodeo", played_today: true },
+      { door: "showdown", played_today: true },
+      { door: "together", played_today: true },
     ]);
   });
 
