@@ -96,6 +96,10 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
+from app.utils.game_cards_label_batch import (
+    BATCH_GAME_CARDS_TRIAGE,
+    load_game_cards_triage_spec,
+)
 from app.utils.label_flagged_list import (
     build_daily_flagged_list,
     count_helper_resolved_flags,
@@ -3384,6 +3388,14 @@ async def _compute_helper_daily_streak(
     )
 
 
+def _is_owner_or_admin_caller(request: Request) -> bool:
+    """Return True when the caller is owner/admin (or uses the admin machine token)."""
+    from app.routes.admin_utils import account_access_level
+
+    acct_level = account_access_level(request)
+    return acct_level is None or acct_level in ("admin", "owner")
+
+
 async def _resolve_label_batch_spec(
     db: AsyncSession,
     batch_id: str,
@@ -3391,8 +3403,18 @@ async def _resolve_label_batch_spec(
     clean_grader: str,
     allowed_categories: list[str] | None,
     owner_kept_cards: list[dict[str, Any]] | None = None,
+    allow_admin_only_batches: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
+    if batch_id == BATCH_GAME_CARDS_TRIAGE:
+        if not allow_admin_only_batches:
+            raise HTTPException(
+                status_code=403,
+                detail="Admin or owner access required for game card labeling",
+            )
+        game_spec = await load_game_cards_triage_spec(db)
+        return game_spec, game_spec
+
     static_spec = get_batch_spec(batch_id)
     if static_spec is not None:
         return static_spec, None
@@ -3514,6 +3536,12 @@ async def list_unified_label_batches(
         else {"resolved_count": 0, "banner_message": None}
     )
 
+    extra_specs: list[dict[str, Any]] = []
+    if _is_owner_or_admin_caller(request):
+        game_cards_spec = await load_game_cards_triage_spec(db)
+        if game_cards_spec.get("real_items"):
+            extra_specs.append(game_cards_spec)
+
     return {
         "grader": clean_grader or None,
         "allowed_categories": allowed_categories,
@@ -3524,6 +3552,7 @@ async def list_unified_label_batches(
         "batches": list_batches_payload(
             completed,
             daily_spec=daily_spec,
+            extra_specs=extra_specs or None,
             allowed_categories=allowed_categories,
         ),
     }
@@ -3549,6 +3578,7 @@ async def get_unified_label_batch(
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
+        allow_admin_only_batches=_is_owner_or_admin_caller(request),
     )
 
     mixed = get_mixed_batch_items(
@@ -3636,6 +3666,7 @@ async def post_unified_label_answer(
         clean_grader=grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
+        allow_admin_only_batches=_is_owner_or_admin_caller(request),
     )
 
     answer = body.answer.strip().lower()
@@ -3749,6 +3780,7 @@ async def get_unified_label_summary(
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
+        allow_admin_only_batches=_is_owner_or_admin_caller(request),
     )
 
     acct_level = account_access_level(request)
@@ -4243,6 +4275,15 @@ async def get_unified_label_results(
     daily_decoded, daily_specs = await _build_daily_owner_result_specs(db, rows)
     rows_by_batch.update(daily_decoded)
 
+    extra_owner_specs: dict[str, Any] = dict(daily_specs or {})
+    game_cards_spec = await load_game_cards_triage_spec(db)
+    game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
+    if game_cards_spec.get("real_items") or game_card_rows:
+        rows_by_batch[BATCH_GAME_CARDS_TRIAGE] = grades_for_label_scoring(
+            game_card_rows, set(), item_kinds_by_key=None
+        )
+        extra_owner_specs[BATCH_GAME_CARDS_TRIAGE] = game_cards_spec
+
     outside_spec = get_batch_spec(BATCH_OUTSIDE_TEST_100) or {}
     expected_slate_by_key = {
         str(it["item_key"]): str(it["slate_id"])
@@ -4305,7 +4346,7 @@ async def get_unified_label_results(
     out = build_owner_label_results(
         rows_by_batch,
         user_labels=user_labels,
-        extra_specs=daily_specs or None,
+        extra_specs=extra_owner_specs or None,
         owner_answers_by_batch=owner_answers_by_batch or None,
     )
     out["flagged_lists"] = flagged_lists
