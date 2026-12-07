@@ -936,7 +936,7 @@ struct FirstRunFollowStepView364A: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Teams, cities, schools, or just type what you like \u{2014} everything you follow lives in My Stuff.")
+                    Text("Teams, cities, schools, or just type what you like. Everything you follow lives in My Stuff.")
                         .font(.subheadline)
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
