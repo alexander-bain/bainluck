@@ -3162,14 +3162,16 @@ def _planned_candidates_for_step(
     *,
     candidates_by_id: Mapping[int, Mapping[str, Any]],
     accepted_market_ids: set[int],
+    blocked_market_ids: Optional[set[int]] = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Return ONLY candidate stubs & plan entries belonging to `step_plan` (excluding accepted)."""
+    """Return ONLY candidate stubs & plan entries belonging to `step_plan` (excluding accepted/blocked)."""
+    blocked = blocked_market_ids or set()
     step_candidates: list[dict[str, Any]] = []
     active_entries: list[dict[str, Any]] = []
     seen_mids: set[int] = set()
     for entry in step_plan:
         mids = _plan_entry_market_ids(entry)
-        if not mids or any(mid in accepted_market_ids or mid not in candidates_by_id for mid in mids):
+        if not mids or any(mid in accepted_market_ids or mid in blocked or mid not in candidates_by_id for mid in mids):
             continue
         active_entries.append(dict(entry))
         for mid in mids:
@@ -3204,11 +3206,18 @@ async def write_guess_daily_day(
     refused_cards_feedback: list[dict[str, Any]] = []
     seen_refused_fb: set[tuple[str, tuple[int, ...], str]] = set()
     refused_market_ids: set[int] = set()
+    market_refusal_counts: dict[int, int] = {}
+    twice_refused_market_ids: set[int] = set()
     day_subject_overlap_checked = False
+    spare_write_call_used = False
 
     def _record_refused_card(step_key: str, card: Mapping[str, Any], reason: str) -> None:
         mids = tuple(_referenced_market_ids(card))
         refused_market_ids.update(mids)
+        for mid in mids:
+            market_refusal_counts[mid] = market_refusal_counts.get(mid, 0) + 1
+            if market_refusal_counts[mid] >= 2:
+                twice_refused_market_ids.add(mid)
         sig = (step_key, mids, reason)
         if sig not in seen_refused_fb:
             seen_refused_fb.add(sig)
@@ -3443,12 +3452,28 @@ async def write_guess_daily_day(
             if day_entry is not None:
                 built_day_entry = day_entry
                 break
+        spare_only_pass = (
+            all(len(validated_by_step[s]) >= 5 for s in step_cycle)
+            and builder_retry_step is None
+        )
+        if spare_only_pass and spare_write_call_used:
+            day_entry = _assemble_day_entry(
+                validated_by_step,
+                day_pt=target_day,
+                market_details=market_details,
+                reference_time=reference_time,
+            )
+            if day_entry is not None:
+                built_day_entry = day_entry
+                break
         if total_tokens >= max_tokens:
             stopped_reason = "token_ceiling_reached"
             break
         if not candidates:
             stopped_reason = "no_candidate_markets"
             break
+
+        blocked_for_call = refused_market_ids if spare_only_pass else twice_refused_market_ids
 
         # Pick high-effort cutoff retry step or builder-named retry step first,
         # then primaries (<5), then spares (<7).
@@ -3475,6 +3500,7 @@ async def write_guess_daily_day(
             plan_by_step[target_step],
             candidates_by_id=candidates_by_id,
             accepted_market_ids=accepted_market_ids,
+            blocked_market_ids=blocked_for_call,
         )
         # If this step was already attempted and still lacks 5 primaries with no remaining
         # unaccepted planned candidates (or only previously-refused ones), allow ONE follow-up choose.
@@ -3508,6 +3534,7 @@ async def write_guess_daily_day(
                     plan_by_step[target_step],
                     candidates_by_id=candidates_by_id,
                     accepted_market_ids=accepted_market_ids,
+                    blocked_market_ids=blocked_for_call,
                 )
 
         if not step_candidates:
@@ -3519,16 +3546,30 @@ async def write_guess_daily_day(
                     plan_by_step[s],
                     candidates_by_id=candidates_by_id,
                     accepted_market_ids=accepted_market_ids,
+                    blocked_market_ids=blocked_for_call,
                 )[0]
             ]
             if not other_ready:
+                if spare_only_pass:
+                    day_entry = _assemble_day_entry(
+                        validated_by_step,
+                        day_pt=target_day,
+                        market_details=market_details,
+                        reference_time=reference_time,
+                    )
+                    if day_entry is not None:
+                        built_day_entry = day_entry
                 break
-            target_step = other_ready[0]
+            target_step = max(other_ready, key=lambda s: needed[s]) if spare_only_pass else other_ready[0]
             step_candidates, step_plan_entries = _planned_candidates_for_step(
                 plan_by_step[target_step],
                 candidates_by_id=candidates_by_id,
                 accepted_market_ids=accepted_market_ids,
+                blocked_market_ids=blocked_for_call,
             )
+
+        if spare_only_pass:
+            spare_write_call_used = True
 
         step_was_between_cards_cutoff = target_step in truncated_between_cards_steps
         step_existing = len(validated_by_step[target_step])
@@ -3558,7 +3599,7 @@ async def write_guess_daily_day(
             retry_missing_only=step_was_between_cards_cutoff,
             existing_step_count=step_existing,
         )
-        current_write_effort = "high" if write_effort_stepped_down else "max"
+        current_write_effort = "high" if (write_effort_stepped_down or spare_only_pass) else "max"
         write_model = resolve_model("guess_daily_writer", today=call_day)
         write_effort_arg = (
             current_write_effort if MODELS[write_model].provider == "anthropic" else _UNSET
@@ -3898,7 +3939,7 @@ async def write_guess_daily_day(
             if candidate_day is not None:
                 built_day_entry = candidate_day
                 builder_retry_step = None
-                if all(len(validated_by_step[s]) >= 7 for s in step_cycle):
+                if all(len(validated_by_step[s]) >= 7 for s in step_cycle) or spare_write_call_used:
                     break
             else:
                 builder_retry_step = failure_info.get("step") or None

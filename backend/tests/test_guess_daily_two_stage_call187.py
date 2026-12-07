@@ -545,3 +545,184 @@ async def test_write_stage_steps_down_to_high_on_empty_cutoff_and_keeps_high_for
     assert stopped_entry is None
     assert stopped_metrics["stopped_reason"] == "cut off before any card was written"
     assert stopped_metrics["write_calls"] == 2
+
+
+async def test_post_15_card_spare_cap_and_twice_refused_market_block_call187():
+    now = _past_now()
+    target_day = date(2025, 6, 18)
+    details = _market_details_for_sample(now)
+    future_iso = (now + timedelta(days=90)).isoformat()
+    stamp = (now - timedelta(hours=1)).isoformat()
+    for d in details.values():
+        if not d.get("resolution_date"):
+            d["resolution_date"] = future_iso
+    details[900091] = _detail_for(900091, [("Yes", 0.54), ("No", 0.46)], stamp=stamp, name="Will Chicago win tonight?", resolution_date=future_iso)
+    details[900092] = _detail_for(900092, [("Yes", 0.48), ("No", 0.52)], stamp=stamp, name="Will Boston score first?", resolution_date=future_iso)
+
+    sample = _sample_written_cards()
+    cands = [
+        {"id": mid, "t": "Sports" if idx % 3 == 0 else ("Stars" if idx % 3 == 1 else "Odd stuff"), "q": d["name"], "end": None, "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]]}
+        for idx, (mid, d) in enumerate(sorted(details.items()))
+    ]
+    plan = _plan_from_cards(sample, cands)
+    plan["medium"].extend([
+        {"kind": "four", "market_id": 900091, "outcome_name": "Yes", "reason": "spare1"},
+        {"kind": "four", "market_id": 900092, "outcome_name": "Yes", "reason": "spare2"},
+    ])
+    bad_spare_1 = {
+        "kind": "four",
+        "topic": "Sports",
+        "prompt": "Will Taylor Swift headline halftime?",
+        "short": "Taylor halftime",
+        "context": "Grounded fail for market 900091.",
+        "emoji": "🏈",
+        "extras": ["🔥", "🏆"],
+        "source": {"market_id": 900091, "outcome_name": "Yes"},
+    }
+    bad_spare_2 = dict(
+        bad_spare_1,
+        prompt="Will Drake release an album?",
+        short="Drake album",
+        context="Grounded fail for market 900092.",
+        source={"market_id": 900092, "outcome_name": "Yes"},
+    )
+
+    # Case 1: un-refused spare markets on medium get AT MOST ONE spare write call at effort='high' after 15 primaries.
+    write_reqs_1: list[tuple[str, str, list[int]]] = []
+
+    def _case1_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if up.get("stage") == "choose":
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": plan}))],
+                usage=SimpleNamespace(input_tokens=300, output_tokens=200),
+            )
+        step = up["step"]
+        effort = (kwargs.get("output_config") or {}).get("effort", "")
+        sent_ids = sorted(int(c["id"]) for c in up["candidates"])
+        write_reqs_1.append((step, effort, sent_ids))
+        if step == "easy":
+            cards = sample[:5]
+        elif step == "medium":
+            cards = [bad_spare_1, bad_spare_2] if len(write_reqs_1) > 3 else sample[5:10]
+        else:
+            cards = sample[10:15]
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps({"cards": cards}))],
+            usage=SimpleNamespace(input_tokens=300, output_tokens=300),
+        )
+
+    entry1, metrics1 = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=SimpleNamespace(messages=SimpleNamespace(create=_case1_create)),
+        second_look_enabled=False,
+        max_cost_usd=12.0,
+        today=date(2025, 6, 15),
+    )
+    assert entry1 is not None
+    assert metrics1["cards_written"] == 15
+    assert metrics1["write_calls"] == 4
+    assert write_reqs_1[3][0] == "medium"
+    assert write_reqs_1[3][1] == "high"
+    assert write_reqs_1[3][2] == [900091, 900092]
+
+    # Case 2: if those two spare markets were ALREADY refused during medium's initial write, 0 spare calls happen.
+    write_reqs_2: list[tuple[str, list[int]]] = []
+
+    def _case2_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if up.get("stage") == "choose":
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": plan}))],
+                usage=SimpleNamespace(input_tokens=300, output_tokens=200),
+            )
+        step = up["step"]
+        sent_ids = sorted(int(c["id"]) for c in up["candidates"])
+        write_reqs_2.append((step, sent_ids))
+        if step == "easy":
+            cards = sample[:5]
+        elif step == "medium":
+            cards = [*sample[5:10], bad_spare_1, bad_spare_2]
+        else:
+            cards = sample[10:15]
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps({"cards": cards}))],
+            usage=SimpleNamespace(input_tokens=300, output_tokens=300),
+        )
+
+    entry2, metrics2 = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=SimpleNamespace(messages=SimpleNamespace(create=_case2_create)),
+        second_look_enabled=False,
+        max_cost_usd=12.0,
+        today=date(2025, 6, 15),
+    )
+    assert entry2 is not None
+    assert metrics2["cards_written"] == 15
+    assert metrics2["write_calls"] == 3
+
+    # Case 3: a planned market refused twice during primary-building is never sent in a 3rd write call.
+    primary_plan = {
+        "easy": [*plan["easy"], {"kind": "side", "market_id": 900091, "outcome_name": "Yes", "reason": "backup"}],
+        "medium": list(plan["medium"][:5]),
+        "hard": list(plan["hard"]),
+    }
+    sent_to_easy: list[list[int]] = []
+
+    def _case3_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if up.get("stage") == "choose":
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": primary_plan}))],
+                usage=SimpleNamespace(input_tokens=300, output_tokens=200),
+            )
+        step = up["step"]
+        sent_ids = sorted(int(c["id"]) for c in up["candidates"])
+        if step == "easy":
+            sent_to_easy.append(sent_ids)
+            if len(sent_to_easy) == 1:
+                cards = [*sample[:4], bad_spare_1]
+            elif len(sent_to_easy) == 2:
+                cards = [bad_spare_1]
+            else:
+                cards = [sample[4]]
+        elif step == "medium":
+            cards = sample[5:10]
+        else:
+            cards = sample[10:15]
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps({"cards": cards}))],
+            usage=SimpleNamespace(input_tokens=300, output_tokens=300),
+        )
+
+    entry3, metrics3 = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=SimpleNamespace(messages=SimpleNamespace(create=_case3_create)),
+        second_look_enabled=False,
+        fixed_plan=primary_plan,
+        max_cost_usd=12.0,
+        today=date(2025, 6, 15),
+    )
+    assert entry3 is not None
+    assert metrics3["cards_written"] == 15
+    assert 900091 in sent_to_easy[0] and 900091 in sent_to_easy[1]
+    assert len(sent_to_easy) >= 3
+    assert 900091 not in sent_to_easy[2]
