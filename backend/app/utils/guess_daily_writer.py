@@ -153,6 +153,39 @@ _DISALLOWED_DEATH_DISASTER_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+_DISALLOWED_ESPORTS_RE = re.compile(
+    r"\b(?:esports?|e-sports?|counter[\s-]?strike|cs2|csgo|cs:go|valorant|league\s+of\s+legends|"
+    r"dota\s*2?|overwatch\s+league|call\s+of\s+duty\s+league|rocket\s+league|blast\s+slam|"
+    r"iem\s+(?:cologne|katowice|dallas|rio)|pgl\s+major)\b",
+    re.IGNORECASE,
+)
+_DISALLOWED_CONTESTANT_PLACE_RE = re.compile(
+    r"(?:"
+    r"\b(?:what|which)\s+place\b[^?.!]{0,60}\b(?:finish(?:es|ed|ing)?|place(?:s|d)?|end\s+up|come\s+in)\b|"
+    r"\b(?:the\s+voice|american\s+idol|got\s+talent|dancing\s+with\s+the\s+stars|masked\s+singer|"
+    r"x\s+factor|drag\s+race|top\s+chef|masterchef|bake\s+off|survivor|big\s+brother|contestant)\b"
+    r"[^?.!]{0,80}\b(?:(?:finish(?:es|ed|ing)?|places?|ranked?)\s+(?:in\s+)?(?:2nd|3rd|4th|5th|second|third|fourth|fifth|runner[\s-]?up)|"
+    r"(?:2nd|3rd|4th|5th|second|third|fourth|fifth)\s+place|placement)\b|"
+    r"\b(?:(?:finish(?:es|ed|ing)?|places?|ranked?)\s+(?:in\s+)?(?:2nd|3rd|4th|5th|second|third|fourth|fifth|runner[\s-]?up)|"
+    r"(?:2nd|3rd|4th|5th|second|third|fourth|fifth)\s+place|placement)\b"
+    r"[^?.!]{0,80}\b(?:the\s+voice|american\s+idol|got\s+talent|dancing\s+with\s+the\s+stars|"
+    r"masked\s+singer|x\s+factor|drag\s+race|top\s+chef|masterchef|bake\s+off|survivor|big\s+brother|contestant)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_THRESHOLD_MARKER_RE = re.compile(
+    r"(?:^\s*[<>≤≥]|\+\s*$|\b(?:above|over|more\s+than|at\s+least|under|below|less\s+than|fewer\s+than|"
+    r"at\s+most|or\s+more|or\s+higher|or\s+above|or\s+greater|or\s+below|or\s+less|or\s+fewer|or\s+lower)\b)",
+    re.IGNORECASE,
+)
+_NUMERIC_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9.-])"
+    r"(?:between\s+\$?(\d[\d,]*(?:\.\d+)?)(?:\s*[kmbt]|million|billion|thousand)?\s+and\s+\$?(\d[\d,]*(?:\.\d+)?)(?:\s*[kmbt]|million|billion|thousand)?|"
+    r"\$?(\d[\d,]*(?:\.\d+)?)\s*(?:[kmbt]|million|billion|thousand)?\s*(?:-|–|—|\bto\b)\s*\$?(\d[\d,]*(?:\.\d+)?)\s*(?:[kmbt]|million|billion|thousand)?)"
+    r"(?![A-Za-z0-9.-])",
+    re.IGNORECASE,
+)
 
 _OPTION_GENERIC_TOKENS: frozenset[str] = frozenset(
     {
@@ -587,9 +620,72 @@ def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
             if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
                 return False
         return True
-    if cat_low and any(tok in cat_low for tok in ("politic", "election")):
+    if cat_low and any(tok in cat_low for tok in ("politic", "election", "esport")):
+        return True
+    if _DISALLOWED_ESPORTS_RE.search(combined) or _DISALLOWED_CONTESTANT_PLACE_RE.search(combined):
         return True
     return False
+
+
+def _is_year_or_season_span(lo_raw: str, hi_raw: str) -> bool:
+    if "." in lo_raw or "." in hi_raw or "," in lo_raw or "," in hi_raw:
+        return False
+    try:
+        lo_num = int(lo_raw)
+        hi_num = int(hi_raw)
+    except ValueError:
+        return False
+    if 1990 <= lo_num <= 2099:
+        if hi_num == lo_num + 1:
+            return True
+        if 0 <= hi_num <= 99 and hi_num == (lo_num % 100) + 1:
+            return True
+    return False
+
+
+def _is_numeric_middle_bracket(text: str) -> bool:
+    """Return True when `text` names a closed numeric count bracket (never a threshold or season span)."""
+    cleaned = " ".join(str(text or "").split())
+    if not cleaned:
+        return False
+    if _THRESHOLD_MARKER_RE.search(cleaned):
+        return False
+    for match in _NUMERIC_RANGE_RE.finditer(cleaned):
+        lo_raw = match.group(1) or match.group(3) or ""
+        hi_raw = match.group(2) or match.group(4) or ""
+        if _is_year_or_season_span(lo_raw, hi_raw):
+            continue
+        return True
+    return False
+
+
+def _is_ladder_slice_claim(detail: Mapping[str, Any], outcome_name: str) -> bool:
+    """Return True when `(detail, outcome_name)` targets a single middle bracket of a count ladder (#15015)."""
+    oname = str(outcome_name or "").strip()
+    if not oname:
+        return False
+    if _THRESHOLD_MARKER_RE.search(oname):
+        return False
+    market_name = str(detail.get("name") or "").strip()
+    if oname.casefold() in _YES_NO_OUTCOMES:
+        return _is_numeric_middle_bracket(market_name)
+    if not _is_numeric_middle_bracket(oname):
+        return False
+
+    outcome_names = [
+        str(row.get("name") or "").strip()
+        for row in (detail.get("outcomes") or ())
+        if isinstance(row, Mapping) and row.get("name")
+    ]
+    if not outcome_names:
+        return True
+    bracket_count = sum(1 for n in outcome_names if _is_numeric_middle_bracket(n))
+    threshold_count = sum(1 for n in outcome_names if _THRESHOLD_MARKER_RE.search(n))
+    return (
+        bracket_count >= 2
+        or (bracket_count >= 1 and threshold_count >= 1)
+        or _is_numeric_middle_bracket(market_name)
+    )
 
 
 def _context_lines(template: Mapping[str, Any]) -> list[str]:
@@ -1031,6 +1127,19 @@ def validate_written_card(
     if is_disallowed_daily_subject(*subject_texts, category=" ".join(subject_cats)):
         return _reject("disallowed_subject")
 
+    if kind in ("side", "four", "chance"):
+        src = template.get("source")
+        if isinstance(src, Mapping) and src.get("market_id") is not None:
+            mid = int(src["market_id"])
+            if _is_ladder_slice_claim(market_details.get(mid) or {}, str(src.get("outcome_name") or "")):
+                return _reject("ladder_slice")
+    elif kind == "versus":
+        for opt in template.get("options") or ():
+            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
+                mid = int(opt["market_id"])
+                if _is_ladder_slice_claim(market_details.get(mid) or {}, str(opt.get("outcome_name") or "")):
+                    return _reject("ladder_slice")
+
     if used_market_ids and any(mid in used_market_ids for mid in ref_mids):
         return _reject("duplicate_day_market")
     if used_subject_keys:
@@ -1450,11 +1559,12 @@ def _build_writer_messages(
         '\n11. STATEMENT FORM (strictly enforced in code): for `side`, `four`, and `chance`, `prompt` MUST be a declarative statement — NEVER a question (never `"Will ...?"`, `"How likely ...?"`, `"What are the odds ...?"`, no `?`). Keep `versus` and `leader` prompts as questions.',
         "\n12. NEVER reuse any subject listed in `already_accepted_subjects` on later calls or retries.",
         "\n13. FORM EXAMPLES ONLY: When `form_examples_do_not_reuse` is included, those four past hand-written cards show voice, sentence rhythm, form, and length ONLY — NEVER copy, paraphrase, or reuse any of their subjects, phrasing, or markets.",
+        "\n14. LADDER SLICES, ESPORTS & CONTESTANT PLACING: Never write a card on one middle numeric bracket of a count ladder (e.g. `340-359`; open thresholds like `more than 140` are fine). Never choose esports markets or markets asking which place a talent-show contestant finishes in.",
     )
     system_prompt += "".join(extra_rules)
     if retry_missing_only:
         system_prompt += (
-            f"\n14. CUT-OFF RETRY: The previous answer for `{target_step}` was cut off; "
+            f"\n15. CUT-OFF RETRY: The previous answer for `{target_step}` was cut off; "
             f"{int(existing_step_count)} valid card(s) already exist. Write ONLY the remaining "
             f"{int(needed_count)} missing card(s) for `{target_step}` and keep wording tight."
         )
@@ -1600,6 +1710,14 @@ def filter_candidate_pool_for_day(
             category=detail_cat,
         ):
             continue
+        if _is_numeric_middle_bracket(str(detail.get("name") or raw_cand.get("q") or "")):
+            outcome_names_only = {
+                str(r.get("name") or "").strip().casefold()
+                for r in (detail.get("outcomes") or ())
+                if isinstance(r, Mapping) and r.get("name")
+            }
+            if outcome_names_only and outcome_names_only <= _YES_NO_OUTCOMES:
+                continue
         if not _detail_is_open(detail, ref_utc) or not _detail_is_open(detail, day_end_utc):
             continue
         has_future_resolution = False

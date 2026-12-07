@@ -21,6 +21,7 @@ from app.utils.guess_daily_writer import (
     _log_writer_card,
     _prompt_is_question,
     _select_schedule_examples,
+    filter_candidate_pool_for_day,
     validate_written_card,
     write_guess_daily_day,
 )
@@ -409,3 +410,328 @@ async def test_retry_calls_receive_already_accepted_subjects_683a():
     )
     assert payloads_seen[1]["already_accepted_subjects"] == expected_from_easy
     assert len(payloads_seen[2]["already_accepted_subjects"]) > len(expected_from_easy)
+
+
+def test_count_ladder_middle_bracket_rejected_but_threshold_allowed_683a():
+    now = _past_now()
+    target_day = date(2025, 6, 16)
+    stamp = (now - timedelta(hours=1)).isoformat()
+    end_iso = datetime(2025, 12, 31, 0, 0, tzinfo=timezone.utc).isoformat()
+
+    ladder_details = {
+        970001: _detail_for(
+            970001,
+            [("<320", 0.10), ("320-339", 0.20), ("340-359", 0.38), ("360-379", 0.18), ("380+", 0.14)],
+            stamp=stamp,
+            name="Elon Musk posts this week",
+            resolution_date=end_iso,
+        ),
+        970002: _detail_for(
+            970002,
+            [("Yes", 0.24), ("No", 0.76)],
+            stamp=stamp,
+            name="Will Elon Musk post 340-359 times this week?",
+            resolution_date=end_iso,
+        ),
+        970003: _detail_for(
+            970003,
+            [("100-119", 0.12), ("120-139", 0.20), ("More than 140", 0.68)],
+            stamp=stamp,
+            name="SpaceX orbital launches in 2025",
+            resolution_date=end_iso,
+        ),
+        970004: _detail_for(
+            970004,
+            [("Boston Celtics", 0.62), ("New York Knicks", 0.38)],
+            stamp=stamp,
+            name="2025-2026 Eastern Conference champion",
+            resolution_date=end_iso,
+        ),
+    }
+
+    # 1. Single middle bracket on side, four, and chance is refused with ladder_slice.
+    for step_key, kind, extra in (
+        ("easy", "side", {}),
+        ("medium", "four", {}),
+        ("hard", "chance", {"roastHigh": "{n} picked 340-359 posts at {g}%.", "roastLow": "{n} doubted 340-359 posts at {g}%."}),
+    ):
+        reasons: list[str] = []
+        slice_card = {
+            "kind": kind,
+            "topic": "Odd stuff",
+            "emoji": "📱",
+            "extras": ["📊", "💬"],
+            "prompt": "Elon Musk posts 340-359 times this week",
+            "short": "Elon posts 340-359",
+            "context": "Weekly post counts run from Friday noon through the next Friday.",
+            "source": {"market_id": 970001, "outcome_name": "340-359"},
+            **extra,
+        }
+        assert not validate_written_card(
+            slice_card,
+            expected_step=step_key,
+            market_details=ladder_details,
+            reference_time=now,
+            day_seed=target_day.isoformat(),
+            played_fps=set(),
+            reasons_out=reasons,
+        )
+        assert reasons == ["ladder_slice"]
+
+    # 2. Binary Yes/No market carved out of a single middle bracket is also dropped before & at the door.
+    pool = filter_candidate_pool_for_day(
+        [
+            {"id": 970002, "t": "Odd stuff", "q": "Will Elon Musk post 340-359 times this week?", "o": [["Yes", 24]]},
+            {"id": 970003, "t": "Odd stuff", "q": "SpaceX orbital launches in 2025", "o": [["More than 140", 68]]},
+            {"id": 970004, "t": "Sports", "q": "2025-2026 Eastern Conference champion", "o": [["Boston Celtics", 62]]},
+        ],
+        market_details=ladder_details,
+        target_day=target_day,
+        reference_time=now,
+    )
+    assert [c["id"] for c in pool] == [970003, 970004]
+
+    r_binary: list[str] = []
+    assert not validate_written_card(
+        {
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "📱",
+            "extras": ["📊", "💬"],
+            "prompt": "Elon Musk posts 340-359 times this week",
+            "short": "Elon posts 340-359",
+            "context": "Weekly post counts run from Friday noon through the next Friday.",
+            "source": {"market_id": 970002, "outcome_name": "Yes"},
+        },
+        expected_step="easy",
+        market_details=ladder_details,
+        reference_time=now,
+        day_seed=target_day.isoformat(),
+        played_fps=set(),
+        reasons_out=r_binary,
+    )
+    assert r_binary == ["ladder_slice"]
+
+    # 3. Threshold ("More than 140") on a ladder AND a 4-option leader comparison across brackets pass cleanly.
+    threshold_card = {
+        "kind": "side",
+        "topic": "Odd stuff",
+        "emoji": "🚀",
+        "extras": ["🛰️", "🌍"],
+        "prompt": "SpaceX launches more than 140 orbital missions in 2025",
+        "short": "SpaceX passes 140 launches",
+        "context": "Launches include Falcon 9 and Falcon Heavy missions in calendar 2025.",
+        "source": {"market_id": 970003, "outcome_name": "More than 140"},
+    }
+    assert validate_written_card(
+        threshold_card,
+        expected_step="easy",
+        market_details=ladder_details,
+        reference_time=now,
+        day_seed=target_day.isoformat(),
+        played_fps=set(),
+    )
+
+    leader_ladder_card = {
+        "kind": "leader",
+        "topic": "Odd stuff",
+        "emoji": "📱",
+        "prompt": "How many posts does Elon Musk finish with this week?",
+        "short": "Elon post bracket",
+        "context": "Counts track public posts across a seven-day window.",
+        "market_id": 970001,
+        "options": [
+            {"outcome_name": "320-339", "label": "320 to 339 posts", "short": "320-339", "emoji": "1️⃣"},
+            {"outcome_name": "340-359", "label": "340 to 359 posts", "short": "340-359", "emoji": "2️⃣"},
+            {"outcome_name": "360-379", "label": "360 to 379 posts", "short": "360-379", "emoji": "3️⃣"},
+            {"outcome_name": "380+", "label": "380 or more posts", "short": "380+", "emoji": "4️⃣"},
+        ],
+    }
+    assert validate_written_card(
+        leader_ladder_card,
+        expected_step="medium",
+        market_details=ladder_details,
+        reference_time=now,
+        day_seed=target_day.isoformat(),
+        played_fps=set(),
+    )
+
+    # Season span "2025-2026" is not a count ladder slice.
+    from app.utils.guess_daily_writer import _is_ladder_slice_claim, _is_numeric_middle_bracket
+
+    assert not _is_numeric_middle_bracket("2025-2026 Eastern Conference champion")
+    assert not _is_ladder_slice_claim(ladder_details[970004], "Boston Celtics")
+    season_card = {
+        "kind": "side",
+        "topic": "Sports",
+        "emoji": "🏀",
+        "extras": ["🏆", "🔥"],
+        "prompt": "Boston Celtics win the Eastern Conference this season",
+        "short": "Celtics win East",
+        "context": "The conference finals determine who reaches the NBA Finals.",
+        "source": {"market_id": 970004, "outcome_name": "Boston Celtics"},
+    }
+    assert validate_written_card(
+        season_card,
+        expected_step="easy",
+        market_details=ladder_details,
+        reference_time=now,
+        day_seed=target_day.isoformat(),
+        played_fps=set(),
+    )
+
+
+def test_esports_and_talent_show_contestant_placement_rejected_683a():
+    now = _past_now()
+    target_day = date(2025, 6, 16)
+    stamp = (now - timedelta(hours=1)).isoformat()
+
+    esports_detail = _detail_for(
+        980001,
+        [("Team Vitality", 0.58), ("Natus Vincere", 0.42)],
+        stamp=stamp,
+        name="Who wins the IEM Cologne semifinals?",
+    )
+    esports_detail["llm_sport_category"] = "esports"
+
+    place_detail_a = _detail_for(
+        980002,
+        [("3rd place", 0.25), ("2nd place", 0.35)],
+        stamp=stamp,
+        name="What place will Jane Doe finish on The Voice?",
+    )
+    place_detail_b = _detail_for(
+        980003,
+        [("Yes", 0.22), ("No", 0.78)],
+        stamp=stamp,
+        name="Will Jane Doe finish 3rd place on American Idol?",
+    )
+    voice_winner_detail = _detail_for(
+        980004,
+        [("Joe Henley", 0.34), ("Other", 0.66)],
+        stamp=stamp,
+        name="Who wins this season of The Voice?",
+    )
+    nba_standings_detail = _detail_for(
+        980005,
+        [("Yes", 0.72), ("No", 0.28)],
+        stamp=stamp,
+        name="Will Boston finish top two in the East?",
+    )
+
+    details = {
+        980001: esports_detail,
+        980002: place_detail_a,
+        980003: place_detail_b,
+        980004: voice_winner_detail,
+        980005: nba_standings_detail,
+    }
+
+    survived = filter_candidate_pool_for_day(
+        [
+            {"id": 980001, "t": "Sports", "q": esports_detail["name"], "o": [["Team Vitality", 58]]},
+            {"id": 980002, "t": "Stars", "q": place_detail_a["name"], "o": [["3rd place", 25]]},
+            {"id": 980003, "t": "Stars", "q": place_detail_b["name"], "o": [["Yes", 22]]},
+            {"id": 980004, "t": "Stars", "q": voice_winner_detail["name"], "o": [["Joe Henley", 34]]},
+            {"id": 980005, "t": "Sports", "q": nba_standings_detail["name"], "o": [["Yes", 72]]},
+        ],
+        market_details=details,
+        target_day=target_day,
+        reference_time=now,
+    )
+    assert [c["id"] for c in survived] == [980004, 980005]
+
+    for bad_card in (
+        {
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🎮",
+            "extras": ["🏆", "⚡"],
+            "prompt": "Team Vitality defeats Natus Vincere in Cologne",
+            "short": "Vitality beats NaVi",
+            "context": "Best-of-three series decides who advances to Sunday.",
+            "source": {"market_id": 980001, "outcome_name": "Team Vitality"},
+        },
+        {
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "extras": ["🎵", "📺"],
+            "prompt": "Jane Doe finishes 3rd place on The Voice",
+            "short": "Jane Doe 3rd place",
+            "context": "Viewers vote following the finale performances.",
+            "source": {"market_id": 980002, "outcome_name": "3rd place"},
+        },
+        {
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "extras": ["🎵", "📺"],
+            "prompt": "Jane Doe finishes 3rd place on American Idol",
+            "short": "Jane Doe 3rd place",
+            "context": "Audience voting wraps after Monday night's live show.",
+            "source": {"market_id": 980003, "outcome_name": "Yes"},
+        },
+    ):
+        reasons: list[str] = []
+        assert not validate_written_card(
+            bad_card,
+            expected_step="medium" if bad_card["kind"] == "four" else "easy",
+            market_details=details,
+            reference_time=now,
+            day_seed=target_day.isoformat(),
+            played_fps=set(),
+            reasons_out=reasons,
+        )
+        assert reasons == ["disallowed_subject"]
+
+    # Outright talent-show winner and sports standings pass cleanly.
+    assert validate_written_card(
+        {
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "extras": ["🎵", "🏆"],
+            "prompt": "Joe Henley wins this season of The Voice",
+            "short": "Joe Henley wins The Voice",
+            "context": "Coaches narrow the finalists ahead of viewer voting.",
+            "source": {"market_id": 980004, "outcome_name": "Joe Henley"},
+        },
+        expected_step="medium",
+        market_details=details,
+        reference_time=now,
+        day_seed=target_day.isoformat(),
+        played_fps=set(),
+    )
+    assert validate_written_card(
+        {
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "extras": ["🏆", "🔥"],
+            "prompt": "Boston finishes top two in the East this season",
+            "short": "Boston top two in the East",
+            "context": "Two wins separate the top teams in the conference.",
+            "source": {"market_id": 980005, "outcome_name": "Yes"},
+        },
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed=target_day.isoformat(),
+        played_fps=set(),
+    )
+
+    # Confirm no hand-written schedule prompt trips the new esports / contestant-placement rules.
+    from app.utils.guess_daily_writer import _DISALLOWED_CONTESTANT_PLACE_RE, _DISALLOWED_ESPORTS_RE
+
+    schedule = load_daily_schedule()
+    for day_key, day_entry in schedule["days"].items():
+        for step_key in ("easy", "medium", "hard"):
+            for card in day_entry["step_cards"][step_key]:
+                combined = f"{card['prompt']} {card['short']} {card['context']}"
+                assert not _DISALLOWED_ESPORTS_RE.search(combined), (
+                    f"{day_key} {step_key} {card['id']} falsely flagged esports: {card['prompt']!r}"
+                )
+                assert not _DISALLOWED_CONTESTANT_PLACE_RE.search(combined), (
+                    f"{day_key} {step_key} {card['id']} falsely flagged placement: {card['prompt']!r}"
+                )
