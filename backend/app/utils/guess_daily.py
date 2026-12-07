@@ -2195,7 +2195,7 @@ async def get_or_freeze_daily_edition(
         .execution_options(populate_existing=True)
     )
     if existing is not None and not _is_draft_edition(existing):
-        if day != today or not _is_writer_or_fallback_frozen(existing):
+        if not _is_writer_or_fallback_frozen(existing):
             return existing
         if sched is None:
             sched = schedule or load_daily_schedule()
