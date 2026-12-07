@@ -1,3 +1,4 @@
+import Combine
 import Darwin
 import SwiftUI
 import UIKit
@@ -283,12 +284,12 @@ final class PeriodLabelAndChartRegex14993Tests: XCTestCase {
         let driver = LiveChartUpdateDriver(markers: initialMarkers)
 
         var scoreDiffBuilds = 0
-        let scoreHost = UIHostingController(rootView: HostedScoreDiffFixture(
+        let scoreHost = hostForMeasurement(HostedScoreDiffFixture(
             driver: driver,
             history: history,
             commence: commence,
             onBuilt: { scoreDiffBuilds += 1 }
-        ))
+        ), at: .large)
         let scoreWindow = mountWindow(scoreHost)
         defer { scoreWindow.isHidden = true }
         XCTAssertEqual(scoreDiffBuilds, 1, "Initial render computes score-diff period markers once")
@@ -327,11 +328,11 @@ final class PeriodLabelAndChartRegex14993Tests: XCTestCase {
             windowStartAt: nil,
             requestCutoffAt: nil
         )
-        let projHost = UIHostingController(rootView: HostedProjectedPointsFixture(
+        let projHost = hostForMeasurement(HostedProjectedPointsFixture(
             driver: driver,
             input: projInput,
             onBuilt: { projBuilds += 1 }
-        ))
+        ), at: .large)
         let projWindow = mountWindow(projHost)
         defer { projWindow.isHidden = true }
         XCTAssertEqual(projBuilds, 1, "Initial render computes projected-points period markers once")
@@ -349,6 +350,71 @@ final class PeriodLabelAndChartRegex14993Tests: XCTestCase {
         print(String(
             format: "BENCHMARK_14993_AFTER_HOSTED_SCORE_DIFF_10_TICKS WALL_MS=%.2f CPU_MS=%.2f",
             redrawWallMs, redrawCpuMs
+        ))
+    }
+
+    func testTwentyHistoriesOfTwoThousandDistinctClockPeriodsNeverEvictCache() {
+        // 20 histories × 2,000 points = 40,000 distinct "MM:SS - Period" inputs.
+        let suffixes: [(String, String?)] = [
+            ("1st Quarter", "americanfootball_nfl"),
+            ("2nd Quarter", "americanfootball_nfl"),
+            ("3rd Quarter", "americanfootball_nfl"),
+            ("4th Quarter", "americanfootball_nfl"),
+            ("1st Half", "basketball_ncaab"),
+            ("2nd Half", "basketball_ncaab"),
+            ("1st Period", "icehockey_nhl"),
+            ("2nd Overtime", "basketball_nba")
+        ]
+        var inputs: [(String, String?)] = []
+        inputs.reserveCapacity(40_000)
+        for historyIdx in 0..<20 {
+            for pointIdx in 0..<2_000 {
+                let totalSec = (historyIdx * 2_000 + pointIdx) % 3_600
+                let mins = totalSec / 60
+                let secs = totalSec % 60
+                let pair = suffixes[pointIdx % suffixes.count]
+                let stamp = String(format: "%d:%02d.%d - %@", mins, secs, historyIdx % 10, pair.0)
+                inputs.append((stamp, pair.1))
+            }
+        }
+
+        // Uncached precompiled regex pass baseline across all 40,000 distinct strings
+        let uncachedStart = CFAbsoluteTimeGetCurrent()
+        var uncachedSink = 0
+        for item in inputs {
+            uncachedSink &+= PeriodLabel.normalizeUncached(item.0, sport: item.1).utf8.count
+        }
+        let uncachedMs = (CFAbsoluteTimeGetCurrent() - uncachedStart) * 1000.0
+
+        // Pass 1 (cold cache) across all 40,000 distinct clock strings
+        PeriodLabel.resetCachesForTesting()
+        let coldStart = CFAbsoluteTimeGetCurrent()
+        var coldSink = 0
+        for item in inputs {
+            coldSink &+= PeriodLabel.normalize(item.0, sport: item.1).utf8.count
+        }
+        let coldMs = (CFAbsoluteTimeGetCurrent() - coldStart) * 1000.0
+        let entriesAfterCold = PeriodLabel.normalizeCacheCountForTesting
+
+        // Pass 2 (warm cache) across all 40,000 distinct clock strings
+        let warmStart = CFAbsoluteTimeGetCurrent()
+        var warmSink = 0
+        for item in inputs {
+            warmSink &+= PeriodLabel.normalize(item.0, sport: item.1).utf8.count
+        }
+        let warmMs = (CFAbsoluteTimeGetCurrent() - warmStart) * 1000.0
+        let entriesAfterWarm = PeriodLabel.normalizeCacheCountForTesting
+
+        XCTAssertEqual(coldSink, uncachedSink)
+        XCTAssertEqual(warmSink, uncachedSink)
+        XCTAssertLessThanOrEqual(entriesAfterCold, 32, "Post-clock cache key must collapse 40,000 clocks into distinct period suffixes only")
+        XCTAssertEqual(entriesAfterWarm, entriesAfterCold)
+        XCTAssertLessThan(warmMs, 80.0, "40k distinct clock+period calls must stay far under frame budget (got \(warmMs)ms)")
+        XCTAssertLessThan(warmMs, uncachedMs * 0.5, "Post-clock cached pass (\(warmMs)ms) must beat uncached regex pass (\(uncachedMs)ms)")
+
+        print(String(
+            format: "BENCHMARK_14993_40K_DISTINCT_CLOCKS UNCACHED_MS=%.2f COLD_MS=%.2f WARM_MS=%.2f CACHE_ENTRIES=%d",
+            uncachedMs, coldMs, warmMs, entriesAfterWarm
         ))
     }
 }

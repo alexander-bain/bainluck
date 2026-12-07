@@ -36,7 +36,6 @@ enum PeriodLabel {
         caseInsensitive: true
     )
     private static let weekdayAtTimeRegex = makeRegex(#"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b.*\bat\b"#, caseInsensitive: true)
-    private static let leadingClockDashRegex = makeRegex(#"^[\d.:]+\s*-\s*"#)
     private static let endOrStartOfPrefixRegex = makeRegex(#"^(?:end|start)\s+of\s+"#, caseInsensitive: true)
     private static let numberedOvertimeRegex = makeRegex(#"^(\d+)\w*\s+overtime$"#)
     private static let numberedQuarterRegex = makeRegex(#"^(\d+)\w*\s+[Qq]uarter$"#)
@@ -61,7 +60,7 @@ enum PeriodLabel {
     }
 
     private struct NormalizeCacheKey: Hashable {
-        let raw: String
+        let stripped: String
         let sport: String?
     }
 
@@ -69,6 +68,48 @@ enum PeriodLabel {
     private static let maxCacheEntries = 512
     private static var normalizeCache: [NormalizeCacheKey: String] = [:]
     private static var liveBadgeCache: [String: String] = [:]
+
+    static func resetCachesForTesting() {
+        cacheLock.lock()
+        normalizeCache.removeAll(keepingCapacity: false)
+        liveBadgeCache.removeAll(keepingCapacity: false)
+        cacheLock.unlock()
+    }
+
+    static var normalizeCacheCountForTesting: Int {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return normalizeCache.count
+    }
+
+    /// Character scan matching `^[\d.:]+\s*-\s*` without compiling or invoking a regex.
+    /// Stripping the clock before cache lookup ensures `"11:05 - 1st Quarter"` and
+    /// `"11:04 - 1st Quarter"` share one `"1st Quarter"` entry across live game ticks.
+    static func strippingLeadingClockPrefix(from trimmed: String) -> String {
+        var idx = trimmed.startIndex
+        var sawClockChar = false
+        while idx < trimmed.endIndex {
+            let ch = trimmed[idx]
+            if (ch >= "0" && ch <= "9") || ch == "." || ch == ":" || ch.isWholeNumber {
+                sawClockChar = true
+                idx = trimmed.index(after: idx)
+            } else {
+                break
+            }
+        }
+        guard sawClockChar else { return trimmed }
+        while idx < trimmed.endIndex, trimmed[idx].isWhitespace {
+            idx = trimmed.index(after: idx)
+        }
+        guard idx < trimmed.endIndex, trimmed[idx] == "-" else {
+            return trimmed
+        }
+        idx = trimmed.index(after: idx)
+        while idx < trimmed.endIndex, trimmed[idx].isWhitespace {
+            idx = trimmed.index(after: idx)
+        }
+        return String(trimmed[idx...])
+    }
 
     /// Normalize an ESPN period string to a short, self-explaining chip label.
     ///
@@ -82,14 +123,16 @@ enum PeriodLabel {
     ///   exactly as it did before, so no existing caller changes behaviour by
     ///   not passing one.
     static func normalize(_ raw: String, sport: String? = nil) -> String {
-        let key = NormalizeCacheKey(raw: raw, sport: sport)
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let stripped = strippingLeadingClockPrefix(from: trimmed)
+        let key = NormalizeCacheKey(stripped: stripped, sport: sport)
         cacheLock.lock()
         let cached = normalizeCache[key]
         cacheLock.unlock()
         if let cached {
             return cached
         }
-        let computed = normalizeUncached(raw, sport: sport)
+        let computed = normalizeStrippedUncached(stripped, sport: sport)
         cacheLock.lock()
         if normalizeCache.count >= maxCacheEntries {
             normalizeCache.removeAll(keepingCapacity: true)
@@ -100,17 +143,17 @@ enum PeriodLabel {
     }
 
     static func normalizeUncached(_ raw: String, sport: String? = nil) -> String {
-        var s = raw.trimmingCharacters(in: .whitespaces)
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        return normalizeStrippedUncached(strippingLeadingClockPrefix(from: trimmed), sport: sport)
+    }
+
+    private static func normalizeStrippedUncached(_ stripped: String, sport: String?) -> String {
+        var s = stripped
 
         // Reject pre-game date strings like "Wed, March 25th at 10:00 PM EDT".
         // These leak from ESPN status_detail during game transitions.
         if Self.firstMatchRange(in: s, regex: Self.monthNamesRegex) != nil { return "" }
         if Self.firstMatchRange(in: s, regex: Self.weekdayAtTimeRegex) != nil { return "" }
-
-        // Strip clock prefix: "11:05 - 1st Quarter" → "1st Quarter"
-        if let dashRange = Self.firstMatchRange(in: s, regex: Self.leadingClockDashRegex) {
-            s = String(s[dashRange.upperBound...])
-        }
 
         // Strip "End of " / "Start of " prefix
         if let prefixRange = Self.firstMatchRange(in: s, regex: Self.endOrStartOfPrefixRegex) {
@@ -258,31 +301,30 @@ enum PeriodLabel {
     /// capsule has room for it, where a 22pt scoreboard column does not. That is
     /// also why this is not just `normalize`, which drops the qualifier.
     static func liveBadgeLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let body = strippingLeadingClockPrefix(from: trimmed)
         cacheLock.lock()
-        let cached = liveBadgeCache[raw]
+        let cached = liveBadgeCache[body]
         cacheLock.unlock()
         if let cached {
             return cached
         }
-        let computed = liveBadgeLabelUncached(raw)
+        let computed = liveBadgeBodyUncached(body)
         cacheLock.lock()
         if liveBadgeCache.count >= maxCacheEntries {
             liveBadgeCache.removeAll(keepingCapacity: true)
         }
-        liveBadgeCache[raw] = computed
+        liveBadgeCache[body] = computed
         cacheLock.unlock()
         return computed
     }
 
     static func liveBadgeLabelUncached(_ raw: String) -> String {
-        var body = raw.trimmingCharacters(in: .whitespaces)
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        return liveBadgeBodyUncached(strippingLeadingClockPrefix(from: trimmed))
+    }
 
-        // The badge prints the clock itself, beside this. Printing it here too is
-        // the whole defect.
-        if let clock = Self.firstMatchRange(in: body, regex: Self.leadingClockDashRegex) {
-            body = String(body[clock.upperBound...])
-        }
-
+    private static func liveBadgeBodyUncached(_ body: String) -> String {
         // "Bottom 7th" / "End 8th" — kept whole. The `\d` is what keeps
         // "End of 1st Quarter" out of this branch and on the shortening path.
         if Self.firstMatchRange(in: body, regex: Self.liveInningHalfPrefixRegex) != nil {
