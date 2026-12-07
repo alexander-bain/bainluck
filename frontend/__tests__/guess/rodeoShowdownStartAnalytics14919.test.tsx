@@ -38,6 +38,7 @@ import StartPage from "@/app/guess/start/page";
 import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
 import type { AnalyticsEventName } from "@/lib/analytics/types";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
+import { pacificTodayPackId } from "@/lib/guess/storage";
 import { SHOWDOWN_CARDS } from "@/lib/guess/showdown";
 
 type DomNode = {
@@ -191,24 +192,31 @@ describe("#14919 analytics for /guess/start, /guess/rodeo, /guess/showdown", () 
     }
   });
 
-  it("fires typed events for every door and 'Other ways to play' on /guess/start", async () => {
+  it("fires a typed event for every door on /guess/start, and the doors past the first appear only after today's game (674: A)", async () => {
     await mount(<StartPage />);
-
     await tapTestId(host, "start-today");
-    await tapTestId(host, "start-open-more");
+    expect(trackedOf("guess_start_door_tap")).toEqual([{ door: "today", played_today: false }]);
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
 
-    expect(trackedOf("guess_start_more_ways_open")).toEqual([{ played_today: false }]);
-
+    // Once this device has finished today's game the other doors are there to tap.
+    const today = pacificTodayPackId();
+    localStorageShim.setItem(`bainluck_guess_v1:${today}`, JSON.stringify({ packId: today, phase: "results" }));
+    await mount(<StartPage />);
     await tapTestId(host, "start-way-rodeo");
     await tapTestId(host, "start-way-showdown");
     await tapTestId(host, "start-way-together");
 
     expect(trackedOf("guess_start_door_tap")).toEqual([
       { door: "today", played_today: false },
-      { door: "rodeo", played_today: false },
-      { door: "showdown", played_today: false },
-      { door: "together", played_today: false },
+      { door: "rodeo", played_today: true },
+      { door: "showdown", played_today: true },
+      { door: "together", played_today: true },
     ]);
+    // The page no longer has a control that opens the other ways early.
+    expect(trackedOf("guess_start_more_ways_open")).toEqual([]);
   });
 
   it("fires Rodeo lock, run-end, and start-over events without leaking anything else", async () => {

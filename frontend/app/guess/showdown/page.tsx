@@ -39,6 +39,8 @@ import {
   winners,
 } from "@/lib/guess/showdown";
 
+import SignInGate from "../SignInGate";
+
 const PRIMARY =
   "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95";
 const QUIET =
@@ -198,6 +200,7 @@ export default function ShowdownPage() {
           <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
         </div>
 
+        <SignInGate>
         {phase === "setup" && (
           <div className={`${PANEL} space-y-3`} data-testid="showdown-setup">
             <ul className="list-disc space-y-1 pl-5 text-base text-text-primary">
@@ -335,6 +338,7 @@ export default function ShowdownPage() {
         <p className="text-sm text-text-secondary">
           A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. The names and the guesses stay on this device. Games are counted with no name on them.
         </p>
+        </SignInGate>
         <p className="text-center">
           <Link href="/guess/start" className="text-base font-bold text-text-primary underline">
             Back to Oddly Fun

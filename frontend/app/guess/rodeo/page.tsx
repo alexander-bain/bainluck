@@ -38,6 +38,8 @@ import {
 import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
 import { clearRodeo, loadRodeo, loadShowdownSeen, saveRodeo } from "@/lib/guess/rodeoStorage";
 
+import SignInGate from "../SignInGate";
+
 const PRIMARY =
   "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95";
 const QUIET =
@@ -195,6 +197,7 @@ export default function RodeoPage() {
           <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
         </div>
 
+        <SignInGate>
         <div className="grid grid-cols-3 gap-2">
           <Stat label="This run" value={String(run)} testId="rodeo-run" />
           <Stat label="Best run" value={String(best)} testId="rodeo-best" />
@@ -314,8 +317,9 @@ export default function RodeoPage() {
         </div>
 
         <p className="text-sm text-text-secondary">
-          A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. Your runs and your handicap are saved on this device, with no account. Plays are counted with no name on them.
+          A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. Your runs and your handicap are saved on this device. Plays are counted with no name on them.
         </p>
+        </SignInGate>
         <p className="text-center">
           <Link href="/guess/start" className="text-base font-bold text-text-primary underline">
             Back to Oddly Fun
