@@ -714,7 +714,14 @@ final class IPadAndMacPassSat7Tests: XCTestCase {
         }()
         window.overrideUserInterfaceStyle = .light
         window.isHidden = false
+        let priorEarnedDismissed = UserDefaults.standard.object(forKey: FirstRunStorageKeys212A.earnedSignInDismissedKey)
+        UserDefaults.standard.set(false, forKey: FirstRunStorageKeys212A.earnedSignInDismissedKey)
         defer {
+            if let priorEarnedDismissed {
+                UserDefaults.standard.set(priorEarnedDismissed, forKey: FirstRunStorageKeys212A.earnedSignInDismissedKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: FirstRunStorageKeys212A.earnedSignInDismissedKey)
+            }
             DiscoverEventChartHistoryCache191A.shared.remove(eventId: 9101)
             window.isHidden = true
             window.rootViewController = nil
@@ -862,7 +869,14 @@ final class IPadAndMacPassSat7Tests: XCTestCase {
         }()
         window.overrideUserInterfaceStyle = .light
         window.isHidden = false
+        let priorEarnedDismissed = UserDefaults.standard.object(forKey: FirstRunStorageKeys212A.earnedSignInDismissedKey)
+        UserDefaults.standard.set(false, forKey: FirstRunStorageKeys212A.earnedSignInDismissedKey)
         defer {
+            if let priorEarnedDismissed {
+                UserDefaults.standard.set(priorEarnedDismissed, forKey: FirstRunStorageKeys212A.earnedSignInDismissedKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: FirstRunStorageKeys212A.earnedSignInDismissedKey)
+            }
             DiscoverEventChartHistoryCache191A.shared.remove(eventId: 9101)
             window.isHidden = true
             window.rootViewController = nil
