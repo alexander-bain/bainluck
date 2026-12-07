@@ -422,4 +422,22 @@ final class RodeoAndShowdownRules14919Tests: XCTestCase {
         XCTAssertNil(RodeoRules14919.readAtLabel("this morning"))
         XCTAssertNil(RodeoRules14919.numbersReadSentence("bad"))
     }
+
+    /// The route answers `read_at` as Python writes it: six digits of a second and `+00:00`, not `Z`.
+    /// These two are that shape, copied from the route's own answers. If the label could not read
+    /// it, the line under both games would be left out without a word (#14973).
+    func testReadAtLabelReadsTheRoutesOwnShapeOfTime() {
+        XCTAssertEqual(
+            RodeoRules14919.readAtLabel("2026-12-07T10:41:07.935359+00:00"),
+            "2:41 AM PT on Mon Dec 7"
+        )
+        XCTAssertEqual(
+            RodeoRules14919.readAtLabel("2026-12-07T07:00:00+00:00"),
+            "11:00 PM PT on Sun Dec 6"
+        )
+        XCTAssertEqual(
+            RodeoRules14919.numbersReadSentence("2026-12-07T10:41:07.935359+00:00"),
+            "The numbers on these cards were read at 2:41 AM PT on Mon Dec 7."
+        )
+    }
 }
