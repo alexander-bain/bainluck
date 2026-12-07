@@ -234,7 +234,7 @@ describe("the first screen under 674: A", () => {
     it("offers the way back to today's game, which needs no account", async () => {
       await mount(page);
       const link = byTestId(host, "guess-gate-daily");
-      expect(link?.textContent).toBe("Play today's game, no account needed");
+      expect(link?.textContent).toBe("Play today's Daily game, no account needed");
       expect(link?.href).toBe("/guess");
     });
 
