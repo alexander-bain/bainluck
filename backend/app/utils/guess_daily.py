@@ -24,7 +24,7 @@ from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -369,13 +369,66 @@ def validate_group_code(group_code: str) -> str:
     return group_code
 
 
-def load_daily_schedule(path: Path = SCHEDULE_PATH) -> dict[str, Any]:
-    """Load the repo-checked weekly schedule JSON."""
-    with path.open("r", encoding="utf-8") as fh:
+_SCHEDULE_CACHE: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+_OVERRIDE_COOLDOWN: dict[tuple[Any, ...], datetime] = {}
+_OVERRIDE_RETRY_COOLDOWN = timedelta(minutes=10)
+
+
+def load_daily_schedule(path: Optional[Path] = None) -> dict[str, Any]:
+    """Load the repo-checked weekly schedule JSON (cached per path by mtime and size)."""
+    target_path = SCHEDULE_PATH if path is None else path
+    try:
+        st = target_path.stat()
+    except OSError:
+        st = None
+    cache_key = target_path.resolve() if hasattr(target_path, "resolve") else target_path
+    if st is not None:
+        cached = _SCHEDULE_CACHE.get(cache_key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+    with target_path.open("r", encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, dict) or not isinstance(data.get("days"), dict):
         raise GuessEditionUnavailableError("Invalid daily schedule structure.")
+    if st is not None:
+        _SCHEDULE_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, data)
     return data
+
+
+def _override_cooldown_key(
+    db: AsyncSession,
+    day: date,
+    existing: GuessDailyEdition,
+    raw_day_entry: Mapping[str, Any],
+) -> tuple[Any, ...]:
+    """Build a per-process cooldown key scoped to this frozen row and scheduled entry."""
+    bind = None
+    if hasattr(db, "get_bind"):
+        try:
+            bind = db.get_bind()
+        except Exception:
+            bind = None
+    elif hasattr(db, "bind"):
+        bind = db.bind
+    frozen_stamp = existing.frozen_at.isoformat() if existing.frozen_at is not None else ""
+    entry_sig = hashlib.sha256(
+        json.dumps(raw_day_entry, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+    return (
+        day,
+        id(bind) if bind is not None else 0,
+        int(getattr(existing, "id", None) or 0),
+        str(getattr(existing, "edition_code", "")),
+        frozen_stamp,
+        entry_sig,
+    )
+
+
+def _override_in_cooldown(key: tuple[Any, ...], now: datetime) -> bool:
+    tried_at = _OVERRIDE_COOLDOWN.get(key)
+    if tried_at is None:
+        return False
+    return timedelta(0) <= (now - tried_at) < _OVERRIDE_RETRY_COOLDOWN
 
 
 def _seeded_rng(seed_str: str):
@@ -1921,6 +1974,12 @@ def extract_edition_writer_meta(edition: Optional[GuessDailyEdition]) -> dict[st
     return {}
 
 
+def _is_writer_or_fallback_frozen(edition: GuessDailyEdition) -> bool:
+    """True only when a frozen edition came from nightly writer or bank fallback (676: A)."""
+    meta = extract_edition_writer_meta(edition)
+    return bool(meta.get("draft_used") is True or meta.get("fallback_used") is True)
+
+
 async def _recent_frozen_bank_fps(db: AsyncSession, day: date) -> set[str]:
     """Return bank fingerprints from already-frozen editions in the preceding 6 days."""
     window_start = day - timedelta(days=_BANK_NO_REPEAT_WINDOW_DAYS - 1)
@@ -2110,8 +2169,19 @@ async def get_or_freeze_daily_edition(
     existing = await db.scalar(
         select(GuessDailyEdition).where(GuessDailyEdition.day_pt == day)
     )
+    sched: Optional[Mapping[str, Any]] = None
+    raw_day_entry: Any = None
     if existing is not None and not _is_draft_edition(existing):
-        return existing
+        if day != today or not _is_writer_or_fallback_frozen(existing):
+            return existing
+        sched = schedule or load_daily_schedule()
+        raw_day_entry = (sched.get("days") or {}).get(day.isoformat())
+        if not isinstance(raw_day_entry, Mapping):
+            return existing
+        if _override_in_cooldown(
+            _override_cooldown_key(db, day, existing, raw_day_entry), now
+        ):
+            return existing
 
     if day != today:
         raise GuessEditionNotFoundError(f"No edition stored for {day}.")
@@ -2120,13 +2190,76 @@ async def get_or_freeze_daily_edition(
         db, _EDITION_LOCK_NS, int(day.strftime("%Y%m%d"))
     )
     existing = await db.scalar(
-        select(GuessDailyEdition).where(GuessDailyEdition.day_pt == day)
+        select(GuessDailyEdition)
+        .where(GuessDailyEdition.day_pt == day)
+        .execution_options(populate_existing=True)
     )
     if existing is not None and not _is_draft_edition(existing):
+        if not _is_writer_or_fallback_frozen(existing):
+            return existing
+        if sched is None:
+            sched = schedule or load_daily_schedule()
+            raw_day_entry = (sched.get("days") or {}).get(day.isoformat())
+        if not isinstance(raw_day_entry, Mapping):
+            return existing
+        cooldown_key = _override_cooldown_key(db, day, existing, raw_day_entry)
+        if _override_in_cooldown(cooldown_key, now):
+            return existing
+        entry_count = await db.scalar(
+            select(func.count(GuessGroupEntry.id)).where(
+                GuessGroupEntry.day_pt == day
+            )
+        )
+        if int(entry_count or 0) > 0:
+            _OVERRIDE_COOLDOWN[cooldown_key] = now
+            logger.error(
+                "GuessDailyEdition schedule override refused for %s PT: %d GuessGroupEntry row(s) already stored.",
+                day.isoformat(),
+                int(entry_count),
+            )
+            return existing
+        market_ids = _schedule_market_ids(raw_day_entry)
+        resolved_details = (
+            market_details
+            if market_details is not None
+            else await load_site_market_details(db, market_ids)
+        )
+        try:
+            pack, provenance = build_daily_pack(
+                day, raw_day_entry, resolved_details, now
+            )
+        except GuessEditionUnavailableError as exc:
+            _OVERRIDE_COOLDOWN[cooldown_key] = now
+            logger.error(
+                "GuessDailyEdition schedule override failed for %s PT (%s): %s",
+                day.isoformat(),
+                type(exc).__name__,
+                exc,
+            )
+            return existing
+        _OVERRIDE_COOLDOWN.pop(cooldown_key, None)
+        prev_meta = extract_edition_writer_meta(existing)
+        # Keep writer_metrics absent from override_meta so guess_quality reports source_kind='scheduled'.
+        override_meta = {
+            "_writer_meta": True,
+            "status": "frozen",
+            "draft_used": False,
+            "fallback_used": False,
+            "scheduled_precedence": True,
+            "scheduled_override": True,
+            "previous_draft_used": bool(prev_meta.get("draft_used")),
+            "previous_fallback_used": bool(prev_meta.get("fallback_used")),
+        }
+        existing.edition_code = str(pack["code"])
+        existing.frozen_at = now
+        existing.pack_json = pack
+        existing.source_snapshot = [*provenance, override_meta]
+        await db.commit()
         return existing
 
-    sched = schedule or load_daily_schedule()
-    raw_day_entry = (sched.get("days") or {}).get(day.isoformat())
+    if sched is None:
+        sched = schedule or load_daily_schedule()
+        raw_day_entry = (sched.get("days") or {}).get(day.isoformat())
     has_scheduled_day = isinstance(raw_day_entry, Mapping)
     fallback_used = False
     fallback_reason: Optional[str] = None
