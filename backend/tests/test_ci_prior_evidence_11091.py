@@ -435,7 +435,7 @@ def test_projection_matches_yaml_all_eight_shards_and_six_db_groups():
     )
     for name, (_, _, _, block) in projection.items():
         assert block
-    assert len(projection) == 23  # 8 shards + 7 db groups + 8 singleton jobs
+    assert len(projection) == 24  # 8 shards + 8 db groups + 8 singleton jobs
 
 
 @pytest.mark.parametrize("mutation", ["short", "changed_total", "duplicate"])
