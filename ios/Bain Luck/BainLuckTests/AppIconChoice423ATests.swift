@@ -343,6 +343,63 @@ final class AppIconChoice423ATests: XCTestCase {
     }
 
     #if os(iOS)
+    func testPickerOutcomeFollowsCurrentIconNameWhenSetIconNameThrows15054() async {
+        struct SwitchFailure: Error {}
+
+        // 1. setIconName throws AFTER the system applied the new icon -> success, no error line, callbacks fire once.
+        do {
+            var current: String? = nil
+            var selectedOptions: [AppIconListOption640A] = []
+            var selectedChoices: [AppIconChoice423A] = []
+            let switcher = AppIconSwitcher423A(
+                supportsAlternateIcons: { true },
+                currentIconName: { current },
+                setIconName: { name in
+                    current = name
+                    throw SwitchFailure()
+                }
+            )
+            let controller = AppIconPickerController15054(
+                switcher: switcher,
+                onSelectChoice: { selectedChoices.append($0) },
+                onSelectOption: { selectedOptions.append($0) }
+            )
+
+            await controller.performSelect(.standard(.winter))
+
+            XCTAssertNil(controller.errorMessage)
+            XCTAssertEqual(controller.selectedOption, .standard(.winter))
+            XCTAssertNil(controller.applyingOption)
+            XCTAssertEqual(selectedOptions, [.standard(.winter)])
+            XCTAssertEqual(selectedChoices, [.winter])
+        }
+
+        // 2. setIconName throws AND currentIconName stays unchanged -> error line appears, callbacks do not fire.
+        do {
+            let current: String? = nil
+            var selectedOptions: [AppIconListOption640A] = []
+            var selectedChoices: [AppIconChoice423A] = []
+            let switcher = AppIconSwitcher423A(
+                supportsAlternateIcons: { true },
+                currentIconName: { current },
+                setIconName: { _ in throw SwitchFailure() }
+            )
+            let controller = AppIconPickerController15054(
+                switcher: switcher,
+                onSelectChoice: { selectedChoices.append($0) },
+                onSelectOption: { selectedOptions.append($0) }
+            )
+
+            await controller.performSelect(.standard(.winter))
+
+            XCTAssertEqual(controller.errorMessage, "Couldn't switch the app icon right now.")
+            XCTAssertEqual(controller.selectedOption, .standard(.original))
+            XCTAssertNil(controller.applyingOption)
+            XCTAssertTrue(selectedOptions.isEmpty)
+            XCTAssertTrue(selectedChoices.isEmpty)
+        }
+    }
+
     private static func renderPhoneView<V: View>(
         _ view: V,
         width: CGFloat,

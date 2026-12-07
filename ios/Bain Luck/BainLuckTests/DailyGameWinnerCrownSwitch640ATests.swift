@@ -170,7 +170,7 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         struct IconError: Error {}
-        var current: String? = "AppIconWinter"
+        let current: String? = "AppIconWinter"
         let crownSwitch = DailyGameWinnerCrownSwitch640A(
             defaults: defaults,
             supportsAlternateIcons: { true },
@@ -184,9 +184,33 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
             XCTFail("Expected IconError")
         } catch is IconError {
             XCTAssertEqual(current, "AppIconWinter")
+            XCTAssertFalse(crownSwitch.isCrownEarned)
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
+    }
+
+    func testCrownSwitchTreatsThrowAfterActualSwitchAsSuccess15054() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        struct IconError: Error {}
+        var current: String? = nil
+        let crownSwitch = DailyGameWinnerCrownSwitch640A(
+            defaults: defaults,
+            supportsAlternateIcons: { true },
+            isArtworkInstalled: { true },
+            currentIconName: { current },
+            setIconName: { requested in
+                current = requested
+                throw IconError()
+            }
+        )
+
+        let outcome = try await crownSwitch.applyCrownIcon()
+        XCTAssertEqual(outcome, .appliedCrown)
+        XCTAssertTrue(crownSwitch.isCrownEarned)
+        XCTAssertTrue(crownSwitch.isWearingCrown)
     }
 
     #if os(iOS)
