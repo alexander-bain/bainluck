@@ -62,6 +62,9 @@ struct ShowdownView14973: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .onAppear {
+            AnalyticsService.trackScreen(name: "showdown", type: "guess_showdown")
+        }
         .task {
             await vm.loadIfNeeded()
         }

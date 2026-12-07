@@ -351,9 +351,8 @@ final class Showdown14973Tests: XCTestCase {
         .background(DS.surface)
         .environment(\.colorScheme, .light)
         .environment(\.horizontalSizeClass, .compact)
-        .environment(\.dynamicTypeSize, dynamicType)
 
-        let host = UIHostingController(rootView: wrapped)
+        let host = hostForMeasurement(wrapped, at: dynamicType)
         host.safeAreaRegions = []
         host.overrideUserInterfaceStyle = .light
         host.traitOverrides.horizontalSizeClass = .compact
