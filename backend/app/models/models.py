@@ -4013,6 +4013,18 @@ class GuessCardRating(Base):
     card_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     card_up: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     card_down: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    down_unknown_subject: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    down_too_obvious: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    down_confusing: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    down_not_interesting: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
     roast_no: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     roast_okay: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     roast_good: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
@@ -4040,6 +4052,7 @@ class GuessCardUserRating(Base):
     card_id: Mapped[str] = mapped_column(String(80), nullable=False)
     target: Mapped[str] = mapped_column(String(16), nullable=False)
     vote: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

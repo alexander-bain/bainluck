@@ -95,6 +95,11 @@ class ModelSpec:
     replacement: Optional[str] = None
     #: Provider family: ``"openai"`` (Chat Completions) or ``"anthropic"`` (Messages).
     provider: str = "openai"
+    #: Anthropic adaptive-thinking effort level (``output_config.effort``):
+    #: ``"low" | "medium" | "high" | "xhigh" | "max"``.
+    effort: Optional[str] = None
+    #: Whether the model accepts sampling kwargs (``temperature``, ``top_p``, ``top_k``).
+    supports_sampling: bool = True
 
 
 LEGACY_MODEL = "gpt-4o-mini"
@@ -103,6 +108,11 @@ REPLACEMENT_MODEL = "gpt-6-luna"
 #: List prices read Nov 19, 2026: Sonnet $2/$10, Opus $4/$20 per million tokens.
 CLAUDE_SONNET_MODEL = "claude-sonnet-5-5"
 CLAUDE_OPUS_MODEL = "claude-opus-5-5"
+#: Strongest model for Daily card writing & judge (684: A, PR #15015).
+#: Anthropic Claude Fable 5.2 list prices read 2026-12-07: $8.00 / $40.00 per MTok;
+#: adaptive thinking always on, billed as output, counts toward max_tokens;
+#: effort via output_config.effort ("max"); temperature/top_p/top_k & forced tool_choice unsupported.
+STRONGEST_MODEL = "claude-fable-5-2"
 
 #: Rates from the provider model pages as recorded in #11042 (2026-10-14) and
 #: #13102 (2026-11-19). Re-check them at the canary: a lower listed rate does
@@ -138,6 +148,15 @@ MODELS: dict[str, ModelSpec] = {
         input_per_m=4.00,
         output_per_m=20.00,
         provider="anthropic",
+    ),
+    STRONGEST_MODEL: ModelSpec(
+        model=STRONGEST_MODEL,
+        reasoning=False,
+        input_per_m=8.00,
+        output_per_m=40.00,
+        provider="anthropic",
+        effort="max",
+        supports_sampling=False,
     ),
 }
 
@@ -186,7 +205,8 @@ TASKS: dict[str, str] = {
 #: Tasks whose default model differs from ``LEGACY_MODEL`` (e.g., Anthropic tasks).
 _TASK_DEFAULT_MODEL: dict[str, str] = {
     "fun_scout_sets": CLAUDE_SONNET_MODEL,
-    "guess_daily_writer": CLAUDE_SONNET_MODEL,
+    "guess_daily_writer": STRONGEST_MODEL,
+    "guess_daily_second_look": STRONGEST_MODEL,
 }
 
 
@@ -278,7 +298,12 @@ def chat_request_kwargs(
         if spec.reasoning_effort == "none":
             kwargs["temperature"] = temperature
         return kwargs
-    return {"model": model, "max_tokens": max_output_tokens, "temperature": temperature}
+    kwargs_out: dict[str, Any] = {"model": model, "max_tokens": max_output_tokens}
+    if spec.supports_sampling:
+        kwargs_out["temperature"] = temperature
+    if spec.effort is not None:
+        kwargs_out["output_config"] = {"effort": spec.effort}
+    return kwargs_out
 
 
 #: Chat Completions frames each message with a few special tokens and primes

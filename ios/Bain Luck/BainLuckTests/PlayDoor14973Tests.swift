@@ -20,12 +20,66 @@ final class PlayDoor14973Tests: XCTestCase {
     func testCopyMatchesDecision674AAndOmitsSaveOrDeviceLanguage() {
         XCTAssertEqual(PlayDoorCopy14973.signInHeadline, "Sign in to play the Rodeo and Showdown")
         XCTAssertEqual(PlayDoorCopy14973.signInSubheadline, "Free. Two more ways to play.")
+        XCTAssertEqual(PlayDoorCopy14973.alreadyHaveAccountSignInLine, "Already have an account? Sign in.")
         let combinedSignInCopy = "\(PlayDoorCopy14973.signInHeadline) \(PlayDoorCopy14973.signInSubheadline)".lowercased()
         XCTAssertFalse(combinedSignInCopy.contains("save"))
         XCTAssertFalse(combinedSignInCopy.contains("device"))
     }
 
     #if os(iOS)
+    func testQuietSignInLineShownSignedOutAndHiddenSignedInAt390AndAX5() throws {
+        let signedOutView = PlayDoorView14973(
+            isPlayedToday: false,
+            isSignedIn: false,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: signedOutView,
+            fileName: "play-door-signin-signed-out-390-light.png",
+            dynamicType: .large,
+            height: 844,
+            expectedWords: ["Oddly Fun", "Play today's game", "Already have an account? Sign in."],
+            forbiddenWords: ["Keep going: the Rodeo"],
+            exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
+        )
+        try renderAndVerify(
+            view: signedOutView,
+            fileName: "play-door-signin-signed-out-390-ax5-light.png",
+            dynamicType: .accessibility5,
+            height: 1550,
+            expectedWords: ["Oddly Fun", "Already have an account?", "Sign in."],
+            forbiddenWords: ["Keep going: the Rodeo"],
+            exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
+        )
+
+        let signedInView = PlayDoorView14973(
+            isPlayedToday: false,
+            isSignedIn: true,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: signedInView,
+            fileName: "play-door-signin-signed-in-390-light.png",
+            dynamicType: .large,
+            height: 844,
+            expectedWords: ["Oddly Fun", "Play today's game", "A new set every day"],
+            forbiddenWords: ["Already have an account", "Sign in."],
+            exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
+        )
+        try renderAndVerify(
+            view: signedInView,
+            fileName: "play-door-signin-signed-in-390-ax5-light.png",
+            dynamicType: .accessibility5,
+            height: 1550,
+            expectedWords: ["Oddly Fun", "Play today's game"],
+            forbiddenWords: ["Already have an account", "Sign in."],
+            exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
+        )
+    }
     func testAllThreeDoorStatesRenderCleanlyAt390DefaultAndAccessibility5() throws {
         // 1) Before first Daily
         let beforeView = PlayDoorView14973(
@@ -127,8 +181,8 @@ final class PlayDoor14973Tests: XCTestCase {
         )
     }
 
-    private func renderOutDir() -> URL? {
-        guard let raw = ProcessInfo.processInfo.environment["BL_SAVE_PLAY_DOOR_RENDERS_DIR"], !raw.isEmpty else {
+    private func renderOutDir(envKey: String = "BL_SAVE_PLAY_DOOR_RENDERS_DIR") -> URL? {
+        guard let raw = ProcessInfo.processInfo.environment[envKey], !raw.isEmpty else {
             return nil
         }
         let url = URL(fileURLWithPath: raw)
@@ -142,7 +196,8 @@ final class PlayDoor14973Tests: XCTestCase {
         dynamicType: DynamicTypeSize,
         height: CGFloat,
         expectedWords: [String],
-        forbiddenWords: [String]
+        forbiddenWords: [String],
+        exportEnvKey: String = "BL_SAVE_PLAY_DOOR_RENDERS_DIR"
     ) throws {
         let width: CGFloat = 390
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
@@ -187,7 +242,7 @@ final class PlayDoor14973Tests: XCTestCase {
             }
         }
 
-        if let outDir = renderOutDir(), let png = image.pngData() {
+        if let outDir = renderOutDir(envKey: exportEnvKey), let png = image.pngData() {
             try png.write(to: outDir.appendingPathComponent(fileName))
         }
 
