@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
 import logging
 import math
+import os
 import re
 import statistics
 import unicodedata
@@ -2933,3 +2935,45 @@ def summarize_guess_eval_window(
             "solo finishes, share opens and post-result taps live in consent-gated analytics."
         ),
     }
+
+
+_ENTRY_RENAME_DEV_FALLBACK = "bainluck-dev-guess-entry-rename-secret"
+
+
+def _get_entry_rename_secret() -> str:
+    """Return HMAC secret derived from an existing server secret (nothing new stored)."""
+    for env_key in ("ADMIN_SECRET", "ADMIN_TOKEN", "EMAIL_HMAC_SECRET"):
+        raw = (os.getenv(env_key) or "").strip()
+        if raw:
+            return hashlib.sha256(f"guess-entry-rename:{raw}".encode("utf-8")).hexdigest()
+    sa_json = (os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON") or "").strip()
+    if sa_json:
+        return hashlib.sha256(
+            f"guess-entry-rename:{sa_json[:64]}".encode("utf-8")
+        ).hexdigest()
+    app_env = (
+        os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or os.getenv("ENV") or ""
+    ).strip().lower()
+    if app_env in ("production", "prod"):
+        raise RuntimeError(
+            "Server secret missing for guess entry rename key derivation."
+        )
+    return _ENTRY_RENAME_DEV_FALLBACK
+
+
+def make_entry_rename_key(entry_id: int) -> str:
+    """Derive a deterministic per-entry rename key using the server secret."""
+    secret = _get_entry_rename_secret()
+    payload = f"guess-entry-rename:v1:{int(entry_id)}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def verify_entry_rename_key(entry_id: int, key: Any) -> bool:
+    """Constant-time check that `key` was issued by this server for `entry_id`."""
+    if not isinstance(key, str) or int(entry_id) <= 0:
+        return False
+    candidate = key.strip()
+    if not candidate:
+        return False
+    expected = make_entry_rename_key(int(entry_id))
+    return hmac.compare_digest(expected, candidate)

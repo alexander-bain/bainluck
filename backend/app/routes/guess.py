@@ -70,6 +70,7 @@ from app.utils.guess_daily import (
     build_public_board_snapshot,
     get_or_freeze_daily_edition,
     group_lock_key,
+    make_entry_rename_key,
     score_answers,
     score_solo_answers,
     slice_public_board_page,
@@ -77,6 +78,7 @@ from app.utils.guess_daily import (
     today_pt,
     validate_group_code,
     validate_nickname,
+    verify_entry_rename_key,
     GuessEditionNotFoundError,
     GuessEditionUnavailableError,
     GuessEditionUnscheduledError,
@@ -342,6 +344,15 @@ class GuessEntrySubmission(BaseModel):
     nickname: str = Field(..., min_length=1, max_length=32)
     answers: list[int] = Field(..., min_length=15, max_length=15)
     step_times: list[int] = Field(..., min_length=3, max_length=3)
+
+
+class GuessEntryRenameRequest(BaseModel):
+    """Stateless rename request authenticated by the server-derived entry key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_key: str = Field(..., min_length=16, max_length=128)
+    nickname: str = Field(..., min_length=1, max_length=32)
 
 
 class GuessCardRatingRequest(BaseModel):
@@ -830,7 +841,13 @@ async def submit_guess_group_entry(
             and list(existing.step_times) == scored["step_times"]
         ):
             response.status_code = 200
-            return await build_group_board_payload(db, edition, clean_code)
+            board_payload = await build_group_board_payload(db, edition, clean_code)
+            existing_id = int(existing.id)
+            return {
+                **board_payload,
+                "entry_id": existing_id,
+                "entry_key": make_entry_rename_key(existing_id),
+            }
         raise HTTPException(
             status_code=409,
             detail="That nickname already finished in this group today.",
@@ -860,20 +877,105 @@ async def submit_guess_group_entry(
             detail="Today's shared boards are full right now. Please try again tomorrow.",
         )
 
-    db.add(
-        GuessGroupEntry(
-            day_pt=edition.day_pt,
-            group_code=clean_code,
-            nickname=nickname,
-            nickname_lower=nickname.lower(),
-            answers=scored["answers"],
-            step_times=scored["step_times"],
-        )
+    entry = GuessGroupEntry(
+        day_pt=edition.day_pt,
+        group_code=clean_code,
+        nickname=nickname,
+        nickname_lower=nickname.lower(),
+        answers=scored["answers"],
+        step_times=scored["step_times"],
     )
+    db.add(entry)
     await db.flush()
+    entry_id = int(entry.id)
     await db.commit()
     await _invalidate_public_board_cache(edition.day_pt.isoformat())
-    return await build_group_board_payload(db, edition, clean_code)
+    board_payload = await build_group_board_payload(db, edition, clean_code)
+    return {
+        **board_payload,
+        "entry_id": entry_id,
+        "entry_key": make_entry_rename_key(entry_id),
+    }
+
+
+@router.patch("/groups/{group_code}/entries/{entry_id}")
+async def rename_guess_group_entry(
+    group_code: str,
+    entry_id: int,
+    payload: GuessEntryRenameRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Rename one stored group-board entry using its stateless HMAC entry key."""
+    try:
+        clean_code = validate_group_code(group_code)
+    except GuessInvalidGroupCodeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if entry_id <= 0:
+        raise HTTPException(status_code=404, detail="Board entry not found.")
+
+    nickname, refusal_msg = validate_nickname(payload.nickname)
+    if refusal_msg or not nickname:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": refusal_msg or "Please pick another nickname.",
+                "reason": "nickname_refused",
+            },
+        )
+
+    await _enforce_guess_burst_limits(request, clean_code)
+
+    if not verify_entry_rename_key(entry_id, payload.entry_key):
+        raise HTTPException(status_code=403, detail="Invalid key for this board entry.")
+
+    entry = await db.scalar(
+        select(GuessGroupEntry).where(
+            GuessGroupEntry.id == entry_id,
+            GuessGroupEntry.group_code == clean_code,
+            GuessGroupEntry.hidden_at.is_(None),
+        )
+    )
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Board entry not found.")
+
+    await _acquire_advisory_lock(
+        db, GROUP_LOCK_NS, group_lock_key(entry.day_pt, clean_code)
+    )
+
+    collision = await db.scalar(
+        select(GuessGroupEntry.id).where(
+            GuessGroupEntry.day_pt == entry.day_pt,
+            GuessGroupEntry.group_code == clean_code,
+            GuessGroupEntry.nickname_lower == nickname.lower(),
+            GuessGroupEntry.id != entry.id,
+        )
+    )
+    if collision is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="That nickname already finished in this group today.",
+        )
+
+    try:
+        edition = await get_or_freeze_daily_edition(db, entry.day_pt)
+    except GuessEditionNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except GuessEditionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    entry.nickname = nickname
+    entry.nickname_lower = nickname.lower()
+    await db.flush()
+    await db.commit()
+    await _invalidate_public_board_cache(entry.day_pt.isoformat())
+    board_payload = await build_group_board_payload(db, edition, clean_code)
+    return {
+        **board_payload,
+        "entry_id": int(entry.id),
+        "entry_key": make_entry_rename_key(int(entry.id)),
+    }
 
 
 @router.post(
