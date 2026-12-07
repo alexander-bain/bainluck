@@ -48,18 +48,18 @@ logger = logging.getLogger(__name__)
 
 WRITER_TASK_NAME = "guess_daily_writer"
 MAX_WRITER_CALLS_PER_NIGHT = 5
-MAX_WRITER_TOKENS_PER_NIGHT = 80_000
-MAX_WRITER_COST_USD_PER_NIGHT = 1.00
-WRITER_MAX_OUTPUT_TOKENS = 6000
+MAX_WRITER_TOKENS_PER_NIGHT = 200_000
+MAX_WRITER_COST_USD_PER_NIGHT = 6.00
+WRITER_MAX_OUTPUT_TOKENS = 24_000
 WRITER_STEP_MAX_OUTPUT_TOKENS: dict[str, int] = {
-    "easy": 6000,
-    "medium": 10_000,
-    "hard": 6000,
+    "easy": 24_000,
+    "medium": 28_000,
+    "hard": 24_000,
 }
-WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS = 10_000
+WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS = 32_000
 WRITER_TEMPERATURE = 0.4
 MAX_CANDIDATES_PER_TOPIC = 12
-SECOND_LOOK_MAX_OUTPUT_TOKENS = 900
+SECOND_LOOK_MAX_OUTPUT_TOKENS = 8_000
 
 ALLOWED_TOPICS: tuple[str, ...] = ("Sports", "Stars", "Odd stuff")
 ALLOWED_KINDS: frozenset[str] = frozenset({"side", "versus", "four", "leader", "chance"})
@@ -2003,9 +2003,30 @@ def _extract_card_market_and_outcome_summary(card: Mapping[str, Any]) -> tuple[s
     return "none", "none"
 
 
+_CREDENTIAL_REDACT_RE = re.compile(
+    r"(?:sk-ant-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]+|x-api-key[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_-]+)",
+    re.IGNORECASE,
+)
+
+
 def _sanitize_log_text(value: Any) -> str:
     """Strip any stray '%' and normalize whitespace so logs never display percentages."""
     return " ".join(str(value or "").replace("%", "pct").split())
+
+
+def _sanitize_provider_error(exc: BaseException) -> str:
+    """Return a single-line provider/refusal message with any credential redacted."""
+    body = getattr(exc, "body", None)
+    detail = ""
+    if isinstance(body, Mapping):
+        err_obj = body.get("error")
+        if isinstance(err_obj, Mapping) and err_obj.get("message"):
+            detail = str(err_obj["message"])
+        elif body.get("message"):
+            detail = str(body["message"])
+    raw = f"{type(exc).__name__}: {detail or str(exc)}".strip()
+    redacted = _CREDENTIAL_REDACT_RE.sub("[REDACTED]", raw)
+    return " ".join(redacted.replace("%", "pct").split())[:280]
 
 
 def _log_writer_card(
@@ -2194,7 +2215,7 @@ def _run_second_look_check(
     call_day: date,
     target_day: date,
     step_label: str,
-) -> tuple[dict[int, tuple[Optional[str], str]], tuple[int, int, Optional[float]], bool]:
+) -> tuple[dict[int, tuple[Optional[str], str]], tuple[int, int, Optional[float]], Optional[str]]:
     """Run the second-look model on mechanically valid cards and return per-idx verdicts."""
     messages = _build_second_look_messages(cards, market_details)
     try:
@@ -2210,22 +2231,23 @@ def _run_second_look_check(
             response_format={"type": "json_object"},
         )
     except LLMCallRefused as exc:
+        err_msg = _sanitize_provider_error(exc)
         logger.error(
-            "guess_daily_second_look_error day=%s step=%s err=LLMCallRefused: %s",
+            "guess_daily_second_look_error day=%s step=%s err=%s",
             target_day.isoformat(),
             step_label,
-            exc,
+            err_msg,
         )
-        return {}, (0, 0, 0.0), True
+        return {}, (0, 0, 0.0), err_msg
     except Exception as exc:
+        err_msg = _sanitize_provider_error(exc)
         logger.error(
-            "guess_daily_second_look_error day=%s step=%s err=%s: %s",
+            "guess_daily_second_look_error day=%s step=%s err=%s",
             target_day.isoformat(),
             step_label,
-            type(exc).__name__,
-            exc,
+            err_msg,
         )
-        return {}, (0, 0, 0.0), True
+        return {}, (0, 0, 0.0), err_msg
 
     resp = chat_res.response
     p_tok, c_tok = _extract_usage_tokens(resp)
@@ -2243,7 +2265,7 @@ def _run_second_look_check(
             target_day.isoformat(),
             step_label,
         )
-        return {}, (p_tok, c_tok, cost_delta), True
+        return {}, (p_tok, c_tok, cost_delta), "invalid_verdicts_json"
 
     verdicts: dict[int, tuple[Optional[str], str]] = {}
     for item in raw_verdicts:
@@ -2268,7 +2290,7 @@ def _run_second_look_check(
 
         reason = _sanitize_log_text(item.get("reason")) or (reject_code or "ok")
         verdicts[raw_idx] = (reject_code, reason)
-    return verdicts, (p_tok, c_tok, cost_delta), False
+    return verdicts, (p_tok, c_tok, cost_delta), None
 
 
 async def write_guess_daily_day(
@@ -2317,6 +2339,9 @@ async def write_guess_daily_day(
 
     llm_calls = 0
     truncated_calls = 0
+    truncated_before_any_card = 0
+    truncated_between_cards = 0
+    last_second_look_error: Optional[str] = None
     second_look_calls = 0
     second_look_checked = 0
     second_look_refused = 0
@@ -2419,11 +2444,26 @@ async def write_guess_daily_day(
                 response_format={"type": "json_object"},
             )
         except LLMCallRefused as exc:
-            stopped_reason = f"llm_refused:{exc}"
+            err_msg = _sanitize_provider_error(exc)
+            logger.error(
+                "guess_daily_writer_refused day=%s step=%s attempt=%d err=%s",
+                target_day.isoformat(),
+                target_step,
+                attempt_idx + 1,
+                err_msg,
+            )
+            stopped_reason = f"llm_refused:{err_msg}"
             break
         except Exception as exc:
-            stopped_reason = f"llm_error:{type(exc).__name__}"
-            logger.warning("guess_daily_writer attempt %d failed: %s", attempt_idx + 1, exc)
+            err_msg = _sanitize_provider_error(exc)
+            logger.error(
+                "guess_daily_writer_refused day=%s step=%s attempt=%d err=%s",
+                target_day.isoformat(),
+                target_step,
+                attempt_idx + 1,
+                err_msg,
+            )
+            stopped_reason = f"provider_refused:{err_msg}"
             break
 
         llm_calls += 1
@@ -2450,20 +2490,28 @@ async def write_guess_daily_day(
         content = _extract_response_text(resp)
         stop_reason = _response_stop_reason(resp)
         truncated = _is_response_truncated(resp)
+        extracted_cards = _extract_json_cards(content)
+        cutoff_reason: Optional[str] = None
         if truncated:
             truncated_calls += 1
             truncated_steps.add(target_step)
+            if extracted_cards:
+                truncated_between_cards += 1
+                cutoff_reason = "cut off between cards"
+            else:
+                truncated_before_any_card += 1
+                cutoff_reason = "cut off before any card was written"
             logger.warning(
-                "guess_daily_writer_answer_cut_off day=%s step=%s stop_reason=%s output_tokens=%d",
+                "guess_daily_writer_answer_cut_off day=%s step=%s stop_reason=%s cutoff_kind=%r output_tokens=%d",
                 target_day.isoformat(),
                 target_step,
                 stop_reason or "max_tokens",
+                cutoff_reason,
                 c_tok,
             )
-        extracted_cards = _extract_json_cards(content)
         cutoff_reported_this_call = False
-        if truncated and not extracted_cards:
-            rejection_counts["answer cut off"] = rejection_counts.get("answer cut off", 0) + 1
+        if truncated and not extracted_cards and cutoff_reason is not None:
+            rejection_counts[cutoff_reason] = rejection_counts.get(cutoff_reason, 0) + 1
             cutoff_reported_this_call = True
         batch_seen_fps = set(accepted_fps)
         batch_seen_market_ids = set(accepted_market_ids)
@@ -2478,9 +2526,9 @@ async def write_guess_daily_day(
                 else ("medium" if kind in ("four", "leader") else ("hard" if kind == "chance" else ""))
             )
             if not step_key:
-                r_missing = "answer cut off" if truncated else "invalid_kind"
+                r_missing = cutoff_reason if (truncated and cutoff_reason) else "invalid_kind"
                 rejection_counts[r_missing] = rejection_counts.get(r_missing, 0) + 1
-                if r_missing == "answer cut off":
+                if truncated and r_missing == cutoff_reason:
                     cutoff_reported_this_call = True
                 _log_writer_card(
                     target_day,
@@ -2513,8 +2561,8 @@ async def write_guess_daily_day(
                 pending_batch.append((step_key, card, claim_fp, tmpl_fp))
             else:
                 r = reasons[0] if reasons else "rejected"
-                if truncated and r in ("invalid_kind", "missing_copy_field", "missing_roast_line"):
-                    r = "answer cut off"
+                if truncated and cutoff_reason and r in ("invalid_kind", "missing_copy_field", "missing_roast_line"):
+                    r = cutoff_reason
                     cutoff_reported_this_call = True
                 rejection_counts[r] = rejection_counts.get(r, 0) + 1
                 _log_writer_card(
@@ -2524,8 +2572,8 @@ async def write_guess_daily_day(
                     card=card,
                     reason=r,
                 )
-        if truncated and not cutoff_reported_this_call:
-            rejection_counts["answer cut off"] = rejection_counts.get("answer cut off", 0) + 1
+        if truncated and not cutoff_reported_this_call and cutoff_reason is not None:
+            rejection_counts[cutoff_reason] = rejection_counts.get(cutoff_reason, 0) + 1
 
         if pending_batch:
             if not second_look_enabled:
@@ -2579,6 +2627,7 @@ async def write_guess_daily_day(
                 second_look_checked += len(pending_batch)
                 if sl_err:
                     second_look_errors += 1
+                    last_second_look_error = sl_err
                 second_look_prompt_tokens += sl_p
                 second_look_completion_tokens += sl_c
                 second_look_total_tokens += sl_p + sl_c
@@ -2670,8 +2719,14 @@ async def write_guess_daily_day(
         day_entry = built_day_entry
     if day_entry is not None and stopped_reason == "token_ceiling_reached":
         stopped_reason = None
+    if day_entry is None and stopped_reason is None and last_second_look_error is not None:
+        stopped_reason = f"second_look_refused:{last_second_look_error}"
     if day_entry is None and stopped_reason is None and truncated_calls > 0:
-        stopped_reason = "answer cut off"
+        stopped_reason = (
+            "cut off before any card was written"
+            if (truncated_before_any_card > 0 and truncated_between_cards == 0)
+            else "cut off between cards"
+        )
     if day_entry is not None:
         restatement_share, our_count, total_primaries = compute_restatement_share(day_entry)
     else:

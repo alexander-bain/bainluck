@@ -61,9 +61,9 @@ class _SyncAsyncSession:
 async def test_cutoff_step_gets_10k_tokens_and_retries_only_missing_cards():
     set_ledger(MemoryBudgetLedger())
     assert MAX_WRITER_CALLS_PER_NIGHT == 5
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 80_000
-    assert WRITER_STEP_MAX_OUTPUT_TOKENS["medium"] == 10_000
-    assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 10_000
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 200_000
+    assert WRITER_STEP_MAX_OUTPUT_TOKENS["medium"] == 28_000
+    assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 32_000
 
     now = datetime.now(timezone.utc).replace(hour=3, minute=0, second=0, microsecond=0)
     target_day = (now + timedelta(days=1)).date()
@@ -142,11 +142,11 @@ async def test_cutoff_step_gets_10k_tokens_and_retries_only_missing_cards():
 
         medium_calls = [c for c in recorded_calls if c["step"] == "medium"]
         assert len(medium_calls) >= 2
-        assert medium_calls[0]["max_tokens"] == 10_000
+        assert medium_calls[0]["max_tokens"] == 28_000
         assert medium_calls[0]["count_requested"] == 7
 
-        # Cut-off retry asks ONLY for the 4 missing cards (not max(5, 4)) and keeps 10,000 token room.
-        assert medium_calls[1]["max_tokens"] == 10_000
+        # Cut-off retry asks ONLY for the 4 missing cards (not max(5, 4)) and expands to 32,000 token room.
+        assert medium_calls[1]["max_tokens"] == 32_000
         assert medium_calls[1]["count_requested"] == 4
         assert medium_calls[1]["retry_missing_only"] is True
         assert medium_calls[1]["existing_step_cards"] == 3

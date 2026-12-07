@@ -18,7 +18,7 @@ from app.models.models import GuessDailyEdition, GuessGroupEntry
 from app.routes import guess as guess_routes
 from app.services import llm_request
 from app.services.database import get_db_rw
-from app.services.llm_models import CLAUDE_OPUS_MODEL, default_model_for_task
+from app.services.llm_models import STRONGEST_MODEL, default_model_for_task
 from app.services.llm_request import MemoryBudgetLedger, set_ledger
 from app.tasks import guess_daily as guess_tasks
 from app.utils import guess_daily as gd_mod
@@ -688,8 +688,8 @@ def test_task_verdict_enforces_write_guess_daily_cards():
     assert verdict_for("write_guess_daily_cards", {"terminal": "failed", "reason": "no_cards"}).verdict == FAILED
 
 
-def test_truth_grounding_end_date_and_outcome_words_and_opus_default():
-    assert default_model_for_task("guess_daily_writer") == CLAUDE_OPUS_MODEL
+def test_truth_grounding_end_date_and_outcome_words_and_strongest_default():
+    assert default_model_for_task("guess_daily_writer") == STRONGEST_MODEL
     now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
     details = _market_details_for_sample(now)
     details[900001] = _detail_for(
@@ -965,7 +965,7 @@ async def test_chance_roast_logging_emits_roast_high_low_without_percent(caplog)
 
 @pytest.mark.asyncio
 async def test_second_look_grounding_check_budget_and_error_handling(caplog, monkeypatch):
-    assert default_model_for_task("guess_daily_second_look") == CLAUDE_OPUS_MODEL
+    assert default_model_for_task("guess_daily_second_look") == STRONGEST_MODEL
     now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
     details = _market_details_for_sample(now)
     cards = _sample_written_cards()
@@ -1005,7 +1005,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
         )
     assert day_entry is None
     assert len(sl_calls) == 1
-    assert sl_calls[0]["model"] == CLAUDE_OPUS_MODEL
+    assert sl_calls[0]["model"] == STRONGEST_MODEL
     serialized_messages = json.dumps({"system": sl_calls[0].get("system", ""), "messages": sl_calls[0]["messages"]})
     assert "%" not in serialized_messages
     assert "0.72" not in serialized_messages and "0.68" not in serialized_messages
@@ -1161,13 +1161,13 @@ async def test_truncated_answer_reports_answer_cut_off_not_bad_cards(caplog, mon
         )
     assert day_entry is None
     assert metrics["truncated_calls"] == 1
-    assert metrics["stopped_reason"] == "answer cut off"
-    assert metrics["rejections"].get("answer cut off") == 1
+    assert metrics["stopped_reason"] == "cut off between cards"
+    assert metrics["rejections"].get("cut off between cards") == 1
     assert "missing_copy_field" not in metrics["rejections"]
     assert "invalid_kind" not in metrics["rejections"]
     assert any("guess_daily_writer_answer_cut_off" in rec.getMessage() for rec in caplog.records)
 
-    # Truncated OpenAI response with no salvageable complete card also records "answer cut off"
+    # Truncated OpenAI response with no salvageable complete card records "cut off before any card was written"
     monkeypatch.setenv("LLM_MODEL_GUESS_DAILY_WRITER", "gpt-4o-mini")
     truncated_openai_client = SimpleNamespace(
         chat=SimpleNamespace(
@@ -1197,8 +1197,8 @@ async def test_truncated_answer_reports_answer_cut_off_not_bad_cards(caplog, mon
     )
     assert day_entry_oa is None
     assert metrics_oa["truncated_calls"] == 1
-    assert metrics_oa["stopped_reason"] == "answer cut off"
-    assert metrics_oa["rejections"].get("answer cut off") == 1
+    assert metrics_oa["stopped_reason"] == "cut off before any card was written"
+    assert metrics_oa["rejections"].get("cut off before any card was written") == 1
 
 
 def test_writer_prompt_names_all_required_schema_fields():
@@ -1223,8 +1223,8 @@ def test_writer_token_ceiling_matches_ruling_610a_and_call_132():
         MAX_WRITER_TOKENS_PER_NIGHT,
     )
 
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 80_000
-    assert MAX_WRITER_COST_USD_PER_NIGHT == 1.00
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 200_000
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 6.00
     assert MAX_WRITER_CALLS_PER_NIGHT == 5
 
 

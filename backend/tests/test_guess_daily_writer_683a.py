@@ -9,13 +9,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.llm_models import CLAUDE_OPUS_MODEL, MODELS, default_model_for_task, resolve_model
-from app.services.llm_request import MemoryBudgetLedger, set_ledger
+from app.services.llm_models import MODELS, STRONGEST_MODEL, chat_request_kwargs, default_model_for_task, resolve_model
+from app.services.llm_request import MemoryBudgetLedger, _anthropic_payload, set_ledger
 from app.utils.guess_daily import load_daily_schedule
 from app.utils.guess_daily_writer import (
     MAX_WRITER_CALLS_PER_NIGHT,
     MAX_WRITER_COST_USD_PER_NIGHT,
     MAX_WRITER_TOKENS_PER_NIGHT,
+    SECOND_LOOK_MAX_OUTPUT_TOKENS,
+    WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS,
+    WRITER_MAX_OUTPUT_TOKENS,
+    WRITER_STEP_MAX_OUTPUT_TOKENS,
     _build_writer_messages,
     _card_subject_keys,
     _log_writer_card,
@@ -67,15 +71,56 @@ def _past_details(base_mid: int = 900000) -> dict[int, dict]:
     return details
 
 
-def test_writer_and_second_look_default_to_opus_and_80k_budget_683a():
-    assert default_model_for_task("guess_daily_writer") == CLAUDE_OPUS_MODEL
-    assert default_model_for_task("guess_daily_second_look") == CLAUDE_OPUS_MODEL
-    assert resolve_model("guess_daily_writer", today=date(2025, 6, 15)) == CLAUDE_OPUS_MODEL
-    assert resolve_model("guess_daily_second_look", today=date(2025, 6, 15)) == CLAUDE_OPUS_MODEL
-    assert MODELS[CLAUDE_OPUS_MODEL].provider == "anthropic"
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 80_000
+def test_writer_and_second_look_default_to_strongest_and_budget_683a():
+    assert STRONGEST_MODEL == "claude-fable-5-2"
+    assert default_model_for_task("guess_daily_writer") == STRONGEST_MODEL
+    assert default_model_for_task("guess_daily_second_look") == STRONGEST_MODEL
+    assert resolve_model("guess_daily_writer", today=date(2025, 6, 15)) == STRONGEST_MODEL
+    assert resolve_model("guess_daily_second_look", today=date(2025, 6, 15)) == STRONGEST_MODEL
+    spec = MODELS[STRONGEST_MODEL]
+    assert spec.provider == "anthropic"
+    assert spec.input_per_m == 8.00
+    assert spec.output_per_m == 40.00
+    assert spec.effort == "max"
+    assert spec.supports_sampling is False
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 200_000
     assert MAX_WRITER_CALLS_PER_NIGHT == 5
-    assert MAX_WRITER_COST_USD_PER_NIGHT == 1.00
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 6.00
+    assert WRITER_MAX_OUTPUT_TOKENS == 24_000
+    assert WRITER_STEP_MAX_OUTPUT_TOKENS == {"easy": 24_000, "medium": 28_000, "hard": 24_000}
+    assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 32_000
+    assert SECOND_LOOK_MAX_OUTPUT_TOKENS == 8_000
+
+    for task_name in ("guess_daily_writer", "guess_daily_second_look"):
+        req = chat_request_kwargs(task_name, max_output_tokens=24_000, temperature=0.4, today=date(2025, 6, 15))
+        assert req == {
+            "model": STRONGEST_MODEL,
+            "max_tokens": 24_000,
+            "output_config": {"effort": "max"},
+        }
+        assert "temperature" not in req
+
+
+def test_anthropic_payload_strips_unsupported_params_and_forwards_output_config_684a():
+    req = chat_request_kwargs("guess_daily_writer", max_output_tokens=24_000, temperature=0.4, today=date(2025, 6, 15))
+    payload = _anthropic_payload(
+        req,
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}],
+        {
+            "response_format": {"type": "json_object"},
+            "temperature": 0.4,
+            "top_p": 0.9,
+            "top_k": 40,
+            "thinking": {"type": "disabled"},
+            "tool_choice": {"type": "any"},
+        },
+    )
+    assert payload["model"] == STRONGEST_MODEL
+    assert payload["max_tokens"] == 24_000
+    assert payload["output_config"] == {"effort": "max"}
+    assert payload["system"] == "sys"
+    for forbidden in ("temperature", "top_p", "top_k", "response_format", "thinking", "tool_choice"):
+        assert forbidden not in payload
 
 
 @pytest.mark.asyncio
@@ -84,7 +129,7 @@ async def test_writer_and_second_look_share_single_night_budget_cap_683a():
     now = _past_now()
     details = _past_details()
     cards = _sample_written_cards()
-    writer_client = _fake_openai_client([cards[0]], p_tok=500, c_tok=5800)
+    writer_client = _fake_openai_client([cards[0]], p_tok=500, c_tok=22_000)
 
     sl_called = {"count": 0}
 
@@ -112,7 +157,7 @@ async def test_writer_and_second_look_share_single_night_budget_cap_683a():
         client=writer_client,
         second_look_client=sl_client,
         max_calls=1,
-        max_cost_usd=0.14,
+        max_cost_usd=1.12,
         today=date(2025, 6, 15),
     )
     assert day_entry is None
@@ -735,3 +780,59 @@ def test_esports_and_talent_show_contestant_placement_rejected_683a():
                 assert not _DISALLOWED_CONTESTANT_PLACE_RE.search(combined), (
                     f"{day_key} {step_key} {card['id']} falsely flagged placement: {card['prompt']!r}"
                 )
+
+
+@pytest.mark.asyncio
+async def test_provider_refusal_logs_redacted_error_once_and_returns_failed_reason_684a(caplog, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.tasks import guess_daily as guess_tasks
+
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+
+    class _MemDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    stage_failure = AsyncMock()
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _MemDb())
+    monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", AsyncMock(return_value=set()))
+    monkeypatch.setattr(
+        guess_tasks,
+        "load_candidate_markets_for_writer",
+        AsyncMock(return_value=([{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}], details)),
+    )
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_failure", stage_failure)
+
+    def _refuse(**kwargs):
+        raise ValueError("400 Bad Request: temperature is not supported with sk-ant-api03-TOPSECRET999")
+
+    refusing_client = SimpleNamespace(messages=SimpleNamespace(create=_refuse))
+    sl_client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: None))
+
+    with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
+        res = await guess_tasks.run_write_guess_daily_cards(
+            now_utc=now,
+            target_day=date(2025, 6, 16),
+            client=refusing_client,
+            second_look_client=sl_client,
+        )
+
+    assert res["terminal"] == "failed"
+    assert "temperature is not supported" in res["reason"]
+    assert "[REDACTED]" in res["reason"]
+    assert "sk-ant-api03-TOPSECRET999" not in res["reason"]
+    refusal_logs = [
+        rec.getMessage()
+        for rec in caplog.records
+        if rec.levelname == "ERROR" and "guess_daily_writer_refused" in rec.getMessage()
+    ]
+    assert len(refusal_logs) == 1
+    assert "temperature is not supported" in refusal_logs[0]
+    assert "[REDACTED]" in refusal_logs[0]
+    assert "sk-ant-api03-TOPSECRET999" not in refusal_logs[0]

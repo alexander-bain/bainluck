@@ -331,7 +331,7 @@ def _provider_errors():
     return tuple(status_errors), tuple(transport_errors)
 
 
-_ANTHROPIC_UNSUPPORTED_KEYS = frozenset({"response_format", "temperature", "top_p", "top_k"})
+_ANTHROPIC_UNSUPPORTED_KEYS = frozenset({"response_format", "temperature", "top_p", "top_k", "thinking"})
 
 
 def _anthropic_payload(
@@ -341,7 +341,9 @@ def _anthropic_payload(
 
     Anthropic SDK v2.x removed sampling kwargs (``temperature``, ``top_p``,
     ``top_k``) from ``Messages.create`` and raises ``TypeError`` if they are
-    forwarded; strip them here alongside OpenAI-only ``response_format``.
+    forwarded; strip them here alongside OpenAI-only ``response_format``. Models
+    such as ``claude-fable-5-2`` take ``output_config.effort`` and refuse manual
+    ``thinking`` overrides or forced ``tool_choice`` (684: A).
     """
     system_parts: list[str] = []
     non_system: list[dict[str, Any]] = []
@@ -357,11 +359,21 @@ def _anthropic_payload(
         "max_tokens": request.get("max_tokens") or request.get("max_completion_tokens"),
         "messages": non_system,
     }
+    if "output_config" in request:
+        payload["output_config"] = request["output_config"]
     if system_parts:
         payload["system"] = "\n\n".join(system_parts)
     for key, val in extra.items():
-        if key not in _ANTHROPIC_UNSUPPORTED_KEYS:
-            payload[key] = val
+        if key in _ANTHROPIC_UNSUPPORTED_KEYS:
+            continue
+        if (
+            key == "tool_choice"
+            and "output_config" in request
+            and isinstance(val, dict)
+            and val.get("type") in ("any", "tool")
+        ):
+            continue
+        payload[key] = val
     return payload
 
 
