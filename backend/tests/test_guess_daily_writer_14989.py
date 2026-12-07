@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +22,10 @@ from tests.test_guess_daily_writer_14482 import (
     _market_details_for_sample,
     _sample_written_cards,
 )
+
+
+def _fixed_now() -> datetime:
+    return datetime.now(timezone.utc).replace(hour=3, minute=0, second=0, microsecond=0)
 
 
 _LEAN_PHRASES = (
@@ -45,7 +49,7 @@ _LEAN_PHRASES = (
 
 @pytest.mark.parametrize("lean_line", _LEAN_PHRASES)
 def test_context_lean_words_are_turned_away_at_the_door_14989(lean_line: str):
-    now = datetime(2026, 12, 6, 3, 0, tzinfo=timezone.utc)
+    now = _fixed_now()
     details = _market_details_for_sample(now)
     cards = _sample_written_cards()
 
@@ -57,7 +61,7 @@ def test_context_lean_words_are_turned_away_at_the_door_14989(lean_line: str):
         expected_step="easy",
         market_details=details,
         reference_time=now,
-        day_seed="2026-12-07",
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
         played_fps=set(),
         reasons_out=reasons,
     )
@@ -65,7 +69,7 @@ def test_context_lean_words_are_turned_away_at_the_door_14989(lean_line: str):
 
 
 def test_neutral_context_passes_even_when_leader_prompt_asks_who_leads_14989():
-    now = datetime(2026, 12, 6, 3, 0, tzinfo=timezone.utc)
+    now = _fixed_now()
     details = _market_details_for_sample(now)
     cards = _sample_written_cards()
     leader_card = next(c for c in cards if c["kind"] == "leader")
@@ -77,14 +81,14 @@ def test_neutral_context_passes_even_when_leader_prompt_asks_who_leads_14989():
         expected_step="medium",
         market_details=details,
         reference_time=now,
-        day_seed="2026-12-07",
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
         played_fps=set(),
         reasons_out=reasons,
     ), reasons
 
 
 def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989():
-    now = datetime(2026, 12, 6, 3, 0, tzinfo=timezone.utc)
+    now = _fixed_now()
     details = _market_details_for_sample(now)
     cards = _sample_written_cards()
 
@@ -96,7 +100,7 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
         expected_step="easy",
         market_details=details,
         reference_time=now,
-        day_seed="2026-12-07",
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
         played_fps=set(),
         reasons_out=r_vs,
     )
@@ -112,7 +116,7 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
         expected_step="easy",
         market_details=details,
         reference_time=now,
-        day_seed="2026-12-07",
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
         played_fps=set(),
     )
 
@@ -124,7 +128,7 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
         expected_step="medium",
         market_details=details,
         reference_time=now,
-        day_seed="2026-12-07",
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
         played_fps=set(),
         reasons_out=r_ld,
     )
@@ -142,7 +146,7 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
     ],
 )
 def test_price_word_family_banned_across_every_reader_string_14989(field: str, text: str):
-    now = datetime(2026, 12, 6, 3, 0, tzinfo=timezone.utc)
+    now = _fixed_now()
     details = _market_details_for_sample(now)
     cards = _sample_written_cards()
 
@@ -154,7 +158,7 @@ def test_price_word_family_banned_across_every_reader_string_14989(field: str, t
         expected_step="hard" if field.startswith("roast") else "easy",
         market_details=details,
         reference_time=now,
-        day_seed="2026-12-07",
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
         played_fps=set(),
         reasons_out=reasons,
     )
@@ -162,15 +166,18 @@ def test_price_word_family_banned_across_every_reader_string_14989(field: str, t
 
 
 def test_call_179_subject_skip_blocks_disallowed_markets_and_allows_sports_or_awards_14989():
-    now = datetime(2026, 12, 6, 3, 0, tzinfo=timezone.utc)
+    now = _fixed_now()
     stamp = (now - timedelta(hours=1)).isoformat()
-    target_day = date(2026, 12, 7)
+    target_day = now.date() + timedelta(days=1)
+    future_res = now + timedelta(days=120)
+    future_iso = future_res.isoformat()
+    future_end = future_res.date().isoformat()
 
     disallowed_cases = [
         (940001, "Who wins the 2028 Democratic presidential nomination?", "Politics"),
-        (940002, "Russia-Ukraine ceasefire announced before July?", "World"),
-        (940003, "Will Israel carry out a military strike before March?", "World"),
-        (940004, "Will a magnitude 7.0 earthquake hit California in 2027?", "Science"),
+        (940002, "Russia-Ukraine ceasefire announced next quarter?", "World"),
+        (940003, "Will Israel carry out a military strike next month?", "World"),
+        (940004, "Will a magnitude 7.0 earthquake hit California next year?", "Science"),
         (940005, "Next Prime Minister of Germany", "Politics"),
     ]
     allowed_cases = [
@@ -188,11 +195,11 @@ def test_call_179_subject_skip_blocks_disallowed_markets_and_allows_sports_or_aw
             [("Yes", 0.55), ("No", 0.45)],
             stamp=stamp,
             name=title,
-            resolution_date="2027-07-31T23:59:00+00:00",
+            resolution_date=future_iso,
         )
         details[mid]["category"] = cat
         details[mid]["llm_sport_category"] = cat
-        pool.append({"id": mid, "t": "Sports" if cat in ("nhl", "nba") else "Stars", "q": title, "end": "2027-07-31", "o": [["Yes", 55], ["No", 45]]})
+        pool.append({"id": mid, "t": "Sports" if cat in ("nhl", "nba") else "Stars", "q": title, "end": future_end, "o": [["Yes", 55], ["No", 45]]})
 
     for mid, title, cat in disallowed_cases:
         assert is_disallowed_daily_subject(title, category=cat)
@@ -212,8 +219,8 @@ def test_call_179_subject_skip_blocks_disallowed_markets_and_allows_sports_or_aw
         "topic": "Odd stuff",
         "emoji": "🗳️",
         "extras": ["🏛️", "📋"],
-        "prompt": "A ceasefire takes effect before July",
-        "short": "Ceasefire before July",
+        "prompt": "A ceasefire takes effect next quarter",
+        "short": "Ceasefire next quarter",
         "context": "Negotiators met in Geneva earlier this winter.",
         "source": {"market_id": 940002, "outcome_name": "Yes"},
     }
@@ -223,7 +230,7 @@ def test_call_179_subject_skip_blocks_disallowed_markets_and_allows_sports_or_aw
         expected_step="easy",
         market_details=details,
         reference_time=now,
-        day_seed="2026-12-07",
+        day_seed=target_day.isoformat(),
         played_fps=set(),
         reasons_out=reasons,
     )
@@ -232,7 +239,9 @@ def test_call_179_subject_skip_blocks_disallowed_markets_and_allows_sports_or_aw
 
 @pytest.mark.asyncio
 async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14989():
-    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    now = _fixed_now()
+    target_day = now.date() + timedelta(days=1)
+    future_res = now + timedelta(days=90)
     stamp = (now - timedelta(hours=1)).isoformat()
     base = 950000
     details = _market_details_for_sample(now, base_mid=base)
@@ -240,8 +249,8 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
         base + 99,
         [("Yes", 0.31), ("No", 0.69)],
         stamp=stamp,
-        name="Will Taylor Swift win Album of the Year in February?",
-        resolution_date="2027-02-28T23:59:00+00:00",
+        name="Will Taylor Swift win Album of the Year?",
+        resolution_date=future_res.isoformat(),
     )
     cards = _sample_written_cards(base_mid=base)
 
@@ -258,7 +267,7 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
         expected_step="easy",
         market_details=details,
         reference_time=now,
-        day_seed="2026-12-06",
+        day_seed=target_day.isoformat(),
         played_fps=set(),
         used_market_ids={base + 1},
         reasons_out=r_mkt,
@@ -268,7 +277,7 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
     # Different market_id (base + 99) but same named subject ("Taylor Swift" as cards[4]) -> duplicate_day_subject
     same_subj = dict(
         cards[4],
-        prompt="Taylor Swift wins Album of the Year in February",
+        prompt="Taylor Swift wins Album of the Year",
         short="Taylor Swift wins Album",
         source={"market_id": base + 99, "outcome_name": "Yes"},
     )
@@ -278,7 +287,7 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
         expected_step="easy",
         market_details=details,
         reference_time=now,
-        day_seed="2026-12-06",
+        day_seed=target_day.isoformat(),
         played_fps=set(),
         used_subject_keys={"taylor swift"},
         reasons_out=r_subj,
@@ -294,7 +303,7 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
     assert (
         _assemble_day_entry(
             colliding_by_step,
-            day_pt=date(2026, 12, 6),
+            day_pt=target_day,
             market_details=details,
             reference_time=now,
         )
@@ -310,7 +319,7 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
                 "id": mid,
                 "t": "Stars" if mid == base + 99 else "Odd stuff",
                 "q": d["name"],
-                "end": "2027-02-28" if mid == base + 99 else None,
+                "end": future_res.date().isoformat() if mid == base + 99 else None,
                 "o": [[o["name"], round(float(o["probability"]) * 100)] for o in d["outcomes"]],
             }
         )
@@ -325,7 +334,7 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
         )
 
     entry, metrics = await write_guess_daily_day(
-        target_day=date(2026, 12, 6),
+        target_day=target_day,
         candidates=cands,
         market_details=details,
         played_fps=set(),
@@ -333,7 +342,7 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
         client=SimpleNamespace(messages=SimpleNamespace(create=_create)),
         second_look_enabled=False,
         max_calls=3,
-        today=date(2026, 12, 5),
+        today=now.date(),
     )
     assert entry is not None
     assert metrics["rejections"].get("duplicate_day_subject") == 1
@@ -341,7 +350,7 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
 
 def test_writer_instructions_carry_context_subject_event_name_and_price_rules_14989():
     msgs = _build_writer_messages(
-        target_day=date(2026, 12, 7),
+        target_day=_fixed_now().date() + timedelta(days=1),
         target_step="hard",
         needed_count=7,
         candidates=[],
