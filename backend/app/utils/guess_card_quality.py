@@ -62,26 +62,21 @@ class JudgeRubric:
 
 @dataclass(frozen=True)
 class QuestionAgreement:
-    gold_yes: int
-    agreed_yes: int
-    gold_no: int
-    agreed_no: int
-    missed_faults: int = 0
-    incorrect_flags: int = 0
-    missing: int = 0
+    consensus_cards: int
+    judge_matches: int
 
     @property
     def agreement(self) -> float | None:
-        total = self.gold_yes + self.gold_no
-        return (self.agreed_yes + self.agreed_no) / total if total else None
+        return (
+            self.judge_matches / self.consensus_cards if self.consensus_cards else None
+        )
 
     @property
     def trusted(self) -> bool:
         return (
-            self.gold_yes >= 10
-            and self.gold_no >= 10
-            and 10 * self.agreed_yes >= 9 * self.gold_yes
-            and 10 * self.agreed_no >= 9 * self.gold_no
+            self.consensus_cards >= 20
+            and self.judge_matches <= self.consensus_cards
+            and 10 * self.judge_matches >= 9 * self.consensus_cards
         )
 
 

@@ -12,6 +12,7 @@ from typing import Any
 
 from app.utils.guess_card_quality import (
     GUESS_DATA,
+    Answer,
     JudgeRubric,
     PassRate,
     SetScore,
@@ -35,6 +36,7 @@ class SetReport:
     card_count: int
     percent: float | None
     pass_rates: Mapping[str, PassRate]
+    subject_variety: Answer | None = None
 
 
 def _log_line(prefix: str, record: dict[str, Any]) -> str:
@@ -52,11 +54,15 @@ def _log_line(prefix: str, record: dict[str, Any]) -> str:
 
 
 def score_log_lines(
-    set_name: str, score: SetScore, *, brief_revision: str
+    set_name: str,
+    score: SetScore,
+    *,
+    brief_revision: str,
+    subject_variety: Answer | None = None,
 ) -> Iterator[str]:
     """Yield one record per card and then the set record for the same PT day."""
-    if set_name not in SET_NAMES or not brief_revision.strip():
-        raise ValueError("Use a named nightly set and the revision of its brief")
+    if not set_name.strip() or not brief_revision.strip():
+        raise ValueError("Supply a set name and its revision")
     meta = {
         "set_name": set_name,
         "day": score.day.isoformat(),
@@ -94,6 +100,7 @@ def score_log_lines(
             "card_count": len(score.cards),
             "percent": score.percent,
             "pass_rates": score.pass_rates,
+            "subject_variety": asdict(subject_variety) if subject_variety else None,
         },
     )
 
@@ -117,7 +124,8 @@ def _read_set(row: dict[str, Any]) -> SetReport:
     percent = row["percent"]
     counted = row["counted_questions"]
     if (
-        row["set_name"] not in SET_NAMES
+        not isinstance(row["set_name"], str)
+        or not row["set_name"].strip()
         or not isinstance(row["brief_revision"], str)
         or not row["brief_revision"].strip()
         or not isinstance(row["rubric_version"], str)
@@ -147,6 +155,14 @@ def _read_set(row: dict[str, Any]) -> SetReport:
         }
     if not rates or any(key not in rates for key in counted):
         raise ValueError("Missing pass counts")
+    variety = row.get("subject_variety")
+    if variety is not None and (
+        not isinstance(variety, dict)
+        or variety.keys() != {"yes", "reason"}
+        or not isinstance(variety["yes"], bool)
+        or not isinstance(variety["reason"], str)
+    ):
+        raise ValueError("Invalid subject variety judgment")
     return SetReport(
         set_name=row["set_name"],
         day=date.fromisoformat(row["day"]),
@@ -156,6 +172,7 @@ def _read_set(row: dict[str, Any]) -> SetReport:
         card_count=count,
         percent=percent,
         pass_rates=rates,
+        subject_variety=Answer(**variety) if variety is not None else None,
     )
 
 
