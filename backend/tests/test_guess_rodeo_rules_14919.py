@@ -259,3 +259,79 @@ def test_statement_market_faults_catches_tonights_eight_statement_failures():
         )
         == []
     )
+
+
+def test_statement_market_faults_preserves_order_words_and_bracketed_versions():
+    # 8. Order words ("first", "again", "another", "only"): Fable's Text Arena specimen
+    assert "missing_order_word" in statement_market_faults(
+        "Gemini reaches a score of 1550 on Text Arena",
+        market_name="Which AI will be the first to hit 1550 on Text Arena?",
+        outcome_name="Gemini",
+    )
+    assert (
+        statement_market_faults(
+            "Gemini is the first AI to reach 1550 on Text Arena",
+            market_name="Which AI will be the first to hit 1550 on Text Arena?",
+            outcome_name="Gemini",
+        )
+        == []
+    )
+    assert "missing_order_word" in statement_market_faults(
+        "OpenAI wins the benchmark crown",
+        market_name="Will OpenAI win only if Altman returns?",
+        outcome_name="Yes",
+    )
+    assert "missing_order_word" in statement_market_faults(
+        "Bitcoin trades at 100k in 2027",
+        market_name="Will Bitcoin hit 100k again before another crash?",
+        outcome_name="Yes",
+    )
+    assert (
+        statement_market_faults(
+            "Bitcoin hits 100k again before another crash",
+            market_name="Will Bitcoin hit 100k again before another crash?",
+            outcome_name="Yes",
+        )
+        == []
+    )
+
+    # 9. Named version or bracketed number: Fable's Claude Opus (5.6+) specimen
+    assert "missing_version_or_bracketed_number" in statement_market_faults(
+        "Claude AI releases its next major version by December 15, 2026",
+        market_name="Next Claude Opus (5.6+) released by December 15, 2026?",
+        outcome_name="Yes",
+    )
+    assert (
+        statement_market_faults(
+            "Claude Opus 5.6 or later is released by December 15, 2026",
+            market_name="Next Claude Opus (5.6+) released by December 15, 2026?",
+            outcome_name="Yes",
+        )
+        == []
+    )
+    assert "missing_version_or_bracketed_number" in statement_market_faults(
+        "SpaceX launches Starship in 2027",
+        market_name="SpaceX launches Starship v3 (3+) by June 30, 2027?",
+        outcome_name="Yes",
+    )
+    assert (
+        statement_market_faults(
+            "SpaceX launches Starship v3 or higher by June 30, 2027",
+            market_name="SpaceX launches Starship v3 (3+) by June 30, 2027?",
+            outcome_name="Yes",
+        )
+        == []
+    )
+    assert "missing_version_or_bracketed_number" in statement_market_faults(
+        "Federal Reserve cuts rates in 2027",
+        market_name="Federal Reserve makes [2] rate cuts in 2027?",
+        outcome_name="Yes",
+    )
+    assert (
+        statement_market_faults(
+            "Federal Reserve makes 2 rate cuts in 2027",
+            market_name="Federal Reserve makes [2] rate cuts in 2027?",
+            outcome_name="Yes",
+        )
+        == []
+    )

@@ -971,3 +971,96 @@ async def test_unlinked_game_market_refused_even_with_future_market_commence_tim
             await load_served_rodeo_cards(db, now_utc=now)
     finally:
         sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_door_drops_existing_cards_missing_order_word_or_bracketed_version():
+    now = datetime(2026, 3, 15, 22, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        # Bad card 1 (existing row from old writer): drops "first"
+        _seed_market(
+            sync_db,
+            market_id=904,
+            name="Which AI will be the first to hit 1550 on Text Arena?",
+            probability=0.52,
+            no_probability=0.48,
+            metadata=_profile("tech"),
+            last_updated=now,
+            outcome_name="Gemini",
+            resolution_date=now + timedelta(days=45),
+        )
+        # Bad card 2 (existing row from old writer): drops "Opus (5.6+)"
+        _seed_market(
+            sync_db,
+            market_id=905,
+            name="Next Claude Opus (5.6+) released by March 31, 2026?",
+            probability=0.44,
+            no_probability=0.56,
+            metadata=_profile("tech"),
+            last_updated=now,
+            resolution_date=now + timedelta(days=16),
+        )
+        # Healthy card preserving both order word and bracketed/version specificity
+        _seed_market(
+            sync_db,
+            market_id=906,
+            name="Will Starship v3 (3+) launch first from Boca Chica on April 10, 2026?",
+            probability=0.61,
+            no_probability=0.39,
+            metadata=_profile("tech"),
+            last_updated=now,
+            resolution_date=now + timedelta(days=26),
+        )
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9904,
+                    market_id=904,
+                    outcome_id=9041,
+                    topic="Space and tech",
+                    prompt="Gemini reaches a score of 1550 on Text Arena",
+                    sub="AI benchmarks",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9905,
+                    market_id=905,
+                    outcome_id=9051,
+                    topic="Space and tech",
+                    prompt="Claude AI releases its next major version by March 31, 2026",
+                    sub="AI releases",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9906,
+                    market_id=906,
+                    outcome_id=9061,
+                    topic="Space and tech",
+                    prompt="Starship v3 launches first from Boca Chica on April 10, 2026",
+                    sub="Space flight",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        payload = await load_served_rodeo_cards(db, now_utc=now)
+        assert [c["market_id"] for c in payload["cards"]] == [906]
+
+        writer_prompt = bank_mod._build_writer_prompt(
+            market=sync_db.get(FuturesMarket, 904),
+            outcome_name="Gemini",
+            topic="Space and tech",
+            tags={"subtopic": "AI benchmarks"},
+            now=now,
+        )
+        assert "Keep every word that narrows the claim" in writer_prompt
+    finally:
+        sync_db.close()

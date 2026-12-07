@@ -73,6 +73,10 @@ _RELATIVE_TIME_RE = re.compile(
     re.I,
 )
 _NOMINEE_MARKET_RE = re.compile(r"\bnominees?\b|\bnominated\b", re.I)
+_ORDER_WORD_RE = re.compile(r"\b(first|again|another|only)\b", re.I)
+_BRACKETED_NUM_GROUP_RE = re.compile(r"[\(\[]([^()\[\]]*\d[^()\[\]]*)[\)\]]")
+_NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
+_VERSION_TOKEN_RE = re.compile(r"\b(v\d+(?:\.\d+)?|\d+\.\d+)\b", re.I)
 _WINNER_MARKET_RE = re.compile(r"\bwins?\b|\bwinner\b", re.I)
 _STAGE_PLAYOFFS_RE = re.compile(r"\bplayoffs?\b", re.I)
 _STAGE_FINAL_RE = re.compile(r"\bfinals?\b", re.I)
@@ -386,5 +390,37 @@ def statement_market_faults(
         and _WINNER_MARKET_RE.search(prompt_clean)
     ):
         faults.append("nominee_written_as_winner")
+
+    # 8. Preserve order/narrowing words from the market name ("first", "again", "another", "only").
+    seen_order_words: list[str] = []
+    for raw_word in _ORDER_WORD_RE.findall(market_name or ""):
+        low = raw_word.lower()
+        if low not in seen_order_words:
+            seen_order_words.append(low)
+    for word in seen_order_words:
+        if not re.search(rf"\b{re.escape(word)}\b", prompt_clean, re.I):
+            faults.append("missing_order_word")
+            break
+
+    # 9. Preserve named version numbers or bracketed numbers from the market name.
+    required_version_or_bracketed: list[str] = []
+    for inner in _BRACKETED_NUM_GROUP_RE.findall(market_name or ""):
+        for num in _NUMBER_TOKEN_RE.findall(inner):
+            if num not in required_version_or_bracketed:
+                required_version_or_bracketed.append(num)
+    for ver in _VERSION_TOKEN_RE.findall(market_name or ""):
+        if ver not in required_version_or_bracketed:
+            required_version_or_bracketed.append(ver)
+    for tok in required_version_or_bracketed:
+        if tok.lower().startswith("v"):
+            has_tok = bool(
+                re.search(rf"\b{re.escape(tok)}\b", prompt_clean, re.I)
+                or re.search(rf"(?<!\d){re.escape(tok[1:])}(?!\d)", prompt_clean)
+            )
+        else:
+            has_tok = bool(re.search(rf"(?<!\d){re.escape(tok)}(?!\d)", prompt_clean))
+        if not has_tok:
+            faults.append("missing_version_or_bracketed_number")
+            break
 
     return faults

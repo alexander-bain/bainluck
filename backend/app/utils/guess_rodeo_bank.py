@@ -286,6 +286,7 @@ def _build_writer_prompt(
         "- Add NOTHING that is not in the market name, outcome name, or facts below: "
         "no invented year, round ('playoffs', 'final', 'championship'), reason, or consequence.\n"
         "- Keep any date in the market or outcome name, and keep rung words ('at least', 'before', 'by').\n"
+        "- Keep every word that narrows the claim ('first', 'again', 'another', 'only', a named version or model, or a threshold).\n"
         "- No relative time words ('this season', 'next game', 'tonight', 'this week').\n"
         "- Never write 'wins' on a nomination market.\n"
         "- No question marks, no percentages or decimals, no em/en dashes, no leading "
