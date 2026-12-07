@@ -89,7 +89,7 @@ import {
   type PublicBoardResponse,
   type RoastFaceVote,
 } from "@/lib/guess/api";
-import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, stepShareMessage, uniqueName } from "@/lib/guess/link";
+import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, uniqueName } from "@/lib/guess/link";
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
@@ -339,6 +339,126 @@ function Header({ pack, right }: { pack: GamePack; right: string }) {
         {right || `as of ${pack.asOf}`}
       </span>
     </header>
+  );
+}
+
+/** Call 207: whether a played card counts as "right" or "missed" on the 15-mark row. */
+function cardMarkOutcome(card: PackCard, guess: number | null): "right" | "missed" {
+  if (guess === null) return "missed";
+  const pts = pointsFor(card, guess);
+  const max = fullPoints(card);
+  return (isTap(card) ? pts === max : pts >= max / 2) ? "right" : "missed";
+}
+
+/** Call 207: 15 marks in three groups of five beside where the player is in the whole game. */
+function CardProgressMarks({
+  pack,
+  guesses,
+  currentIndex,
+  currentPlayed,
+  stepLabel,
+  progressTestId = "progress",
+}: {
+  pack: GamePack;
+  guesses: (number | null)[];
+  currentIndex: number;
+  currentPlayed: boolean;
+  stepLabel: string;
+  progressTestId?: string;
+}) {
+  const stepCount = pack.steps.length;
+  const perRound = pack.perRound;
+  const markBase = "flex h-2.5 w-2.5 min-[380px]:h-3 min-[380px]:w-3 shrink-0 items-center justify-center";
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 rounded-2xl border border-surface-border bg-surface-card px-2.5 py-2 min-[380px]:px-3"
+      data-testid="card-progress-marks"
+    >
+      <div
+        className="flex items-center gap-1 min-[380px]:gap-1.5"
+        role="list"
+        aria-label={`Progress across all ${pack.cards.length} cards`}
+      >
+        {Array.from({ length: stepCount }, (_, groupIdx) => {
+          const start = groupIdx * perRound;
+          const groupCards = pack.cards.slice(start, start + perRound);
+          return (
+            <div
+              key={pack.steps[groupIdx]?.name ?? groupIdx}
+              className="flex items-center gap-0.5"
+              data-testid={`card-progress-group-${groupIdx + 1}`}
+            >
+              {groupCards.map((c, offset) => {
+                const idx = start + offset;
+                const played = currentPlayed ? idx <= currentIndex : idx < currentIndex;
+                const isCurrent = !currentPlayed && idx === currentIndex;
+                if (played) {
+                  const outcome = cardMarkOutcome(c, guesses[idx] ?? null);
+                  if (outcome === "right") {
+                    return (
+                      <span
+                        key={c.id}
+                        role="listitem"
+                        data-testid={`card-progress-mark-${idx + 1}`}
+                        data-state="right"
+                        aria-label={`Card ${idx + 1}: right`}
+                        className={`${markBase} rounded-full border border-accent-live bg-accent-live text-white`}
+                      >
+                        <svg className="h-2 w-2 min-[380px]:h-2.5 min-[380px]:w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M2.5 6.5L5 9l4.5-6" />
+                        </svg>
+                      </span>
+                    );
+                  }
+                  return (
+                    <span
+                      key={c.id}
+                      role="listitem"
+                      data-testid={`card-progress-mark-${idx + 1}`}
+                      data-state="missed"
+                      aria-label={`Card ${idx + 1}: missed`}
+                      className={`${markBase} rounded-sm border border-accent-danger bg-accent-danger text-white`}
+                    >
+                      <svg className="h-2 w-2 min-[380px]:h-2.5 min-[380px]:w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" aria-hidden="true">
+                        <path d="M3 3l6 6M9 3L3 9" />
+                      </svg>
+                    </span>
+                  );
+                }
+                if (isCurrent) {
+                  return (
+                    <span
+                      key={c.id}
+                      role="listitem"
+                      data-testid={`card-progress-mark-${idx + 1}`}
+                      data-state="current"
+                      aria-label={`Card ${idx + 1}: in play`}
+                      className="h-2.5 w-2.5 min-[380px]:h-3 min-[380px]:w-3 shrink-0 rounded-full border-2 border-text-primary bg-surface-card"
+                    />
+                  );
+                }
+                return (
+                  <span
+                    key={c.id}
+                    role="listitem"
+                    data-testid={`card-progress-mark-${idx + 1}`}
+                    data-state="upcoming"
+                    aria-label={`Card ${idx + 1}: not played yet`}
+                    className="h-2.5 w-2.5 min-[380px]:h-3 min-[380px]:w-3 shrink-0 rounded-full border border-surface-border bg-surface-card"
+                  />
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+      <span
+        className="shrink-0 whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary"
+        data-testid={progressTestId}
+      >
+        {stepLabel}
+      </span>
+    </div>
   );
 }
 
@@ -1025,7 +1145,6 @@ export default function ChanceGame({
   const [names, setNames] = useState<string[]>([]);
   const [nameDraft, setNameDraft] = useState("");
   const [draftState, setDraftState] = useState<{ at: string; value: number | null }>({ at: "", value: null });
-  const [goodDraft, setGoodDraft] = useState<boolean[]>([]);
   const [canShare, setCanShare] = useState(false);
   const [groupCode, setGroupCode] = useState<string | null>(initialGroupCode);
   const [joinedGroups, setJoinedGroups] = useState<string[]>([]);
@@ -1720,11 +1839,6 @@ export default function ChanceGame({
     [game.index, pack.perRound],
   );
 
-  const roundStart = Math.floor(game.index / pack.perRound) * pack.perRound;
-  useEffect(() => {
-    if (game.phase === "round") setGoodDraft(pack.cards.map(() => false));
-  }, [game.phase, pack.cards]);
-
   const leaveRound = useCallback(() => {
     if (game.index + 1 >= total) {
       const primary = game.here[0];
@@ -1743,12 +1857,11 @@ export default function ChanceGame({
       });
     }
     setGame((g) => {
-      const here = g.here.map((p, i) => (i === 0 ? { ...p, good: p.good.map((v, c) => v || goodDraft[c] === true) } : p));
-      if (g.index + 1 >= total) return { ...g, here, phase: "results" };
-      return { ...g, here, index: g.index + 1, phase: "play", turn: 0 };
+      if (g.index + 1 >= total) return { ...g, phase: "results" };
+      return { ...g, index: g.index + 1, phase: "play", turn: 0 };
     });
     window.scrollTo(0, 0);
-  }, [goodDraft, total, game.index, game.here, pack, groupCode, isLegacyPack]);
+  }, [total, game.index, game.here, pack, groupCode, isLegacyPack]);
 
   useEffect(() => {
     if (game.phase !== "results") {
@@ -2504,9 +2617,6 @@ export default function ChanceGame({
           >
             {card.topic}
           </span>
-          <span className="ml-auto shrink-0 text-sm font-bold tabular-nums text-text-secondary" data-testid="progress">
-            {pack.steps[step].name} · {game.index + 1} of {total}
-          </span>
         </div>
       )}
       <h2
@@ -2569,6 +2679,13 @@ export default function ChanceGame({
             />
           )}
           <Board rows={rows} />
+          <CardProgressMarks
+            pack={pack}
+            guesses={game.here[0]?.guesses ?? []}
+            currentIndex={game.index}
+            currentPlayed={false}
+            stepLabel={`${pack.steps[step].name} · ${game.index + 1} of ${total}`}
+          />
           {game.index === 0 && betCheckAnswer !== null && (
             <p
               className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 text-base font-bold text-text-primary"
@@ -2657,6 +2774,13 @@ export default function ChanceGame({
             />
           )}
           <Board rows={rows} />
+          <CardProgressMarks
+            pack={pack}
+            guesses={game.here[0]?.guesses ?? []}
+            currentIndex={game.index}
+            currentPlayed={true}
+            stepLabel={`${pack.steps[step].name} · ${game.index + 1} of ${total}`}
+          />
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
             {cardHead(true)}
             <CardReveal card={card} slots={slots} />
@@ -2764,6 +2888,7 @@ export default function ChanceGame({
   if (game.phase === "round") {
     const steps = pack.steps.length;
     const last = game.index + 1 >= total;
+    const cardsLeft = Math.max(0, total - (game.index + 1));
     const info = pack.steps[step];
     const taps = stepIsTaps(pack, step);
     const mine = game.here.map((p) => ({ name: p.name, label: stepScoreLabel(pack, p, step), points: stepScore(pack, p, step).points }));
@@ -2771,17 +2896,20 @@ export default function ChanceGame({
     const coinRunningTotal = totalPoints(pack, coin, game.index + 1);
     const headline =
       game.here.length === 1
-        ? taps
-          ? `You got ${mine[0].label}.`
-          : `You scored ${mine[0].label} of ${stepMax(pack, step)}.`
-        : `${info.name} is done.`;
+        ? last
+          ? taps
+            ? `${info.name}: ${mine[0].label}.`
+            : `${info.name}: ${mine[0].label} of ${stepMax(pack, step)} points.`
+          : taps
+            ? `${info.name}: ${mine[0].label}. ${cardsLeft} cards to go.`
+            : `${info.name}: ${mine[0].label} of ${stepMax(pack, step)} points. ${cardsLeft} cards to go.`
+        : last
+          ? `${info.name} is done.`
+          : `${info.name} is done. ${cardsLeft} cards to go.`;
     const stepSummaryTotals =
       game.here.length === 1 && myRunningTotal !== null
-        ? taps
-          ? `${info.name}: ${mine[0].label} (${mine[0].points} of ${stepMax(pack, step)} points). Your total ${myRunningTotal}, Pure Luck ${coinRunningTotal}.`
-          : `${info.name}: ${mine[0].label} of ${stepMax(pack, step)} points. Your total ${myRunningTotal}, Pure Luck ${coinRunningTotal}.`
+        ? `Your total ${myRunningTotal}, Pure Luck ${coinRunningTotal}.`
         : null;
-    const stepMessage = stepShareMessage(info.name, taps, stepMax(pack, step), mine, url);
     return (
       <div className="px-1 pb-4">
         <div className="mx-auto max-w-md space-y-4" data-testid="step-end" data-step={step + 1}>
@@ -2795,6 +2923,14 @@ export default function ChanceGame({
               }}
             />
           )}
+          <CardProgressMarks
+            pack={pack}
+            guesses={game.here[0]?.guesses ?? []}
+            currentIndex={game.index}
+            currentPlayed={true}
+            stepLabel={`${info.name} · ${game.index + 1} of ${total}`}
+            progressTestId="marks-progress"
+          />
           <div>
             <div className="text-sm font-black uppercase tracking-wide text-text-secondary">{info.name}</div>
             <h2 className="text-2xl font-black text-text-primary" data-testid="step-headline">
@@ -2813,53 +2949,6 @@ export default function ChanceGame({
             <p className="-mt-2 text-center text-sm text-text-secondary" data-testid="next-round-instruction">
               {formatNextRoundInstruction(pack.steps[step + 1])}
             </p>
-          )}
-          <StepTable pack={pack} rows={stepRows} shown={step + 1} />
-          <section className={PANEL} data-testid="good-cards">
-            <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {pack.cards.slice(roundStart, roundStart + pack.perRound).map((c, offset) => {
-                const i = roundStart + offset;
-                const on = goodDraft[i] === true;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() => setGoodDraft((all) => all.map((v, k) => (k === i ? !v : v)))}
-                    className={`min-h-[44px] rounded-2xl border-2 px-3 text-left text-sm font-bold active:scale-95 ${
-                      on ? "border-text-primary bg-text-primary text-white" : "border-surface-border bg-surface-card text-text-primary"
-                    }`}
-                  >
-                    <span aria-hidden="true">{c.emoji}</span> {c.short}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-          {!last && (
-            <details className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary" data-testid="step-share">
-              <summary className="min-h-[28px] cursor-pointer font-bold">Send just {info.name} to someone</summary>
-              <p className="mt-1 text-text-secondary">They play the same cards and see your answers as they go. You can carry on here either way.</p>
-              <SharePanel
-                message={stepMessage}
-                shareUrl={url}
-                shareText={`Play ${info.name} on Oddly Fun.`}
-                canShare={canShare}
-                testId="step-share-panel"
-                onShared={(method) => {
-                  acceptReturnAsk("challenge");
-                  recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-                  trackGuessLinkShare({
-                    guess_day: pack.id,
-                    share_method: method,
-                    share_surface: "step_end",
-                    has_group: Boolean(groupCode),
-                    is_legacy_pack: isLegacyPack,
-                  });
-                }}
-              />
-            </details>
           )}
           {!isLegacyPack && effectiveReturnStage === "first_session" && (
             <ReturnForecastCard
@@ -3330,6 +3419,35 @@ export default function ChanceGame({
             roundAt={pack.perRound}
           />
         )}
+
+        <section className={PANEL} data-testid="good-cards">
+          <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {pack.cards.map((c, i) => {
+              const on = me?.good[i] === true;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() =>
+                    setGame((g) => ({
+                      ...g,
+                      here: g.here.map((p, idx) =>
+                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? !v : v)) } : p,
+                      ),
+                    }))
+                  }
+                  className={`min-h-[44px] rounded-2xl border-2 px-3 text-left text-sm font-bold active:scale-95 ${
+                    on ? "border-text-primary bg-text-primary text-white" : "border-surface-border bg-surface-card text-text-primary"
+                  }`}
+                >
+                  <span aria-hidden="true">{c.emoji}</span> {c.short}
+                </button>
+              );
+            })}
+          </div>
+        </section>
 
         <button type="button" className={QUIET} onClick={playAgain} data-testid="again-button">
           {isDesktop ? "Someone else's turn" : "Someone else's turn on this phone"}
