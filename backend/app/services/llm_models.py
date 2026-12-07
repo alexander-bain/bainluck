@@ -228,34 +228,72 @@ def _today_utc() -> date:
     return datetime.now(timezone.utc).date()
 
 
-def resolve_model(task: str, *, today: Optional[date] = None) -> str:
+_UNSET: Any = object()
+VALID_ANTHROPIC_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+
+def validate_effort_override(model: str, effort_override: Any) -> Optional[str]:
+    """Validate an explicit Anthropic effort override against ``VALID_ANTHROPIC_EFFORTS``.
+
+    Returns ``None`` to omit ``output_config.effort`` or a validated effort string.
+    Raises ``UnsupportedModelError`` for an invalid effort or non-Anthropic target.
+    """
+    if effort_override is None:
+        return None
+    if not isinstance(effort_override, str):
+        raise UnsupportedModelError(f"invalid effort override {effort_override!r} for model {model!r}")
+    stripped = effort_override.strip()
+    if not stripped:
+        return None
+    spec = MODELS.get(model)
+    if spec is None:
+        raise UnsupportedModelError(f"no recorded request shape/price for model {model!r}")
+    if spec.provider != "anthropic":
+        raise UnsupportedModelError(f"effort override {stripped!r} is only supported for Anthropic models, not {model!r}")
+    if stripped not in VALID_ANTHROPIC_EFFORTS:
+        raise UnsupportedModelError(
+            f"unsupported Anthropic effort {stripped!r} for model {model!r}; expected one of {sorted(VALID_ANTHROPIC_EFFORTS)}"
+        )
+    return stripped
+
+
+def resolve_model(
+    task: str,
+    *,
+    today: Optional[date] = None,
+    model_override: Optional[str] = None,
+) -> str:
     """The model ``task`` should call now.
 
-    Order: ``LLM_MODEL_<TASK>``, the task's pre-registry variable, ``LLM_MODEL``
-    (for tasks sharing the same provider family as ``LLM_MODEL``), then the
-    task's registered default (``LEGACY_MODEL`` for OpenAI tasks,
-    ``CLAUDE_SONNET_MODEL`` for ``fun_scout_sets``). Raises
+    Order when ``model_override`` is ``None``: ``LLM_MODEL_<TASK>``, the task's
+    pre-registry variable, ``LLM_MODEL`` (for tasks sharing the same provider
+    family as ``LLM_MODEL``), then the task's registered default. Raises
     ``UnsupportedModelError`` for an unregistered task or an unrecorded model.
     """
     if task not in TASKS:
         raise UnsupportedModelError(f"unregistered LLM task {task!r}")
-    default_model = default_model_for_task(task)
-    default_provider = MODELS[default_model].provider
-    global_override = (os.getenv("LLM_MODEL") or "").strip() or None
-    if (
-        global_override is not None
-        and global_override in MODELS
-        and MODELS[global_override].provider != default_provider
-    ):
-        # Never let a global OpenAI migration override (e.g. LLM_MODEL=gpt-6-luna)
-        # silently redirect an Anthropic task onto OpenAI (or vice versa).
-        global_override = None
-    candidates = (
-        os.getenv(f"LLM_MODEL_{task.upper()}"),
-        os.getenv(_LEGACY_ENV[task]) if task in _LEGACY_ENV else None,
-        global_override,
-    )
-    model = next((c.strip() for c in candidates if c and c.strip()), default_model)
+    if model_override is not None:
+        model = str(model_override).strip()
+        if not model:
+            raise UnsupportedModelError(f"no recorded request shape/price for model {model_override!r}")
+    else:
+        default_model = default_model_for_task(task)
+        default_provider = MODELS[default_model].provider
+        global_override = (os.getenv("LLM_MODEL") or "").strip() or None
+        if (
+            global_override is not None
+            and global_override in MODELS
+            and MODELS[global_override].provider != default_provider
+        ):
+            # Never let a global OpenAI migration override (e.g. LLM_MODEL=gpt-6-luna)
+            # silently redirect an Anthropic task onto OpenAI (or vice versa).
+            global_override = None
+        candidates = (
+            os.getenv(f"LLM_MODEL_{task.upper()}"),
+            os.getenv(_LEGACY_ENV[task]) if task in _LEGACY_ENV else None,
+            global_override,
+        )
+        model = next((c.strip() for c in candidates if c and c.strip()), default_model)
     spec = MODELS.get(model)
     if spec is None:
         raise UnsupportedModelError(f"no recorded request shape/price for model {model!r}")
@@ -277,6 +315,8 @@ def chat_request_kwargs(
     max_output_tokens: int,
     temperature: float,
     today: Optional[date] = None,
+    model_override: Optional[str] = None,
+    effort_override: Any = _UNSET,
 ) -> dict[str, Any]:
     """Chat Completions arguments for ``task``: model, token limit, sampling.
 
@@ -285,7 +325,7 @@ def chat_request_kwargs(
     call site has always had; with ``reasoning_effort="none"`` no hidden
     reasoning tokens compete for it.
     """
-    model = resolve_model(task, today=today)
+    model = resolve_model(task, today=today, model_override=model_override)
     spec = MODELS[model]
     if spec.reasoning:
         kwargs: dict[str, Any] = {
@@ -301,8 +341,13 @@ def chat_request_kwargs(
     kwargs_out: dict[str, Any] = {"model": model, "max_tokens": max_output_tokens}
     if spec.supports_sampling:
         kwargs_out["temperature"] = temperature
-    if spec.effort is not None:
-        kwargs_out["output_config"] = {"effort": spec.effort}
+    effective_effort = (
+        spec.effort
+        if effort_override is _UNSET
+        else validate_effort_override(model, effort_override)
+    )
+    if effective_effort is not None:
+        kwargs_out["output_config"] = {"effort": effective_effort}
     return kwargs_out
 
 

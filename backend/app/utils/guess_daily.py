@@ -29,7 +29,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import GuessDailyEdition, GuessGroupEntry
+from app.models.models import DurableStateSnapshot, GuessDailyEdition, GuessGroupEntry
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.market_staleness import is_title_implied_stale
 
@@ -2083,6 +2083,123 @@ async def _upsert_draft_row(
     )
     assert edition is not None
     return edition
+
+
+GUESS_DAILY_LEVELS_SCHEMA_VERSION = "guess_daily_levels.v1"
+
+
+def guess_daily_levels_snapshot_identity(target_day: date) -> str:
+    """Return the unserved ``durable_state_snapshots.identity`` for a day's levels sweep (#14971)."""
+    return f"guess_daily_levels:{target_day.isoformat()}"
+
+
+async def save_guess_daily_levels_snapshot(
+    db: AsyncSession,
+    *,
+    target_day: date,
+    payload: Mapping[str, Any],
+    generated_at: Optional[datetime] = None,
+    source: str = "write_guess_daily_cards",
+) -> Optional[DurableStateSnapshot]:
+    """Persist every level's kept set in an unserved durable snapshot row (#14971)."""
+    if not callable(getattr(db, "scalar", None)):
+        return None
+    now = generated_at or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    identity = guess_daily_levels_snapshot_identity(target_day)
+    clean_payload = copy.deepcopy(dict(payload))
+    canonical = json.dumps(
+        clean_payload,
+        sort_keys=True,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    checksum = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    generation = int(now.timestamp() * 1000)
+    complete = bool(clean_payload.get("complete", True))
+
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = None
+    dialect_name = bind.dialect.name if bind is not None else ""
+    if dialect_name == "postgresql":
+        stmt = (
+            pg_insert(DurableStateSnapshot)
+            .values(
+                identity=identity,
+                schema_version=GUESS_DAILY_LEVELS_SCHEMA_VERSION,
+                generation=generation,
+                generated_at=now,
+                payload=clean_payload,
+                checksum=checksum,
+                complete=complete,
+                source=source,
+            )
+            .on_conflict_do_update(
+                index_elements=["identity"],
+                set_={
+                    "schema_version": GUESS_DAILY_LEVELS_SCHEMA_VERSION,
+                    "generation": generation,
+                    "generated_at": now,
+                    "payload": clean_payload,
+                    "checksum": checksum,
+                    "complete": complete,
+                    "source": source,
+                },
+                where=DurableStateSnapshot.generation <= generation,
+            )
+        )
+        await db.execute(stmt)
+        await db.commit()
+    else:
+        existing = await db.scalar(
+            select(DurableStateSnapshot).where(DurableStateSnapshot.identity == identity)
+        )
+        if existing is None:
+            db.add(
+                DurableStateSnapshot(
+                    identity=identity,
+                    schema_version=GUESS_DAILY_LEVELS_SCHEMA_VERSION,
+                    generation=generation,
+                    generated_at=now,
+                    payload=clean_payload,
+                    checksum=checksum,
+                    complete=complete,
+                    source=source,
+                )
+            )
+        elif existing.generation <= generation:
+            existing.schema_version = GUESS_DAILY_LEVELS_SCHEMA_VERSION
+            existing.generation = generation
+            existing.generated_at = now
+            existing.payload = clean_payload
+            existing.checksum = checksum
+            existing.complete = complete
+            existing.source = source
+        await db.commit()
+    return await db.scalar(
+        select(DurableStateSnapshot).where(DurableStateSnapshot.identity == identity)
+    )
+
+
+async def load_guess_daily_levels_snapshot(
+    db: AsyncSession,
+    *,
+    target_day: date,
+) -> Optional[dict[str, Any]]:
+    """Read back the unserved ``guess_daily_levels:<day>`` payload if stored."""
+    if not callable(getattr(db, "scalar", None)):
+        return None
+    identity = guess_daily_levels_snapshot_identity(target_day)
+    row = await db.scalar(
+        select(DurableStateSnapshot).where(DurableStateSnapshot.identity == identity)
+    )
+    if row is None or not isinstance(row.payload, Mapping):
+        return None
+    return copy.deepcopy(dict(row.payload))
 
 
 async def stage_written_daily_draft(

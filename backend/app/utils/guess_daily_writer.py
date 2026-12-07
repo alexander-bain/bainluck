@@ -18,10 +18,12 @@ code-enforced checks:
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 import importlib
 from pathlib import Path
@@ -31,7 +33,17 @@ from sqlalchemy import and_, case, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, FuturesOutcome, GuessDailyEdition
-from app.services.llm_models import estimate_cost_usd
+from app.services.llm_models import (
+    _UNSET,
+    CLAUDE_OPUS_MODEL,
+    CLAUDE_SONNET_MODEL,
+    MODELS,
+    STRONGEST_MODEL,
+    UnsupportedModelError,
+    estimate_cost_usd,
+    resolve_model,
+    validate_effort_override,
+)
 from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat_detailed
 from app.utils.guess_daily import (
     LONGEST_LINE,
@@ -2555,6 +2567,7 @@ def _log_writer_card(
     status: str,
     step: str,
     card: Mapping[str, Any],
+    set_name: Optional[str] = None,
     reason: Optional[str] = None,
 ) -> None:
     """Log one line per model-written card (no percentages) for log-only inspection."""
@@ -2564,6 +2577,8 @@ def _log_writer_card(
     prompt = _sanitize_log_text(card.get("prompt"))
     short = _sanitize_log_text(card.get("short"))
     context = _sanitize_log_text(card.get("context"))
+    set_fmt = " set=%s" if set_name else ""
+    set_args: tuple[Any, ...] = (set_name,) if set_name else ()
     roast_fmt = ""
     roast_args: tuple[Any, ...] = ()
     if kind == "chance":
@@ -2573,10 +2588,13 @@ def _log_writer_card(
         roast_args = (_sanitize_log_text(raw_high), _sanitize_log_text(raw_low))
     if reason:
         logger.info(
-            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r context=%r"
+            "guess_daily_writer_card day=%s"
+            + set_fmt
+            + " status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r context=%r"
             + roast_fmt
             + " reason=%s",
             target_day.isoformat(),
+            *set_args,
             status,
             step,
             kind,
@@ -2591,9 +2609,12 @@ def _log_writer_card(
         )
     else:
         logger.info(
-            "guess_daily_writer_card day=%s status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r context=%r"
+            "guess_daily_writer_card day=%s"
+            + set_fmt
+            + " status=%s step=%s kind=%s topic=%s market_id=%s outcome=%r prompt=%r short=%r context=%r"
             + roast_fmt,
             target_day.isoformat(),
+            *set_args,
             status,
             step,
             kind,
@@ -2956,6 +2977,49 @@ def _run_day_subject_overlap_check(
     return pairs, (p_tok, c_tok, cost_delta), None
 
 
+@dataclass(frozen=True)
+class WriterLevelSpec:
+    """One `(model, effort)` level to execute against a shared pool & brief (#14971)."""
+
+    model: str
+    effort: Optional[str] = None
+    label: Optional[str] = None
+
+
+DEFAULT_WRITER_COMPARISON_LEVELS: tuple[WriterLevelSpec, ...] = (
+    WriterLevelSpec(STRONGEST_MODEL, "max", f"{STRONGEST_MODEL}:max"),
+    WriterLevelSpec(STRONGEST_MODEL, "high", f"{STRONGEST_MODEL}:high"),
+    WriterLevelSpec(CLAUDE_OPUS_MODEL, None, CLAUDE_OPUS_MODEL),
+    WriterLevelSpec(CLAUDE_SONNET_MODEL, None, CLAUDE_SONNET_MODEL),
+)
+
+
+def normalize_writer_level(level: Any, *, today: Optional[date] = None) -> WriterLevelSpec:
+    """Coerce and validate a `(model, effort)` tuple, mapping, or ``WriterLevelSpec``.
+
+    Raises ``UnsupportedModelError`` immediately if the model or effort is unrecorded
+    so unpriced models refuse up front rather than mid-sweep.
+    """
+    if isinstance(level, WriterLevelSpec):
+        spec = level
+    elif isinstance(level, Mapping):
+        if "model" not in level:
+            raise UnsupportedModelError("writer level mapping missing 'model'")
+        spec = WriterLevelSpec(
+            model=str(level.get("model") or ""),
+            effort=level.get("effort"),
+            label=str(level["label"]) if level.get("label") is not None else None,
+        )
+    elif isinstance(level, (tuple, list)) and len(level) == 2:
+        spec = WriterLevelSpec(model=str(level[0] or ""), effort=level[1])
+    else:
+        raise UnsupportedModelError(f"invalid writer level specification {level!r}")
+    model_id = resolve_model(WRITER_TASK_NAME, today=today, model_override=spec.model)
+    validated_effort = validate_effort_override(model_id, spec.effort)
+    label = spec.label or (f"{model_id}:{validated_effort}" if validated_effort else model_id)
+    return WriterLevelSpec(model=model_id, effort=validated_effort, label=label)
+
+
 async def write_guess_daily_day(
     *,
     target_day: date,
@@ -2970,8 +3034,30 @@ async def write_guess_daily_day(
     max_tokens: int = MAX_WRITER_TOKENS_PER_NIGHT,
     max_cost_usd: float = MAX_WRITER_COST_USD_PER_NIGHT,
     today: Optional[date] = None,
+    model_override: Optional[str] = None,
+    effort_override: Any = _UNSET,
+    set_name: Optional[str] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Call the model up to `max_calls` times (7-card step calls) under hard token/USD caps."""
+    started_mono = time.monotonic()
+    call_day = today or reference_time.date()
+    resolved_writer_model = resolve_model(
+        WRITER_TASK_NAME, today=call_day, model_override=model_override
+    )
+    resolved_writer_effort = (
+        MODELS[resolved_writer_model].effort
+        if effort_override is _UNSET
+        else validate_effort_override(resolved_writer_model, effort_override)
+    )
+    resolved_set_name = (
+        set_name.strip()
+        if isinstance(set_name, str) and set_name.strip()
+        else (
+            f"{resolved_writer_model}:{resolved_writer_effort}"
+            if resolved_writer_effort
+            else resolved_writer_model
+        )
+    )
     validated_by_step: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
     accepted_fps: set[str] = set(played_fps.keys() if isinstance(played_fps, Mapping) else played_fps)
     accepted_market_ids: set[int] = set()
@@ -3037,7 +3123,6 @@ async def write_guess_daily_day(
     builder_retry_step: Optional[str] = None
     truncated_steps: set[str] = set()
     budget = JobBudget(max_cost_usd)
-    call_day = today or reference_time.date()
     step_cycle = ("easy", "medium", "hard")
     for attempt_idx in range(max_calls):
         needed = {
@@ -3116,6 +3201,8 @@ async def write_guess_daily_day(
                 job_budget=budget,
                 today=call_day,
                 stream=True,
+                model_override=model_override,
+                effort_override=effort_override,
                 response_format={"type": "json_object"},
             )
         except LLMCallRefused as exc:
@@ -3210,6 +3297,7 @@ async def write_guess_daily_day(
                     status="refused",
                     step="unknown",
                     card=card,
+                    set_name=resolved_set_name,
                     reason=r_missing,
                 )
                 continue
@@ -3246,6 +3334,7 @@ async def write_guess_daily_day(
                     status="refused",
                     step=step_key,
                     card=card,
+                    set_name=resolved_set_name,
                     reason=r,
                 )
         if truncated and not cutoff_reported_this_call and cutoff_reason is not None:
@@ -3264,6 +3353,7 @@ async def write_guess_daily_day(
                         status="accepted",
                         step=step_key,
                         card=card,
+                        set_name=resolved_set_name,
                     )
             elif second_look_client is None:
                 # Fail closed whenever second look is expected but no client could be built.
@@ -3283,6 +3373,7 @@ async def write_guess_daily_day(
                         status="refused",
                         step=step_key,
                         card=card,
+                        set_name=resolved_set_name,
                         reason="second_look_unverified",
                     )
                 stopped_reason = "second_look_unavailable"
@@ -3328,6 +3419,7 @@ async def write_guess_daily_day(
                             status="refused",
                             step=step_key,
                             card=card,
+                            set_name=resolved_set_name,
                             reason=r,
                         )
                     elif verdict[0] is not None:
@@ -3348,6 +3440,7 @@ async def write_guess_daily_day(
                             status="refused",
                             step=step_key,
                             card=card,
+                            set_name=resolved_set_name,
                             reason=r,
                         )
                     else:
@@ -3361,6 +3454,7 @@ async def write_guess_daily_day(
                             status="accepted",
                             step=step_key,
                             card=card,
+                            set_name=resolved_set_name,
                         )
 
         if all(len(validated_by_step[s]) >= 5 for s in step_cycle):
@@ -3416,6 +3510,7 @@ async def write_guess_daily_day(
                                 status="refused",
                                 step=sk_drop,
                                 card=c_drop,
+                                set_name=resolved_set_name,
                                 reason="second_look_duplicate_subject",
                             )
                     if drop_ids:
@@ -3489,14 +3584,19 @@ async def write_guess_daily_day(
                     status="passed_on_failed_night",
                     step=sk,
                     card=c,
+                    set_name=resolved_set_name,
                 )
                 t = str(c.get("topic") or "")
                 if t in cards_per_topic:
                     cards_per_topic[t] += 1
 
+    elapsed_seconds = round(max(0.0, time.monotonic() - started_mono), 3)
     logger.info(
-        "guess_daily_writer_tokens day=%s writer_prompt_tokens=%d writer_completion_tokens=%d writer_total_tokens=%d writer_cost_usd=%.6f second_look_prompt_tokens=%d second_look_completion_tokens=%d second_look_total_tokens=%d second_look_cost_usd=%.6f total_tokens=%d total_cost_usd=%.6f",
+        "guess_daily_writer_tokens day=%s set=%s writer_model=%s writer_effort=%s writer_prompt_tokens=%d writer_completion_tokens=%d writer_total_tokens=%d writer_cost_usd=%.6f second_look_prompt_tokens=%d second_look_completion_tokens=%d second_look_total_tokens=%d second_look_cost_usd=%.6f total_tokens=%d total_cost_usd=%.6f elapsed_seconds=%.3f",
         target_day.isoformat(),
+        resolved_set_name,
+        resolved_writer_model,
+        resolved_writer_effort or "none",
         writer_prompt_tokens,
         writer_completion_tokens,
         writer_total_tokens,
@@ -3507,9 +3607,14 @@ async def write_guess_daily_day(
         second_look_cost_usd,
         total_tokens,
         estimated_cost_usd,
+        elapsed_seconds,
     )
 
     metrics = {
+        "set_name": resolved_set_name,
+        "writer_model": resolved_writer_model,
+        "writer_effort": resolved_writer_effort,
+        "elapsed_seconds": elapsed_seconds,
         "llm_calls": llm_calls,
         "truncated_calls": truncated_calls,
         "second_look_calls": second_look_calls,

@@ -8597,10 +8597,10 @@ def guess_daily_maintenance(self):
 
 
 @celery_app.task(bind=True, soft_time_limit=1800, time_limit=1860, name="app.tasks.write_guess_daily_cards")
-def write_guess_daily_cards(self):
-    """Write and stage tomorrow's PT /guess daily card draft (#14482, 574: A)."""
+def write_guess_daily_cards(self, levels=None):
+    """Write and stage tomorrow's PT /guess daily card draft (#14482, 574: A; optional levels #14971)."""
     from app.tasks.guess_daily import run_write_guess_daily_cards
-    return _tracked_run("write_guess_daily_cards", run_write_guess_daily_cards())
+    return _tracked_run("write_guess_daily_cards", run_write_guess_daily_cards(levels=levels))
 
 
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.compute_guess_return_forecast")
