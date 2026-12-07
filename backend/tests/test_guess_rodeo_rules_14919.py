@@ -305,9 +305,13 @@ def test_statement_market_faults_preserves_order_words_and_bracketed_versions():
         opus_bad, market_name=opus_market, outcome_name="Yes"
     )
 
-    # Non-version decimal threshold still fails statement_faults AND dropping it fails market check.
+    # Non-version decimal thresholds & rates still fail statement_faults even with capitalized nouns.
     goals_market = "Team goals (3.5+) in Arsenal vs Chelsea"
     assert "percent_or_decimal" in statement_faults("Arsenal scores 3.5 or more goals", "Premier League")
+    assert "percent_or_decimal" in statement_faults("Team Total 2.5 hits", "Premier League")
+    assert "percent_or_decimal" in statement_faults("Spread 3.5 is covered", "NFL")
+    assert "percent_or_decimal" in statement_faults("Fed Rate 4.5 holds", "Macro outlook")
+    assert "percent_or_decimal" in statement_faults("Tesla stock closes above Apple 150.5", "Equities")
     assert "missing_version_or_bracketed_number" in statement_market_faults(
         "Arsenal scores more goals", market_name=goals_market, outcome_name="Yes"
     )

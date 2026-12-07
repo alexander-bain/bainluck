@@ -59,14 +59,16 @@ _TOPIC_MAP: dict[str, str] = {
 _PERCENT_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b)", re.I)
 _DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
 _VERSION_WORD_DECIMAL_RE = re.compile(
-    r"\b(?:v|version\s+|numbered\s+)\d+\.\d+\b"
-    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion)\b)",
+    r"\b(?:v|version\s+|numbered\s+|release\s+)\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
     re.I,
 )
 _MODEL_VERSION_DECIMAL_RE = re.compile(
-    r"\b(?!(?:Above|Below|Over|Under|At|By|In|On|To|Of|Hits?|Reaches?|Exceeds?|Scores?)\b)"
-    r"[A-Z][A-Za-z0-9]*[\s-]+\d+\.\d+\b"
-    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion)\b)"
+    r"\b(?:Opus|Sonnet|Haiku|Claude|GPT|Gemini|Llama|Grok|Qwen|Mistral|DeepSeek|"
+    r"Sora|Veo|iOS|iPadOS|macOS|watchOS|visionOS|Android|Windows|Linux|Python|"
+    r"Swift|Starship|Falcon|FSD)[\s-]+\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
+    re.I,
 )
 _DASH_JOINER_RE = re.compile(r"[—–]")
 _LEADING_NOT_COLON_RE = re.compile(r"^\s*not\s*:", re.I)
