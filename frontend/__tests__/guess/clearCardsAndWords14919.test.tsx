@@ -27,6 +27,7 @@ import ShowdownPage from "@/app/guess/showdown/page";
 import StartPage from "@/app/guess/start/page";
 import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
 import { insightLines, MIN_CARDS_FOR_A_LEAN, type RodeoPlay, type RodeoTopic } from "@/lib/guess/rodeo";
+import { pacificTodayPackId } from "@/lib/guess/storage";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
 import { saveRodeo } from "@/lib/guess/rodeoStorage";
 import { dealRound, SHOWDOWN_CARDS, unseenCount } from "@/lib/guess/showdown";
@@ -228,7 +229,9 @@ describe("a page that counts plays says so", () => {
 
   it("the Rodeo says what is saved on the device and that plays are counted", async () => {
     await mount(<RodeoPage />);
-    expect(host.textContent).toContain("Your runs and your handicap are saved on this device, with no account.");
+    // 674: A: the Rodeo asks for sign-in, so the line no longer says "with no account".
+    expect(host.textContent).toContain("Your runs and your handicap are saved on this device.");
+    expect(host.textContent).not.toContain("with no account");
     expect(host.textContent).toContain("Plays are counted with no name on them.");
     expect(host.textContent).not.toContain("stay on this device");
   });
@@ -300,8 +303,11 @@ describe("Showdown: ten new cards means ten new cards", () => {
 
 describe("a miss carries its unit, and the front door says what a handicap is", () => {
   it("the front door's Rodeo row says 20 points and what the handicap is", async () => {
-    await mount(<StartPage />);
-    await tap(host, "start-open-more");
+    // 674: A: the other games appear once this device has finished today's game.
+    const today = pacificTodayPackId();
+    await mount(<StartPage />, () => {
+      localStorageShim.setItem(`bainluck_guess_v1:${today}`, JSON.stringify({ packId: today, phase: "results" }));
+    });
     const row = byTestId(host, "start-way-rodeo")?.textContent ?? "";
     expect(row).toContain("Stay within 20 points of the world's number");
     expect(row).toContain("Your handicap is your average miss: lower is better.");

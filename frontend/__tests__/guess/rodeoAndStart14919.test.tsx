@@ -346,7 +346,9 @@ describe("what a first visit prints", () => {
     expect(text).toContain("Play today's game");
     expect(text).toContain(NOT_BETTING);
     expect(html).toContain('href="/guess"');
-    expect(html).toContain('data-testid="start-open-more"');
+    // 674: A: nothing else is offered to a new visitor, and nothing is tucked behind a control.
+    expect(html).not.toContain('data-testid="start-open-more"');
+    expect(text).not.toContain("Other ways to play");
     expect(html).not.toContain('data-testid="start-more-ways"');
     expect(html).not.toContain("/guess/rodeo");
     expect(text).not.toMatch(/Rodeo|Showdown/);
