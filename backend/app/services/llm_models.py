@@ -179,6 +179,8 @@ TASKS: dict[str, str] = {
     # utils/guess_daily_writer.py (#14482, Ruling 574: A; #14495 second look)
     "guess_daily_writer": "Nightly /guess daily card writing pass (#14482)",
     "guess_daily_second_look": "Nightly /guess second-look prompt-vs-outcome grounding check (#14495)",
+    # utils/guess_rodeo_bank.py (#14919, Decision 671: A)
+    "guess_rodeo_writer": "Stage 2 Rodeo single-card statement writer (#14919)",
 }
 
 #: Tasks whose default model differs from ``LEGACY_MODEL`` (e.g., Anthropic tasks).

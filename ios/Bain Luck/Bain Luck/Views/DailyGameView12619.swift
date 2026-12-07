@@ -945,10 +945,44 @@ struct DailyGameView12619: View {
     }
 
     private func roastLine(for card: DailyGameCard12619, guess: Int?) -> String? {
-        DailyGameRoast14803.renderLine(
+        let localName = savedBoardNameState ?? groupStore.boardName ?? playerName
+        let localClean = DailyGameChallengeLink639A.cleanNickname(localName) ?? "You"
+        var localGuesses = vm.answers
+        if vm.currentIndex >= 0 {
+            if vm.currentIndex < localGuesses.count {
+                localGuesses[vm.currentIndex] = guess
+            } else {
+                while localGuesses.count < vm.currentIndex {
+                    localGuesses.append(nil)
+                }
+                localGuesses.append(guess)
+            }
+        }
+        var players: [DailyGameRoastPlayer14803] = []
+        if case .loaded(let board) = groupBoardVM.state, !board.entries.isEmpty {
+            for entry in board.entries where !entry.answers.isEmpty {
+                let entryClean = DailyGameChallengeLink639A.cleanNickname(entry.nickname) ?? "You"
+                if entryClean.caseInsensitiveCompare(localClean) != .orderedSame {
+                    players.append(DailyGameRoastPlayer14803(name: entryClean, guesses: entry.answers))
+                }
+            }
+        }
+        players.insert(DailyGameRoastPlayer14803(name: localClean, guesses: localGuesses), at: 0)
+        if let pack = vm.pack, pack.cards.indices.contains(vm.currentIndex) {
+            let coinGuesses = players.count <= 2 ? DailyGameRoast14803.coinGuesses(for: pack) : nil
+            let history = DailyGameRoast14803.roastHistory(
+                pack: pack,
+                upTo: vm.currentIndex,
+                players: players,
+                coinGuesses: coinGuesses
+            )
+            return history.indices.contains(vm.currentIndex) ? history[vm.currentIndex]?.text : nil
+        }
+        return DailyGameRoast14803.renderLine(
             for: card,
+            cardIndex: vm.currentIndex,
             guess: guess,
-            playerName: savedBoardNameState ?? groupStore.boardName ?? playerName
+            playerName: localName
         )
     }
 

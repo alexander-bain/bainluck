@@ -936,6 +936,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
     "app.tasks.compute_guess_return_forecast",
     "app.tasks.grade_guess_return_forecast",
+    # #14919 / 671: A: Stage 2 Rodeo cards bank refresh.
+    "app.tasks.refresh_guess_rodeo_cards",
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
@@ -8615,6 +8617,13 @@ def grade_guess_return_forecast(self):
     return _tracked_run("grade_guess_return_forecast", run_grade_guess_return_forecast())
 
 
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.refresh_guess_rodeo_cards")
+def refresh_guess_rodeo_cards(self):
+    """Refresh curated Stage 2 Rodeo card bank from open Discover-profiled markets (#14919, 671: A)."""
+    from app.tasks.guess_daily import run_refresh_guess_rodeo_cards
+    return _tracked_run("refresh_guess_rodeo_cards", run_refresh_guess_rodeo_cards())
+
+
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precompute_admin_matured_linkage")
 def precompute_admin_matured_linkage(self):
     """Precompute the matured-linkage metric into Redis (Queue #220/221 Item 2)."""
@@ -11460,6 +11469,12 @@ celery_app.conf.beat_schedule = {
     "grade-guess-return-forecast": {
         "task": "app.tasks.grade_guess_return_forecast",
         "schedule": crontab(minute=15, hour=15),
+        "options": {"queue": "background"},
+    },
+    # #14919 / 671: A — refresh Stage 2 Rodeo cards bank every 2h at :20.
+    "refresh-guess-rodeo-cards": {
+        "task": "app.tasks.refresh_guess_rodeo_cards",
+        "schedule": crontab(minute=20, hour="*/2"),
         "options": {"queue": "background"},
     },
 }

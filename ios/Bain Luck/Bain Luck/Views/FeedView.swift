@@ -462,6 +462,7 @@ struct FeedView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.blue)
                 .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("sports-stale-retry-button")
 

@@ -1109,6 +1109,51 @@ export interface AnalyticsEventMap {
   guess_link_share: GuessLinkShareParams;
   // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A)
   guess_daily_prompt: GuessDailyPromptParams;
+
+  // Unlisted /guess/start, /guess/rodeo, /guess/showdown (#14919)
+  guess_start_door_tap: GuessStartDoorTapParams;
+  guess_start_more_ways_open: GuessStartMoreWaysOpenParams;
+  guess_rodeo_card_lock: GuessRodeoCardLockParams;
+  guess_rodeo_run_end: GuessRodeoRunEndParams;
+  guess_rodeo_start_over: GuessRodeoStartOverParams;
+  guess_showdown_start: GuessShowdownStartParams;
+  guess_showdown_finish: GuessShowdownFinishParams;
+}
+
+export interface GuessStartDoorTapParams {
+  door: 'today' | 'rodeo' | 'showdown' | 'together';
+  played_today: boolean;
+}
+
+export interface GuessStartMoreWaysOpenParams {
+  played_today: boolean;
+}
+
+export interface GuessRodeoCardLockParams {
+  topic: string;
+  miss: number;
+  is_safe: boolean;
+  run_length: number;
+}
+
+export interface GuessRodeoRunEndParams {
+  run_length: number;
+  cards_played: number;
+  handicap: number;
+}
+
+export interface GuessRodeoStartOverParams {
+  cards_played: number;
+  run_length: number;
+}
+
+export interface GuessShowdownStartParams {
+  player_count: number;
+}
+
+export interface GuessShowdownFinishParams {
+  player_count: number;
+  pure_luck_won: boolean;
 }
 
 export interface GuessDailyPromptParams {

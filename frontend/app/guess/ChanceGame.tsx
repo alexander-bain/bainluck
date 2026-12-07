@@ -968,6 +968,19 @@ export function useIsDesktopGuess(): boolean {
   );
 }
 
+function replaceGroupShareAddress(group: string, day: string): void {
+  if (typeof window === "undefined") return;
+  const { pathname, search, hash } = new URL(buildOutgoingShareUrl({
+    path: "/guess",
+    surface: "game",
+    contentType: "game",
+    itemId: day,
+    params: { group, day },
+    hash: window.location.hash,
+  }));
+  window.history.replaceState(null, "", `${pathname}${search}${hash}`);
+}
+
 export default function ChanceGame({
   pack,
   initialGroupCode = null,
@@ -1270,13 +1283,7 @@ export default function ChanceGame({
         setPendingJoinBoard(visit.needsAddTap);
         if (!initialGroupCode && local.groupCode) {
           setGroupCode(local.groupCode);
-          if (typeof window !== "undefined") {
-            window.history.replaceState(
-              null,
-              "",
-              `/guess?group=${encodeURIComponent(local.groupCode)}&day=${encodeURIComponent(pack.id)}${window.location.hash}`,
-            );
-          }
+          replaceGroupShareAddress(local.groupCode, pack.id);
           void loadBoard(local.groupCode);
         }
       } else {
@@ -1416,6 +1423,37 @@ export default function ChanceGame({
     );
     setNameDraft("");
   }, [cleanDraftName, nameDraft, names, storedEntries, game.link]);
+
+  const firstNameSuggestion = useMemo(() => {
+    if (!auth?.isAuthenticated || !auth.user?.displayName || names.length >= MAX_HERE) {
+      return null;
+    }
+    const firstToken = auth.user.displayName.trim().split(/\s+/)[0] ?? "";
+    const candidate = cleanDraftName(firstToken);
+    if (!candidate || candidate.toLowerCase() === "you") {
+      return null;
+    }
+    if (names.some((n) => n.toLowerCase() === candidate.toLowerCase())) {
+      return null;
+    }
+    if (cleanDraftName(nameDraft).toLowerCase() === candidate.toLowerCase()) {
+      return null;
+    }
+    return candidate;
+  }, [auth?.isAuthenticated, auth?.user?.displayName, cleanDraftName, nameDraft, names]);
+
+  const acceptFirstNameSuggestion = useCallback(() => {
+    if (!firstNameSuggestion || names.length >= MAX_HERE) return;
+    const taken = new Set(
+      [...names, ...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME].map((n) => n.toLowerCase()),
+    );
+    const nextName = uniqueName(firstNameSuggestion, taken);
+    setNames((all) =>
+      all.length >= MAX_HERE || all.some((n) => n.toLowerCase() === nextName.toLowerCase())
+        ? all
+        : [...all, nextName],
+    );
+  }, [firstNameSuggestion, names, storedEntries, game.link]);
 
   const start = useCallback(() => {
     const pending = cleanDraftName(nameDraft);
@@ -1826,13 +1864,7 @@ export default function ChanceGame({
     if (!code) {
       code = generateGroupCode();
       setGroupCode(code);
-      if (typeof window !== "undefined") {
-        window.history.replaceState(
-          null,
-          "",
-          `/guess?group=${encodeURIComponent(code)}&day=${encodeURIComponent(pack.id)}${window.location.hash}`,
-        );
-      }
+      replaceGroupShareAddress(code, pack.id);
     }
     const key = `${code}:${game.here.map((p) => p.name).join(",")}`;
     if (autoSubmittedRef.current === key) return;
@@ -2067,7 +2099,7 @@ export default function ChanceGame({
                       ))}
                     </ul>
                   )}
-                  <div className="mt-2 flex gap-2">
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
                     <input
                       id="guess-name"
                       data-testid="name-input"
@@ -2079,8 +2111,19 @@ export default function ChanceGame({
                       maxLength={12}
                       autoComplete="given-name"
                       placeholder={names.length === 0 ? "Your first name" : "Add a second player (optional)"}
-                      className="min-h-[48px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-bold text-text-primary placeholder:text-sm placeholder:text-text-secondary"
+                      className="min-h-[48px] min-w-[132px] flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-bold text-text-primary placeholder:text-sm placeholder:text-text-secondary"
                     />
+                    {firstNameSuggestion && (
+                      <button
+                        type="button"
+                        onClick={acceptFirstNameSuggestion}
+                        data-testid="name-suggestion-chip"
+                        aria-label={`Use ${firstNameSuggestion}`}
+                        className="min-h-[44px] shrink-0 rounded-full border-2 border-surface-border bg-surface-elevated px-3.5 text-sm font-bold text-text-primary active:scale-95"
+                      >
+                        Use {firstNameSuggestion}
+                      </button>
+                    )}
                     <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || names.length >= MAX_HERE} data-testid="add-name-button">
                       Add
                     </button>

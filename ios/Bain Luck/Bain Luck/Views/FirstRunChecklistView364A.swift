@@ -941,36 +941,8 @@ struct FirstRunFollowStepView364A: View {
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if !picturedPickedItems.isEmpty {
-                        FirstRunPickedChipFlow212A(spacing: 8) {
-                            ForEach(picturedPickedItems) { picked in
-                                Button {
-                                    vm.toggleSuggestion(picked, followManager: followManager)
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        ChecklistThumbnail364A(
-                                            urlString: picked.logoUrl,
-                                            sfSymbol: FirstRunCard212A.sfSymbol(forCategory: picked.affinityCategory ?? picked.sportOrCategoryLabel, isSports: picked.sportKey != nil),
-                                            accentHex: picked.primaryColorHex ?? "#005CC2",
-                                            size: 20
-                                        )
-                                        Text(picked.chipDisplayText)
-                                            .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(solidButtonForeground)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        Image(systemName: "xmark")
-                                            .font(.caption2.weight(.bold))
-                                            .foregroundStyle(solidButtonForeground.opacity(0.8))
-                                            .accessibilityHidden(true)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(DS.textPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Remove \(picked.chipDisplayText)")
-                            }
-                        }
+                    if trimmedQuery.isEmpty && !picturedPickedItems.isEmpty {
+                        pickedChipsSection
                     }
 
                     HStack(spacing: 8) {
@@ -1149,6 +1121,10 @@ struct FirstRunFollowStepView364A: View {
                         .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
                     }
+
+                    if !trimmedQuery.isEmpty && !picturedPickedItems.isEmpty {
+                        pickedChipsSection
+                    }
                 }
                 .padding(16)
                 .checklistReadableColumn364A()
@@ -1175,6 +1151,41 @@ struct FirstRunFollowStepView364A: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
+    }
+
+    private var pickedChipsSection: some View {
+        FirstRunPickedChipFlow212A(spacing: 8) {
+            ForEach(picturedPickedItems) { picked in
+                Button {
+                    vm.toggleSuggestion(picked, followManager: followManager)
+                } label: {
+                    HStack(spacing: 6) {
+                        ChecklistThumbnail364A(
+                            urlString: picked.logoUrl,
+                            sfSymbol: FirstRunCard212A.sfSymbol(
+                                forCategory: picked.affinityCategory ?? picked.sportOrCategoryLabel,
+                                isSports: picked.sportKey != nil
+                            ),
+                            accentHex: picked.primaryColorHex ?? "#005CC2",
+                            size: 20
+                        )
+                        Text(picked.chipDisplayText)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(solidButtonForeground)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(solidButtonForeground.opacity(0.8))
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(DS.textPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(picked.chipDisplayText)")
+            }
+        }
     }
 
     @ViewBuilder

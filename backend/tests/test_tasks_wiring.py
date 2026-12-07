@@ -597,6 +597,8 @@ class TestBeatScheduleCompleteness:
         # #14564 (606: A, 609: A) — nightly /guess return forecast & morning Brier grade.
         "compute-guess-return-forecast",
         "grade-guess-return-forecast",
+        # #14919 (671: A) — Stage 2 Rodeo cards bank refresh.
+        "refresh-guess-rodeo-cards",
         # #11527 — hourly background calibration examples warmer (independent of heavy main job).
         "prewarm-calibration-examples",
     }

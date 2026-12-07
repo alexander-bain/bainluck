@@ -240,11 +240,11 @@ async def test_authority_halt_marker_throttled_and_surfaced_on_api_health(monkey
     resp_clear = await health_route.api_health_check()
     body_clear = json.loads(resp_clear.body)
     assert body_clear["status"] == "ok"
-    assert body_clear["preview_authority"] == {
-        "stop_reported": False,
-        "window_s": PREVIEW_AUTHORITY_HEALTH_TTL_S,
-        "sources": {},
-    }
+    pa_clear = body_clear["preview_authority"]
+    assert pa_clear["stop_reported"] is False
+    assert pa_clear["window_s"] == PREVIEW_AUTHORITY_HEALTH_TTL_S
+    assert pa_clear["bound"] is False
+    assert all(state["bound"] is False for state in pa_clear["sources"].values())
 
     reg = _make_registry()
     reg._halted = True

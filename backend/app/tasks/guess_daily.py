@@ -241,3 +241,29 @@ async def run_grade_guess_return_forecast(
             graded_day=day,
             reference_time=now,
         )
+
+
+async def run_refresh_guess_rodeo_cards(
+    *,
+    now_utc: Optional[datetime] = None,
+    client: Any = None,
+    max_per_topic: int = 50,
+    max_new_cards: int = 40,
+) -> dict[str, Any]:
+    """Refresh Stage 2 Rodeo cards table from open Discover-profiled markets (#14919, 671: A)."""
+    from app.services.llm import _get_client
+    from app.utils.guess_rodeo_bank import refresh_guess_rodeo_cards_bank
+
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    resolved_client = client if client is not None else _get_client()
+
+    async with get_task_session() as db:
+        return await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=resolved_client,
+            max_per_topic=max_per_topic,
+            max_new_cards=max_new_cards,
+        )
