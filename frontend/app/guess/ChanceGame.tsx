@@ -2317,8 +2317,8 @@ export default function ChanceGame({
                         ? "One name to play alone. Add more to take turns. Names stay on this device and in the link you send."
                         : "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
                       : isDesktop
-                        ? `No name needed. Add one to be on ${dayPossessive} public board, or add several to take turns. A nickname is fine.`
-                        : `No name needed. Add one to be on ${dayPossessive} public board, or add several to pass one phone around. A nickname is fine.`}
+                        ? `No name needed. Add one to see it on ${dayPossessive} board, or add several to take turns. A nickname is fine.`
+                        : `No name needed. Add one to see it on ${dayPossessive} board, or add several to pass one phone around. A nickname is fine.`}
                   </p>
                   {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
                     <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">

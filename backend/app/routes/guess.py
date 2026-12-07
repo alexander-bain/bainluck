@@ -842,11 +842,9 @@ async def submit_guess_group_entry(
         ):
             response.status_code = 200
             board_payload = await build_group_board_payload(db, edition, clean_code)
-            existing_id = int(existing.id)
             return {
                 **board_payload,
-                "entry_id": existing_id,
-                "entry_key": make_entry_rename_key(existing_id),
+                "entry_id": int(existing.id),
             }
         raise HTTPException(
             status_code=409,
@@ -891,11 +889,14 @@ async def submit_guess_group_entry(
     await db.commit()
     await _invalidate_public_board_cache(edition.day_pt.isoformat())
     board_payload = await build_group_board_payload(db, edition, clean_code)
-    return {
+    entry_key = make_entry_rename_key(entry_id)
+    out = {
         **board_payload,
         "entry_id": entry_id,
-        "entry_key": make_entry_rename_key(entry_id),
     }
+    if entry_key:
+        out["entry_key"] = entry_key
+    return out
 
 
 @router.patch("/groups/{group_code}/entries/{entry_id}")
@@ -974,7 +975,6 @@ async def rename_guess_group_entry(
     return {
         **board_payload,
         "entry_id": int(entry.id),
-        "entry_key": make_entry_rename_key(int(entry.id)),
     }
 
 

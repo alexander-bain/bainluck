@@ -271,10 +271,10 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
   });
 
   it("Browser A shares link -> Browser B finishes unnamed as Player NNNN -> sees both with A as sender -> B renames once via PATCH", async () => {
-    // 1. Browser A finishes as "Alex" and copies share URL.
+    // 1. Browser A ("Maya") finishes and copies share URL.
     const answersA = DAY_ONE.cards.map((c) => fullGuess(c));
     const entryA = {
-      ...emptyEntry(DAY_ONE, "Alex", "here"),
+      ...emptyEntry(DAY_ONE, "Maya", "here"),
       guesses: answersA,
       times: DAY_ONE.steps.map(() => 3),
     };
@@ -298,10 +298,10 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     const sentUrl = new URL(urlMatch![0]);
     const groupCode = sentUrl.searchParams.get("group") ?? "";
     expect(groupCode).toBeTruthy();
-    expect(sentUrl.searchParams.get("n")).toBe("Alex");
+    expect(sentUrl.searchParams.get("n")).toBe("Maya");
     expect(sentUrl.searchParams.get("s")).toBe(String(totalPoints(DAY_ONE, entryA)));
 
-    // 2. Switch to Browser B: fresh storage, open A's link, finish WITHOUT typing a name.
+    // 2. Switch to Browser B: fresh storage, open Maya's link, finish WITHOUT typing a name.
     const beforeBrowserBCalls = fetchCalls.length;
     await act(async () => {
       root?.unmount();
@@ -341,15 +341,15 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     expect(resultsEl.textContent ?? "").not.toContain(`${assignedNick} beat Pure Luck`);
     expect(host.querySelector('[data-testid="public-board-place"]')?.textContent ?? "").toBe("You finished 2nd of 2.");
 
-    // One read of the board returns both entries, with A marked as the sender.
+    // One read of the board returns both entries, with Maya marked as the sender.
     const stepTable = host.querySelector('[data-testid="step-table"]') as HTMLElement;
     const rows = Array.from(stepTable.querySelectorAll("tbody tr"));
-    const alexRow = rows.find((r) => (r.textContent ?? "").includes("Alex"));
+    const mayaRow = rows.find((r) => (r.textContent ?? "").includes("Maya"));
     const bRow = rows.find((r) => (r.textContent ?? "").includes(assignedNick));
-    expect(alexRow).toBeDefined();
+    expect(mayaRow).toBeDefined();
     expect(bRow).toBeDefined();
-    expect(alexRow?.getAttribute("data-sender")).toBe("yes");
-    expect(alexRow?.textContent).toContain("sent the link");
+    expect(mayaRow?.getAttribute("data-sender")).toBe("yes");
+    expect(mayaRow?.textContent).toContain("sent the link");
     // B appears only once on the board (never duplicated as both "You" and "Player NNNN").
     expect(rows.filter((r) => (r.textContent ?? "").includes(assignedNick))).toHaveLength(1);
     expect(rows.filter((r) => (r.textContent ?? "").trim().startsWith("You"))).toHaveLength(0);
@@ -360,11 +360,11 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     expect(renameBox.textContent).toContain(`You are on today's board as ${assignedNick}`);
     expect(Boolean(stepTable.compareDocumentPosition(renameBox) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
-    // 3. B renames to "Sam" -> calls PATCH with entry_key, remembers name, and board shows "Sam" once, not twice.
+    // 3. B renames to "Devon" -> calls PATCH with entry_key, remembers name, and board shows "Devon" once, not twice.
     const boardInput = renameBox.querySelector('[data-testid="board-name-input"]') as HTMLInputElement;
     const saveBtn = renameBox.querySelector('[data-testid="board-save-button"]') as HTMLButtonElement;
     await act(async () => {
-      setInputValue(boardInput, "Sam");
+      setInputValue(boardInput, "Devon");
     });
     await act(async () => {
       saveBtn.click();
@@ -375,15 +375,15 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     expect(patchCalls).toHaveLength(1);
     expect(patchCalls[0].body).toEqual({
       entry_key: expect.stringMatching(/^key-\d+$/),
-      nickname: "Sam",
+      nickname: "Devon",
     });
-    expect(loadLastPlayerName()).toBe("Sam");
+    expect(loadLastPlayerName()).toBe("Devon");
     expect(host.querySelector('[data-testid="unnamed-board-rename"]')).toBeNull();
 
     const rowsAfterRename = Array.from(
       (host.querySelector('[data-testid="step-table"]') as HTMLElement).querySelectorAll("tbody tr"),
     );
-    expect(rowsAfterRename.filter((r) => (r.textContent ?? "").includes("Sam"))).toHaveLength(1);
+    expect(rowsAfterRename.filter((r) => (r.textContent ?? "").includes("Devon"))).toHaveLength(1);
     expect(rowsAfterRename.some((r) => (r.textContent ?? "").includes(assignedNick))).toBe(false);
 
     // 4. Tomorrow (DAY_TWO) on the same device without typing a name uses the exact same 4 digits and hero speaks as "You".
