@@ -1,0 +1,463 @@
+"""Signed-in /guess cross-device game sync API routes (#15024, Decision 692: C).
+
+Stores and reads finished Daily, Rodeo, and Showdown runs on the
+authenticated player's account (`guess_user_games`, `guess_user_answers`),
+preserving account-level isolation, idempotent save (`client_game_id`), and
+Rule 2 carry-in on sign-in (account's existing Daily stays; device's board
+entry row in `guess_group_entries` is never modified).
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.dependencies.auth import get_current_user
+from app.models.models import (
+    GuessGroupEntry,
+    GuessUserAnswer,
+    GuessUserGame,
+    User,
+)
+from app.services.database import get_db, get_db_rw
+from app.utils.guess_daily import today_pt
+
+router = APIRouter(prefix="/api/guess/me", tags=["guess"])
+
+_MIN_DAY_PT = date(2025, 1, 1)
+
+
+class GuessUserAnswerIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    card_index: int = Field(ge=0, le=200)
+    card_id: str = Field(min_length=1, max_length=80)
+    card_kind: str = Field(min_length=1, max_length=24)
+    market_id: Optional[int] = Field(default=None, ge=1)
+    outcome_id: Optional[int] = Field(default=None, ge=1)
+    topic: str = Field(min_length=1, max_length=40)
+    categories_snapshot: list[str] = Field(default_factory=list, max_length=32)
+    guess_value: int = Field(ge=0, le=100)
+    answer_value: int = Field(ge=0, le=100)
+    abs_error: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    signed_bias: Optional[float] = Field(default=None, ge=-100.0, le=100.0)
+    is_correct: Optional[bool] = None
+    points: int = Field(default=0, ge=0, le=100000)
+    answered_at: Optional[datetime] = None
+
+
+class GuessUserGameSaveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    game_kind: Literal["daily", "rodeo", "showdown"]
+    day_pt: date
+    client_game_id: str = Field(min_length=1, max_length=40)
+    edition_code: Optional[str] = Field(default=None, max_length=16)
+    board_entry_id: Optional[int] = Field(default=None, ge=1)
+    score: int = Field(default=0, ge=0, le=1000000)
+    correct_count: int = Field(default=0, ge=0, le=500)
+    cards_count: int = Field(default=0, ge=0, le=500)
+    avg_miss: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    step_times: list[float] = Field(default_factory=list, max_length=500)
+    meta_json: dict[str, Any] = Field(default_factory=dict)
+    completed_at: Optional[datetime] = None
+    answers: list[GuessUserAnswerIn] = Field(default_factory=list, max_length=200)
+
+
+class GuessCarryInRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    games: list[GuessUserGameSaveIn] = Field(default_factory=list, max_length=50)
+
+
+def _validate_day_pt(day_value: date) -> None:
+    if day_value < _MIN_DAY_PT or day_value > today_pt() + timedelta(days=1):
+        raise HTTPException(status_code=422, detail="day_pt out of range")
+
+
+def _clean_client_game_id(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="client_game_id is required")
+    return cleaned
+
+
+def _validate_answers(answers: list[GuessUserAnswerIn]) -> None:
+    seen_indices: set[int] = set()
+    for ans in answers:
+        if ans.card_index in seen_indices:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Duplicate card_index {ans.card_index} in answers",
+            )
+        seen_indices.add(ans.card_index)
+        if not ans.card_id.strip() or not ans.card_kind.strip() or not ans.topic.strip():
+            raise HTTPException(status_code=422, detail="Blank answer metadata field")
+
+
+def _serialize_answer(row: GuessUserAnswer) -> dict[str, Any]:
+    return {
+        "card_index": int(row.card_index),
+        "card_id": row.card_id,
+        "card_kind": row.card_kind,
+        "market_id": int(row.market_id) if row.market_id is not None else None,
+        "outcome_id": int(row.outcome_id) if row.outcome_id is not None else None,
+        "topic": row.topic,
+        "categories_snapshot": list(row.categories_snapshot or []),
+        "guess_value": int(row.guess_value),
+        "answer_value": int(row.answer_value),
+        "abs_error": float(row.abs_error) if row.abs_error is not None else None,
+        "signed_bias": float(row.signed_bias) if row.signed_bias is not None else None,
+        "is_correct": row.is_correct,
+        "points": int(row.points),
+        "answered_at": row.answered_at.isoformat() if row.answered_at else None,
+    }
+
+
+def _serialize_game(
+    game: GuessUserGame,
+    answers: Optional[list[GuessUserAnswer]] = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": int(game.id),
+        "game_kind": game.game_kind,
+        "day_pt": game.day_pt.isoformat(),
+        "client_game_id": game.client_game_id,
+        "edition_code": game.edition_code,
+        "board_entry_id": int(game.board_entry_id) if game.board_entry_id is not None else None,
+        "score": int(game.score),
+        "correct_count": int(game.correct_count),
+        "cards_count": int(game.cards_count),
+        "avg_miss": float(game.avg_miss) if game.avg_miss is not None else None,
+        "step_times": list(game.step_times or []),
+        "meta_json": dict(game.meta_json or {}),
+        "completed_at": game.completed_at.isoformat() if game.completed_at else None,
+    }
+    if answers is not None:
+        out["answers"] = [_serialize_answer(a) for a in answers]
+    return out
+
+
+async def _load_game_answers(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    game_ids: list[int],
+) -> dict[int, list[GuessUserAnswer]]:
+    if not game_ids:
+        return {}
+    rows = (
+        await db.scalars(
+            select(GuessUserAnswer)
+            .where(
+                GuessUserAnswer.user_id == user_id,
+                GuessUserAnswer.game_id.in_(game_ids),
+            )
+            .order_by(GuessUserAnswer.game_id.asc(), GuessUserAnswer.card_index.asc())
+        )
+    ).all()
+    grouped: dict[int, list[GuessUserAnswer]] = {gid: [] for gid in game_ids}
+    for row in rows:
+        grouped.setdefault(int(row.game_id), []).append(row)
+    return grouped
+
+
+async def _find_existing_game(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    game_kind: str,
+    day_pt: date,
+    client_game_id: str,
+) -> Optional[tuple[str, GuessUserGame]]:
+    by_client_id = await db.scalar(
+        select(GuessUserGame).where(
+            GuessUserGame.user_id == user_id,
+            GuessUserGame.game_kind == game_kind,
+            GuessUserGame.client_game_id == client_game_id,
+        )
+    )
+    if by_client_id is not None:
+        return ("already_saved", by_client_id)
+
+    if game_kind == "daily":
+        by_daily_day = await db.scalar(
+            select(GuessUserGame).where(
+                GuessUserGame.user_id == user_id,
+                GuessUserGame.game_kind == "daily",
+                GuessUserGame.day_pt == day_pt,
+            )
+        )
+        if by_daily_day is not None:
+            return ("kept_existing_daily", by_daily_day)
+
+    return None
+
+
+async def _resolve_safe_board_entry_id(
+    db: AsyncSession,
+    *,
+    board_entry_id: Optional[int],
+    day_pt: date,
+) -> Optional[int]:
+    if board_entry_id is None:
+        return None
+    found_id = await db.scalar(
+        select(GuessGroupEntry.id).where(
+            GuessGroupEntry.id == board_entry_id,
+            GuessGroupEntry.day_pt == day_pt,
+        )
+    )
+    return int(found_id) if found_id is not None else None
+
+
+def _compute_daily_streak(days_played: set[date], *, anchor_day: date) -> int:
+    if anchor_day in days_played:
+        cursor = anchor_day
+    elif (anchor_day - timedelta(days=1)) in days_played:
+        cursor = anchor_day - timedelta(days=1)
+    else:
+        return 0
+    streak = 0
+    while cursor in days_played:
+        streak += 1
+        cursor -= timedelta(days=1)
+    return streak
+
+
+async def _save_user_game(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    payload: GuessUserGameSaveIn,
+) -> tuple[str, dict[str, Any]]:
+    _validate_day_pt(payload.day_pt)
+    clean_client_id = _clean_client_game_id(payload.client_game_id)
+    _validate_answers(payload.answers)
+
+    existing = await _find_existing_game(
+        db,
+        user_id=user_id,
+        game_kind=payload.game_kind,
+        day_pt=payload.day_pt,
+        client_game_id=clean_client_id,
+    )
+    if existing is not None:
+        status_label, existing_game = existing
+        answers_map = await _load_game_answers(
+            db, user_id=user_id, game_ids=[int(existing_game.id)]
+        )
+        return (
+            status_label,
+            _serialize_game(existing_game, answers_map.get(int(existing_game.id), [])),
+        )
+
+    safe_board_entry_id = await _resolve_safe_board_entry_id(
+        db, board_entry_id=payload.board_entry_id, day_pt=payload.day_pt
+    )
+    now_utc = datetime.now(timezone.utc)
+    completed_at = payload.completed_at or now_utc
+    if completed_at.tzinfo is None:
+        completed_at = completed_at.replace(tzinfo=timezone.utc)
+
+    created_game: Optional[GuessUserGame] = None
+    created_answers: list[GuessUserAnswer] = []
+    try:
+        async with db.begin_nested():
+            created_game = GuessUserGame(
+                user_id=user_id,
+                game_kind=payload.game_kind,
+                day_pt=payload.day_pt,
+                client_game_id=clean_client_id,
+                edition_code=payload.edition_code.strip() if payload.edition_code else None,
+                board_entry_id=safe_board_entry_id,
+                score=int(payload.score),
+                correct_count=int(payload.correct_count),
+                cards_count=int(payload.cards_count),
+                avg_miss=payload.avg_miss,
+                step_times=[float(x) for x in payload.step_times],
+                meta_json=dict(payload.meta_json or {}),
+                completed_at=completed_at,
+            )
+            db.add(created_game)
+            await db.flush()
+
+            for ans in payload.answers:
+                ans_time = ans.answered_at or completed_at
+                if ans_time.tzinfo is None:
+                    ans_time = ans_time.replace(tzinfo=timezone.utc)
+                row = GuessUserAnswer(
+                    game_id=int(created_game.id),
+                    user_id=user_id,
+                    game_kind=payload.game_kind,
+                    day_pt=payload.day_pt,
+                    card_index=int(ans.card_index),
+                    card_id=ans.card_id.strip(),
+                    card_kind=ans.card_kind.strip(),
+                    market_id=ans.market_id,
+                    outcome_id=ans.outcome_id,
+                    topic=ans.topic.strip(),
+                    categories_snapshot=[
+                        str(cat).strip()[:40]
+                        for cat in ans.categories_snapshot
+                        if str(cat).strip()
+                    ],
+                    guess_value=int(ans.guess_value),
+                    answer_value=int(ans.answer_value),
+                    abs_error=ans.abs_error,
+                    signed_bias=ans.signed_bias,
+                    is_correct=ans.is_correct,
+                    points=int(ans.points),
+                    answered_at=ans_time,
+                )
+                db.add(row)
+                created_answers.append(row)
+            await db.flush()
+    except IntegrityError:
+        existing_after_race = await _find_existing_game(
+            db,
+            user_id=user_id,
+            game_kind=payload.game_kind,
+            day_pt=payload.day_pt,
+            client_game_id=clean_client_id,
+        )
+        if existing_after_race is not None:
+            status_label, existing_game = existing_after_race
+            answers_map = await _load_game_answers(
+                db, user_id=user_id, game_ids=[int(existing_game.id)]
+            )
+            return (
+                status_label,
+                _serialize_game(
+                    existing_game, answers_map.get(int(existing_game.id), [])
+                ),
+            )
+        raise HTTPException(status_code=409, detail="Game save conflict")
+
+    assert created_game is not None
+    return ("saved", _serialize_game(created_game, created_answers))
+
+
+@router.post("/games", status_code=200)
+async def save_my_guess_game(
+    body: GuessUserGameSaveIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Idempotently save one finished Daily, Rodeo, or Showdown game for the signed-in user."""
+    status_label, game_payload = await _save_user_game(
+        db, user_id=int(current_user.id), payload=body
+    )
+    await db.commit()
+    return {"status": status_label, "game": game_payload}
+
+
+@router.post("/games/carry-in", status_code=200)
+async def carry_in_my_guess_games(
+    body: GuessCarryInRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Carry in finished device games on sign-in without replacing existing account Dailies or altering board rows."""
+    uid = int(current_user.id)
+    results: list[dict[str, Any]] = []
+    saved_count = 0
+    already_saved_count = 0
+    kept_existing_daily_count = 0
+
+    for item in body.games:
+        status_label, game_payload = await _save_user_game(db, user_id=uid, payload=item)
+        if status_label == "saved":
+            saved_count += 1
+        elif status_label == "already_saved":
+            already_saved_count += 1
+        elif status_label == "kept_existing_daily":
+            kept_existing_daily_count += 1
+        results.append(
+            {
+                "status": status_label,
+                "client_game_id": item.client_game_id.strip(),
+                "game_kind": item.game_kind,
+                "day_pt": item.day_pt.isoformat(),
+                "game": game_payload,
+            }
+        )
+
+    await db.commit()
+    return {
+        "saved_count": saved_count,
+        "already_saved_count": already_saved_count,
+        "kept_existing_daily_count": kept_existing_daily_count,
+        "results": results,
+    }
+
+
+@router.get("/games", status_code=200)
+async def get_my_guess_games(
+    day: Optional[date] = Query(default=None),
+    game_kind: Optional[Literal["daily", "rodeo", "showdown"]] = Query(default=None),
+    include_answers: bool = Query(default=True),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read the authenticated user's synced games for a day plus account Daily streak."""
+    uid = int(current_user.id)
+    anchor_today = today_pt()
+    target_day = day or anchor_today
+
+    stmt = select(GuessUserGame).where(
+        GuessUserGame.user_id == uid,
+        GuessUserGame.day_pt == target_day,
+    )
+    if game_kind is not None:
+        stmt = stmt.where(GuessUserGame.game_kind == game_kind)
+    stmt = stmt.order_by(GuessUserGame.completed_at.asc(), GuessUserGame.id.asc())
+
+    day_games = list((await db.scalars(stmt)).all())
+    answers_by_game: dict[int, list[GuessUserAnswer]] = {}
+    if include_answers and day_games:
+        answers_by_game = await _load_game_answers(
+            db,
+            user_id=uid,
+            game_ids=[int(g.id) for g in day_games],
+        )
+
+    serialized_games = [
+        _serialize_game(
+            game,
+            answers_by_game.get(int(game.id), []) if include_answers else None,
+        )
+        for game in day_games
+    ]
+    daily_game = next(
+        (g for g in serialized_games if g["game_kind"] == "daily"),
+        None,
+    )
+
+    daily_days = set(
+        (
+            await db.scalars(
+                select(GuessUserGame.day_pt)
+                .where(
+                    GuessUserGame.user_id == uid,
+                    GuessUserGame.game_kind == "daily",
+                )
+                .distinct()
+            )
+        ).all()
+    )
+
+    return {
+        "day_pt": target_day.isoformat(),
+        "daily_played": daily_game is not None,
+        "daily_game": daily_game,
+        "games": serialized_games,
+        "daily_days_played": len(daily_days),
+        "daily_streak": _compute_daily_streak(daily_days, anchor_day=anchor_today),
+    }
