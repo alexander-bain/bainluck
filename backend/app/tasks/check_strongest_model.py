@@ -299,7 +299,7 @@ async def run_check_strongest_model_updates_with_session(
         try:
             client = build_model_watch_anthropic_client()
         except FunScoutMissingKeyError:
-            logger.info("%s not set — skipping weekly model-list check", SCOUT_ANTHROPIC_API_KEY_ENV)
+            logger.info("Weekly model-list check skipped: required Anthropic key env var is not set")
             return {
                 "status": "skipped_no_anthropic_key",
                 "terminal": "skipped",
