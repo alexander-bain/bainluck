@@ -22,6 +22,7 @@ from typing import Any, Callable, Optional, Sequence
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models.models import Event, FuturesMarket, FuturesOutcome, GuessRodeoCard
@@ -320,6 +321,7 @@ async def refresh_guess_rodeo_cards_bank(
     markets = (
         await db.scalars(
             select(FuturesMarket)
+            .options(selectinload(FuturesMarket.sport))
             .where(
                 FuturesMarket.status.in_(("open",)),
                 or_(
@@ -397,6 +399,7 @@ async def refresh_guess_rodeo_cards_bank(
             if getattr(market, "event_id", None) is not None
             else None
         )
+        set_committed_value(market, "event", event)
         if _market_is_live_or_settling_soon(
             market, event, now=now, buffer=RODEO_NEXT_RUN_WINDOW
         ):
@@ -682,6 +685,7 @@ async def load_served_rodeo_cards(
 
     stmt = (
         select(GuessRodeoCard, FuturesMarket)
+        .options(selectinload(FuturesMarket.sport))
         .join(FuturesMarket, FuturesMarket.id == GuessRodeoCard.market_id)
         .where(
             GuessRodeoCard.active.is_(True),
@@ -761,6 +765,7 @@ async def load_served_rodeo_cards(
             if getattr(market, "event_id", None) is not None
             else None
         )
+        set_committed_value(market, "event", event)
         if _market_is_live_or_settling_soon(
             market, event, now=now, buffer=timedelta(0)
         ):

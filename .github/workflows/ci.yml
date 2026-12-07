@@ -3641,6 +3641,10 @@ jobs:
         id: db_14829_skipped_rerank_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-12612-pg-gates.sh rerank14829 tests/integration/test_ws_skipped_rerank_drain_pg_14829.py
+      - name: "#14977 Rodeo bank refresh and served load eager-load sport (real Postgres)"
+        id: db_14977_rodeo_bank_async_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-pg-junit-gate.sh --label rodeo14977 --junit /tmp/rodeo14977-junit.xml --log /tmp/rodeo14977.txt --expected 1 -- tests/integration/test_guess_rodeo_bank_async_pg_14977.py -v -rs -p no:cacheprovider
       - name: "#55-A shared tail 3 — provision the pinned retry-once plugin"
         id: db_004a_55a_shared_tail_retry_once_plugin_3
         if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
