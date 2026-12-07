@@ -114,6 +114,10 @@ _STAGE_PLAYOFFS_RE = re.compile(r"\bplayoffs?\b", re.I)
 _STAGE_FINAL_RE = re.compile(r"\bfinals?\b", re.I)
 _STAGE_CHAMPIONSHIP_RE = re.compile(r"\bchampionship\b", re.I)
 _CHAMPION_IN_MARKET_RE = re.compile(r"\bchampion(?:ship)?\b", re.I)
+_NAMED_TOURNAMENT_CHAMPIONSHIP_RE = re.compile(
+    r"\b(?:open|pga)\s+championship\b",
+    re.I,
+)
 _REASON_CONSEQUENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r",\s*(?:leading\s+to|resulting\s+in|causing|triggering|sparking)\b", re.I),
     re.compile(r"\bbecause\s+of\b", re.I),
@@ -482,6 +486,10 @@ def statement_faults(
 
 
 def _coerce_dt_year(value: Any) -> Optional[str]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if 2000 <= value <= 2099 else None
     if isinstance(value, datetime):
         return str(value.year)
     if isinstance(value, str) and value.strip():
@@ -498,6 +506,7 @@ def statement_market_faults(
     outcome_name: str = "",
     resolution_date: Any = None,
     event_commence_time: Any = None,
+    edition_year: Any = None,
     is_cumulative_date_ladder: bool = False,
 ) -> list[str]:
     """Check statement facts against its market/outcome inputs (#14919, 6:39 PM PT)."""
@@ -507,9 +516,9 @@ def statement_market_faults(
     source_text = f"{market_name or ''} {outcome_name or ''}".strip()
     faults: list[str] = []
 
-    # 1. Every year in the statement must come from the market, outcome, resolution date, or event date.
+    # 1. Every year in the statement must come from the market, outcome, edition year, resolution date, or event date.
     allowed_years = set(_YEAR_RE.findall(source_text))
-    for dt_val in (resolution_date, event_commence_time):
+    for dt_val in (edition_year, resolution_date, event_commence_time):
         yr = _coerce_dt_year(dt_val)
         if yr is not None:
             allowed_years.add(yr)
@@ -554,7 +563,10 @@ def statement_market_faults(
         faults.append("invented_stage")
     elif _STAGE_FINAL_RE.search(prompt_clean) and not _STAGE_FINAL_RE.search(source_text):
         faults.append("invented_stage")
-    elif _STAGE_CHAMPIONSHIP_RE.search(prompt_clean) and not _CHAMPION_IN_MARKET_RE.search(source_text):
+    elif (
+        _STAGE_CHAMPIONSHIP_RE.search(_NAMED_TOURNAMENT_CHAMPIONSHIP_RE.sub(" ", prompt_clean))
+        and not _CHAMPION_IN_MARKET_RE.search(source_text)
+    ):
         faults.append("invented_stage")
 
     # 6. No invented clause of reason or consequence.

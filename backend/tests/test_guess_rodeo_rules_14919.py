@@ -686,3 +686,76 @@ def test_title_colon_and_question_mark_allowed_only_when_verbatim_in_source_1491
         market_name="Will Who Framed Roger Rabbit? be re-released?",
         outcome_name="Yes",
     )
+
+
+def test_edition_year_and_named_golf_championship_14992():
+    """#14992: accept market edition_year and named golf championships without stage/year false positives."""
+    assert (
+        statement_market_faults(
+            "Rory McIlroy wins the 2027 Open Championship",
+            market_name="The Open Winner",
+            outcome_name="Rory McIlroy",
+            edition_year=2027,
+        )
+        == []
+    )
+    assert (
+        statement_market_faults(
+            "Rory McIlroy wins the Open Championship",
+            market_name="The Open Winner",
+            outcome_name="Rory McIlroy",
+            edition_year=2027,
+        )
+        == []
+    )
+    assert (
+        statement_market_faults(
+            "Rory McIlroy wins the Open",
+            market_name="The Open Winner",
+            outcome_name="Rory McIlroy",
+            edition_year=2027,
+        )
+        == []
+    )
+    assert statement_market_faults(
+        "Rory McIlroy wins the 2028 Open Championship",
+        market_name="The Open Winner",
+        outcome_name="Rory McIlroy",
+        edition_year=2027,
+    ) == ["invented_year"]
+
+    assert (
+        statement_market_faults(
+            "Scottie Scheffler wins the 2027 PGA Championship",
+            market_name="PGA Winner",
+            outcome_name="Scottie Scheffler",
+            edition_year="2027",
+        )
+        == []
+    )
+    assert statement_market_faults(
+        "Team Alpha wins the championship",
+        market_name="The Open Winner",
+        outcome_name="Team Alpha",
+        edition_year=2027,
+    ) == ["invented_stage"]
+
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.utils.guess_rodeo_bank import _market_edition_year
+
+    now = datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc)
+    odds_market = SimpleNamespace(
+        source="odds_api",
+        external_id="golf_the_open_winner",
+        market_metadata={
+            "odds_api_current_event": {
+                "scope": "current_quotes_only",
+                "sport_key": "golf_the_open_winner",
+                "event_id": "ev-open-2027",
+                "commence_time": "2027-07-15T06:00:00+00:00",
+                "polled_at": now.isoformat(),
+            }
+        },
+    )
+    assert _market_edition_year(odds_market, now=now) == "2027"

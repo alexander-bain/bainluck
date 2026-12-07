@@ -244,6 +244,25 @@ def _select_market_outcome(
     return None
 
 
+def _market_edition_year(market: FuturesMarket, *, now: datetime) -> Optional[str]:
+    """Return the verified anchor year for `odds_api` rows when fresh (#14992)."""
+    if (getattr(market, "source", "") or "").lower() != "odds_api":
+        return None
+    try:
+        from app.utils.futures_verified_title import read_odds_api_anchor  # noqa: PLC0415
+
+        anchor_read = read_odds_api_anchor(
+            getattr(market, "market_metadata", None),
+            getattr(market, "external_id", None),
+            now,
+        )
+        if isinstance(anchor_read, tuple):
+            return str(anchor_read[0].year)
+    except Exception:
+        return None
+    return None
+
+
 def _is_cumulative_date_ladder(
     market: FuturesMarket, outcomes: Sequence[FuturesOutcome]
 ) -> bool:
@@ -638,6 +657,7 @@ async def refresh_guess_rodeo_cards_bank(
         stock_sub = re.sub(r"\s+", " ", str(stock_cand.get("sub") or "").strip())
         is_cum_ladder = _is_cumulative_date_ladder(market, outcomes)
         ev_commence = getattr(event, "commence_time", None) if event is not None else None
+        ed_year = _market_edition_year(market, now=now)
         if statement_faults(
             stock_prompt,
             stock_sub,
@@ -649,6 +669,7 @@ async def refresh_guess_rodeo_cards_bank(
             outcome_name=str(selected.name or ""),
             resolution_date=getattr(market, "resolution_date", None),
             event_commence_time=ev_commence,
+            edition_year=ed_year,
             is_cumulative_date_ladder=is_cum_ladder,
         ):
             continue
@@ -774,6 +795,7 @@ async def refresh_guess_rodeo_cards_bank(
         tags = _card_tags_from_profile(profile)
         is_cum_ladder = _is_cumulative_date_ladder(market, outcomes)
         ev_commence = getattr(event, "commence_time", None) if event is not None else None
+        ed_year = _market_edition_year(market, now=now)
 
         if existing is not None:
             if (
@@ -790,6 +812,7 @@ async def refresh_guess_rodeo_cards_bank(
                     outcome_name=str(selected.name or ""),
                     resolution_date=getattr(market, "resolution_date", None),
                     event_commence_time=ev_commence,
+                    edition_year=ed_year,
                     is_cumulative_date_ladder=is_cum_ladder,
                 )
             ):
@@ -936,6 +959,7 @@ async def refresh_guess_rodeo_cards_bank(
                 outcome_name=cand["outcome_name"],
                 resolution_date=getattr(cand["market"], "resolution_date", None),
                 event_commence_time=ev_commence,
+                edition_year=_market_edition_year(cand["market"], now=now),
                 is_cumulative_date_ladder=cand["is_cum_ladder"],
             )
             if faults:
