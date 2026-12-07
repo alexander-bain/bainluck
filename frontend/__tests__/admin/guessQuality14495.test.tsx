@@ -29,6 +29,9 @@ describe("/admin/guess-quality page contracts (#14495)", () => {
     expect(src).toContain("ratings_available");
     expect(src).toContain("Ratings unavailable");
     expect(src).toContain('data-testid="ratings-unavailable-banner"');
+    expect(src).toContain("Stock cards");
+    expect(src).toContain("fallback_reason");
+    expect(src).toContain('data-testid="fallback-reason"');
 
     // Light mode design system invariant: no dark: utility classes or raw hex colors
     expect(src).not.toMatch(/\bdark:/);
