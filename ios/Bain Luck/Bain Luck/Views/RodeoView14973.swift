@@ -29,6 +29,14 @@ struct RodeoView14973: View {
                         cardPanel(card)
                     }
                     handicapScorecard
+                    if let numbersReadLine = vm.numbersReadLine {
+                        Text(numbersReadLine)
+                            .font(.footnote)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("rodeo14973.numbersRead")
+                    }
                 }
             }
             .padding(.horizontal, 16)

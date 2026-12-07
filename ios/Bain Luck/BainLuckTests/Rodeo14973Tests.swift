@@ -183,6 +183,28 @@ final class Rodeo14973Tests: XCTestCase {
         await emptyVM.loadBank()
         XCTAssertEqual(emptyVM.phase, .failed(RodeoCopy14973.notEnoughCardsMessage))
 
+        let successVM = RodeoViewModel14973(
+            cardsFetcher: {
+                RodeoCardsResponse14919(
+                    cards: self.makeCards(2),
+                    readAt: "2026-12-07T12:21:00Z",
+                    count: 2,
+                    byTopic: [:],
+                    minPercent: 5,
+                    maxPercent: 95,
+                    readyForSwitch: true
+                )
+            },
+            progressStore: RodeoProgressStore14973(defaults: defaults, key: "p_ok"),
+            seenStore: ShowdownSeenStore14973(defaults: defaults, key: "s_ok")
+        )
+        await successVM.loadBank()
+        XCTAssertEqual(successVM.phase, .guess)
+        XCTAssertEqual(
+            successVM.numbersReadLine,
+            "The numbers on these cards were read at 4:21 AM PT on Mon Dec 7."
+        )
+
         struct TestBoom: Error {}
         let failingVM = RodeoViewModel14973(
             cardsFetcher: { throw TestBoom() },
@@ -232,13 +254,14 @@ final class Rodeo14973Tests: XCTestCase {
             seenStore: seenStore,
             randomSource: { 0.999 },
             initialBank: deck,
-            initialGuess: 61
+            initialGuess: 61,
+            initialReadAt: "2026-12-07T12:21:00Z"
         )
         try renderAndVerify(
             view: RodeoView14973(vm: guessVM),
             fileName: "rodeo-guess-default-390.png",
             dynamicType: .large,
-            height: 1180,
+            height: 1280,
             expectedWords: [
                 "Oddly Fun Rodeo",
                 "This run",
@@ -248,6 +271,7 @@ final class Rodeo14973Tests: XCTestCase {
                 "61%",
                 "Lock it in",
                 "Pure Luck",
+                "The numbers on these cards were read at 4:21 AM PT on Mon Dec 7.",
             ],
             forbiddenWords: ["A prototype", "do not update"]
         )
@@ -255,7 +279,7 @@ final class Rodeo14973Tests: XCTestCase {
             view: RodeoView14973(vm: guessVM),
             fileName: "rodeo-guess-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 5500,
+            height: 5750,
             expectedWords: [
                 "Oddly Fun Rodeo",
                 "61%",
@@ -263,6 +287,7 @@ final class Rodeo14973Tests: XCTestCase {
                 "Your handicap",
                 "Pure Luck",
                 "Start over",
+                "4:21 AM PT on Mon Dec 7.",
             ],
             forbiddenWords: ["A prototype", "do not update"]
         )
@@ -272,7 +297,8 @@ final class Rodeo14973Tests: XCTestCase {
             progressStore: progressStore,
             seenStore: seenStore,
             randomSource: { 0.999 },
-            initialBank: deck
+            initialBank: deck,
+            initialReadAt: "2026-12-07T12:21:00Z"
         )
         revealSafeVM.setGuess(58) // answer 64 -> miss 6
         revealSafeVM.lockGuess()
@@ -280,30 +306,34 @@ final class Rodeo14973Tests: XCTestCase {
             view: RodeoView14973(vm: revealSafeVM),
             fileName: "rodeo-reveal-safe-default-390.png",
             dynamicType: .large,
-            height: 1220,
+            height: 1280,
             expectedWords: [
                 "World 64%",
                 "You 58%",
+                "Safe window: 44% to 84%",
                 "Safe. Off by 6 points.",
                 "Next card",
                 "Pure Luck",
+                "The numbers on these cards were read at 4:21 AM PT on Mon Dec 7.",
             ],
-            forbiddenWords: ["A prototype"]
+            forbiddenWords: ["A prototype", "44%–84%"]
         )
         try renderAndVerify(
             view: RodeoView14973(vm: revealSafeVM),
             fileName: "rodeo-reveal-safe-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 5900,
+            height: 6150,
             expectedWords: [
                 "World 64%",
                 "You 58%",
+                "Safe window: 44% to 84%",
                 "Safe.",
                 "Next card",
                 "Pure Luck",
                 "Start over",
+                "4:21 AM PT on Mon Dec 7.",
             ],
-            forbiddenWords: ["A prototype"]
+            forbiddenWords: ["A prototype", "44%–84%"]
         )
 
         // Ended reveal (fresh stores so card-1 is evaluated deterministically)
@@ -314,7 +344,8 @@ final class Rodeo14973Tests: XCTestCase {
             progressStore: endedProgressStore,
             seenStore: endedSeenStore,
             randomSource: { 0.999 },
-            initialBank: deck
+            initialBank: deck,
+            initialReadAt: "2026-12-07T12:21:00Z"
         )
         endedVM.setGuess(15) // answer 64 -> miss 49
         endedVM.lockGuess()
@@ -322,15 +353,17 @@ final class Rodeo14973Tests: XCTestCase {
             view: RodeoView14973(vm: endedVM),
             fileName: "rodeo-reveal-ended-default-390.png",
             dynamicType: .large,
-            height: 1240,
+            height: 1300,
             expectedWords: [
                 "World 64%",
                 "You 15%",
+                "Safe window: 44% to 84%",
                 "Off by 49 points.",
                 "Ride again",
                 "Start over",
+                "The numbers on these cards were read at 4:21 AM PT on Mon Dec 7.",
             ],
-            forbiddenWords: ["A prototype"]
+            forbiddenWords: ["A prototype", "44%–84%"]
         )
     }
 

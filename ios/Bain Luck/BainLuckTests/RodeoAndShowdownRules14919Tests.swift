@@ -409,4 +409,17 @@ final class RodeoAndShowdownRules14919Tests: XCTestCase {
         XCTAssertEqual(decoded.cards.map(\.id), ["srv-good-1"])
         XCTAssertEqual(decoded.cards.first?.topic, .sports)
     }
+
+    func testReadAtLabelFormatsPacificTimeEndingInPT() {
+        XCTAssertEqual(RodeoRules14919.readAtLabel("2026-12-07T08:05:00Z"), "12:05 AM PT on Mon Dec 7")
+        XCTAssertEqual(RodeoRules14919.readAtLabel("2026-07-04T19:30:00Z"), "12:30 PM PT on Sat Jul 4")
+        XCTAssertEqual(RodeoRules14919.readAtLabel("2026-12-07T12:21:00.123Z"), "4:21 AM PT on Mon Dec 7")
+        XCTAssertEqual(
+            RodeoRules14919.numbersReadSentence("2026-12-07T12:21:00Z"),
+            "The numbers on these cards were read at 4:21 AM PT on Mon Dec 7."
+        )
+        XCTAssertNil(RodeoRules14919.readAtLabel(nil))
+        XCTAssertNil(RodeoRules14919.readAtLabel("this morning"))
+        XCTAssertNil(RodeoRules14919.numbersReadSentence("bad"))
+    }
 }

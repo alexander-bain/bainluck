@@ -84,6 +84,11 @@ final class Showdown14973Tests: XCTestCase {
         await vm.loadBank()
         XCTAssertEqual(vm.phase, .setup)
         XCTAssertEqual(vm.bank.count, 14)
+        XCTAssertEqual(vm.readAt, "2026-12-07T07:00:00+00:00")
+        XCTAssertEqual(
+            vm.numbersReadLine,
+            "The numbers on these cards were read at 11:00 PM PT on Sun Dec 6."
+        )
     }
 
     func testLoadBankWithFewerThanTenCardsFailsGracefully() async {

@@ -18,7 +18,6 @@ nonisolated enum PlayDoorCopy14973 {
     static let rodeoLine = "Sliders, one after another. Stay within 20 points of the world's number and the run goes on. Your handicap is your average miss: lower is better."
     static let showdownTitle = "Play it with someone: Showdown"
     static let showdownLine = "Ten sliders, one phone, no clock. The lowest average miss wins."
-    static let rodeoComingSoonNote = "Rodeo is coming next."
 
     // Decision 674: A — exact website wording, nothing about saving runs or other devices.
     static let signInBadge = "Sign in"

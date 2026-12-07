@@ -464,11 +464,22 @@ struct ShowdownView14973: View {
     }
 
     private var privacyFooter: some View {
-        Text(ShowdownCopy14973.localDevicePrivacyNote)
-            .font(.footnote)
-            .foregroundStyle(DS.textSecondaryReadable)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 6) {
+            if let numbersReadLine = vm.numbersReadLine {
+                Text(numbersReadLine)
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.numbersRead")
+            }
+
+            Text(ShowdownCopy14973.localDevicePrivacyNote)
+                .font(.footnote)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var backLinkButton: some View {

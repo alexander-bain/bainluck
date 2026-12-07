@@ -66,6 +66,7 @@ final class RodeoViewModel14973: ObservableObject {
     @Published private(set) var best: Int
     @Published private(set) var run: Int
     @Published var guess: Int
+    @Published private(set) var readAt: String?
 
     private let cardsFetcher: CardsFetcher
     private let progressStore: RodeoProgressStore14973
@@ -81,7 +82,8 @@ final class RodeoViewModel14973: ObservableObject {
         randomSource: @escaping RandomSource = { Double.random(in: 0..<1) },
         initialBank: [RodeoCard14919]? = nil,
         initialPhase: RodeoPhase14973? = nil,
-        initialGuess: Int = RodeoRules14919.luckGuess
+        initialGuess: Int = RodeoRules14919.luckGuess,
+        initialReadAt: String? = nil
     ) {
         self.cardsFetcher = cardsFetcher
         self.progressStore = progressStore
@@ -94,6 +96,7 @@ final class RodeoViewModel14973: ObservableObject {
         self.seenIds = loadedSeenIds
         self.position = 0
         self.guess = min(99, max(1, initialGuess))
+        self.readAt = initialReadAt
 
         if let initialBank, !initialBank.isEmpty {
             let resumed = RodeoRules14919.resumeRodeo(
@@ -159,6 +162,10 @@ final class RodeoViewModel14973: ObservableObject {
         min(RodeoRules14919.handicapCards, plays.count)
     }
 
+    var numbersReadLine: String? {
+        RodeoRules14919.numbersReadSentence(readAt)
+    }
+
     // MARK: - Bank Loading
 
     @MainActor
@@ -194,6 +201,7 @@ final class RodeoViewModel14973: ObservableObject {
                 alsoSeenIds: seenIds
             )
             bank = response.cards
+            readAt = response.readAt
             order = resumed.order
             position = 0
             run = resumed.run

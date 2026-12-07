@@ -2184,12 +2184,7 @@ struct DailyGameTabHost12619: View {
                             #endif
                     },
                     rodeoDestination: {
-                        Text(PlayDoorCopy14973.rodeoComingSoonNote)
-                            .font(.body)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .padding()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(DS.surface.ignoresSafeArea())
+                        RodeoView14973()
                     },
                     showdownDestination: {
                         ShowdownView14973()

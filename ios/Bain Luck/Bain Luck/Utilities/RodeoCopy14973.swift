@@ -66,7 +66,7 @@ nonisolated enum RodeoCopy14973 {
     }
 
     static func windowRangeLabel(low: Int, high: Int) -> String {
-        "Safe window \(low)%–\(high)%"
+        "Safe window: \(low)% to \(high)%"
     }
 
     static func handicapSummaryPrefix(counted: Int) -> String {
