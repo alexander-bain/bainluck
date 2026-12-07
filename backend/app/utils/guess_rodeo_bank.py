@@ -39,6 +39,7 @@ from app.utils.discover_llm_view import get_discover_llm_view
 from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
 from app.utils.graded_card import rendered_percent as graded_rendered_percent
 from app.utils.guess_daily import MAX_OUTCOME_AGE, PT_TZ, SCHEDULE_PATH, _is_draft_edition
+from app.utils.guess_daily_writer import _extract_response_text
 from app.utils.guess_rodeo_rules import (
     RODEO_MAX_NEW_CARDS_PER_RUN,
     RODEO_MAX_PERCENT,
@@ -64,6 +65,7 @@ logger = logging.getLogger(__name__)
 
 RODEO_REFRESH_WALL_BUDGET_S: float = 90.0
 RODEO_NEXT_RUN_WINDOW: timedelta = timedelta(hours=2)
+RODEO_WRITER_MAX_OUTPUT_TOKENS: int = 4096
 DAILY_STOCK_TAG_SOURCE = "daily_stock"
 DEFAULT_MACHINE_CARD_SOURCE = "machine"
 PROPOSER_VERSION = 1
@@ -1132,12 +1134,12 @@ async def refresh_guess_rodeo_cards_bank(
                 result = complete_chat_detailed(
                     "guess_rodeo_writer",
                     client,
-                    max_output_tokens=240,
+                    max_output_tokens=RODEO_WRITER_MAX_OUTPUT_TOKENS,
                     temperature=0.1,
                     messages=[{"role": "user", "content": prompt_text}],
                     response_format={"type": "json_object"},
                 )
-                content = result.response.choices[0].message.content or "{}"
+                content = _extract_response_text(result.response) or "{}"
                 card_prompt, card_sub, sub_sources, is_skip, skip_reason = _parse_writer_proposal(content)
             except SoftTimeLimitExceeded:
                 soft_limit_hit = True

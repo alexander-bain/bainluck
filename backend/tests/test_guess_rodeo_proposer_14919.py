@@ -167,15 +167,16 @@ def _fake_client(responder, db, call_counter: list[str] | None = None):
         if call_counter is not None:
             call_counter.append(msg)
         return SimpleNamespace(
-            choices=[
+            content=[
                 SimpleNamespace(
-                    message=SimpleNamespace(content=json.dumps(responder(msg)))
+                    type="text",
+                    text=json.dumps(responder(msg)),
                 )
             ],
-            usage=SimpleNamespace(prompt_tokens=120, completion_tokens=45),
+            usage=SimpleNamespace(input_tokens=120, output_tokens=45),
         )
 
-    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_create)))
+    return SimpleNamespace(messages=SimpleNamespace(create=_create))
 
 
 def test_rodeo_sub_label_faults_and_subject_screen_call_179():
@@ -542,3 +543,45 @@ async def test_pre_proposer_reproposal_and_door_rejections_call_179_fixes():
     finally:
         set_ledger(None)
         sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_rodeo_writer_uses_strongest_model_and_anthropic_client(monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock, patch
+
+    from app.services.llm_models import MODELS, STRONGEST_MODEL, chat_request_kwargs, default_model_for_task
+    from app.tasks import guess_daily as tasks_guess_daily
+    from app.utils import guess_daily_writer
+
+    assert default_model_for_task("guess_rodeo_writer") == STRONGEST_MODEL
+    kwargs = chat_request_kwargs(
+        "guess_rodeo_writer",
+        max_output_tokens=bank_mod.RODEO_WRITER_MAX_OUTPUT_TOKENS,
+        temperature=0.1,
+    )
+    assert kwargs["model"] == STRONGEST_MODEL
+    assert kwargs["max_tokens"] == bank_mod.RODEO_WRITER_MAX_OUTPUT_TOKENS
+    assert kwargs["output_config"] == {"effort": MODELS[STRONGEST_MODEL].effort}
+    assert "temperature" not in kwargs
+
+    marker_client = object()
+    captured: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield "fake-db"
+
+    async def _fake_refresh(db, *, now_utc, client, max_per_topic, max_new_cards):
+        captured["db"] = db
+        captured["client"] = client
+        return {"terminal": "complete", "reason": "ok"}
+
+    monkeypatch.setattr(guess_daily_writer, "build_writer_anthropic_client", lambda: marker_client)
+    monkeypatch.setattr(tasks_guess_daily, "get_task_session", _fake_session)
+    with patch("app.utils.guess_rodeo_bank.refresh_guess_rodeo_cards_bank", side_effect=_fake_refresh):
+        res = await tasks_guess_daily.run_refresh_guess_rodeo_cards(
+            now_utc=datetime(2025, 11, 15, 22, 0, tzinfo=timezone.utc)
+        )
+    assert res == {"terminal": "complete", "reason": "ok"}
+    assert captured["client"] is marker_client

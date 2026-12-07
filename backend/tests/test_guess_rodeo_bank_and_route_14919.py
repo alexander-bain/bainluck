@@ -203,13 +203,13 @@ class _FakeCompletions:
         self.calls.append({"messages": kwargs["messages"], "user": user_msg})
         payload = self._responder(user_msg)
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
-            usage=SimpleNamespace(prompt_tokens=80, completion_tokens=20),
+            content=[SimpleNamespace(type="text", text=json.dumps(payload))],
+            usage=SimpleNamespace(input_tokens=80, output_tokens=20),
         )
 
 
 def _fake_client(responder, db):
-    return SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions(responder, db)))
+    return SimpleNamespace(messages=_FakeCompletions(responder, db))
 
 
 @pytest.mark.asyncio
@@ -376,19 +376,18 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
                 if self.attempt == 1:
                     raise RuntimeError("transient timeout")
                 return SimpleNamespace(
-                    choices=[
+                    content=[
                         SimpleNamespace(
-                            message=SimpleNamespace(
-                                content=json.dumps(
-                                    {"prompt": "SpaceX lands Starship on orbit", "sub": "SpaceX tests Starship hardware toward orbital flight."}
-                                )
-                            )
+                            type="text",
+                            text=json.dumps(
+                                {"prompt": "SpaceX lands Starship on orbit", "sub": "SpaceX tests Starship hardware toward orbital flight."}
+                            ),
                         )
                     ],
-                    usage=SimpleNamespace(prompt_tokens=60, completion_tokens=15),
+                    usage=SimpleNamespace(input_tokens=60, output_tokens=15),
                 )
 
-        flaky_cli = SimpleNamespace(chat=SimpleNamespace(completions=_FlakyCompletions()))
+        flaky_cli = SimpleNamespace(messages=_FlakyCompletions())
         summary_err = await refresh_guess_rodeo_cards_bank(
             db, now_utc=now, client=flaky_cli, max_per_topic=2
         )
@@ -614,22 +613,21 @@ async def test_refresh_catches_soft_time_limit_outside_llm_errors_and_exits_part
                 if self.calls == 2:
                     raise SoftTimeLimitExceeded()
                 return SimpleNamespace(
-                    choices=[
+                    content=[
                         SimpleNamespace(
-                            message=SimpleNamespace(
-                                content=json.dumps(
-                                    {
-                                        "prompt": f"Outcome {self.calls} resolves cleanly",
-                                        "sub": "Settlement follows official event reporting.",
-                                    }
-                                )
-                            )
+                            type="text",
+                            text=json.dumps(
+                                {
+                                    "prompt": f"Outcome {self.calls} resolves cleanly",
+                                    "sub": "Settlement follows official event reporting.",
+                                }
+                            ),
                         )
                     ],
-                    usage=SimpleNamespace(prompt_tokens=60, completion_tokens=15),
+                    usage=SimpleNamespace(input_tokens=60, output_tokens=15),
                 )
 
-        soft_cli = SimpleNamespace(chat=SimpleNamespace(completions=_SoftLimitCompletions()))
+        soft_cli = SimpleNamespace(messages=_SoftLimitCompletions())
         summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=soft_cli)
         assert summary["llm_calls"] == 2  # Never attempted 3rd card after SoftTimeLimitExceeded
         assert summary["cards_written_new"] == 1
