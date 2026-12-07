@@ -123,6 +123,9 @@ struct DailyGameView12619: View {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             stepStrip(pack: pack)
+                            if let scoreboard = vm.inPlayScoreboard {
+                                inPlayScoreboardBar(scoreboard)
+                            }
                             clockBanner
                             cardPlaySection(card: card, pack: pack)
                             if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
@@ -138,6 +141,9 @@ struct DailyGameView12619: View {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
                             stepStrip(pack: pack)
+                            if let scoreboard = vm.inPlayScoreboard {
+                                inPlayScoreboardBar(scoreboard)
+                            }
                             cardRevealSection(card: card, pack: pack, reveal: reveal)
                         }
                     }
@@ -148,6 +154,9 @@ struct DailyGameView12619: View {
                     dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
                             headerSection(pack: pack)
+                            if let scoreboard = vm.inPlayScoreboard {
+                                inPlayScoreboardBar(scoreboard)
+                            }
                             stepCompleteSection(pack: pack, stepIndex: stepIndex)
                         }
                     }
@@ -371,6 +380,85 @@ struct DailyGameView12619: View {
         )
     }
 
+    // MARK: - In-Play Scoreboard (`#14822` Row A9 / Decision `670: A`)
+
+    @ViewBuilder
+    private func inPlayScoreboardBar(_ snapshot: DailyGameInPlayScoreboardA9) -> some View {
+        let playerText = Text(DailyGameCopy12619.inPlayPlayerScoreText(snapshot.playerPoints))
+            .font(.subheadline.weight(.heavy).monospacedDigit())
+            .foregroundStyle(DS.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("dailyGame.inPlayScoreboard.you")
+
+        let pureLuckText = Text(DailyGameCopy12619.inPlayPureLuckScoreText(snapshot.pureLuckPoints))
+            .font(.subheadline.weight(.bold).monospacedDigit())
+            .foregroundStyle(DS.textSecondaryReadable)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("dailyGame.inPlayScoreboard.pureLuck")
+
+        let chanceBadge = snapshot.winChanceLabel.map { label in
+            Text(label)
+                .font(.caption.weight(.heavy).monospacedDigit())
+                .foregroundStyle(DS.blueReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(DS.blueReadable.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
+                .accessibilityIdentifier("dailyGame.inPlayScoreboard.chance")
+        }
+
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    playerText
+                    pureLuckText
+                    if let chanceBadge {
+                        chanceBadge
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        playerText
+                        Text("·")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                        pureLuckText
+                        Spacer(minLength: 8)
+                        if let chanceBadge {
+                            chanceBadge
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            playerText
+                            Text("·")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            pureLuckText
+                        }
+                        if let chanceBadge {
+                            chanceBadge
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dailyGame.inPlayScoreboard")
+    }
+
     // MARK: - 30s Clock (`570: A`)
 
     private var clockBanner: some View {
@@ -432,6 +520,7 @@ struct DailyGameView12619: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(DS.border, lineWidth: 1)
         )
+        .accessibilityIdentifier("dailyGame.clockBanner")
     }
 
     // MARK: - Card In Play
@@ -771,18 +860,30 @@ struct DailyGameView12619: View {
                     .clipShape(Capsule())
             }
 
-            HStack {
-                Text(isExact ? DailyGameCopy12619.correctHeading : DailyGameCopy12619.lockedHeading)
-                    .font(.headline)
-                    .foregroundStyle(DS.textPrimary)
-                Spacer()
-                Text(DailyGameCopy12619.pointsEarnedBadge(reveal.points))
-                    .font(.subheadline.weight(.heavy).monospacedDigit())
-                    .foregroundStyle(reveal.points > 0 ? DS.greenReadable : DS.textSecondaryReadable)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background((reveal.points > 0 ? DS.greenReadable : DS.textMuted).opacity(0.14))
-                    .clipShape(Capsule())
+            let revealTitle = Text(isExact ? DailyGameCopy12619.correctHeading : DailyGameCopy12619.lockedHeading)
+                .font(.headline)
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            let pointsBadge = Text(DailyGameCopy12619.pointsEarnedBadge(reveal.points))
+                .font(.subheadline.weight(.heavy).monospacedDigit())
+                .foregroundStyle(reveal.points > 0 ? DS.greenReadable : DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background((reveal.points > 0 ? DS.greenReadable : DS.textMuted).opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    revealTitle
+                    pointsBadge
+                }
+            } else {
+                HStack {
+                    revealTitle
+                    Spacer()
+                    pointsBadge
+                }
             }
 
             Text(DailyGameCopy12619.worldAnswerSummary(DailyGameScoring12619.answerSummaryText(for: card)))
@@ -915,6 +1016,7 @@ struct DailyGameView12619: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(DS.border, lineWidth: 1)
         )
+        .accessibilityIdentifier("dailyGame.clockBanner")
         .accessibilityIdentifier("dailyGame12619.betCheckCard")
     }
 
