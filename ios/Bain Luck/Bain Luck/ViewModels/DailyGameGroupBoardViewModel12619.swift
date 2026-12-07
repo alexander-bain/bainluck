@@ -149,6 +149,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         store.saveKeptGroupCode(groupCode)
         if store.hasSubmitted(groupCode: groupCode, dayPT: dayPT) {
             store.saveBoardName(cleanedName)
+            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: cleanedName)
             submissionError = nil
             return (true, false)
         }
@@ -163,13 +164,83 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         )
         if ok {
             store.saveBoardName(cleanedName)
-            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT)
+            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: cleanedName)
             return (true, false)
         }
         if !lastSubmitWasNameRefusal {
             store.saveBoardName(cleanedName)
         }
         return (false, lastSubmitWasNameRefusal)
+    }
+
+    /// Automatically posts today's finished Daily score with no user tap (`#15024` promise 2).
+    /// Resolves `explicit boardName -> signedInGivenName -> stable device "Player XXXX"` and retries
+    /// once with a fresh `"Player XXXX"` if an auto-generated default hits a `409` duplicate collision.
+    @discardableResult
+    func autoAddFinishedScore(
+        dayPT: String,
+        answers: [Int],
+        stepTimes: [Int],
+        incomingGroupCode: String?,
+        signedInGivenName: String?,
+        store: DailyGameGroupStore12619,
+        codeGenerator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
+        playerNumberGenerator: () -> Int = { Int.random(in: 1000...9999) }
+    ) async -> (groupCode: String, nickname: String, posted: Bool) {
+        if let incomingGroupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(incomingGroupCode) {
+            store.saveKeptGroupCode(incomingGroupCode)
+        }
+        let code = (incomingGroupCode.flatMap { DailyGameGroupBoardLogic12619.isValidGroupCode($0) ? $0 : nil })
+            ?? store.ensureKeptGroupCode(generator: codeGenerator)
+
+        if store.hasSubmitted(groupCode: code, dayPT: dayPT) {
+            let existingNickname = store.submittedNickname(groupCode: code, dayPT: dayPT)
+                ?? store.effectiveBoardName(signedInGivenName: signedInGivenName, generator: playerNumberGenerator)
+            if case .idle = state {
+                await load(groupCode: code, day: dayPT)
+            } else if case .loaded(let loaded) = state, loaded.groupCode != code {
+                await load(groupCode: code, day: dayPT)
+            }
+            return (code, existingNickname, true)
+        }
+
+        let explicitName = store.boardName
+        let signedInName = DailyGameChallengeLink639A.cleanNickname(signedInGivenName)
+        let usingGeneratedDefault = (explicitName == nil && signedInName == nil)
+        var nickname = store.effectiveBoardName(
+            signedInGivenName: signedInGivenName,
+            generator: playerNumberGenerator
+        )
+
+        var ok = await submit(
+            groupCode: code,
+            submission: DailyGameGroupEntrySubmission12619(
+                day: dayPT,
+                nickname: nickname,
+                answers: answers,
+                stepTimes: stepTimes
+            )
+        )
+        if !ok && lastSubmitWasNameRefusal && usingGeneratedDefault {
+            nickname = store.regenerateDefaultPlayerName(
+                excluding: nickname,
+                generator: playerNumberGenerator
+            )
+            ok = await submit(
+                groupCode: code,
+                submission: DailyGameGroupEntrySubmission12619(
+                    day: dayPT,
+                    nickname: nickname,
+                    answers: answers,
+                    stepTimes: stepTimes
+                )
+            )
+        }
+        if ok {
+            store.recordSubmitted(groupCode: code, dayPT: dayPT, nickname: nickname)
+            return (code, nickname, true)
+        }
+        return (code, nickname, false)
     }
 
     func clearSubmissionError() {
