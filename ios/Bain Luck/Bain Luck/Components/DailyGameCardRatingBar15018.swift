@@ -86,6 +86,7 @@ struct DailyGameCardRatingBar15018: View {
             : DailyGameCopy12619.cardRatingDownAccessibilityLabel
 
         Button {
+            guard !isLocked else { return }
             Task {
                 await controller.submitVote(day: day, cardId: cardId, vote: vote)
             }
@@ -102,7 +103,8 @@ struct DailyGameCardRatingBar15018: View {
                 )
         }
         .buttonStyle(.plain)
-        .disabled(isLocked)
+        // Keep the chosen thumb at full-strength readable blue; SwiftUI's `.disabled` dims button labels.
+        .allowsHitTesting(!isLocked)
         .opacity(lockedOther ? 0.45 : 1.0)
         .accessibilityLabel(a11yLabel)
         .accessibilityValue(isSelected ? "Selected" : "")

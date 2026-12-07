@@ -194,6 +194,9 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         for s in strings {
             XCTAssertFalse(s.contains("—"), "Long dash found in: \(s)")
         }
+        XCTAssertEqual(DailyGameCopy12619.cardRatingPrompt, "Was this a good card?")
+        XCTAssertEqual(DailyGameCopy12619.cardRatingUpAccessibilityLabel, "Good card")
+        XCTAssertEqual(DailyGameCopy12619.cardRatingDownAccessibilityLabel, "Not a good card")
         XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.unknownSubject), "Didn't know the subject")
         XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.tooObvious), "Too obvious")
         XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.confusing), "Confusing")
