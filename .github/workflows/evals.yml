@@ -1,17 +1,10 @@
-name: Evals (Off-Prod Public Pool)
+name: Evals (Off-Prod Public Pool Smoke)
 
 on:
   schedule:
     - cron: "0 16 * * 1"
   workflow_dispatch:
     inputs:
-      mode:
-        description: "smoke (1 call per stage, lesson 524) or levels"
-        type: choice
-        options:
-          - smoke
-          - levels
-        default: smoke
       ref:
         description: "Git ref/SHA to evaluate (defaults to workflow ref)"
         type: string
@@ -20,26 +13,13 @@ on:
         description: "Optional target YYYY-MM-DD"
         type: string
         default: ""
-      levels:
-        description: "Comma-separated levels for levels mode"
-        type: string
-        default: "level1,level2"
-      cards:
-        description: "Card count for levels mode"
-        type: string
-        default: "15"
-      post_issue:
-        description: "Post levels table to #14971 when true"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: evals-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-pool:
@@ -56,8 +36,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install minimal eval runner deps
-        run: python3 -m pip install --no-cache-dir anthropic httpx pydantic pyyaml
+      - name: Install pinned backend dependencies
+        run: python3 -m pip install --no-cache-dir -r backend/requirements.txt
 
       - name: Build saved public market-facts pool
         env:
@@ -78,10 +58,10 @@ jobs:
           retention-days: 7
 
   stage-smoke:
-    name: Stage Smoke (1 Small Call Each, Lesson 524)
+    name: Stage Smoke (Real Choose + 1 Step Write, Lesson 524)
     needs: build-pool
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,10 +77,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install minimal eval runner deps
-        run: python3 -m pip install --no-cache-dir anthropic httpx pydantic pyyaml
+      - name: Install pinned backend dependencies
+        run: python3 -m pip install --no-cache-dir -r backend/requirements.txt
 
-      - name: Run 1 small real call per stage on saved public pool
+      - name: Run real choose + single-step write on saved public pool
         env:
           EVALS_ANTHROPIC_API_KEY: ${{ secrets.EVALS_ANTHROPIC_API_KEY }}
           TARGET_DAY: ${{ inputs.day }}
@@ -110,59 +90,3 @@ jobs:
             args+=(--day "$TARGET_DAY")
           fi
           python3 backend/scripts/evals/guess_daily_eval_runner.py "${args[@]}"
-
-  levels-eval:
-    name: Levels Eval Pass
-    needs: stage-smoke
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'levels' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || github.ref }}
-          fetch-depth: 1
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: evals-public-pool
-          path: /tmp
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install minimal eval runner deps
-        run: python3 -m pip install --no-cache-dir anthropic httpx pydantic pyyaml
-
-      - name: Run levels eval against saved public pool
-        env:
-          EVALS_ANTHROPIC_API_KEY: ${{ secrets.EVALS_ANTHROPIC_API_KEY }}
-          TARGET_DAY: ${{ inputs.day }}
-          EVAL_LEVELS: ${{ inputs.levels }}
-          EVAL_CARDS: ${{ inputs.cards }}
-        run: |
-          args=(--mode levels --pool /tmp/evals-public-pool.json --levels "${EVAL_LEVELS:-level1,level2}" --cards "${EVAL_CARDS:-15}" --out-table /tmp/evals-levels-table.md)
-          if [ -n "$TARGET_DAY" ]; then
-            args+=(--day "$TARGET_DAY")
-          fi
-          python3 backend/scripts/evals/guess_daily_eval_runner.py "${args[@]}"
-
-      - name: Upload levels table artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: evals-levels-table
-          path: /tmp/evals-levels-table.md
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Post levels table to #14971 when enabled
-        env:
-          POST_ISSUE: ${{ inputs.post_issue }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$POST_ISSUE" = "true" ] && [ -s /tmp/evals-levels-table.md ]; then
-            gh issue comment 14971 --repo "${{ github.repository }}" --body-file /tmp/evals-levels-table.md
-          else
-            echo "Skipping issue comment (post_issue=$POST_ISSUE)."
-          fi

@@ -1,21 +1,24 @@
-"""Off-production public-pool builder + smoke/levels runner for /guess Daily evals (#14971, Decision 690: A).
+"""Off-production public-pool builder & Call 187 stage-smoke runner (Decision 690: A, lesson 524).
 
 Reads ONLY public unauthenticated market endpoints (never production DB, never
 admin routes, never production secrets) at <= 1 request per 9 seconds, saves the
-pool as JSON (for Actions artifact upload), and runs either:
-- ``--mode smoke`` (lesson 524 first job): one small real call of Stage 1
-  (`choose`) and Stage 2 (`write`) printing only stop_reason, output_tokens,
-  answer_chars, and seconds.
-- ``--mode levels``: runs requested writer levels on the saved public pool and
-  formats a Markdown summary table (never printing any API key or secret).
+pool as JSON (for Actions artifact upload), and runs ``--mode smoke`` using the
+nightly writer's own ``_build_choose_messages`` / ``_build_writer_messages`` and
+``complete_chat_detailed`` pipeline:
+- Stage 1 (``choose``): full saved pool, ``CHOOSE_MAX_OUTPUT_TOKENS``, ``max``
+  effort with at most 1 retry at ``high`` on empty cutoff.
+- Stage 2 (``write``): ONE step only on its planned markets, step room from
+  ``WRITER_STEP_MAX_OUTPUT_TOKENS``, at most 1 retry at ``high`` on empty cutoff.
+
+Prints one ``guess_daily_writer_call`` line per call (never any cost or secret).
 """
 
 from __future__ import annotations
 
 import argparse
 from datetime import date, datetime, timedelta, timezone
-import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 import sys
@@ -26,18 +29,22 @@ from urllib.parse import urlparse
 import httpx
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-_LLM_MODELS_PATH = REPO_ROOT / "backend" / "app" / "services" / "llm_models.py"
-_spec = importlib.util.spec_from_file_location("eval_llm_models", _LLM_MODELS_PATH)
-assert _spec is not None and _spec.loader is not None
-_llm_models = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = _llm_models
-_spec.loader.exec_module(_llm_models)
+BACKEND_DIR = REPO_ROOT / "backend"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
-CLAUDE_OPUS_MODEL = _llm_models.CLAUDE_OPUS_MODEL
-CLAUDE_SONNET_MODEL = _llm_models.CLAUDE_SONNET_MODEL
-MODELS = _llm_models.MODELS
-STRONGEST_MODEL = _llm_models.STRONGEST_MODEL
-estimate_cost_usd = _llm_models.estimate_cost_usd
+from app.services import llm_request  # noqa: E402
+from app.services.llm_models import MODELS, _UNSET, resolve_model  # noqa: E402
+from app.services.llm_request import (  # noqa: E402
+    JobBudget,
+    LLMCallRefused,
+    MemoryBudgetLedger,
+    complete_chat_detailed,
+    set_ledger,
+)
+from app.utils import guess_daily_writer as gw  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PUBLIC_API_BASE = "https://api.bainluck.com"
 DEFAULT_PUBLIC_POLL_INTERVAL_SECONDS = 9.0
@@ -50,8 +57,10 @@ DEFAULT_PUBLIC_CATEGORIES: tuple[Optional[str], ...] = (
     "tech",
 )
 EVALS_ANTHROPIC_API_KEY_ENV = "EVALS_ANTHROPIC_API_KEY"
-SMOKE_MAX_OUTPUT_TOKENS = 1024
+_MISSING_SMOKE_KEY_MSG = "EVALS_ANTHROPIC_API_KEY is not set; skipping live eval smoke calls."
 _FORBIDDEN_PATH_TOKENS = ("/admin", "/api/admin", "/internal", "/debug")
+_SMOKE_DAILY_LEDGER_CAP_USD = 25.00
+_SMOKE_INPUT_TOKEN_ALLOWANCE = 120_000
 _STARS_HINTS = (
     "entertainment",
     "oscar",
@@ -107,7 +116,7 @@ def classify_public_topic(name: str, category: str) -> str:
 
 
 def normalize_public_browse_item(item: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-    """Convert one public `/api/futures/browse` item into a candidate dict."""
+    """Convert one public `/api/futures/browse` item into a candidate stub."""
     raw_id = item.get("id")
     if not isinstance(raw_id, int):
         return None
@@ -198,215 +207,300 @@ def build_public_pool(
     }
 
 
-def _default_smoke_slice(candidates: Sequence[Mapping[str, Any]], max_items: int = 9) -> list[dict[str, Any]]:
-    by_topic: dict[str, list[dict[str, Any]]] = {"Sports": [], "Stars": [], "Odd stuff": []}
-    for cand in candidates:
-        topic = str(cand.get("t") or "Odd stuff")
-        bucket = by_topic.setdefault(topic, [])
-        if len(bucket) < 3:
-            bucket.append(dict(cand))
-    sliced: list[dict[str, Any]] = []
-    for topic in ("Sports", "Stars", "Odd stuff"):
-        sliced.extend(by_topic.get(topic, []))
-    if len(sliced) < max_items:
-        used = {int(c["id"]) for c in sliced if isinstance(c.get("id"), int)}
-        for cand in candidates:
-            if cand.get("id") not in used:
-                sliced.append(dict(cand))
-            if len(sliced) >= max_items:
-                break
-    return sliced[:max_items]
-
-
-def _extract_response_metrics(resp: Any, elapsed_s: float, stage: str, model_id: str) -> dict[str, Any]:
-    usage = getattr(resp, "usage", None)
-    input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
-    output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
-    blocks = getattr(resp, "content", None) or []
-    answer_parts: list[str] = []
-    for block in blocks:
-        if getattr(block, "type", None) == "text":
-            answer_parts.append(str(getattr(block, "text", "") or ""))
-    answer_text = "".join(answer_parts).strip()
-    stop_reason = str(getattr(resp, "stop_reason", "") or "unknown")
-    cost = estimate_cost_usd(model_id, usage)
-    return {
-        "stage": stage,
-        "model": model_id,
-        "stop_reason": stop_reason,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "answer_chars": len(answer_text),
-        "seconds": round(elapsed_s, 3),
-        "cost_usd": round(cost, 4) if cost is not None else None,
-    }
-
-
-_MISSING_SMOKE_KEY_MSG = "EVALS_ANTHROPIC_API_KEY is not set; skipping live eval smoke calls."
-_MISSING_LEVELS_KEY_MSG = "EVALS_ANTHROPIC_API_KEY is not set; skipping live levels eval run."
-
-
 def _build_anthropic_client() -> Any:
+    """Build an Anthropic client with production timeouts from ``EVALS_ANTHROPIC_API_KEY``."""
     import anthropic
 
     secret_val = (os.getenv(EVALS_ANTHROPIC_API_KEY_ENV) or "").strip()
     if not secret_val:
         return None
-    return anthropic.Anthropic(api_key=secret_val, timeout=180.0, max_retries=0)
+    http_lib = gw._anthropic_http_lib()
+    return anthropic.Anthropic(
+        api_key=secret_val,
+        timeout=http_lib.Timeout(
+            timeout=gw.WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS,
+            connect=30.0,
+            read=gw.WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS,
+            write=60.0,
+            pool=60.0,
+        ),
+        max_retries=0,
+    )
 
 
-def _smoke_stage_request(
-    client: Any,
+def _format_writer_call_line(
+    target_day: date,
     *,
-    model_id: str,
+    stage: str,
+    step: str,
+    model: str,
     effort: Optional[str],
-    system_prompt: str,
-    user_payload: Mapping[str, Any],
-    max_tokens: int = SMOKE_MAX_OUTPUT_TOKENS,
-) -> Any:
-    kwargs: dict[str, Any] = {
-        "model": model_id,
-        "max_tokens": int(max_tokens),
-        "system": system_prompt,
-        "messages": [
-            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=True, separators=(",", ":"))}
-        ],
-    }
-    if effort:
-        kwargs["output_config"] = {"effort": effort}
-    return client.messages.create(**kwargs)
+    input_tokens: int,
+    output_tokens: int,
+    thinking_chars: int,
+    answer_chars: int,
+    elapsed_seconds: float,
+    stop_reason: Optional[str],
+) -> str:
+    """Emit via the writer's own ``_log_writer_call`` and return the matching stdout line (no cost)."""
+    gw._log_writer_call(
+        target_day,
+        stage=stage,
+        step=step,
+        model=model,
+        effort=effort,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        thinking_chars=thinking_chars,
+        answer_chars=answer_chars,
+        elapsed_seconds=elapsed_seconds,
+        stop_reason=stop_reason,
+    )
+    return (
+        f"guess_daily_writer_call day={target_day.isoformat()} stage={stage} step={step} "
+        f"model={model} effort={effort or 'none'} input_tokens={input_tokens} output_tokens={output_tokens} "
+        f"thinking_chars={thinking_chars} answer_chars={answer_chars} "
+        f"seconds={round(max(0.0, elapsed_seconds), 3):.3f} stop_reason={stop_reason or 'unknown'}"
+    )
+
+
+def _smoke_token_ceiling(target_step: str) -> int:
+    """Bound smoke tokens to 2x choose + 2x single-step write rooms plus prompt headroom."""
+    step_room = gw.WRITER_STEP_MAX_OUTPUT_TOKENS.get(target_step, gw.WRITER_MAX_OUTPUT_TOKENS)
+    return gw.CHOOSE_MAX_OUTPUT_TOKENS * 2 + step_room * 2 + _SMOKE_INPUT_TOKEN_ALLOWANCE
 
 
 def run_smoke_mode(
     pool: Mapping[str, Any],
     *,
+    step: str = "easy",
     client: Any = None,
-    max_tokens: int = SMOKE_MAX_OUTPUT_TOKENS,
+    call_day: Optional[date] = None,
 ) -> tuple[int, list[dict[str, Any]], str]:
-    """Run one small real call of Stage 1 (`choose`) and Stage 2 (`write`) per lesson 524."""
+    """Run real Stage-1 ``choose`` (full pool) and ONE Stage-2 ``write`` step through writer helpers."""
     anth_client = client if client is not None else _build_anthropic_client()
     if anth_client is None:
         return 0, [], _MISSING_SMOKE_KEY_MSG
-    candidates = _default_smoke_slice(pool.get("candidates") or [])
+
+    candidates = [dict(c) for c in (pool.get("candidates") or ()) if isinstance(c, Mapping)]
     if not candidates:
         return 1, [], "Saved public pool contains 0 candidates; cannot run smoke stage calls."
 
-    target_day = str(pool.get("target_day") or "")
-    model_id = STRONGEST_MODEL
-    spec = MODELS.get(model_id)
-    effort = spec.effort if spec and spec.effort else None
-
-    t0 = time.monotonic()
-    choose_resp = _smoke_stage_request(
-        anth_client,
-        model_id=model_id,
-        effort=effort,
-        system_prompt='Return compact JSON ONLY: {"easy":[{"market_ids":[...]}]}. Select 2 easy markets.',
-        user_payload={"target_day": target_day, "candidates": candidates},
-        max_tokens=max_tokens,
+    target_day_str = str(pool.get("target_day") or "").strip()
+    target_day = (
+        date.fromisoformat(target_day_str)
+        if target_day_str
+        else (datetime.now(timezone.utc).date() + timedelta(days=1))
     )
-    choose_metrics = _extract_response_metrics(
-        choose_resp, time.monotonic() - t0, "choose", model_id
-    )
+    today_date = call_day or datetime.now(timezone.utc).date()
+    step_cycle = ("easy", "medium", "hard")
+    target_step = step if step in step_cycle else "easy"
 
-    write_slice = candidates[:2]
-    t1 = time.monotonic()
-    write_resp = _smoke_stage_request(
-        anth_client,
-        model_id=model_id,
-        effort=effort,
-        system_prompt='Return compact JSON ONLY: {"cards":[...]}. Write 1 easy card grounded in the candidates.',
-        user_payload={"target_day": target_day, "step": "easy", "candidates": write_slice},
-        max_tokens=max_tokens,
-    )
-    write_metrics = _extract_response_metrics(
-        write_resp, time.monotonic() - t1, "write", model_id
-    )
+    candidates_by_id = {int(c["id"]): c for c in candidates if isinstance(c.get("id"), int)}
+    max_tokens = _smoke_token_ceiling(target_step)
+    budget = JobBudget(gw.MAX_WRITER_COST_USD_PER_NIGHT)
 
-    rows = [choose_metrics, write_metrics]
-    lines = [
-        f"stage={r['stage']} stop_reason={r['stop_reason']} "
-        f"output_tokens={r['output_tokens']} answer_chars={r['answer_chars']} seconds={r['seconds']}"
-        for r in rows
-    ]
-    return 0, rows, "\n".join(lines)
+    prior_ledger = llm_request._ledger
+    prior_budget_env = os.environ.get(llm_request.DAILY_BUDGET_ENV)
+    set_ledger(MemoryBudgetLedger())
+    if prior_budget_env is None:
+        os.environ[llm_request.DAILY_BUDGET_ENV] = str(_SMOKE_DAILY_LEDGER_CAP_USD)
+    rows: list[dict[str, Any]] = []
+    lines: list[str] = []
+    total_tokens = 0
+    step_down_effort = False
 
-
-def resolve_eval_levels(levels_csv: str) -> list[dict[str, Any]]:
-    """Map level names onto Anthropic model specs without hardcoding literal IDs outside llm_models."""
-    catalog: dict[str, tuple[str, Optional[str]]] = {
-        "level1": (STRONGEST_MODEL, "max"),
-        "strongest": (STRONGEST_MODEL, "max"),
-        "level2": (CLAUDE_OPUS_MODEL, None),
-        "opus": (CLAUDE_OPUS_MODEL, None),
-        "level3": (CLAUDE_SONNET_MODEL, None),
-        "sonnet": (CLAUDE_SONNET_MODEL, None),
-    }
-    resolved: list[dict[str, Any]] = []
-    for raw in levels_csv.split(","):
-        key = raw.strip().lower()
-        if not key:
-            continue
-        model_id, effort = catalog.get(key, (CLAUDE_SONNET_MODEL, None))
-        resolved.append({"level": key, "model": model_id, "effort": effort})
-    return resolved or [{"level": "level1", "model": STRONGEST_MODEL, "effort": "max"}]
-
-
-def run_levels_mode(
-    pool: Mapping[str, Any],
-    *,
-    levels_csv: str = "level1,level2",
-    cards_limit: int = 15,
-    client: Any = None,
-) -> tuple[int, list[dict[str, Any]], str]:
-    """Evaluate requested writer levels against the saved public pool and format a Markdown table."""
-    anth_client = client if client is not None else _build_anthropic_client()
-    if anth_client is None:
-        return 0, [], _MISSING_LEVELS_KEY_MSG
-    candidates = list(pool.get("candidates") or [])[: max(3, int(cards_limit))]
-    if not candidates:
-        return 1, [], "Saved public pool contains 0 candidates; cannot run levels eval."
-
-    target_day = str(pool.get("target_day") or "")
-    results: list[dict[str, Any]] = []
-    for cfg in resolve_eval_levels(levels_csv):
-        t0 = time.monotonic()
-        resp = _smoke_stage_request(
-            anth_client,
-            model_id=cfg["model"],
-            effort=cfg["effort"],
-            system_prompt=(
-                'Return compact JSON ONLY: {"cards":[...]}. '
-                f"Write up to {int(cards_limit)} grounded Daily cards from candidates."
-            ),
-            user_payload={"target_day": target_day, "cards_requested": int(cards_limit), "candidates": candidates},
-            max_tokens=4096,
+    try:
+        # Stage 1: real CHOOSE call on the entire saved pool (max effort, at most 1 retry at high).
+        choose_msgs = gw._build_choose_messages(
+            target_day=target_day,
+            candidates=candidates,
+            steps=step_cycle,
+            per_step_count=7,
         )
-        m = _extract_response_metrics(resp, time.monotonic() - t0, "levels", cfg["model"])
-        m["level"] = cfg["level"]
-        results.append(m)
+        choose_model = resolve_model("guess_daily_writer", today=today_date)
+        plan_by_step: dict[str, list[dict[str, Any]]] = {}
 
-    header = "| Level | Model | Stop Reason | Output Tokens | Answer Chars | Seconds | Cost USD |"
-    sep = "| --- | --- | --- | ---: | ---: | ---: | ---: |"
-    rows_md = [
-        f"| {r['level']} | {r['model']} | {r['stop_reason']} | {r['output_tokens']} | "
-        f"{r['answer_chars']} | {r['seconds']} | {r['cost_usd'] if r['cost_usd'] is not None else '-'} |"
-        for r in results
-    ]
-    return 0, results, "\n".join([header, sep, *rows_md])
+        for effort_choice in ("max", "high"):
+            if total_tokens >= max_tokens:
+                break
+            choose_room = min(gw.CHOOSE_MAX_OUTPUT_TOKENS, max(1, max_tokens - total_tokens))
+            effort_arg = effort_choice if MODELS[choose_model].provider == "anthropic" else _UNSET
+            t0 = time.monotonic()
+            try:
+                chat_res = complete_chat_detailed(
+                    "guess_daily_writer",
+                    anth_client,
+                    messages=choose_msgs,
+                    max_output_tokens=choose_room,
+                    temperature=gw.WRITER_TEMPERATURE,
+                    max_retries=0,
+                    job_budget=budget,
+                    today=today_date,
+                    stream=True,
+                    effort_override=effort_arg,
+                    response_format={"type": "json_object"},
+                )
+            except LLMCallRefused as exc:
+                lines.append(f"stage=choose step=all refused={exc.__class__.__name__}")
+                return 1, rows, "\n".join(lines)
+
+            elapsed_s = time.monotonic() - t0
+            resp = chat_res.response
+            p_tok, c_tok = gw._extract_usage_tokens(resp)
+            total_tokens += p_tok + c_tok
+            content = gw._extract_response_text(resp)
+            stop_reason = gw._response_stop_reason(resp)
+            truncated = gw._is_response_truncated(resp)
+            thinking_chars = gw._extract_thinking_chars(resp)
+            line = _format_writer_call_line(
+                target_day,
+                stage="choose",
+                step="all",
+                model=chat_res.model,
+                effort=effort_choice,
+                input_tokens=p_tok,
+                output_tokens=c_tok,
+                thinking_chars=thinking_chars,
+                answer_chars=len(content),
+                elapsed_seconds=elapsed_s,
+                stop_reason=stop_reason,
+            )
+            lines.append(line)
+            rows.append(
+                {
+                    "stage": "choose",
+                    "step": "all",
+                    "model": chat_res.model,
+                    "effort": effort_choice,
+                    "input_tokens": p_tok,
+                    "output_tokens": c_tok,
+                    "thinking_chars": thinking_chars,
+                    "answer_chars": len(content),
+                    "seconds": round(max(0.0, elapsed_s), 3),
+                    "stop_reason": stop_reason or "unknown",
+                }
+            )
+            extracted = gw._extract_day_plan(
+                content,
+                candidates_by_id=candidates_by_id,
+                steps=step_cycle,
+            )
+            if any(extracted.get(s) for s in step_cycle):
+                plan_by_step = extracted
+                break
+            if truncated and effort_choice == "max":
+                step_down_effort = True
+                continue
+            break
+
+        if not any(plan_by_step.get(s) for s in step_cycle):
+            lines.append("stage=write skipped=empty_day_plan")
+            return 1, rows, "\n".join(lines)
+
+        chosen_step = target_step if plan_by_step.get(target_step) else next(
+            s for s in step_cycle if plan_by_step.get(s)
+        )
+        step_candidates, step_plan_entries = gw._planned_candidates_for_step(
+            plan_by_step[chosen_step],
+            candidates_by_id=candidates_by_id,
+            accepted_market_ids=set(),
+        )
+        if not step_candidates:
+            lines.append(f"stage=write step={chosen_step} skipped=no_planned_candidates")
+            return 1, rows, "\n".join(lines)
+
+        # Stage 2: real WRITE call for ONE step on its planned markets (at most 1 retry at high).
+        write_msgs = gw._build_writer_messages(
+            target_day=target_day,
+            target_step=chosen_step,
+            needed_count=7,
+            candidates=step_candidates,
+            planned_cards=step_plan_entries,
+        )
+        write_model = resolve_model("guess_daily_writer", today=today_date)
+        write_efforts = ("high",) if step_down_effort else ("max", "high")
+        step_room = gw.WRITER_STEP_MAX_OUTPUT_TOKENS.get(chosen_step, gw.WRITER_MAX_OUTPUT_TOKENS)
+
+        for effort_choice in write_efforts:
+            if total_tokens >= max_tokens:
+                break
+            write_room = min(step_room, max(1, max_tokens - total_tokens))
+            effort_arg = effort_choice if MODELS[write_model].provider == "anthropic" else _UNSET
+            t1 = time.monotonic()
+            try:
+                chat_res = complete_chat_detailed(
+                    "guess_daily_writer",
+                    anth_client,
+                    messages=write_msgs,
+                    max_output_tokens=write_room,
+                    temperature=gw.WRITER_TEMPERATURE,
+                    max_retries=0,
+                    job_budget=budget,
+                    today=today_date,
+                    stream=True,
+                    effort_override=effort_arg,
+                    response_format={"type": "json_object"},
+                )
+            except LLMCallRefused as exc:
+                lines.append(f"stage=write step={chosen_step} refused={exc.__class__.__name__}")
+                return 1, rows, "\n".join(lines)
+
+            elapsed_s = time.monotonic() - t1
+            resp = chat_res.response
+            p_tok, c_tok = gw._extract_usage_tokens(resp)
+            total_tokens += p_tok + c_tok
+            content = gw._extract_response_text(resp)
+            stop_reason = gw._response_stop_reason(resp)
+            truncated = gw._is_response_truncated(resp)
+            thinking_chars = gw._extract_thinking_chars(resp)
+            line = _format_writer_call_line(
+                target_day,
+                stage="write",
+                step=chosen_step,
+                model=chat_res.model,
+                effort=effort_choice,
+                input_tokens=p_tok,
+                output_tokens=c_tok,
+                thinking_chars=thinking_chars,
+                answer_chars=len(content),
+                elapsed_seconds=elapsed_s,
+                stop_reason=stop_reason,
+            )
+            lines.append(line)
+            rows.append(
+                {
+                    "stage": "write",
+                    "step": chosen_step,
+                    "model": chat_res.model,
+                    "effort": effort_choice,
+                    "input_tokens": p_tok,
+                    "output_tokens": c_tok,
+                    "thinking_chars": thinking_chars,
+                    "answer_chars": len(content),
+                    "seconds": round(max(0.0, elapsed_s), 3),
+                    "stop_reason": stop_reason or "unknown",
+                }
+            )
+            extracted_cards = gw._extract_json_cards(content)
+            if extracted_cards or not truncated or effort_choice == "high":
+                break
+        return 0, rows, "\n".join(lines)
+    finally:
+        if prior_budget_env is None:
+            os.environ.pop(llm_request.DAILY_BUDGET_ENV, None)
+        set_ledger(prior_ledger)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Off-prod /guess Daily public-pool eval runner (690: A).")
-    parser.add_argument("--mode", choices=("build-pool", "smoke", "levels"), required=True)
+    parser = argparse.ArgumentParser(description="Off-prod /guess Daily public-pool & stage-smoke runner (690: A).")
+    parser.add_argument("--mode", choices=("build-pool", "smoke"), required=True)
     parser.add_argument("--api-base", default=DEFAULT_PUBLIC_API_BASE)
     parser.add_argument("--min-interval", type=float, default=DEFAULT_PUBLIC_POLL_INTERVAL_SECONDS)
     parser.add_argument("--pool", default="/tmp/evals-public-pool.json")
     parser.add_argument("--out", default="/tmp/evals-public-pool.json")
     parser.add_argument("--day", default="")
-    parser.add_argument("--levels", default="level1,level2")
-    parser.add_argument("--cards", type=int, default=15)
-    parser.add_argument("--out-table", default="")
+    parser.add_argument("--step", default="easy", choices=("easy", "medium", "hard"))
     args = parser.parse_args(argv)
 
     if args.mode == "build-pool":
@@ -425,16 +519,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     pool_data = json.loads(Path(args.pool).read_text(encoding="utf-8"))
     if args.day:
         pool_data["target_day"] = args.day
-
-    if args.mode == "smoke":
-        rc, _, output = run_smoke_mode(pool_data)
-        print(output)
-        return rc
-
-    rc, _, table = run_levels_mode(pool_data, levels_csv=args.levels, cards_limit=args.cards)
-    print(table)
-    if args.out_table and table:
-        Path(args.out_table).write_text(table + "\n", encoding="utf-8")
+    rc, _, output = run_smoke_mode(pool_data, step=args.step)
+    print(output)
     return rc
 
 

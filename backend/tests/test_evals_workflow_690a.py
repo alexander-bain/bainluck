@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import date
+import json
 from pathlib import Path
-from types import SimpleNamespace
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 import yaml
+
+from app.utils import guess_daily_writer as gw
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "evals.yml"
@@ -19,40 +22,38 @@ sys.path.insert(0, str(RUNNER_PATH.parent))
 import guess_daily_eval_runner as runner  # noqa: E402
 
 
-def _standin_anthropic_client(recorded: list[dict]):
-    def _create(**kwargs):
-        recorded.append(dict(kwargs))
-        return SimpleNamespace(
-            stop_reason="end_turn",
-            content=[SimpleNamespace(type="text", text='{"cards":[]}')],
-            usage=SimpleNamespace(input_tokens=120, output_tokens=45),
-        )
-
-    return SimpleNamespace(messages=SimpleNamespace(create=_create))
-
-
 def test_workflow_yaml_contract_and_gotcha9_safety():
     wf = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
     on_block = wf.get("on") or wf.get(True)
     assert "workflow_dispatch" in on_block
+    assert "pull_request" not in on_block
     inputs = on_block["workflow_dispatch"]["inputs"]
-    for required in ("mode", "ref", "day", "levels", "cards", "post_issue"):
-        assert required in inputs, f"missing workflow_dispatch input {required}"
-    assert inputs["mode"]["default"] == "smoke"
+    assert set(inputs.keys()) == {"ref", "day"}
+
+    # 522: A — never cancel a paid run in progress.
+    assert wf["concurrency"]["cancel-in-progress"] is False
+    # No levels pass or GitHub issue writes yet.
+    assert wf["permissions"] == {"contents": "read"}
 
     text = WORKFLOW_PATH.read_text(encoding="utf-8")
-    # Gotcha 9: never reference secrets.* in any `if:` expression; read only inside `run`.
     for line in text.splitlines():
         if line.strip().startswith("if:"):
             assert "secrets." not in line, f"Gotcha 9 violation in {line!r}"
-    # No prod DB / admin secret references anywhere in off-prod workflow.
-    for forbidden in ("DATABASE_URL", "ADMIN_TOKEN", "HEROKU_API_KEY", "ANTHROPIC_API_KEY_SCOUT"):
+    for forbidden in (
+        "DATABASE_URL",
+        "ADMIN_TOKEN",
+        "HEROKU_API_KEY",
+        "ANTHROPIC_API_KEY_SCOUT",
+        "Cost USD",
+        "cost_usd",
+    ):
         assert forbidden not in text
 
     jobs = wf["jobs"]
-    assert list(jobs.keys()) == ["build-pool", "stage-smoke", "levels-eval"]
+    assert list(jobs.keys()) == ["build-pool", "stage-smoke"]
     assert jobs["stage-smoke"]["needs"] == "build-pool"
-    assert jobs["levels-eval"]["needs"] == "stage-smoke"
+    assert jobs["stage-smoke"]["timeout-minutes"] >= 45
+    assert "-r backend/requirements.txt" in text
     assert "EVALS_ANTHROPIC_API_KEY" in text
 
 
@@ -87,7 +88,7 @@ def test_public_pool_builder_paces_at_least_9s_and_refuses_admin_routes():
     pool = runner.build_public_pool(
         categories=(None, "entertainment", "politics"),
         target_day=date(2025, 6, 15),
-        min_interval_seconds=5.0,  # clamped up to >= 9.0
+        min_interval_seconds=5.0,
         http_get=_http_get,
         sleep_fn=sleeps.append,
     )
@@ -99,51 +100,103 @@ def test_public_pool_builder_paces_at_least_9s_and_refuses_admin_routes():
     assert pool["candidates"][0]["o"] == [["Yes", 62], ["No", 38]]
 
 
-def test_smoke_and_levels_modes_with_missing_key_and_standin_client(tmp_path, monkeypatch):
+def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no_cost(
+    tmp_path, monkeypatch
+):
     pool = {
         "target_day": "2025-06-15",
         "candidates": [
             {"id": 1, "t": "Sports", "cat": "basketball", "q": "Team A wins?", "end": "2025-06-20", "o": [["Yes", 60], ["No", 40]]},
             {"id": 2, "t": "Stars", "cat": "entertainment", "q": "Movie X hits #1?", "end": "2025-06-21", "o": [["Yes", 45], ["No", 55]]},
             {"id": 3, "t": "Odd stuff", "cat": "economics", "q": "CPI above 3%?", "end": "2025-06-22", "o": [["Yes", 30], ["No", 70]]},
+            {"id": 4, "t": "Odd stuff", "cat": "weather", "q": "Chicago snow over 4 in?", "end": "2025-06-22", "o": [["Yes", 25], ["No", 75]]},
         ],
     }
 
-    # Missing key exits cleanly with one clear line (lesson / 690: A requirement).
     monkeypatch.delenv(runner.EVALS_ANTHROPIC_API_KEY_ENV, raising=False)
-    rc_missing, rows_missing, msg_missing = runner.run_smoke_mode(pool)
+    rc_missing, rows_missing, msg_missing = runner.run_smoke_mode(pool, call_day=date(2025, 6, 15))
     assert rc_missing == 0
     assert rows_missing == []
     assert "\n" not in msg_missing
     assert runner.EVALS_ANTHROPIC_API_KEY_ENV in msg_missing
 
-    # Stand-in Anthropic client verifies 1 choose call + 1 write call and clean metrics.
+    # Stand-in SDK: first choose call at max cuts off empty -> retry at high picks ONLY markets 1,2 -> single step write at max.
     recorded: list[dict] = []
-    rc_ok, rows_ok, out_ok = runner.run_smoke_mode(pool, client=_standin_anthropic_client(recorded))
+
+    def _msg_create(**kwargs):
+        recorded.append(dict(kwargs))
+        user_payload = json.loads(kwargs["messages"][-1]["content"])
+        effort = (kwargs.get("output_config") or {}).get("effort")
+        if user_payload.get("stage") == "choose":
+            if effort == "max":
+                return SimpleNamespace(
+                    stop_reason="max_tokens",
+                    content=[SimpleNamespace(type="thinking", thinking="thinking hard")],
+                    usage=SimpleNamespace(input_tokens=1000, output_tokens=64_000),
+                )
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[
+                    SimpleNamespace(
+                        type="text",
+                        text=json.dumps(
+                            {
+                                "plan": {
+                                    "easy": [
+                                        {"kind": "side", "market_id": 1, "outcome_name": "Yes", "reason": "a"},
+                                        {"kind": "side", "market_id": 2, "outcome_name": "Yes", "reason": "b"},
+                                    ],
+                                    "medium": [],
+                                    "hard": [],
+                                }
+                            }
+                        ),
+                    )
+                ],
+                usage=SimpleNamespace(input_tokens=1000, output_tokens=400),
+            )
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps({"cards": [{"kind": "side"}]}))],
+            usage=SimpleNamespace(input_tokens=500, output_tokens=300),
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_msg_create))
+    rc_ok, rows_ok, out_ok = runner.run_smoke_mode(pool, step="easy", client=client, call_day=date(2025, 6, 15))
     assert rc_ok == 0
-    assert len(recorded) == 2
-    assert [r["stage"] for r in rows_ok] == ["choose", "write"]
-    for metric_line in out_ok.splitlines():
-        for field in ("stop_reason=", "output_tokens=", "answer_chars=", "seconds="):
-            assert field in metric_line
+    assert len(recorded) == 3
+    assert recorded[0]["max_tokens"] == gw.CHOOSE_MAX_OUTPUT_TOKENS
+    assert recorded[0]["output_config"] == {"effort": "max"}
+    assert len(json.loads(recorded[0]["messages"][-1]["content"])["candidates"]) == 4
+    assert recorded[1]["max_tokens"] == gw.CHOOSE_MAX_OUTPUT_TOKENS
+    assert recorded[1]["output_config"] == {"effort": "high"}
+    assert recorded[2]["max_tokens"] == gw.WRITER_STEP_MAX_OUTPUT_TOKENS["easy"]
+    # Step write sees ONLY the chosen planned markets (1 and 2) and writer brief system prompt.
+    write_payload = json.loads(recorded[2]["messages"][-1]["content"])
+    assert [c["id"] for c in write_payload["candidates"]] == [1, 2]
+    assert "One day of Oddly Fun" in recorded[0]["system"]
 
-    # Levels mode emits Markdown table for requested levels.
-    recorded_levels: list[dict] = []
-    rc_lvl, rows_lvl, table = runner.run_levels_mode(
-        pool,
-        levels_csv="level1,level3",
-        cards_limit=3,
-        client=_standin_anthropic_client(recorded_levels),
-    )
-    assert rc_lvl == 0
-    assert len(rows_lvl) == 2
-    assert "| Level | Model | Stop Reason |" in table
-    assert "| level1 |" in table and "| level3 |" in table
+    # Output lines match guess_daily_writer_call with NO cost/dollar values.
+    assert "$" not in out_ok and "cost" not in out_ok.lower()
+    for line in out_ok.splitlines():
+        assert line.startswith("guess_daily_writer_call ")
+        for token in (
+            "stage=",
+            "step=",
+            "model=",
+            "effort=",
+            "input_tokens=",
+            "output_tokens=",
+            "thinking_chars=",
+            "answer_chars=",
+            "seconds=",
+            "stop_reason=",
+        ):
+            assert token in line
+    assert len(rows_ok) == 3
 
-    # CLI missing-key check with standalone pool file works without DB/env setup.
+    # Missing-key CLI check exits cleanly with 0.
     pool_file = tmp_path / "pool.json"
-    import json
-
     pool_file.write_text(json.dumps(pool), encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, str(RUNNER_PATH), "--mode", "smoke", "--pool", str(pool_file)],
