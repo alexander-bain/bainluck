@@ -1204,6 +1204,7 @@ async def load_served_rodeo_cards(
             outcome_name=str(outcome.name or ""),
             resolution_date=getattr(market, "resolution_date", None),
             event_commence_time=ev_commence,
+            edition_year=_market_edition_year(market, now=now),
             is_cumulative_date_ladder=_is_cumulative_date_ladder(market, outcomes),
         ):
             continue

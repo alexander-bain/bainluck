@@ -133,13 +133,15 @@ def _seed_market(
     group_type: str | None = None,
     group_id: str | None = None,
     canonical_market_key: str | None = None,
+    source: str = "kalshi",
+    external_id: str | None = None,
     yes_bid: float | None = None,
     yes_ask: float | None = None,
 ) -> FuturesOutcome:
     market = FuturesMarket(
         id=market_id,
-        source="kalshi",
-        external_id=f"ext-{market_id}",
+        source=source,
+        external_id=external_id or f"ext-{market_id}",
         name=name,
         status=status,
         llm_sport_category=sport_cat,
@@ -1860,5 +1862,94 @@ async def test_stock_keeps_distinct_markets_sharing_coarse_canonical_key_15008()
 
         served = await load_served_rodeo_cards(db, now_utc=now)
         assert {c["market_id"] for c in served["cards"]} == {7501, 7502, 7511, 7512}
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_load_served_rodeo_cards_passes_edition_year_and_refuses_ungrounded_year_14992():
+    """Route door check passes verified odds_api edition_year while still refusing ungrounded years (#14992)."""
+    now = datetime(2026, 3, 14, 20, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        anchor_meta = {
+            **_profile("sports"),
+            "odds_api_current_event": {
+                "scope": "current_quotes_only",
+                "sport_key": "golf_the_open_championship_winner",
+                "event_id": "evt-open-2027",
+                "commence_time": "2027-07-15T06:00:00+00:00",
+                "polled_at": now.isoformat(),
+            },
+        }
+        _seed_market(
+            sync_db,
+            market_id=7601,
+            source="odds_api",
+            external_id="golf_the_open_championship_winner",
+            name="The Open Winner",
+            outcome_name="Rory McIlroy",
+            probability=0.08,
+            metadata=anchor_meta,
+            last_updated=now,
+            resolution_date=None,
+        )
+        bad_anchor_meta = {
+            **_profile("sports"),
+            "odds_api_current_event": {
+                "scope": "current_quotes_only",
+                "sport_key": "golf_the_open_championship_winner_other",
+                "event_id": "evt-open-2027-other",
+                "commence_time": "2027-07-15T06:00:00+00:00",
+                "polled_at": now.isoformat(),
+            },
+        }
+        bad_out = _seed_market(
+            sync_db,
+            market_id=7602,
+            source="odds_api",
+            external_id="golf_the_open_championship_winner_other",
+            name="The Open Winner",
+            outcome_name="Tommy Fleetwood",
+            probability=0.06,
+            metadata=bad_anchor_meta,
+            last_updated=now,
+            resolution_date=None,
+        )
+
+        stock_cards = [
+            {
+                "market_id": 7601,
+                "outcome_name": "Rory McIlroy",
+                "prompt": "Rory McIlroy wins the 2027 Open Championship",
+                "sub": "The Open is played at St Andrews.",
+                "daily_topic": "Sports",
+            }
+        ]
+        summary = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=None, stock_cards=stock_cards
+        )
+        assert summary["stock_cards_synced"] == 1
+
+        # Ungrounded year (2028 when market edition_year is 2027) directly active in DB must stay refused on serve.
+        sync_db.add(
+            GuessRodeoCard(
+                market_id=7602,
+                outcome_id=bad_out.id,
+                prompt="Tommy Fleetwood wins the 2028 Open Championship",
+                sub="The Open is played every summer.",
+                topic="Sports",
+                tags={"source": bank_mod.DAILY_STOCK_TAG_SOURCE},
+                active=True,
+                version=1,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        sync_db.commit()
+
+        served = await load_served_rodeo_cards(db, now_utc=now)
+        assert [c["market_id"] for c in served["cards"]] == [7601]
+        assert served["cards"][0]["answer"] == 8
     finally:
         sync_db.close()
