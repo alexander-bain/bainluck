@@ -33,7 +33,7 @@ from app.utils.guess_daily_writer import (
     validate_written_card,
     write_guess_daily_day,
 )
-from tests.test_guess_daily_writer_14482 import _detail_for, _fake_openai_client, _sample_written_cards
+from tests.test_guess_daily_writer_14482 import _detail_for, _fake_openai_client, _plan_from_cards, _sample_written_cards
 
 
 def _past_now() -> datetime:
@@ -87,9 +87,9 @@ def test_writer_and_second_look_default_to_strongest_and_budget_683a():
     assert spec.output_per_m == 40.00
     assert spec.effort == "max"
     assert spec.supports_sampling is False
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 200_000
-    assert MAX_WRITER_CALLS_PER_NIGHT == 5
-    assert MAX_WRITER_COST_USD_PER_NIGHT == 6.00
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 400_000
+    assert MAX_WRITER_CALLS_PER_NIGHT == 8
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 12.00
     assert WRITER_MAX_OUTPUT_TOKENS == 24_000
     assert WRITER_STEP_MAX_OUTPUT_TOKENS == {"easy": 24_000, "medium": 28_000, "hard": 24_000}
     assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 32_000
@@ -133,7 +133,7 @@ async def test_writer_and_second_look_share_single_night_budget_cap_683a():
     now = _past_now()
     details = _past_details()
     cards = _sample_written_cards()
-    writer_client = _fake_openai_client([cards[0]], p_tok=500, c_tok=22_000)
+    writer_client = _fake_openai_client([cards[0]], p_tok=500, c_tok=32_000)
 
     sl_called = {"count": 0}
 
@@ -161,7 +161,7 @@ async def test_writer_and_second_look_share_single_night_budget_cap_683a():
         client=writer_client,
         second_look_client=sl_client,
         max_calls=1,
-        max_cost_usd=1.12,
+        max_cost_usd=3.00,
         today=date(2025, 6, 15),
     )
     assert day_entry is None
@@ -423,6 +423,11 @@ async def test_retry_calls_receive_already_accepted_subjects_683a():
 
     def _step_writer(**kwargs):
         payload = json.loads(kwargs["messages"][0]["content"])
+        if payload.get("stage") == "choose":
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": _plan_from_cards(cards, payload.get("candidates") or ())}))],
+                usage=SimpleNamespace(input_tokens=500, output_tokens=400),
+            )
         payloads_seen.append(payload)
         step = payload["step"]
         batch = (
@@ -1336,8 +1341,8 @@ def test_write_guess_daily_cards_time_limits_and_client_timeout_684a(monkeypatch
     )
 
     http_lib = _anthropic_http_lib()
-    assert write_guess_daily_cards.soft_time_limit == 1800
-    assert write_guess_daily_cards.time_limit == 1860
+    assert write_guess_daily_cards.soft_time_limit == 3600
+    assert write_guess_daily_cards.time_limit == 3660
 
     monkeypatch.setenv(SCOUT_ANTHROPIC_API_KEY_ENV, "sk-ant-test-key-123")
     client = build_writer_anthropic_client()
@@ -1520,7 +1525,13 @@ async def test_retry_payload_includes_per_card_refused_market_ids_and_reasons_68
     recorded_user_payloads: list[dict] = []
 
     def _create(**kwargs):
-        recorded_user_payloads.append(json.loads(kwargs["messages"][-1]["content"]))
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if up.get("stage") == "choose":
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": _plan_from_cards([bad_card], up.get("candidates") or ())}))],
+                usage=SimpleNamespace(input_tokens=200, output_tokens=200),
+            )
+        recorded_user_payloads.append(up)
         if len(recorded_user_payloads) == 1:
             batch = [bad_card]
         else:
@@ -1745,6 +1756,8 @@ async def test_hand_written_day_completes_through_real_evening_task_with_recordi
                 for i in range(len(user_payload.get("cards") or []))
             ]
             reply = json.dumps({"verdicts": verdicts})
+        elif user_payload.get("stage") == "choose":
+            reply = json.dumps({"plan": _plan_from_cards(easy_batch + medium_batch + hard_batch, user_payload.get("candidates") or ())})
         else:
             step = user_payload.get("step")
             batch = easy_batch if step == "easy" else (medium_batch if step == "medium" else hard_batch)
@@ -1799,7 +1812,9 @@ async def test_hand_written_day_completes_through_real_evening_task_with_recordi
     assert res["terminal"] == "complete", res
     assert res["cards_written"] == 15
     assert res["spares_written"] >= 3
-    assert res["llm_calls"] == 3
+    assert res["write_calls"] == 3
+    assert res["choose_calls"] == 1
+    assert res["llm_calls"] == 4
     assert stage_draft.await_count == 1
 
 

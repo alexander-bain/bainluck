@@ -498,6 +498,12 @@ it("names the change waiting for inspection and uses a singular day", () => {
   ).toBe("#12998 has waited 40 minutes for inspection.");
 });
 
+function floorReadingFetch(readFloor: typeof fetch): typeof fetch {
+  return (address, options) => address === "/factory/reading"
+    ? readFloor(address, options)
+    : Promise.reject(new Error(`No fixture for ${address}`));
+}
+
 it("checks for a new floor every minute while the page is visible", async () => {
   watchMotion();
   const savedFetch = global.fetch;
@@ -509,7 +515,7 @@ it("checks for a new floor every minute while the page is visible", async () => 
       readFailed: false, buildCommit: null,
     }),
   }).mockRejectedValueOnce(new Error("Reading unavailable"));
-  global.fetch = readFloor;
+  global.fetch = floorReadingFetch(readFloor);
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
@@ -545,7 +551,7 @@ it("keeps the displayed publication and skips a build reload when a poll returns
       readFailed: false, buildCommit: "b".repeat(40),
     }),
   });
-  global.fetch = readFloor;
+  global.fetch = floorReadingFetch(readFloor);
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
@@ -602,8 +608,9 @@ it("reports a collector failure when the unchanged floor crosses the fifteen-min
       activity: { checkedAt: renderedAt, collector: { at: renderedAt, failed } },
     }),
   });
-  global.fetch = jest.fn().mockResolvedValueOnce(response(firstRead, false))
+  const readFloor = jest.fn().mockResolvedValueOnce(response(firstRead, false))
     .mockResolvedValueOnce(response(secondRead, true));
+  global.fetch = floorReadingFetch(readFloor);
   const container = document.createElement("div");
   const root = createRoot(container);
   try {

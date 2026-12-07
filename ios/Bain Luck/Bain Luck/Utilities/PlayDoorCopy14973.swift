@@ -25,4 +25,6 @@ nonisolated enum PlayDoorCopy14973 {
     static let signInSubheadline = "Free. Two more ways to play."
     static let appleSignInButton = "Continue with Apple"
     static let googleSignInButton = "Continue with Google"
+    static let alreadyHaveAccountSignInLine = "Already have an account? Sign in."
+    static let signInSheetCancel = "Cancel"
 }

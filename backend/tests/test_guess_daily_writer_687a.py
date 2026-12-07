@@ -32,7 +32,8 @@ from app.services.llm_request import (
     set_ledger,
 )
 from app.tasks import guess_daily as guess_daily_task
-from tests.test_guess_daily_writer_14482 import _detail_for, _sample_written_cards
+from app.utils.guess_daily_writer import SECOND_LOOK_EFFORT
+from tests.test_guess_daily_writer_14482 import _detail_for, _plan_from_cards, _sample_written_cards
 from tests.test_guess_daily_writer_683a import _past_details, _past_now
 
 
@@ -112,12 +113,27 @@ class _FakeAnthropicWriterAndJudgeClient:
                     )
                     in_tok, out_tok = 800, 120
                 else:
-                    step = "easy"
-                    for s in ("medium", "hard", "easy"):
-                        if f'"step":"{s}"' in user_text or f'"step": "{s}"' in user_text:
-                            step = s
-                            break
-                    payload = json.dumps({"cards": outer.cards_by_step[step]})
+                    user_payload = json.loads(user_text or "{}")
+                    if user_payload.get("stage") == "choose":
+                        all_cards = [
+                            c
+                            for s in ("easy", "medium", "hard")
+                            for c in (outer.cards_by_step.get(s) or ())
+                        ]
+                        payload = json.dumps(
+                            {
+                                "plan": _plan_from_cards(
+                                    all_cards, user_payload.get("candidates") or ()
+                                )
+                            }
+                        )
+                    else:
+                        step = "easy"
+                        for s in ("medium", "hard", "easy"):
+                            if f'"step":"{s}"' in user_text or f'"step": "{s}"' in user_text:
+                                step = s
+                                break
+                        payload = json.dumps({"cards": outer.cards_by_step[step]})
                     in_tok, out_tok = 2500, 900
                 msg = SimpleNamespace(
                     content=[SimpleNamespace(type="text", text=payload)],
@@ -407,7 +423,7 @@ async def test_run_write_guess_daily_cards_stage_false_and_override_skips_all_db
     assert counts["stage_draft_calls"] == 0
     assert counts["stage_failure_calls"] == 0
     assert all(req["model"] == STRONGEST_MODEL and req["output_config"] == {"effort": "high"} for req in writer_client.requests)
-    assert all(req["model"] == STRONGEST_MODEL and req["output_config"] == {"effort": "max"} for req in judge_client.requests)
+    assert all(req["model"] == STRONGEST_MODEL and req["output_config"] == {"effort": SECOND_LOOK_EFFORT} for req in judge_client.requests)
 
     # Non-serving failure path skips stage_written_daily_failure too
     fail_out = await guess_daily_task.run_write_guess_daily_cards(
@@ -647,6 +663,14 @@ async def test_levels_sweep_persists_all_four_sets_in_unserved_row_and_serves_on
                 for i in range(len(user_payload.get("cards") or []))
             ]
             reply = json.dumps({"verdicts": verdicts})
+        elif user_payload.get("stage") == "choose":
+            reply = json.dumps(
+                {
+                    "plan": _plan_from_cards(
+                        sample_cards, user_payload.get("candidates") or ()
+                    )
+                }
+            )
         else:
             step = user_payload.get("step")
             effort = (body.get("output_config") or {}).get("effort")

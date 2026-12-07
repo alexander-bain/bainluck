@@ -2179,4 +2179,12 @@ actor APIClient {
             throw APIError.decodingError(underlying: error)
         }
     }
+
+    /// Records a single thumbs vote (`up` / `down`) for a revealed Daily card (`POST /api/guess/rate`, `#15018`).
+    /// Works anonymously for guests (`x-session-id`) and attaches the session token when signed in.
+    func submitDailyGameCardRating(
+        _ body: DailyGameCardRatingRequest15018
+    ) async throws -> DailyGameCardRatingResponse15018 {
+        return try await postEncodable("/api/guess/rate", body: body)
+    }
 }
