@@ -14,6 +14,7 @@ struct DailyGameView12619: View {
     let onRequestReminder: (() async -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
     @StateObject private var publicBoardVM: DailyGamePublicBoardViewModel12619
+    @StateObject private var boardReportController: DailyGameBoardReportController15010
     @StateObject private var cardRatingController: DailyGameCardRatingController15018
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
@@ -65,6 +66,7 @@ struct DailyGameView12619: View {
         groupStore: DailyGameGroupStore12619 = .shared,
         crownSwitch: DailyGameWinnerCrownSwitch640A = .shared,
         publicBoardVM: DailyGamePublicBoardViewModel12619? = nil,
+        boardReportController: DailyGameBoardReportController15010? = nil,
         cardRatingController: DailyGameCardRatingController15018? = nil
     ) {
         self.vm = vm
@@ -75,6 +77,7 @@ struct DailyGameView12619: View {
         self.onRequestReminder = onRequestReminder
         self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
         self._publicBoardVM = StateObject(wrappedValue: publicBoardVM ?? DailyGamePublicBoardViewModel12619())
+        self._boardReportController = StateObject(wrappedValue: boardReportController ?? .shared)
         self._cardRatingController = StateObject(wrappedValue: cardRatingController ?? DailyGameCardRatingController15018())
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
@@ -1210,6 +1213,7 @@ struct DailyGameView12619: View {
                     senderNickname: groupStore.senderNickname(forGroupCode: activeGroupCode),
                     addScoreTitle: boardAddScoreTitle(for: activeGroupCode),
                     onAddScore: boardAddScoreAction(for: activeGroupCode),
+                    reportController: boardReportController,
                     onChangeName: {
                         groupBoardVM.clearSubmissionError()
                         boardNameSavedNote = nil
@@ -1273,7 +1277,8 @@ struct DailyGameView12619: View {
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
-                }
+                },
+                reportController: boardReportController
             )
             .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
                 await publicBoardVM.load(
@@ -1478,7 +1483,8 @@ struct DailyGameView12619: View {
                                 entryId: nil
                             )
                         }
-                    }
+                    },
+                    reportController: boardReportController
                 )
                 .task(id: currentBoardDayPT ?? "") {
                     await publicBoardVM.load(day: currentBoardDayPT, page: 1, entryId: nil)
@@ -1526,7 +1532,8 @@ struct DailyGameView12619: View {
                                 entryId: nil
                             )
                         }
-                    }
+                    },
+                    reportController: boardReportController
                 )
                 .padding(DailyChallengeLayout.pagePadding)
             }

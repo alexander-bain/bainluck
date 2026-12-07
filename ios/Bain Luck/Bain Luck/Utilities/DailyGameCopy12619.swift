@@ -308,8 +308,32 @@ enum DailyGameCopy12619 {
         "Page \(page) of \(totalPages)"
     }
 
-    // MARK: - Daily Reveal Card Rating (`#15018`)
+    // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
+    static let boardReportButton = "Report"
+    static let boardReportConfirmPrompt = "Report this name?"
+    static let boardReportConfirmAction = "Report name"
+    static let boardReportCancel = "Cancel"
+    static let boardReportSending = "Sending…"
+    static let boardReportConfirmed = "Reported. Thank you."
+    static let boardReportError = "Could not send that report right now. Try again."
+    static let boardReportRetry = "Try again"
+
+    // MARK: - Daily Reveal Card Rating (`#15018`, `#15020`)
     static let cardRatingPrompt = "Was this a good card?"
     static let cardRatingUpAccessibilityLabel = "Good card"
     static let cardRatingDownAccessibilityLabel = "Not a good card"
+    static let cardRatingReasonUnknownSubject = "Didn't know the subject"
+    static let cardRatingReasonTooObvious = "Too obvious"
+    static let cardRatingReasonConfusing = "Confusing"
+    static let cardRatingReasonNotInteresting = "Not interesting"
+    static let cardRatingReasonThanks = "Thanks."
+
+    static func cardRatingReasonTitle(_ reason: DailyGameCardDownvoteReason15020) -> String {
+        switch reason {
+        case .unknownSubject: return cardRatingReasonUnknownSubject
+        case .tooObvious: return cardRatingReasonTooObvious
+        case .confusing: return cardRatingReasonConfusing
+        case .notInteresting: return cardRatingReasonNotInteresting
+        }
+    }
 }

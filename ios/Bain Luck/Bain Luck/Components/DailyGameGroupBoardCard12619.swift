@@ -10,6 +10,7 @@ struct DailyGameGroupBoardCard12619: View {
     let senderNickname: String?
     let addScoreTitle: String?
     let onAddScore: (() -> Void)?
+    @ObservedObject var reportController: DailyGameBoardReportController15010
     let onChangeName: (() -> Void)?
     let nameSavedNote: String?
     let onJoinFriendInput: ((String) async -> String?)?
@@ -27,6 +28,7 @@ struct DailyGameGroupBoardCard12619: View {
         senderNickname: String? = nil,
         addScoreTitle: String? = nil,
         onAddScore: (() -> Void)? = nil,
+        reportController: DailyGameBoardReportController15010 = .shared,
         onChangeName: (() -> Void)? = nil,
         nameSavedNote: String? = nil,
         onJoinFriendInput: ((String) async -> String?)? = nil
@@ -38,6 +40,7 @@ struct DailyGameGroupBoardCard12619: View {
         self.senderNickname = senderNickname
         self.addScoreTitle = addScoreTitle
         self.onAddScore = onAddScore
+        self.reportController = reportController
         self.onChangeName = onChangeName
         self.nameSavedNote = nameSavedNote
         self.onJoinFriendInput = onJoinFriendInput
@@ -159,7 +162,12 @@ struct DailyGameGroupBoardCard12619: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(rows) { row in
-                        standingRow(row, showCrown: rows.count >= 2 && row.isLeader)
+                        standingRow(
+                            row,
+                            day: response.day,
+                            groupCode: response.groupCode,
+                            showCrown: rows.count >= 2 && row.isLeader
+                        )
                     }
                 }
             }
@@ -169,66 +177,108 @@ struct DailyGameGroupBoardCard12619: View {
     @ViewBuilder
     private func standingRow(
         _ row: DailyGameGroupBoardLogic12619.AnnotatedRow15024,
+        day: String,
+        groupCode: String,
         showCrown: Bool
     ) -> some View {
         let entry = row.ranked.entry
-        let nameText = row.isSelf ? "\(entry.nickname) (You)" : entry.nickname
+        let isSelf = row.isSelf
+        let nameText = isSelf ? "\(entry.nickname) (You)" : entry.nickname
         let pointsText = "\(entry.points) points"
+        let canReport = DailyGameBoardReportPayload15010.isReportableRow(
+            isCurrentPlayer: isSelf,
+            entryId: entry.entryId,
+            nickname: entry.nickname
+        )
+        let reportState = canReport ? reportController.state(for: entry.entryId, day: day) : .idle
 
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("\(row.ranked.rank).")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DS.textSecondaryReadable)
+                        if showCrown {
+                            Image(systemName: "crown.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(DS.amber)
+                                .accessibilityHidden(true)
+                        }
+                        Text(nameText)
+                            .font(.subheadline.weight(row.isLeader ? .bold : .medium))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if row.isSender {
+                        senderBadge
+                    }
+                    Text(pointsText)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(row.isLeader ? DS.greenReadable : DS.textPrimary)
+                }
+                if canReport {
+                    DailyGameBoardReportControl15010(
+                        controller: reportController,
+                        day: day,
+                        board: .group,
+                        groupCode: groupCode,
+                        entryId: entry.entryId
+                    )
+                }
+            } else {
+                HStack(alignment: .center, spacing: 8) {
                     Text("\(row.ranked.rank).")
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
                     if showCrown {
                         Image(systemName: "crown.fill")
-                            .font(.subheadline)
+                            .font(.caption)
                             .foregroundStyle(DS.amber)
                             .accessibilityHidden(true)
                     }
-                    Text(nameText)
-                        .font(.subheadline.weight(row.ranked.isLeader ? .bold : .medium))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(nameText)
+                            .font(.subheadline.weight(row.isLeader ? .bold : .medium))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if row.isSender {
+                            senderBadge
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Text(pointsText)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(row.isLeader ? DS.greenReadable : DS.textPrimary)
+                    if canReport && reportState == .idle {
+                        DailyGameBoardReportControl15010(
+                            controller: reportController,
+                            day: day,
+                            board: .group,
+                            groupCode: groupCode,
+                            entryId: entry.entryId
+                        )
+                    }
                 }
-                if row.isSender {
-                    senderBadge
+                if canReport && reportState != .idle {
+                    DailyGameBoardReportControl15010(
+                        controller: reportController,
+                        day: day,
+                        board: .group,
+                        groupCode: groupCode,
+                        entryId: entry.entryId
+                    )
                 }
-                Text(pointsText)
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(row.ranked.isLeader ? DS.greenReadable : DS.textPrimary)
-            }
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(row.ranked.rank).")
-                    .font(.subheadline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(DS.textSecondaryReadable)
-                if showCrown {
-                    Image(systemName: "crown.fill")
-                        .font(.caption)
-                        .foregroundStyle(DS.amber)
-                        .accessibilityHidden(true)
-                }
-                Text(nameText)
-                    .font(.subheadline.weight(row.ranked.isLeader ? .bold : .medium))
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if row.isSender {
-                    senderBadge
-                }
-                Spacer(minLength: 8)
-                Text(pointsText)
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(row.ranked.isLeader ? DS.greenReadable : DS.textPrimary)
             }
         }
+        .accessibilityIdentifier(isSelf ? "dailyGame12619.groupBoard.row.me" : "dailyGame12619.groupBoard.row.\(entry.entryId)")
     }
 
     private var senderBadge: some View {
         Text(DailyGameCopy12619.boardSenderBadge)
             .font(.caption2.weight(.bold))
             .foregroundStyle(DS.blueReadable)
+            .fixedSize(horizontal: true, vertical: true)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(DS.blueReadable.opacity(0.12))
