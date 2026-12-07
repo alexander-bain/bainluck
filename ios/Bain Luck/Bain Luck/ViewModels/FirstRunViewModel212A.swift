@@ -41,6 +41,7 @@ final class FirstRunViewModel212A: ObservableObject {
     @Published private(set) var isSlowSearch: Bool = false
     @Published private(set) var searchCompletedOnce: Bool = false
     @Published private(set) var searchFailed: Bool = false
+    @Published private(set) var searchPartiallyFailed: Bool = false
     @Published private(set) var categoryInterests: [String: Double] = [:]
     @Published private(set) var isFinishing: Bool = false
     @Published private(set) var sentenceState: FirstRunSentenceState359A = .idle
@@ -418,6 +419,7 @@ final class FirstRunViewModel212A: ObservableObject {
             isSlowSearch = false
             searchCompletedOnce = false
             searchFailed = false
+            searchPartiallyFailed = false
             sentenceState = .idle
             return
         }
@@ -425,6 +427,7 @@ final class FirstRunViewModel212A: ObservableObject {
         isSearching = true
         isSlowSearch = false
         searchFailed = false
+        searchPartiallyFailed = false
         let delay = debounceNs
         debounceTask = Task { [weak self] in
             if delay > 0 {
@@ -455,15 +458,16 @@ final class FirstRunViewModel212A: ObservableObject {
             isSlowSearch = false
             searchCompletedOnce = false
             searchFailed = false
+            searchPartiallyFailed = false
         }
         Task { [weak self] in
             await self?.performTypeahead(query: query)
         }
     }
 
-    func fetchTypeaheadOutcome(query rawQuery: String) async -> (suggestions: [FirstRunSuggestion212A], allFailed: Bool) {
+    func fetchTypeaheadOutcome(query rawQuery: String) async -> (suggestions: [FirstRunSuggestion212A], allFailed: Bool, anyFailed: Bool) {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else { return ([], false) }
+        guard trimmed.count >= 2 else { return ([], false, false) }
 
         let locSearch = searchLocationTeams
         let nameSearch = searchTeamsByName
@@ -506,7 +510,7 @@ final class FirstRunViewModel212A: ObservableObject {
         }
 
         guard anySuccess else {
-            return ([], nonCancelFailure)
+            return ([], nonCancelFailure, nonCancelFailure)
         }
 
         var combined: [FirstRunSuggestion212A] = []
@@ -525,7 +529,13 @@ final class FirstRunViewModel212A: ObservableObject {
             combined.append(contentsOf: FirstRunSuggestion212A.fromTeamSearchResults(nameResults))
         }
 
-        return (FirstRunSuggestion212A.mergeDeduplicating(combined), false)
+        let deduped = FirstRunSuggestion212A.mergeDeduplicating(combined)
+        // #14911: a partial refusal/failure with zero surviving matches must never
+        // present as "Nothing found"; only an error-free empty response may do so.
+        if deduped.isEmpty && nonCancelFailure {
+            return ([], true, true)
+        }
+        return (deduped, false, nonCancelFailure)
     }
 
     func fetchTypeaheadSuggestions(query rawQuery: String) async -> [FirstRunSuggestion212A] {
@@ -543,6 +553,7 @@ final class FirstRunViewModel212A: ObservableObject {
             isSlowSearch = false
             searchCompletedOnce = false
             searchFailed = false
+            searchPartiallyFailed = false
             return
         }
         let searchId = UUID()
@@ -552,6 +563,7 @@ final class FirstRunViewModel212A: ObservableObject {
         isSlowSearch = false
         searchCompletedOnce = false
         searchFailed = false
+        searchPartiallyFailed = false
 
         let thresholdNs = slowSearchThresholdNs
         slowSearchTask = Task { [weak self] in
@@ -575,6 +587,7 @@ final class FirstRunViewModel212A: ObservableObject {
         isSearching = false
         isSlowSearch = false
         searchFailed = outcome.allFailed
+        searchPartiallyFailed = !outcome.allFailed && outcome.anyFailed
         searchCompletedOnce = !outcome.allFailed
     }
 
