@@ -4167,21 +4167,52 @@ class GuessReturnCount(Base):
     )
 
 
-class GuessRodeoCard(Base):
-    """Curated Rodeo card entry backed by an open market outcome (#14919, 671: A).
+def _default_rodeo_card_key(context) -> Optional[str]:
+    """Derive a default single-outcome key so existing writers stay valid."""
+    params = context.get_current_parameters() or {}
+    if (
+        params.get("card_kind", "single_outcome") == "single_outcome"
+        and params.get("market_id") is not None
+        and params.get("outcome_id") is not None
+    ):
+        return f"single:{params['market_id']}:{params['outcome_id']}"
+    return None
 
-    Stores ONLY market/outcome identity, immutable statement wording, topic/tags,
-    active flag, and curation version — never stored probabilities or player/device/IP columns.
+
+class GuessRodeoCard(Base):
+    """Curated Rodeo card entry backed by an open market or event (#14919, 671: A).
+
+    Stores ONLY market/event/outcome identity, card kind, formula, immutable statement
+    wording, topic/tags, active flag, and curation version — never stored probabilities
+    or player/device/IP columns.
     """
 
     __tablename__ = "guess_rodeo_cards"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    market_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("futures_markets.id", ondelete="CASCADE"), nullable=False
+    card_kind: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="single_outcome",
+        server_default=text("'single_outcome'"),
     )
-    outcome_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("futures_outcomes.id", ondelete="CASCADE"), nullable=False
+    market_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("futures_markets.id", ondelete="CASCADE"), nullable=True
+    )
+    outcome_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("futures_outcomes.id", ondelete="CASCADE"), nullable=True
+    )
+    event_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("events.id", ondelete="CASCADE"), nullable=True
+    )
+    formula: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    card_key: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True, default=_default_rodeo_card_key
     )
     prompt: Mapped[str] = mapped_column(String(120), nullable=False)
     sub: Mapped[str] = mapped_column(
@@ -4215,13 +4246,15 @@ class GuessRodeoCard(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint(
-            "market_id",
-            "outcome_id",
-            name="uq_guess_rodeo_cards_market_outcome",
+        UniqueConstraint("card_key", name="uq_guess_rodeo_cards_card_key"),
+        CheckConstraint(
+            "market_id IS NOT NULL OR event_id IS NOT NULL",
+            name="ck_guess_rodeo_cards_target",
         ),
         Index("ix_guess_rodeo_cards_active_topic", "active", "topic"),
         Index("ix_guess_rodeo_cards_market_id", "market_id"),
+        Index("ix_guess_rodeo_cards_event_id", "event_id"),
+        Index("ix_guess_rodeo_cards_active_kind", "active", "card_kind"),
     )
 
 
