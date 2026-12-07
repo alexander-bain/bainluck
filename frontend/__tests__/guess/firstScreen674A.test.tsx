@@ -174,11 +174,12 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-today")?.textContent).toBe("Play today's game");
       expect(byTestId(host, "start-more-ways")).toBeUndefined();
       expect(byTestId(host, "start-open-more")).toBeUndefined();
-      expect(host.textContent).not.toMatch(/Rodeo|Showdown|Other ways to play|Sign in/);
+      expect(host.textContent).not.toMatch(/Rodeo|Showdown|Other ways to play/);
       expect(host.textContent).toContain("Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
       expect(host.textContent).toContain("Nothing to bet, nothing to buy.");
       expect(host.textContent).not.toContain("Just a fun quiz.");
       expect(host.textContent).toContain("Free. No account. A new set every day.");
+      expect(byTestId(host, "start-existing-account-sign-in")?.textContent).toBe("Already have an account? Sign in.");
     });
 
     it("after today's game, a person not signed in sees the two games marked 'Sign in', and today's game together unmarked", async () => {
@@ -234,7 +235,7 @@ describe("the first screen under 674: A", () => {
     it("offers the way back to today's game, which needs no account", async () => {
       await mount(page);
       const link = byTestId(host, "guess-gate-daily");
-      expect(link?.textContent).toBe("Play today's game, no account needed");
+      expect(link?.textContent).toBe("Play today's Daily game, no account needed");
       expect(link?.href).toBe("/guess");
     });
 

@@ -24,14 +24,10 @@ interface GuessQualityPerCard {
   card_up: number;
   card_down: number;
   down_unknown_subject: number;
+  down_too_hard: number;
   down_too_obvious: number;
   down_confusing: number;
   down_not_interesting: number;
-  roast_no: number;
-  roast_okay: number;
-  roast_good: number;
-  roast_funny: number;
-  roast_too_good: number;
   roast_good_plus: number;
   roast_total: number;
   roast_good_plus_share: number | null;
@@ -75,6 +71,7 @@ interface GuessQualityRow {
     card_down: number;
     card_up_share: number | null;
     down_unknown_subject: number;
+    down_too_hard: number;
     down_too_obvious: number;
     down_confusing: number;
     down_not_interesting: number;
@@ -112,6 +109,7 @@ interface GuessQualityResponse {
     card_down: number;
     card_up_share: number | null;
     down_unknown_subject: number;
+    down_too_hard: number;
     down_too_obvious: number;
     down_confusing: number;
     down_not_interesting: number;
@@ -583,6 +581,7 @@ export default function GuessQualityPage() {
                                             <div>
                                               <div>{`${card.card_up} up / ${card.card_down} down`}</div>
                                               {(card.down_unknown_subject > 0 ||
+                                                card.down_too_hard > 0 ||
                                                 card.down_too_obvious > 0 ||
                                                 card.down_confusing > 0 ||
                                                 card.down_not_interesting > 0) && (
@@ -593,6 +592,9 @@ export default function GuessQualityPage() {
                                                   {[
                                                     card.down_unknown_subject > 0
                                                       ? `${card.down_unknown_subject} unknown subject`
+                                                      : null,
+                                                    card.down_too_hard > 0
+                                                      ? `${card.down_too_hard} too hard`
                                                       : null,
                                                     card.down_too_obvious > 0
                                                       ? `${card.down_too_obvious} too obvious`
