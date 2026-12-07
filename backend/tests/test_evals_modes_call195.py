@@ -261,9 +261,10 @@ def test_agreement_mode_splits_0_9_tuning_a_f_held_out_and_fails_closed(tmp_path
 
 
 def test_agreement_mode_builder_b_inputs_good_vs_meh_checker_labels_and_pinned_rodeo(tmp_path):
-    archived = runner._load_archived_cards_by_hash({})
+    archived, by_day_id = runner._load_archived_card_indexes({})
     # Pinned commit 39812bdd18 rodeoBank.ts cards are indexed without needing working-tree rodeoPath.
     assert any(rec.get("day") == "rodeo" for rec in archived.values())
+    hw_day_id = next(k for k in by_day_id if not k.startswith("rodeo/"))
 
     sample_rec = next(rec for rec in archived.values() if rec.get("day") == "rodeo")
     sample_h = sample_rec["h"]
@@ -283,18 +284,46 @@ def test_agreement_mode_builder_b_inputs_good_vs_meh_checker_labels_and_pinned_r
         encoding="utf-8",
     )
     gold_with_checker = {
+        "writer_review": {
+            "cases": [
+                {
+                    "id": "w_e_case1",
+                    "day": "2025-06-05",
+                    "card": {
+                        "kind": "side",
+                        "prompt": "Chicago gets more than 4 inches of snow in December 2025",
+                        "short": "Chicago snow over 4 in",
+                        "context": "Snowfall is measured at O'Hare during December 2025.",
+                    },
+                    "markets": [{"market_id": 1001, "name": "Chicago snow over 4 in"}],
+                    "expected": {"familiar_subject": False},  # overridden by checker_review.labels
+                }
+            ]
+        },
         "checker_review": {
             "labels": {
+                "2025-06-05/w_e_case1": {
+                    "familiar_subject": True,
+                    "can_be_reasoned": True,
+                },
+                hw_day_id: {
+                    "familiar_subject": True,
+                    "can_be_reasoned": True,
+                },
                 sample_h: {
                     "familiar_subject": True,
                     "can_be_reasoned": True,
-                }
+                },
             }
-        }
+        },
     }
+
+    seen_checker_markets: list[object] = []
 
     def _judge_create(**kwargs):
         up = json.loads(kwargs["messages"][-1]["content"])
+        if up.get("day") == "2025-06-05":
+            seen_checker_markets.append(up.get("markets"))
         ans = {
             q: {"yes": (q != "worth_guessing"), "reason": "Checked"}
             for q in up["questions"]
@@ -315,12 +344,13 @@ def test_agreement_mode_builder_b_inputs_good_vs_meh_checker_labels_and_pinned_r
     assert rc == 0
     assert "$" not in output and "cost" not in output.lower()
     assert report["owner_cards_judged"] == 1
-    assert report["checker_cards_judged"] == 1
+    assert report["checker_cards_judged"] == 3
+    assert seen_checker_markets == [[{"market_id": 1001, "name": "Chicago snow over 4 in"}]]
     owner_slice = report["owner_tuning"] if sample_h[0] in "0123456789" else report["owner_held_out"]
     assert owner_slice["worth_guessing"]["agreed_fail"] == 1
     assert owner_slice["familiar_subject"]["total"] == 0
-    assert report["checker"]["familiar_subject"]["agreed_pass"] == 1
-    assert report["checker"]["can_be_reasoned"]["agreed_pass"] == 1
+    assert report["checker"]["familiar_subject"]["agreed_pass"] == 3
+    assert report["checker"]["can_be_reasoned"]["agreed_pass"] == 3
 
 
 def test_levels_mode_runs_five_levels_without_db_or_cost(monkeypatch):

@@ -675,28 +675,42 @@ def _normalized_statement_hash(statement: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
-def _load_archived_cards_by_hash(
+def _load_archived_card_indexes(
     gold: Mapping[str, Any],
     *,
     schedule_path: Optional[Path] = None,
     rodeo_path: Optional[Path] = None,
-) -> dict[str, dict[str, Any]]:
-    """Index all archived repository cards (`hand_written`, `writer_review`, `rodeoBank`) by statement hash."""
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Index archived repository cards by statement hash (`by_hash`) and `day/card_id` (`by_day_id`)."""
     by_hash: dict[str, dict[str, Any]] = {}
+    by_day_id: dict[str, dict[str, Any]] = {}
 
-    def _register(card: Mapping[str, Any], *, day: str = "", step: str = "", card_id: str = "") -> None:
+    def _register(
+        card: Mapping[str, Any],
+        *,
+        day: str = "",
+        step: str = "",
+        card_id: str = "",
+        markets: Sequence[Any] = (),
+    ) -> None:
         stmt = str(card.get("prompt") or "").strip()
         if not stmt:
             return
         h = _normalized_statement_hash(stmt)
+        rec = {
+            "h": h,
+            "day": day,
+            "step": step,
+            "id": card_id or h,
+            "card": dict(card),
+            "markets": list(markets) if isinstance(markets, Sequence) and not isinstance(markets, (str, bytes)) else [],
+        }
         if h not in by_hash:
-            by_hash[h] = {
-                "h": h,
-                "day": day,
-                "step": step,
-                "id": card_id or h,
-                "card": dict(card),
-            }
+            by_hash[h] = rec
+        if day and card_id:
+            day_key = f"{day}/{card_id}"
+            if day_key not in by_day_id:
+                by_day_id[day_key] = rec
 
     try:
         hw_days = load_hand_written_days(schedule_path=schedule_path)
@@ -721,6 +735,7 @@ def _load_archived_cards_by_hash(
                     day=str(case.get("day") or ""),
                     step=str(case.get("step") or ""),
                     card_id=str(case.get("id") or ""),
+                    markets=case.get("markets") if isinstance(case.get("markets"), Sequence) else (),
                 )
 
     rodeo_text = ""
@@ -766,6 +781,21 @@ def _load_archived_cards_by_hash(
                 card_id=rid,
             )
 
+    return by_hash, by_day_id
+
+
+def _load_archived_cards_by_hash(
+    gold: Mapping[str, Any],
+    *,
+    schedule_path: Optional[Path] = None,
+    rodeo_path: Optional[Path] = None,
+) -> dict[str, dict[str, Any]]:
+    """Index all archived repository cards (`hand_written`, `writer_review`, `rodeoBank`) by statement hash."""
+    by_hash, _ = _load_archived_card_indexes(
+        gold,
+        schedule_path=schedule_path,
+        rodeo_path=rodeo_path,
+    )
     return by_hash
 
 
@@ -823,22 +853,44 @@ def _collect_checker_entries(
     gold_data: Mapping[str, Any],
     archived_by_hash: Mapping[str, Mapping[str, Any]],
     rubric_questions: Mapping[str, str],
+    *,
+    archived_by_day_id: Mapping[str, Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Collect checker cases preferring `checker_review.labels` (with fallback to `writer_review.cases`)."""
     entries: list[dict[str, Any]] = []
     checker_sec = gold_data.get("checker_review")
     raw_labels = checker_sec.get("labels") if isinstance(checker_sec, Mapping) else None
+    day_id_index = archived_by_day_id if isinstance(archived_by_day_id, Mapping) else {}
 
-    def _resolve_card(raw_key: str, item: Mapping[str, Any]) -> tuple[Optional[Mapping[str, Any]], str, str]:
+    def _resolve_card(raw_key: str, item: Mapping[str, Any]) -> tuple[Optional[Mapping[str, Any]], str, str, Sequence[Any]]:
+        explicit_markets = item.get("markets") if isinstance(item.get("markets"), Sequence) else None
         if isinstance(item.get("card"), Mapping):
             c = item["card"]
-            return c, str(item.get("day") or ""), str(item.get("id") or raw_key or "")
+            return c, str(item.get("day") or ""), str(item.get("id") or raw_key or ""), (explicit_markets or ())
+        day_id_cands: list[str] = [str(raw_key or ""), str(item.get("key") or ""), str(item.get("day_id") or "")]
+        if item.get("day") and item.get("id"):
+            day_id_cands.append(f"{item['day']}/{item['id']}")
+        for cand_dk in day_id_cands:
+            dk = cand_dk.strip()
+            if dk and dk in day_id_index:
+                rec = day_id_index[dk]
+                return (
+                    rec["card"],
+                    str(item.get("day") or rec.get("day") or ""),
+                    str(item.get("id") or rec.get("id") or dk),
+                    explicit_markets if explicit_markets is not None else (rec.get("markets") or ()),
+                )
         for cand_h in (item.get("h"), item.get("hash"), raw_key, item.get("id")):
             h_clean = str(cand_h or "").strip().lower()
             if h_clean and h_clean in archived_by_hash:
                 rec = archived_by_hash[h_clean]
-                return rec["card"], str(item.get("day") or rec.get("day") or ""), str(item.get("id") or rec.get("id") or h_clean)
-        return None, "", ""
+                return (
+                    rec["card"],
+                    str(item.get("day") or rec.get("day") or ""),
+                    str(item.get("id") or rec.get("id") or h_clean),
+                    explicit_markets if explicit_markets is not None else (rec.get("markets") or ()),
+                )
+        return None, "", "", ()
 
     if isinstance(raw_labels, Mapping):
         for raw_key, raw_val in raw_labels.items():
@@ -849,7 +901,7 @@ def _collect_checker_entries(
                 if isinstance(raw_val.get("labels"), Mapping)
                 else (raw_val.get("expected") if isinstance(raw_val.get("expected"), Mapping) else raw_val)
             )
-            card_obj, day_val, cid_val = _resolve_card(str(raw_key), raw_val)
+            card_obj, day_val, cid_val, mkts_val = _resolve_card(str(raw_key), raw_val)
             if card_obj is None:
                 continue
             expected = {
@@ -864,7 +916,7 @@ def _collect_checker_entries(
                         "day": day_val,
                         "card": card_obj,
                         "expected": expected,
-                        "markets": raw_val.get("markets") if isinstance(raw_val.get("markets"), Sequence) else (),
+                        "markets": mkts_val,
                     }
                 )
     elif isinstance(raw_labels, Sequence) and not isinstance(raw_labels, (str, bytes)):
@@ -876,7 +928,7 @@ def _collect_checker_entries(
                 if isinstance(raw_val.get("labels"), Mapping)
                 else (raw_val.get("expected") if isinstance(raw_val.get("expected"), Mapping) else raw_val)
             )
-            card_obj, day_val, cid_val = _resolve_card(f"checker_{idx}", raw_val)
+            card_obj, day_val, cid_val, mkts_val = _resolve_card(f"checker_{idx}", raw_val)
             if card_obj is None:
                 continue
             expected = {
@@ -891,7 +943,7 @@ def _collect_checker_entries(
                         "day": day_val,
                         "card": card_obj,
                         "expected": expected,
-                        "markets": raw_val.get("markets") if isinstance(raw_val.get("markets"), Sequence) else (),
+                        "markets": mkts_val,
                     }
                 )
 
@@ -968,7 +1020,7 @@ def run_agreement_mode(
     today_date = call_day or datetime.now(timezone.utc).date()
     rubric = load_judge_rubric()
     gold_data = dict(gold) if gold is not None else load_gold()
-    archived_by_hash = _load_archived_cards_by_hash(
+    archived_by_hash, archived_by_day_id = _load_archived_card_indexes(
         gold_data,
         schedule_path=schedule_path,
         rodeo_path=rodeo_path,
@@ -1046,7 +1098,12 @@ def run_agreement_mode(
                 if q in expected:
                     bucket[q].append((expected[q], ans.get(q)))
 
-        checker_cases = _collect_checker_entries(gold_data, archived_by_hash, rubric.questions)
+        checker_cases = _collect_checker_entries(
+            gold_data,
+            archived_by_hash,
+            rubric.questions,
+            archived_by_day_id=archived_by_day_id,
+        )
         checker_questions = sorted(
             {
                 str(q)
