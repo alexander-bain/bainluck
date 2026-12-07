@@ -469,11 +469,47 @@ def test_decimal_line_requires_whole_number_equal_or_refuses_unexpressible_line_
         == []
     )
 
-    # 2. Continuous / non-half decimal lines have no whole-number equal and are turned away.
+    # 2. Continuous / non-half decimal lines AND half-point measures (rates, degrees,
+    #    magnitudes, money, prices, ambiguous units) have no whole-number equal and are refused.
     assert "unexpressible_decimal_line" in statement_market_faults(
         "The Fed keeps rates high in March",
         market_name="Fed funds rate above 4.25% in March?",
         outcome_name="Yes",
+    )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "US unemployment is 5 or higher in March",
+        market_name="US unemployment rate above 4.5% in March?",
+        outcome_name="Yes",
+    )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "The world warms by 2 degrees in 2027",
+        market_name="Global temperature anomaly above 1.5°C in 2027?",
+        outcome_name="Yes",
+    )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "An earthquake of magnitude 8 or more strikes in 2027",
+        market_name="Will there be a 7.5 or above earthquake in 2027?",
+        outcome_name="Yes",
+    )
+    assert "unexpressible_decimal_line" in statement_market_faults(
+        "New Jersey gas is above 4 dollars at the end of the year",
+        market_name="New Jersey gas price at year-end 2026",
+        outcome_name="Above 3.5000",
+    )
+
+    # Spread lines in games still have a whole-number equal.
+    assert "missing_decimal_line_whole_number" in statement_market_faults(
+        "Chicago wins easily against Detroit",
+        market_name="Chicago vs Detroit: Spread",
+        outcome_name="Chicago -3.5",
+    )
+    assert (
+        statement_market_faults(
+            "Chicago wins by at least 4 against Detroit",
+            market_name="Chicago vs Detroit: Spread",
+            outcome_name="Chicago -3.5",
+        )
+        == []
     )
 
     # 3. Exact .0 integer lines (magnitude 7.0) and model versions (Starship v3.1, Opus 4.5) stay unaffected.
