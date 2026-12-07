@@ -364,3 +364,125 @@ class TestAddToProjectBoard:
             gh._set_project_status("PVTI_abc")
 
         assert any("Field option invalid" in r.getMessage() for r in caplog.records)
+
+
+class TestPrivateOnlyBoardNameReports15010:
+    def test_is_private_only_bug_report_predicate(self):
+        from app.utils.bug_report_privacy import is_private_only_bug_report
+
+        assert is_private_only_bug_report({"kind": "guess_board_name_report"}) is True
+        assert is_private_only_bug_report({"kind": " guess_board_name_report "}) is True
+        assert is_private_only_bug_report({"kind": "other"}) is False
+        assert is_private_only_bug_report({}) is False
+        assert is_private_only_bug_report(None) is False
+
+    def test_create_github_issue_task_skips_board_name_report_even_for_owner(
+        self, monkeypatch
+    ):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        import app.tasks as tasks_mod
+        from app.tasks import base as tasks_base
+        from app.tasks import bug_report_github as gh
+
+        report = SimpleNamespace(
+            id=901,
+            backlog_ref=None,
+            description="Reported board name",
+            screenshot_base64=None,
+            user_email="alex@bainluck.com",
+            category="other",
+            app_state={
+                "kind": "guess_board_name_report",
+                "day": "2025-01-15",
+                "board": "group",
+                "group_code": "SECRET12",
+                "entry_id": 42,
+            },
+        )
+
+        class _FakeDB:
+            async def get(self, _model, report_id):
+                return report if report_id == 901 else None
+
+        @asynccontextmanager
+        async def _fake_session():
+            yield _FakeDB()
+
+        created = []
+        commented = []
+        monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+        monkeypatch.setattr(gh, "is_owner_email", lambda _email: True)
+        monkeypatch.setattr(
+            gh,
+            "create_github_issue",
+            lambda *a, **k: created.append((a, k)) or (99999, "I_node"),
+        )
+        monkeypatch.setattr(
+            gh, "comment_on_issue", lambda *a, **k: commented.append((a, k))
+        )
+        monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+        result = tasks_mod.create_github_issue_for_bug_report_task.run(901)
+
+        assert result == {
+            "skipped_private_only": True,
+            "report_id": 901,
+            "kind": "guess_board_name_report",
+        }
+        assert created == []
+        assert commented == []
+
+    def test_digest_task_skips_private_board_name_report(self, monkeypatch):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        import app.tasks as tasks_mod
+        from app.tasks import base as tasks_base
+        from app.tasks import bug_report_github as gh
+
+        private_row = SimpleNamespace(
+            id=902,
+            description="Reported board name",
+            user_email=None,
+            category="feature_request",
+            app_state={
+                "kind": "guess_board_name_report",
+                "day": "2025-01-15",
+                "board": "group",
+                "group_code": "SECRET12",
+                "entry_id": 43,
+            },
+        )
+
+        class _FakeScalars:
+            def all(self):
+                return [private_row]
+
+        class _FakeResult:
+            def scalars(self):
+                return _FakeScalars()
+
+        class _FakeDB:
+            async def execute(self, _stmt):
+                return _FakeResult()
+
+        @asynccontextmanager
+        async def _fake_session():
+            yield _FakeDB()
+
+        created = []
+        monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+        monkeypatch.setattr(gh, "is_owner_email", lambda _email: False)
+        monkeypatch.setattr(
+            gh,
+            "create_github_issue",
+            lambda *a, **k: created.append((a, k)) or (99999, "I_node"),
+        )
+        monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+        result = tasks_mod.digest_external_feature_requests_task.run()
+
+        assert result == {"digested": 0}
+        assert created == []

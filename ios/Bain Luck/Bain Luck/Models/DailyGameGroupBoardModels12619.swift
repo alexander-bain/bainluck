@@ -118,6 +118,98 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
         var id: Int { entry.entryId }
     }
 
+    struct AnnotatedRow15024: Identifiable, Equatable, Sendable {
+        let ranked: RankedRow
+        let isSelf: Bool
+        let isSender: Bool
+        var isLeader: Bool { ranked.isLeader }
+        var id: Int { ranked.id }
+    }
+
+    struct ParsedGroupJoinInput15024: Equatable, Sendable {
+        let groupCode: String
+        let senderNickname: String?
+        let day: String?
+    }
+
+    /// Extracts a group code (and optional sender name `n` / `day`) from a pasted `/guess` link,
+    /// full challenge share text, scheme-less URL, or raw 8–24 char alphanumeric group code (`#15024`).
+    static func parseJoinInput(_ raw: String) -> ParsedGroupJoinInput15024? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let directLower = trimmed.lowercased()
+        if isValidGroupCode(directLower) {
+            return ParsedGroupJoinInput15024(groupCode: directLower, senderNickname: nil, day: nil)
+        }
+
+        let tokens = trimmed
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+
+        for token in tokens {
+            if let parsed = parseURLToken(token) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private static func parseURLToken(_ token: String) -> ParsedGroupJoinInput15024? {
+        let trimmedToken = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:()[]<>\"'"))
+        guard !trimmedToken.isEmpty else { return nil }
+        let normalized: String
+        if trimmedToken.contains("://") {
+            normalized = trimmedToken
+        } else if trimmedToken.hasPrefix("/") {
+            normalized = "https://bainluck.com\(trimmedToken)"
+        } else if trimmedToken.lowercased().hasPrefix("bainluck.com") || trimmedToken.lowercased().hasPrefix("www.bainluck.com") {
+            normalized = "https://\(trimmedToken)"
+        } else {
+            return nil
+        }
+
+        guard let components = URLComponents(string: normalized),
+              let items = components.queryItems,
+              let rawGroup = items.first(where: { $0.name == "group" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              isValidGroupCode(rawGroup) else {
+            return nil
+        }
+
+        let sender = items.first(where: { $0.name == "n" })?.value
+            .flatMap { DailyGameChallengeLink639A.cleanNickname($0) }
+        let day = items.first(where: { $0.name == "day" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDay = (day?.isEmpty == false) ? day : nil
+
+        return ParsedGroupJoinInput15024(
+            groupCode: rawGroup,
+            senderNickname: sender,
+            day: cleanDay
+        )
+    }
+
+    static func annotatedRows(
+        from entries: [DailyGameGroupBoardEntry12619],
+        currentPlayerNickname: String?,
+        senderNickname: String?
+    ) -> [AnnotatedRow15024] {
+        let selfNorm = currentPlayerNickname?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let senderNorm = senderNickname?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return rankedRows(from: entries).map { row in
+            let entryNorm = row.entry.nickname
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let isSelf = (selfNorm?.isEmpty == false) && (selfNorm == entryNorm)
+            let isSender = !isSelf && (senderNorm?.isEmpty == false) && (senderNorm == entryNorm)
+            return AnnotatedRow15024(ranked: row, isSelf: isSelf, isSender: isSender)
+        }
+    }
+
     /// Ranks group entries by points (descending), total elapsed seconds (ascending), and nickname
     /// (matching the server/website board order). Equal points AND total elapsed seconds share a place;
     /// rows tied on top points alone still break on time.
