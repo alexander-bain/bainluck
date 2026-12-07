@@ -1002,6 +1002,7 @@ export default function ChanceGame({
   initialGroupCode = null,
   isLegacyPack = false,
   isToday = true,
+  autoStartFromDoor = false,
   initialGroupError = null,
   earlierDayNotice = null,
   expiredDayNotice = null,
@@ -1010,11 +1011,14 @@ export default function ChanceGame({
   initialGroupCode?: string | null;
   isLegacyPack?: boolean;
   isToday?: boolean;
+  autoStartFromDoor?: boolean;
   initialGroupError?: string | null;
   earlierDayNotice?: string | null;
   expiredDayNotice?: string | null;
 }) {
   const isDesktop = useIsDesktopGuess();
+  const [hydrated, setHydrated] = useState(!autoStartFromDoor);
+  const autoStartedRef = useRef(false);
   const [game, setGame] = useState<Game>(FRESH);
   const [saved, setSaved] = useState<SavedGame | null>(null);
   const [linkNote, setLinkNote] = useState<"" | "other-edition" | "unreadable">("");
@@ -1086,13 +1090,13 @@ export default function ChanceGame({
   const dailyCheckIn = useMemo(() => dailyCheckInForPack(pack.id), [pack.id]);
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
   const auth = useOptionalAuthContext();
-  const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask" | "replied">("hidden");
+  const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask">("hidden");
   const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
 
   const handleBetCheck = useCallback((answer: "yes" | "no") => {
     saveBetCheckAnswer(answer);
     setBetCheckAnswer(answer);
-    setBetCheckStage("replied");
+    setBetCheckStage("hidden");
     recordFunnelStep("G", answer === "yes" ? "bet_check_yes" : "bet_check_no", { flushImmediately: true });
   }, []);
 
@@ -1327,7 +1331,22 @@ export default function ChanceGame({
       }
     } else {
       setLinkSenderName(urlSender);
-      setGame((g) => ({ ...g, link: fromLink }));
+      if (autoStartFromDoor && !initialGroupCode && fromLink.length === 0) {
+        setBetCheckAnswer(null);
+        setBetCheckStage(hasAnsweredBetCheck() ? "hidden" : "ask");
+        if (!autoStartedRef.current) {
+          autoStartedRef.current = true;
+          trackGuessGameStart({
+            guess_day: pack.id,
+            player_count: 1,
+            has_group: false,
+            is_legacy_pack: isLegacyPack,
+          });
+        }
+        setGame({ phase: "play", index: 0, turn: 0, here: [emptyEntry(pack, "You", "here")], link: fromLink });
+      } else {
+        setGame((g) => ({ ...g, link: fromLink }));
+      }
     }
     if (initialGroupCode && !isLegacyPack) {
       void loadBoard(initialGroupCode);
@@ -1337,7 +1356,8 @@ export default function ChanceGame({
       setNameDraft((prev) => prev || rememberedName);
     }
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
-  }, [pack, initialGroupCode, isLegacyPack, loadBoard]);
+    setHydrated(true);
+  }, [pack, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor]);
 
   useEffect(() => {
     if (
@@ -1645,6 +1665,9 @@ export default function ChanceGame({
         player_count: game.here.length,
         is_legacy_pack: isLegacyPack,
       });
+    }
+    if (game.index === 0 && game.turn >= game.here.length - 1) {
+      setBetCheckAnswer(null);
     }
     setGame((g) => {
       const inStep = stepOf(pack, g.index);
@@ -2170,6 +2193,10 @@ export default function ChanceGame({
 
   // ---- screens -------------------------------------------------------------
 
+  if (autoStartFromDoor && !hydrated) {
+    return null;
+  }
+
   if (game.phase === "home") {
     const earlier = people.filter((p) => p.from !== "here").map((p) => p.name);
     return (
@@ -2493,81 +2520,32 @@ export default function ChanceGame({
   );
 
   if (game.phase === "play") {
-    if (game.index === 0 && betCheckStage !== "hidden") {
+    if (game.index === 0 && betCheckStage === "ask") {
       return (
         <div className="px-1 pb-4">
-          <div className="mx-auto max-w-md space-y-3">
-            {boardError && (
-              <BoardErrorBanner
-                message={boardError}
-                canRetry={Boolean(groupCode)}
-                onRetry={() => {
-                  if (groupCode) void loadBoard(groupCode);
-                }}
-              />
-            )}
-            <Board rows={rows} />
+          <div className="mx-auto max-w-md pt-6">
             <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-5 space-y-4 shadow-sm" data-testid="bet-check-gate">
-              {betCheckStage === "ask" ? (
-                <>
-                  <h2 className="text-xl font-black leading-snug text-text-primary">
-                    Quick one before you start: can you bet on anything here?
-                  </h2>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      onClick={() => handleBetCheck("yes")}
-                      data-testid="bet-check-yes"
-                      className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
-                    >
-                      Yes
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleBetCheck("no")}
-                      data-testid="bet-check-no"
-                      className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
-                    >
-                      No
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p className="text-xl font-black leading-snug text-text-primary" data-testid="bet-check-reply">
-                    {betCheckAnswer === "yes"
-                      ? "Nope. Nothing to bet, nothing to buy."
-                      : "Right. Nothing to bet, nothing to buy."}
-                  </p>
-                  <button
-                    type="button"
-                    className={PRIMARY}
-                    onClick={() => setBetCheckStage("hidden")}
-                    data-testid="bet-check-begin"
-                  >
-                    Start card 1
-                  </button>
-                </>
-              )}
-            </section>
-            <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-4 space-y-2.5" data-testid="bet-check-steps">
-              <div className="flex items-center justify-between text-sm font-bold text-text-primary">
-                <span>Up next</span>
-                <span className="font-semibold text-text-secondary">{total} cards</span>
+              <h2 className="text-xl font-black leading-snug text-text-primary">
+                Quick one before you start: can you bet on anything here?
+              </h2>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => handleBetCheck("yes")}
+                  data-testid="bet-check-yes"
+                  className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
+                >
+                  Yes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleBetCheck("no")}
+                  data-testid="bet-check-no"
+                  className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
+                >
+                  No
+                </button>
               </div>
-              <ol className="space-y-2">
-                {pack.steps.map((info, i) => (
-                  <li key={info.name} className="flex items-start gap-2.5">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-text-primary text-xs font-black text-text-inverse">
-                      {i + 1}
-                    </span>
-                    <span className="min-w-0 flex-1 text-sm leading-snug">
-                      <span className="font-black text-text-primary">{info.name}:</span>{" "}
-                      <span className="text-text-secondary">{info.how}</span>
-                    </span>
-                  </li>
-                ))}
-              </ol>
             </section>
           </div>
         </div>
@@ -2591,6 +2569,16 @@ export default function ChanceGame({
             />
           )}
           <Board rows={rows} />
+          {game.index === 0 && betCheckAnswer !== null && (
+            <p
+              className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 text-base font-bold text-text-primary"
+              data-testid="bet-check-reply"
+            >
+              {betCheckAnswer === "yes"
+                ? "Nope. Nothing to bet, nothing to buy."
+                : "Right. Nothing to bet, nothing to buy."}
+            </p>
+          )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
             {game.index === 0 && game.here.length >= 2 && (
               <p className="rounded-2xl bg-surface-elevated px-3 py-2 text-sm font-bold text-text-primary" data-testid="pass-phone-notice">
@@ -2779,12 +2767,20 @@ export default function ChanceGame({
     const info = pack.steps[step];
     const taps = stepIsTaps(pack, step);
     const mine = game.here.map((p) => ({ name: p.name, label: stepScoreLabel(pack, p, step), points: stepScore(pack, p, step).points }));
+    const myRunningTotal = game.here.length === 1 ? totalPoints(pack, game.here[0], game.index + 1) : null;
+    const coinRunningTotal = totalPoints(pack, coin, game.index + 1);
     const headline =
       game.here.length === 1
         ? taps
           ? `You got ${mine[0].label}.`
           : `You scored ${mine[0].label} of ${stepMax(pack, step)}.`
         : `${info.name} is done.`;
+    const stepSummaryTotals =
+      game.here.length === 1 && myRunningTotal !== null
+        ? taps
+          ? `${info.name}: ${mine[0].label} (${mine[0].points} of ${stepMax(pack, step)} points). Your total ${myRunningTotal}, Pure Luck ${coinRunningTotal}.`
+          : `${info.name}: ${mine[0].label} of ${stepMax(pack, step)} points. Your total ${myRunningTotal}, Pure Luck ${coinRunningTotal}.`
+        : null;
     const stepMessage = stepShareMessage(info.name, taps, stepMax(pack, step), mine, url);
     return (
       <div className="px-1 pb-4">
@@ -2804,6 +2800,11 @@ export default function ChanceGame({
             <h2 className="text-2xl font-black text-text-primary" data-testid="step-headline">
               {headline}
             </h2>
+            {stepSummaryTotals && (
+              <p className="mt-1 text-base font-semibold text-text-primary" data-testid="step-running-totals">
+                {stepSummaryTotals}
+              </p>
+            )}
           </div>
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
             {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
@@ -3039,15 +3040,20 @@ export default function ChanceGame({
                 </h2>
               </>
             )}
-            {solo && me && (
-              <p className="mt-1 text-base text-text-secondary">
-                {totalPoints(pack, me) > coinPoints
-                  ? `You beat Pure Luck by ${totalPoints(pack, me) - coinPoints}.`
-                  : totalPoints(pack, me) < coinPoints
-                    ? `Pure Luck beat you by ${coinPoints - totalPoints(pack, me)}. It happens to the best.`
-                    : "You tied Pure Luck."}
-              </p>
-            )}
+            {solo && me && (() => {
+              const myTotal = totalPoints(pack, me);
+              const marginCopy =
+                myTotal > coinPoints
+                  ? `You beat Pure Luck by ${myTotal - coinPoints}.`
+                  : myTotal < coinPoints
+                    ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
+                    : "You tied Pure Luck.";
+              return (
+                <p className="mt-1 text-base text-text-secondary" data-testid="results-totals-line">
+                  You {myTotal}, Pure Luck {coinPoints}. {marginCopy}
+                </p>
+              );
+            })()}
           </div>
         )}
 
