@@ -241,21 +241,63 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
     assert adv_row["advisor_output_tokens"] == 90
     assert "server_tool_use=1" in out_ok and "advisor_tool_result=1" in out_ok
 
-    # A full 64k choose output burns > $2.56 and trips SMOKE_RUN_STOP=3.0 before a second 64k retry.
-    assert runner.SMOKE_RUN_STOP == 3.0
+    # Decision 700: A (SMOKE_RUN_STOP=8.0): choose(high) cutoff allows choose(medium) retry,
+    # and once cumulative usage leaves too little room, the next stage trips LLMBudgetExceeded.
+    assert runner.SMOKE_RUN_STOP == 8.0
     monkeypatch.setenv(runner.EVALS_ANTHROPIC_API_KEY_ENV, "sk-test-dummy")
-    heavy_client = SimpleNamespace(
-        messages=SimpleNamespace(
-            create=lambda **kw: SimpleNamespace(
+    heavy_calls = {"n": 0}
+
+    def _heavy_smoke_create(**kw):
+        heavy_calls["n"] += 1
+        up = json.loads(kw["messages"][-1]["content"])
+        eff = (kw.get("output_config") or {}).get("effort")
+        if up.get("stage") == "choose" and eff == "high":
+            return SimpleNamespace(
                 stop_reason="max_tokens",
                 content=[SimpleNamespace(type="thinking", thinking="x")],
-                usage=SimpleNamespace(input_tokens=1000, output_tokens=64_000),
+                usage=SimpleNamespace(input_tokens=200_000, output_tokens=64_000),
             )
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[
+                SimpleNamespace(
+                    type="text",
+                    text=json.dumps(
+                        {
+                            "plan": {
+                                "easy": [{"kind": "side", "market_id": 1, "outcome_name": "Yes", "reason": "a"}],
+                                "medium": [],
+                                "hard": [],
+                            }
+                        }
+                    ),
+                )
+            ],
+            usage=SimpleNamespace(input_tokens=200_000, output_tokens=64_000),
         )
+
+    def _heavy_stream(**kw):
+        msg = _heavy_smoke_create(**kw)
+
+        class _HeavyStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get_final_message(self):
+                return msg
+
+        return _HeavyStream()
+
+    heavy_client = SimpleNamespace(
+        messages=SimpleNamespace(create=_heavy_smoke_create, stream=_heavy_stream)
     )
     rc_stop, _, out_stop = runner.run_smoke_mode(
         pool, step="easy", client=heavy_client, call_day=date(2025, 6, 15)
     )
+    assert heavy_calls["n"] == 2
     assert rc_stop == 1
     assert "LLMBudgetExceeded" in out_stop
 

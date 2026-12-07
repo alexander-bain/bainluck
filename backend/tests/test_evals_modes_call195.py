@@ -599,9 +599,9 @@ def test_levels_mode_notes_encrypted_advisor_when_no_plaintext_blocks(monkeypatc
         pool, client=client, levels=adv_only_level, call_day=date(2025, 6, 15)
     )
     assert rc == 0
-    assert runner.SMOKE_RUN_STOP == 3.0
-    assert runner.AGREEMENT_RUN_STOP == 10.0
-    assert runner.LEVELS_RUN_STOP == 40.0
+    assert runner.SMOKE_RUN_STOP == 8.0
+    assert runner.AGREEMENT_RUN_STOP == 30.0
+    assert runner.LEVELS_RUN_STOP == 50.0
     assert report["rows"][0]["advisor_notes"] == []
     assert "encrypted" in str(report["rows"][0]["advisor_notes_note"])
     assert "advisor_notes=encrypted" in output
