@@ -65,6 +65,7 @@ jobs:
       native_tests: ${{ steps.decide.outputs.native_tests }}
       pr_mode: ${{ steps.pr_impact.outputs.pr_mode }}
       pr_tests: ${{ steps.pr_impact.outputs.pr_tests }}
+      pr_shards: ${{ steps.pr_impact.outputs.pr_shards }}
       run_db_groups: ${{ steps.pr_impact.outputs.run_db_groups }}
       has_frontend: ${{ steps.pr_impact.outputs.has_frontend }}
       has_ios: ${{ steps.pr_impact.outputs.has_ios }}
@@ -211,7 +212,7 @@ jobs:
         run: |
           set -euo pipefail
           BASE="$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null || echo "$PR_BASE")"
-          python3 tools/release/pr_impact_tests.py --base "$BASE" --head "$PR_HEAD" --scope "$SCOPE"
+          python3 tools/release/pr_impact_tests.py --base "$BASE" --head "$PR_HEAD" --scope "$SCOPE" --plan-out "$RUNNER_TEMP/shard-timings/pr-shard-plan.json"
 
       - name: Extend change-scope with impacted tests for live-path
         id: live
@@ -268,7 +269,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ci-shard-timings-run
-          path: ${{ runner.temp }}/shard-timings/ci_shard_durations.json
+          path: ${{ runner.temp }}/shard-timings
           if-no-files-found: error
           overwrite: true
           retention-days: 1
@@ -344,16 +345,7 @@ jobs:
         run: python3 .github/scripts/run_fast_gate_housekeeping.py
       - name: Private redis-server binary for impacted PR tests (#14355)
         if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.pr_mode == 'subset'
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/redislite"
-          wheel=redislite-6.2.912183-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
-          pip download --no-deps --only-binary=:all: redislite==6.2.912183 -d "$dir"
-          echo "d5ed8af4d03225a9b19e279d40f8d8feae872f87a9cd9f017751864fe7b224c6  $dir/$wheel" | sha256sum -c -
-          python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract('redislite/bin/redis-server', sys.argv[2])" "$dir/$wheel" "$dir"
-          chmod +x "$dir/redislite/bin/redis-server"
-          echo "EVENT_FRAME_REDIS_SERVER=$dir/redislite/bin/redis-server" >> "$GITHUB_ENV"
-          echo "EVENT_FRAME_REDIS_REQUIRED=1" >> "$GITHUB_ENV"
+        run: bash .github/scripts/provision-redislite.sh
       - name: "Run impacted PR backend tests (#14355, 553: A)"
         if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.pr_mode == 'subset'
         env:
@@ -457,9 +449,9 @@ jobs:
       # Says so in the log, so a green leg that did no work never reads as a
       # tested one. Runs from the workspace root: nothing is checked out.
       - name: Frontend-only, live-path, or bounded PR candidate — the full shard is deferred
-        if: needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' || (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.pr_mode != 'full_pr')
+        if: needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' || (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && !(needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards)))
         working-directory: .
-        run: echo "full shard ${{ matrix.shard }} deferred (scope=${{ needs.change-scope.outputs.scope }}, pr_mode=${{ needs.change-scope.outputs.pr_mode }}, live=${{ needs.change-scope.outputs.live }}); fast-gate verified impacted tests."
+        run: echo "full shard ${{ matrix.shard }} deferred (scope=${{ needs.change-scope.outputs.scope }}, pr_mode=${{ needs.change-scope.outputs.pr_mode }}, pr_shards=${{ needs.change-scope.outputs.pr_shards }}, live=${{ needs.change-scope.outputs.live }}); fast-gate/active shards verified impacted tests."
 
       # #10708: a pure-ios/ candidate. The shard is replaced by the
       # `native-backend-readers` job; this leg reports that job's result, so a
@@ -477,18 +469,18 @@ jobs:
           echo "change scope is 'native'; native-backend-readers passed; shard ${{ matrix.shard }} intentionally ran nothing."
 
       - uses: actions/checkout@v6
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))
         with:
           fetch-depth: 0
           filter: blob:none
 
       - name: Record compose checkout provenance
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr') && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards)) && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')
         working-directory: .
         run: python3 .github/scripts/ci-prior-evidence.py --record "$RUNNER_TEMP/ci-provenance.json" --identity backend-tests-${{ matrix.shard }}
 
       - name: Publish compose checkout provenance
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr') && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards)) && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')
         uses: actions/upload-artifact@v4
         with:
           name: compose-source-provenance-${{ github.run_attempt }}-backend-tests-${{ matrix.shard }}
@@ -497,18 +489,18 @@ jobs:
           retention-days: 2
 
       - uses: actions/setup-python@v7
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
       - name: Install dependencies
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))
         run: pip install -r requirements.txt
 
       - name: Private redis-server binary for the real-Redis publication controls (#10090)
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/redislite"
@@ -522,19 +514,19 @@ jobs:
           echo "EVENT_FRAME_REDIS_REQUIRED=1" >> "$GITHUB_ENV"
 
       - name: This run's shard timings (decided once in change-scope)
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))
         uses: actions/download-artifact@v4
         with:
           name: ci-shard-timings-run
           path: ${{ runner.temp }}/shard-timings
       - name: Apply this run's shard timings
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))
         run: python scripts/ci_shard_hints_fetch.py adopt "$RUNNER_TEMP/shard-timings/ci_shard_durations.json"
       - name: Run tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))
         run: |
           set -o pipefail
-          python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4
+          python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4 --plan "$RUNNER_TEMP/shard-timings/pr-shard-plan.json"
 
   native-backend-readers:
     # #10708 (Alex 77: A). On a pure-ios/ pull request this ONE job replaces the

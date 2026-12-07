@@ -62,7 +62,7 @@ DEPLOY_AFTER_FULL_IF = (
 # Exact approved shell grammar prevents overwriting FILES, component-only tests
 # or swallowing assertions while leaving the expected command as a substring.
 BACKEND_COMMAND = """set -o pipefail
-python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4
+python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4 --plan "$RUNNER_TEMP/shard-timings/pr-shard-plan.json"
 """
 
 

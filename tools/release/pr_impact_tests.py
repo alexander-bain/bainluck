@@ -35,6 +35,7 @@ import argparse
 import ast
 from collections import deque
 import json
+import math
 import os
 import re
 import subprocess
@@ -52,10 +53,14 @@ FORCED_FULL_SCRIPTS = frozenset(
     {
         "backend/scripts/ci_shard.py",
         "backend/scripts/ci_shard_parallel.py",
+        "tools/release/pr_impact_tests.py",
     }
 )
 MAX_APP_FANOUT = 35
 MAX_SUBSET_TESTS = 250
+MAX_PR_SHARDS = 8
+TARGET_TESTS_PER_SHARD = 560
+DEFAULT_SHARD_WEIGHT = 2.0
 
 PG_ONLY_EXACT = frozenset(
     {
@@ -367,23 +372,79 @@ def _needs_dependency_index(root: Path, repo_rel: str, scope: str) -> bool:
     )
 
 
+def _load_shard_weights(root: Path) -> tuple[dict[str, float], float, float]:
+    """Return `(per_file_weights, default_weight, target_shard_weight)` from CI shard hints."""
+    durations_path = root / "backend" / "scripts" / "ci_shard_durations.json"
+    default_weight = DEFAULT_SHARD_WEIGHT
+    weights: dict[str, float] = {}
+    if durations_path.is_file():
+        try:
+            payload = json.loads(durations_path.read_text(encoding="utf-8"))
+            raw_files = payload.get("files") if isinstance(payload, dict) else None
+            if isinstance(raw_files, dict):
+                weights = {
+                    str(k): float(v)
+                    for k, v in raw_files.items()
+                    if isinstance(k, str) and isinstance(v, (int, float)) and float(v) > 0
+                }
+            if isinstance(payload, dict) and isinstance(payload.get("default_weight"), (int, float)):
+                default_weight = max(0.1, float(payload["default_weight"]))
+        except (OSError, json.JSONDecodeError, ValueError):
+            weights = {}
+    total_weight = sum(weights.values())
+    if total_weight <= 0:
+        total_weight = MAX_PR_SHARDS * TARGET_TESTS_PER_SHARD * default_weight
+    target_shard_weight = max(default_weight, total_weight / MAX_PR_SHARDS)
+    return weights, default_weight, target_shard_weight
+
+
+def plan_pr_shards(
+    tests: list[str],
+    root: Path,
+    *,
+    max_shards: int = MAX_PR_SHARDS,
+) -> tuple[int, list[list[str]]]:
+    """Pack impacted non-PG tests into `1..max_shards-1` disjoint LPT bins, or return `(max_shards, [])`."""
+    unique = sorted(set(tests))
+    if not unique:
+        return 0, []
+    weights, default_weight, target_shard_weight = _load_shard_weights(root)
+    impacted_weight = sum(weights.get(t, default_weight) for t in unique)
+    by_weight = math.ceil(impacted_weight / target_shard_weight)
+    by_count = math.ceil(len(unique) / TARGET_TESTS_PER_SHARD)
+    k = max(1, by_weight, by_count)
+    if k >= max_shards:
+        return max_shards, []
+    k = min(k, len(unique))
+    ordered = sorted(unique, key=lambda f: (-weights.get(f, default_weight), f))
+    bins: list[list[str]] = [[] for _ in range(k)]
+    loads = [0.0] * k
+    for path in ordered:
+        idx = loads.index(min(loads))
+        bins[idx].append(path)
+        loads[idx] += weights.get(path, default_weight)
+    non_empty = [sorted(b) for b in bins if b]
+    return len(non_empty), non_empty
+
+
 def analyze_pr_impact(
     root: Path,
     changed: list[str],
     *,
     scope: str = "full",
+    _index: tuple[dict[str, set[str]], dict[str, set[str]], dict[str, str], bool] | None = None,
 ) -> dict[str, object]:
-    """Classify PR test impact: returns `{pr_mode, pr_tests, run_db_groups}`."""
+    """Classify PR test impact: returns `{pr_mode, pr_tests, pr_shards, pr_shard_bins, run_db_groups}`."""
     clean_changed = [p.strip() for p in changed if p.strip()]
     if not clean_changed:
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": True}
     if scope == "native":
-        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
+        return {"pr_mode": "none", "pr_tests": [], "pr_shards": 0, "pr_shard_bins": [], "run_db_groups": False}
     if scope == "frontend" and all(p.startswith("frontend/") for p in clean_changed):
-        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
+        return {"pr_mode": "none", "pr_tests": [], "pr_shards": 0, "pr_shard_bins": [], "run_db_groups": False}
 
     if any(_is_migration_or_models(p) for p in clean_changed):
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": True}
 
     run_db_groups = any(
         _is_test_module(p) and is_pg_only_test(p.removeprefix("backend/"))
@@ -391,11 +452,13 @@ def analyze_pr_impact(
     )
     force_full_pr = any(_forces_full_pr(p) for p in clean_changed)
     if force_full_pr and not any(_needs_dependency_index(root, p, scope) for p in clean_changed):
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": run_db_groups}
 
-    mod_deps, path_deps, mod_to_repo_path, parse_error = _build_dependency_index(root)
+    mod_deps, path_deps, mod_to_repo_path, parse_error = (
+        _index if _index is not None else _build_dependency_index(root)
+    )
     if parse_error:
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": True}
 
     rev_test_deps, rev_caller_deps = _build_reverse_indices(mod_deps, mod_to_repo_path)
     test_path_deps: list[tuple[str, set[str]]] = [
@@ -510,7 +573,7 @@ def analyze_pr_impact(
         selected.update(non_pg_for_file)
 
     if force_full_pr:
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": run_db_groups}
 
     if (
         not selected
@@ -522,7 +585,7 @@ def analyze_pr_impact(
             for p in clean_changed
         )
     ):
-        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
+        return {"pr_mode": "none", "pr_tests": [], "pr_shards": 0, "pr_shard_bins": [], "run_db_groups": False}
 
     filtered = {
         rel
@@ -539,11 +602,22 @@ def analyze_pr_impact(
         filtered.add("tests/test_agent_origin_outbound_tag.py")
 
     if len(filtered) > MAX_SUBSET_TESTS:
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+        k, bins = plan_pr_shards(sorted(filtered), root)
+        if k >= MAX_PR_SHARDS or not bins:
+            return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": run_db_groups}
+        return {
+            "pr_mode": "sliced",
+            "pr_tests": [],
+            "pr_shards": k,
+            "pr_shard_bins": bins,
+            "run_db_groups": run_db_groups,
+        }
 
     return {
         "pr_mode": "subset",
         "pr_tests": sorted(filtered),
+        "pr_shards": 0,
+        "pr_shard_bins": [],
         "run_db_groups": run_db_groups,
     }
 
@@ -578,12 +652,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head", required=True)
     parser.add_argument("--scope", default="full")
     parser.add_argument("--root", default=".")
+    parser.add_argument("--plan-out", help="Optional path to write PR shard plan JSON")
     parser.add_argument("--json", action="store_true", dest="json_only")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
     changed = git_changed_files(root, args.base, args.head)
     analysis = analyze_pr_impact(root, changed, scope=args.scope)
+
+    if args.plan_out:
+        plan_path = Path(args.plan_out)
+        plan_path.parent.mkdir(parents=True, exist_ok=True)
+        plan_path.write_text(
+            json.dumps(
+                {
+                    "mode": analysis["pr_mode"],
+                    "shards": analysis["pr_shards"],
+                    "bins": analysis["pr_shard_bins"],
+                }
+            ),
+            encoding="utf-8",
+        )
 
     has_frontend = any(p.startswith("frontend/") for p in changed)
     has_ios = any(p.startswith("ios/") for p in changed)
@@ -595,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
     payload = (
         f"pr_mode={analysis['pr_mode']}\n"
         f"pr_tests={json.dumps(analysis['pr_tests'])}\n"
+        f"pr_shards={analysis['pr_shards']}\n"
         f"run_db_groups={str(bool(analysis['run_db_groups'])).lower()}\n"
         f"has_frontend={str(has_frontend).lower()}\n"
         f"has_ios={str(has_ios).lower()}\n"

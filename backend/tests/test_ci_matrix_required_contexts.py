@@ -71,7 +71,10 @@ SEARCH_RECALL = (
     "!(github.event_name == 'push' && github.ref == 'refs/heads/master' && "
     "(needs.backend-tests.result == 'cancelled' || needs.database-integration.result == 'cancelled' || needs.backend-tests.result == 'skipped' || needs.change-scope.outputs.superseded == 'true')) }}"
 )
-FULL_PR_OR_PUSH = "(github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')"
+FULL_PR_OR_PUSH = (
+    "(github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || "
+    "(needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))"
+)
 RUNS = f"{SCOPE_RUNS} && {REUSE} && {LIVE} && {FULL_PR_OR_PUSH}"
 REUSED = "needs.change-scope.outputs.reuse == 'true'"
 COMPOSE_RECORD = (
@@ -82,7 +85,9 @@ GUARD = "Require this run's change-scope attempt"
 LIVE_ONLY = "needs.change-scope.outputs.live == 'true'"
 MARKER = (
     "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' "
-    "|| (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.pr_mode != 'full_pr')"
+    "|| (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && "
+    "!(needs.change-scope.outputs.pr_mode == 'full_pr' || "
+    "(needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards)))"
 )
 NATIVE = "needs.change-scope.outputs.scope == 'native' && needs.change-scope.outputs.live != 'true'"
 NATIVE_STEP = "Native candidate — the full shard is replaced by native-backend-readers"
@@ -101,6 +106,8 @@ def _evaluate(
     *,
     event_name: str = "push",
     pr_mode: str = "full_pr",
+    shard: int = 1,
+    pr_shards: str = "",
 ) -> bool:
     """The conditions this job uses, evaluated for a change-scope output.
 
@@ -108,7 +115,8 @@ def _evaluate(
     rather than guessed, so a new condition shape fails here instead of passing.
     """
     value = "" if scope is None else scope
-    full_or_push = event_name != "pull_request" or pr_mode == "full_pr"
+    sliced_active = pr_mode == "sliced" and pr_shards.isdigit() and shard <= int(pr_shards)
+    full_or_push = event_name != "pull_request" or pr_mode == "full_pr" or sliced_active
     if cond is None:
         return True
     if cond.strip() == LIVE_ONLY:
@@ -123,7 +131,7 @@ def _evaluate(
         return (
             value == "frontend"
             or live
-            or (event_name == "pull_request" and value != "native" and pr_mode != "full_pr")
+            or (event_name == "pull_request" and value != "native" and not (pr_mode == "full_pr" or sliced_active))
         )
     if cond.strip() == NATIVE:
         return value == "native" and not live
