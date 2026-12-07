@@ -5,12 +5,14 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
 from alembic.config import Config
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.compiler import compiles
 
 from app.models.models import GuessRodeoCard
@@ -80,6 +82,7 @@ def test_guess_rodeo_card_model_columns_and_privacy_boundary():
     assert "uq_guess_rodeo_cards_card_key" in uq_names
     assert "ck_guess_rodeo_cards_target" in uq_names
     idx_names = {idx.name for idx in table.indexes}
+    assert "uq_guess_rodeo_cards_single_market_outcome" in idx_names
     assert "ix_guess_rodeo_cards_active_topic" in idx_names
     assert "ix_guess_rodeo_cards_market_id" in idx_names
     assert "ix_guess_rodeo_cards_event_id" in idx_names
@@ -157,6 +160,7 @@ def test_guess_rodeo_cards_upgrade_and_downgrade_sqlite_round_trip(monkeypatch):
             indexes = {
                 idx["name"] for idx in inspector.get_indexes("guess_rodeo_cards")
             }
+            assert "uq_guess_rodeo_cards_single_market_outcome" in indexes
             assert "ix_guess_rodeo_cards_active_topic" in indexes
             assert "ix_guess_rodeo_cards_market_id" in indexes
             assert "ix_guess_rodeo_cards_event_id" in indexes
@@ -172,6 +176,46 @@ def test_guess_rodeo_cards_upgrade_and_downgrade_sqlite_round_trip(monkeypatch):
             assert row["event_id"] is None
             assert row["formula"] == "{}"
             assert row["card_key"] == "single:10:20"
+
+            # Legacy writer (no card_key, no card_kind) succeeds once, is refused twice,
+            # and remains queryable by (market_id, outcome_id).
+            conn.execute(
+                text(
+                    "INSERT INTO guess_rodeo_cards "
+                    "(market_id, outcome_id, prompt, sub, topic) "
+                    "VALUES (30, 40, 'Legacy scheduler insert', 'World', 'world')"
+                )
+            )
+            legacy_row = conn.execute(
+                text(
+                    "SELECT card_kind, card_key "
+                    "FROM guess_rodeo_cards WHERE market_id = 30 AND outcome_id = 40"
+                )
+            ).mappings().one()
+            assert legacy_row["card_kind"] == "single_outcome"
+            assert legacy_row["card_key"] is None
+
+            with pytest.raises(IntegrityError):
+                with conn.begin_nested():
+                    conn.execute(
+                        text(
+                            "INSERT INTO guess_rodeo_cards "
+                            "(market_id, outcome_id, prompt, sub, topic) "
+                            "VALUES (30, 40, 'Duplicate legacy insert', 'World', 'world')"
+                        )
+                    )
+
+            # A distinct non-single kind (then_and_now) may share (market_id, outcome_id).
+            conn.execute(
+                text(
+                    "INSERT INTO guess_rodeo_cards "
+                    "(card_kind, market_id, outcome_id, formula, card_key, "
+                    "prompt, sub, topic) "
+                    "VALUES ('then_and_now', 30, 40, :formula, "
+                    "'then_now:30:40', 'World Cup host settles', '', 'World and money')"
+                ),
+                {"formula": '{"outcome_id":40,"window_days":30}'},
+            )
 
             # Event-only cards (tonights_games) insert with NULL market_id/outcome_id.
             conn.execute(

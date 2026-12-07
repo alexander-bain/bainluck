@@ -4247,6 +4247,14 @@ class GuessRodeoCard(Base):
 
     __table_args__ = (
         UniqueConstraint("card_key", name="uq_guess_rodeo_cards_card_key"),
+        Index(
+            "uq_guess_rodeo_cards_single_market_outcome",
+            "market_id",
+            "outcome_id",
+            unique=True,
+            postgresql_where=text("card_kind = 'single_outcome'"),
+            sqlite_where=text("card_kind = 'single_outcome'"),
+        ),
         CheckConstraint(
             "market_id IS NOT NULL OR event_id IS NOT NULL",
             name="ck_guess_rodeo_cards_target",

@@ -79,6 +79,14 @@ def upgrade() -> None:
     )
 
     op.create_index(
+        "uq_guess_rodeo_cards_single_market_outcome",
+        "guess_rodeo_cards",
+        ["market_id", "outcome_id"],
+        unique=True,
+        postgresql_where=sa.text("card_kind = 'single_outcome'"),
+        sqlite_where=sa.text("card_kind = 'single_outcome'"),
+    )
+    op.create_index(
         "ix_guess_rodeo_cards_event_id",
         "guess_rodeo_cards",
         ["event_id"],
@@ -100,9 +108,14 @@ def downgrade() -> None:
         "ix_guess_rodeo_cards_event_id",
         table_name="guess_rodeo_cards",
     )
+    op.drop_index(
+        "uq_guess_rodeo_cards_single_market_outcome",
+        table_name="guess_rodeo_cards",
+    )
     op.execute(
         sa.text(
-            "DELETE FROM guess_rodeo_cards WHERE market_id IS NULL OR outcome_id IS NULL"
+            "DELETE FROM guess_rodeo_cards "
+            "WHERE card_kind != 'single_outcome' OR market_id IS NULL OR outcome_id IS NULL"
         )
     )
 
