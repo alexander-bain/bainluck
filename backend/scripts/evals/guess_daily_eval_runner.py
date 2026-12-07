@@ -242,10 +242,17 @@ def _extract_response_metrics(resp: Any, elapsed_s: float, stage: str, model_id:
     }
 
 
-def _build_anthropic_client(api_key: str) -> Any:
+_MISSING_SMOKE_KEY_MSG = "EVALS_ANTHROPIC_API_KEY is not set; skipping live eval smoke calls."
+_MISSING_LEVELS_KEY_MSG = "EVALS_ANTHROPIC_API_KEY is not set; skipping live levels eval run."
+
+
+def _build_anthropic_client() -> Any:
     import anthropic
 
-    return anthropic.Anthropic(api_key=api_key, timeout=180.0, max_retries=0)
+    secret_val = (os.getenv(EVALS_ANTHROPIC_API_KEY_ENV) or "").strip()
+    if not secret_val:
+        return None
+    return anthropic.Anthropic(api_key=secret_val, timeout=180.0, max_retries=0)
 
 
 def _smoke_stage_request(
@@ -273,17 +280,13 @@ def _smoke_stage_request(
 def run_smoke_mode(
     pool: Mapping[str, Any],
     *,
-    api_key: Optional[str] = None,
     client: Any = None,
     max_tokens: int = SMOKE_MAX_OUTPUT_TOKENS,
 ) -> tuple[int, list[dict[str, Any]], str]:
     """Run one small real call of Stage 1 (`choose`) and Stage 2 (`write`) per lesson 524."""
-    resolved_key = (os.getenv(EVALS_ANTHROPIC_API_KEY_ENV, "") if api_key is None else api_key).strip()
-    if client is None and not resolved_key:
-        line = f"{EVALS_ANTHROPIC_API_KEY_ENV} is not set; skipping live eval smoke calls."
-        return 0, [], line
-
-    anth_client = client if client is not None else _build_anthropic_client(resolved_key)
+    anth_client = client if client is not None else _build_anthropic_client()
+    if anth_client is None:
+        return 0, [], _MISSING_SMOKE_KEY_MSG
     candidates = _default_smoke_slice(pool.get("candidates") or [])
     if not candidates:
         return 1, [], "Saved public pool contains 0 candidates; cannot run smoke stage calls."
@@ -354,16 +357,12 @@ def run_levels_mode(
     *,
     levels_csv: str = "level1,level2",
     cards_limit: int = 15,
-    api_key: Optional[str] = None,
     client: Any = None,
 ) -> tuple[int, list[dict[str, Any]], str]:
     """Evaluate requested writer levels against the saved public pool and format a Markdown table."""
-    resolved_key = (os.getenv(EVALS_ANTHROPIC_API_KEY_ENV, "") if api_key is None else api_key).strip()
-    if client is None and not resolved_key:
-        line = f"{EVALS_ANTHROPIC_API_KEY_ENV} is not set; skipping live levels eval run."
-        return 0, [], line
-
-    anth_client = client if client is not None else _build_anthropic_client(resolved_key)
+    anth_client = client if client is not None else _build_anthropic_client()
+    if anth_client is None:
+        return 0, [], _MISSING_LEVELS_KEY_MSG
     candidates = list(pool.get("candidates") or [])[: max(3, int(cards_limit))]
     if not candidates:
         return 1, [], "Saved public pool contains 0 candidates; cannot run levels eval."
