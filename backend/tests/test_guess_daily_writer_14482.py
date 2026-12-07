@@ -1569,18 +1569,19 @@ async def test_writer_loop_tries_pack_builder_after_each_call_and_retries_named_
     clustered_fours = []
     cands = []
     topics = ("Sports", "Stars", "Odd stuff")
-    for idx in range(5):
+    low_labels = ("Cobalt", "Helium", "Krypton", "Nickel", "Quartz")
+    for idx, label in enumerate(low_labels):
         mid = base + 100 + idx
-        details[mid] = _detail_for(mid, [("Yes", 0.06), ("No", 0.94)], stamp=stamp, name=f"Clustered low {idx}")
-        cands.append({"id": mid, "t": topics[idx % 3], "q": f"Clustered low {idx}", "end": None, "o": [["Yes", 6], ["No", 94]]})
+        details[mid] = _detail_for(mid, [("Yes", 0.06), ("No", 0.94)], stamp=stamp, name=f"Will {label} reach top four?")
+        cands.append({"id": mid, "t": topics[idx % 3], "q": f"Will {label} reach top four?", "end": None, "o": [["Yes", 6], ["No", 94]]})
         clustered_fours.append(
             {
                 "kind": "four",
                 "topic": topics[idx % 3],
                 "emoji": "🎯",
                 "extras": ["📊", "⚡"],
-                "prompt": f"Clustered market {idx} finishes top four",
-                "short": f"Clustered market {idx}",
+                "prompt": f"{label} finishes top four this quarter",
+                "short": f"{label} top four",
                 "context": "Low chance milestone.",
                 "source": {"market_id": mid, "outcome_name": "Yes"},
             }
