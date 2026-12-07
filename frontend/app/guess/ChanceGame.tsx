@@ -302,7 +302,7 @@ function Board({ rows }: { rows: BoardRow[] }) {
   if (rows.length === 0) return null;
   return (
     <ol
-      className="sticky top-14 z-40 -mx-1 flex gap-1.5 overflow-x-auto bg-surface-deep px-1 py-1.5"
+      className="sticky top-14 z-40 -mx-1 flex flex-wrap gap-1.5 bg-surface-deep px-1 py-1.5"
       data-testid="board"
       aria-label="The board"
     >
@@ -317,7 +317,11 @@ function Board({ rows }: { rows: BoardRow[] }) {
           <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
           <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
           <span className="text-sm font-black tabular-nums text-text-primary">{row.points}</span>
-          {row.chance !== null && <span className="text-xs font-bold tabular-nums text-text-secondary">{percent(row.chance)}</span>}
+          {row.chance !== null && (
+            <span className="whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary">
+              {percent(row.chance)} to win
+            </span>
+          )}
         </li>
       ))}
     </ol>
