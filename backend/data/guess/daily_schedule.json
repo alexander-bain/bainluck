@@ -4078,17 +4078,17 @@
             "id": "e5",
             "kind": "side",
             "topic": "Odd stuff",
-            "emoji": "❄️",
+            "emoji": "💾",
             "extras": [
-              "🌬️",
-              "🏙️"
+              "🎵",
+              "👥"
             ],
-            "prompt": "Chicago gets more than 4 inches of snow in December 2026",
-            "short": "More than 4 inches of snow in Chicago this month",
-            "context": "The count is for the whole month of December, in inches of snowfall.",
+            "prompt": "Myspace is relaunched in 2026",
+            "short": "Myspace comes back this year",
+            "context": "Myspace was the biggest social network before Facebook. Its owners said in August that they plan to bring it back.",
             "source": {
-              "market_id": 65536374,
-              "outcome_name": "Above 4 inches"
+              "market_id": 58461708,
+              "outcome_name": "Yes"
             }
           }
         ],
@@ -4226,20 +4226,20 @@
           {
             "id": "h1",
             "kind": "chance",
-            "topic": "Sports",
-            "emoji": "🌀",
+            "topic": "Odd stuff",
+            "emoji": "🤖",
             "extras": [
-              "🏒",
-              "🏆"
+              "6️⃣",
+              "📅"
             ],
-            "prompt": "The Carolina Hurricanes win the 2027 Stanley Cup",
-            "short": "The Hurricanes win the 2027 Stanley Cup",
-            "context": "The Hurricanes play in Raleigh, North Carolina. Sixteen of the NHL’s 32 teams make the playoffs.",
-            "roastHigh": "{n} said {g}%. {n} {has} already booked the parade route.",
-            "roastLow": "{n} said {g}%. The forecast in Raleigh is stormier than that.",
+            "prompt": "Anthropic releases Claude 6 by March 31, 2027",
+            "short": "Claude 6 is out by the end of March",
+            "context": "Claude is the AI system made by Anthropic. Its newest models all carry the number 5.",
+            "roastHigh": "{n} said {g}%. {n} {has} the launch party catered.",
+            "roastLow": "{n} said {g}%. Somebody thinks five is a fine number.",
             "source": {
-              "market_id": 35961638,
-              "outcome_name": "Carolina Hurricanes"
+              "market_id": 60197872,
+              "outcome_name": "March 31, 2027"
             }
           },
           {
@@ -4265,19 +4265,19 @@
             "id": "h3",
             "kind": "chance",
             "topic": "Odd stuff",
-            "emoji": "🚀",
+            "emoji": "👽",
             "extras": [
-              "🛰️",
-              "🔥"
+              "🛸",
+              "🏛️"
             ],
-            "prompt": "SpaceX makes more than 140 launches in 2026",
-            "short": "More than 140 SpaceX launches",
-            "context": "That would be a launch about every two and a half days, all year.",
-            "roastHigh": "{n} said {g}%. {n} {is} counting down out loud.",
+            "prompt": "The U.S. government confirms that aliens exist before 2028",
+            "short": "The U.S. confirms aliens before 2028",
+            "context": "In 2023 a former intelligence officer told Congress the U.S. holds alien craft. The Pentagon says it has no proof.",
+            "roastHigh": "{n} said {g}%. {n} {is} packed for the mothership.",
             "roastLow": "{n} said {g}%. Somebody has not looked up lately.",
             "source": {
-              "market_id": 109529,
-              "outcome_name": "Above 140"
+              "market_id": 109435,
+              "outcome_name": "Before Jan 1, 2028"
             }
           },
           {
@@ -4291,7 +4291,7 @@
             ],
             "prompt": "The Kansas City Chiefs win the AFC this season",
             "short": "The Chiefs win the AFC",
-            "context": "The AFC’s champion plays in the Super Bowl. Sixteen teams start the season with a chance.",
+            "context": "Kansas City played in five Super Bowls from 2020 to 2025 and won three of them.",
             "roastHigh": "{n} said {g}%. {n} {has} a red jersey for every day of the week.",
             "roastLow": "{n} said {g}%. Nobody tell Kansas City.",
             "source": {
@@ -4302,20 +4302,20 @@
           {
             "id": "h5",
             "kind": "chance",
-            "topic": "Sports",
-            "emoji": "⚾",
+            "topic": "Stars",
+            "emoji": "🕶️",
             "extras": [
-              "🗽",
-              "🏟️"
+              "🏆",
+              "🎬"
             ],
-            "prompt": "The New York Yankees reach the 2027 World Series",
-            "short": "The Yankees reach the World Series",
-            "context": "The Yankees play in the American League. Its champion goes to the World Series.",
-            "roastHigh": "{n} said {g}%. {n} {has} pinstripes in the closet.",
-            "roastLow": "{n} said {g}%. The Bronx would like a word.",
+            "prompt": "Tom Cruise wins best actor in a comedy or musical at the 2027 Golden Globes",
+            "short": "Tom Cruise wins the Golden Globe",
+            "context": "Cruise is nominated for the movie Digger. He won three Golden Globes and gave them all back in 2021, in a protest.",
+            "roastHigh": "{n} said {g}%. {n} {is} running to the stage, arms pumping.",
+            "roastLow": "{n} said {g}%. Tom Cruise does his own stunts, you know.",
             "source": {
-              "market_id": 68954932,
-              "outcome_name": "Yes"
+              "market_id": 70160314,
+              "outcome_name": "Tom Cruise"
             }
           }
         ]
@@ -4476,6 +4476,519 @@
             "source": {
               "market_id": 73190168,
               "outcome_name": "Above 1 inch"
+            }
+          }
+        ]
+      }
+    },
+    "2026-12-09": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "extras": [
+              "🏆",
+              "🌰"
+            ],
+            "prompt": "Jeremiah Smith wins the 2026 Heisman Trophy",
+            "short": "Smith wins the Heisman",
+            "context": "Smith is a wide receiver at Ohio State. The trophy is handed out Saturday in New York.",
+            "source": {
+              "market_id": 57792807,
+              "outcome_name": "Jeremiah Smith"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "prompt": "Which is more likely?",
+            "short": "This season’s College Football Playoff semifinals: Texas gets there, or Notre Dame does",
+            "context": "Texas is the No. 5 seed and must win twice. Notre Dame is the No. 3 seed and must win once.",
+            "options": [
+              {
+                "market_id": 58426728,
+                "outcome_name": "Texas",
+                "label": "Texas reaches this season’s College Football Playoff semifinals",
+                "short": "Texas gets there",
+                "emoji": "🤘"
+              },
+              {
+                "market_id": 58426728,
+                "outcome_name": "Notre Dame",
+                "label": "Notre Dame reaches this season’s College Football Playoff semifinals",
+                "short": "Notre Dame gets there",
+                "emoji": "☘️"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🤠",
+            "extras": [
+              "🚀",
+              "🏆"
+            ],
+            "prompt": "Toy Story 5 wins best animated feature at the 2027 Oscars",
+            "short": "Toy Story 5 wins the Oscar",
+            "context": "Toy Story 3 and Toy Story 4 each won this Oscar. Woody and Buzz first showed up in 1995.",
+            "source": {
+              "market_id": 59164600,
+              "outcome_name": "Toy Story 5"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "versus",
+            "topic": "Odd stuff",
+            "emoji": "🏦",
+            "prompt": "Which is more likely?",
+            "short": "The Fed raises interest rates in January 2027, or the U.S. has a recession in 2027",
+            "context": "The Federal Reserve sets U.S. interest rates. A recession is a stretch when the economy shrinks.",
+            "options": [
+              {
+                "market_id": 57574217,
+                "outcome_name": "Quarter-point increase",
+                "label": "The Fed raises interest rates by a quarter point in January 2027",
+                "short": "The Fed raises rates",
+                "emoji": "📈"
+              },
+              {
+                "market_id": 12924898,
+                "outcome_name": "Yes",
+                "label": "The U.S. has a recession in 2027",
+                "short": "A recession in 2027",
+                "emoji": "📉"
+              }
+            ]
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🌊",
+            "extras": [
+              "🌡️",
+              "🌎"
+            ],
+            "prompt": "The 2026-27 El Niño goes down as the strongest on record",
+            "short": "The strongest El Niño on record",
+            "context": "El Niño is a warming of the Pacific Ocean that shifts weather around the world. Forecasters call this one very strong.",
+            "source": {
+              "market_id": 61054994,
+              "outcome_name": "Yes"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "⛳",
+            "extras": [
+              "🏆",
+              "🇺🇸"
+            ],
+            "prompt": "Jordan Spieth wins a major in 2027",
+            "short": "Spieth wins a major in 2027",
+            "context": "Spieth won three majors by the age of 23 and none since 2017. A PGA Championship would finish his career Grand Slam.",
+            "source": {
+              "market_id": 67792270,
+              "outcome_name": "1+ major championship wins"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m2",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🦸",
+            "extras": [
+              "🎬",
+              "🍿"
+            ],
+            "prompt": "Avengers: Doomsday has the biggest opening weekend of any movie in 2026",
+            "short": "Avengers has the year’s biggest opening",
+            "context": "It opens December 18. Robert Downey Jr. is back, this time as the villain Doctor Doom.",
+            "source": {
+              "market_id": 113356,
+              "outcome_name": "Avengers: Doomsday"
+            },
+            "answer_slot": 3
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🐕",
+            "extras": [
+              "🌕",
+              "🛰️"
+            ],
+            "prompt": "DOGE-1, a moon mission paid for in Dogecoin, launches before 2028",
+            "short": "The Dogecoin moon mission launches",
+            "context": "DOGE-1 is a small satellite meant to orbit the moon. It was first set to launch in 2022.",
+            "source": {
+              "market_id": 114304,
+              "outcome_name": "December 31, 2027"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m4",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "independent": false,
+            "market_id": 7266302,
+            "prompt": "Which of these quarterbacks is most likely to lead the NFL in passing yards this season?",
+            "short": "Most likely passing yards leader",
+            "context": "Each team plays 17 games. Burrow led the NFL in passing yards in 2024.",
+            "options": [
+              {
+                "outcome_name": "Joe Burrow",
+                "label": "Joe Burrow",
+                "short": "Burrow",
+                "emoji": "🐅"
+              },
+              {
+                "outcome_name": "Jordan Love",
+                "label": "Jordan Love",
+                "short": "Love",
+                "emoji": "🧀"
+              },
+              {
+                "outcome_name": "Dak Prescott",
+                "label": "Dak Prescott",
+                "short": "Prescott",
+                "emoji": "⭐"
+              },
+              {
+                "outcome_name": "Patrick Mahomes",
+                "label": "Patrick Mahomes",
+                "short": "Mahomes",
+                "emoji": "🏹"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Odd stuff",
+            "emoji": "🧠",
+            "independent": false,
+            "market_id": 109596,
+            "prompt": "Which of these is most likely to be the top-ranked AI model at the end of 2026?",
+            "short": "Top-ranked AI at year’s end",
+            "context": "Gemini is made by Google, Claude by Anthropic, ChatGPT by OpenAI and Grok by xAI.",
+            "options": [
+              {
+                "outcome_name": "Gemini",
+                "label": "Gemini",
+                "short": "Gemini",
+                "emoji": "♊"
+              },
+              {
+                "outcome_name": "Claude",
+                "label": "Claude",
+                "short": "Claude",
+                "emoji": "✳️"
+              },
+              {
+                "outcome_name": "ChatGPT",
+                "label": "ChatGPT",
+                "short": "ChatGPT",
+                "emoji": "💬"
+              },
+              {
+                "outcome_name": "Grok",
+                "label": "Grok",
+                "short": "Grok",
+                "emoji": "🛰️"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🙃",
+            "extras": [
+              "📺",
+              "🚲"
+            ],
+            "prompt": "A new Stranger Things episode is released by March 31, 2027",
+            "short": "A new Stranger Things episode by March",
+            "context": "The show ended on New Year’s Eve 2025 after five seasons. Some fans are sure one more episode is coming.",
+            "roastHigh": "{n} said {g}%. {n} {is} still stuck in the Upside Down.",
+            "roastLow": "{n} said {g}%. The lights are flickering, {n}.",
+            "source": {
+              "market_id": 114237,
+              "outcome_name": "March 31, 2027"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🍎",
+            "extras": [
+              "🏆",
+              "📺"
+            ],
+            "prompt": "Florence Pugh wins best actress in a limited series at the 2027 Golden Globes",
+            "short": "Pugh wins the Golden Globe",
+            "context": "Pugh is nominated for East of Eden, from John Steinbeck’s novel. The Golden Globes are on January 10.",
+            "roastHigh": "{n} said {g}%. {n} {has} the red carpet rolled out.",
+            "roastLow": "{n} said {g}%. Steinbeck would call that bleak.",
+            "source": {
+              "market_id": 70160296,
+              "outcome_name": "Florence Pugh"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🚀",
+            "extras": [
+              "🚗",
+              "🤝"
+            ],
+            "prompt": "Tesla and SpaceX officially announce a merger before 2028",
+            "short": "Tesla and SpaceX announce a merger",
+            "context": "Elon Musk runs both companies. On Monday they called off merger talks, unable to agree on terms.",
+            "roastHigh": "{n} said {g}%. {n} {has} the new logo sketched.",
+            "roastLow": "{n} said {g}%. Musk has changed his mind before.",
+            "source": {
+              "market_id": 115374,
+              "outcome_name": "December 31, 2027"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "extras": [
+              "🇺🇸",
+              "🏆"
+            ],
+            "prompt": "Ben Shelton wins a Grand Slam title in 2027",
+            "short": "Shelton wins a Grand Slam",
+            "context": "No American man has won a Grand Slam singles title since Andy Roddick in 2003. Shelton lost this year’s U.S. Open final.",
+            "roastHigh": "{n} said {g}%. {n} {has} the stars and stripes ironed.",
+            "roastLow": "{n} said {g}%. That serve says otherwise.",
+            "source": {
+              "market_id": 61097148,
+              "outcome_name": "Ben Shelton"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🕷️",
+            "extras": [
+              "🏆",
+              "🎬"
+            ],
+            "prompt": "Andrew Garfield wins best supporting actor at the 2027 Oscars",
+            "short": "Garfield wins best supporting actor",
+            "context": "Garfield, a former Spider-Man, has never won an Oscar. His movie this year is Artificial.",
+            "roastHigh": "{n} said {g}%. {n} {has} a web spun around the statue.",
+            "roastLow": "{n} said {g}%. Never count out a Spider-Man.",
+            "source": {
+              "market_id": 52755611,
+              "outcome_name": "Andrew Garfield"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🌊",
+            "extras": [
+              "💿",
+              "🎧"
+            ],
+            "prompt": "Frank Ocean releases a new album in 2026",
+            "short": "A new Frank Ocean album this year",
+            "context": "His last album, Blonde, came out in 2016. Fans have been waiting ever since.",
+            "source": {
+              "market_id": 114043,
+              "outcome_name": "Frank Ocean"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "📈",
+            "extras": [
+              "🔔",
+              "💵"
+            ],
+            "prompt": "The S&P 500 finishes 2026 higher than it started",
+            "short": "Stocks finish 2026 higher",
+            "context": "The S&P 500 tracks 500 big U.S. companies. It rose in each of the last three years.",
+            "source": {
+              "market_id": 109483,
+              "outcome_name": "Positive Growth"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "🏆",
+            "prompt": "Which is more likely?",
+            "short": "Jean Smart wins a 2027 Golden Globe for Hacks, or Anne Hathaway wins the 2027 Oscar for best supporting actress",
+            "context": "The Golden Globes are on January 10 and the Oscars are in March. Hathaway won this Oscar in 2013.",
+            "options": [
+              {
+                "market_id": 70160303,
+                "outcome_name": "Jean Smart",
+                "label": "Jean Smart wins best actress in a TV comedy at the 2027 Golden Globes",
+                "short": "Smart wins the Golden Globe",
+                "emoji": "🎤"
+              },
+              {
+                "market_id": 58492240,
+                "outcome_name": "Anne Hathaway",
+                "label": "Anne Hathaway wins best supporting actress at the 2027 Oscars",
+                "short": "Hathaway wins the Oscar",
+                "emoji": "👑"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎬",
+            "extras": [
+              "🏆",
+              "🎶"
+            ],
+            "prompt": "Amanda Seyfried wins best supporting actress at the 2027 Oscars",
+            "short": "Seyfried wins best supporting actress",
+            "context": "Seyfried has one Oscar nomination, for Mank, and no wins. The ceremony is in March.",
+            "source": {
+              "market_id": 58492240,
+              "outcome_name": "Amanda Seyfried"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "independent": true,
+            "market_id": 61097148,
+            "prompt": "Which of these players is most likely to win a Grand Slam title in 2027?",
+            "short": "Most likely Grand Slam winner",
+            "context": "Tennis has four Grand Slams a year, so more than one of these players can win one.",
+            "options": [
+              {
+                "outcome_name": "Carlos Alcaraz",
+                "label": "Carlos Alcaraz",
+                "short": "Alcaraz",
+                "emoji": "🇪🇸"
+              },
+              {
+                "outcome_name": "Jannik Sinner",
+                "label": "Jannik Sinner",
+                "short": "Sinner",
+                "emoji": "🇮🇹"
+              },
+              {
+                "outcome_name": "Alexander Zverev",
+                "label": "Alexander Zverev",
+                "short": "Zverev",
+                "emoji": "🇩🇪"
+              },
+              {
+                "outcome_name": "Novak Djokovic",
+                "label": "Novak Djokovic",
+                "short": "Djokovic",
+                "emoji": "🇷🇸"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "⛵",
+            "extras": [
+              "🏆",
+              "🎬"
+            ],
+            "prompt": "The Odyssey wins best drama at the 2027 Golden Globes",
+            "short": "The Odyssey wins best drama",
+            "context": "Christopher Nolan’s film has more Golden Globe nominations than any other. The ceremony is on January 10.",
+            "roastHigh": "{n} said {g}%. {n} {has} the sails up already.",
+            "roastLow": "{n} said {g}%. Homer has had a 2,700-year run.",
+            "source": {
+              "market_id": 70160308,
+              "outcome_name": "The Odyssey"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "extras": [
+              "🇷🇸",
+              "🏆"
+            ],
+            "prompt": "Novak Djokovic wins a 25th major title in 2027",
+            "short": "Djokovic wins major No. 25",
+            "context": "Djokovic has 24 major titles, the most of any man. He turns 40 in May.",
+            "roastHigh": "{n} said {g}%. {n} {has} the trophy shelf cleared.",
+            "roastLow": "{n} said {g}%. He has heard that before, 24 times.",
+            "source": {
+              "market_id": 60207193,
+              "outcome_name": "Yes"
             }
           }
         ]

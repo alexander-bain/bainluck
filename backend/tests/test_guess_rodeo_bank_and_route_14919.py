@@ -1482,9 +1482,9 @@ async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeyp
 
 
 def test_real_daily_schedule_chance_stock_loader():
-    """Verify daily_schedule.json chance stock count (60 total including 2026-12-07 & 2026-12-08)."""
+    """Verify daily_schedule.json chance stock count (67 total including 2026-12-07..2026-12-09)."""
     cards = bank_mod._load_daily_stock_chance_cards(today_pt=date(2027, 1, 1))
-    assert len(cards) == 60
+    assert len(cards) == 67
     assert all(len(c["prompt"]) <= 90 for c in cards)
     assert all(len(c["sub"]) <= 200 for c in cards)
 
