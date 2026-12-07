@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
 import logging
 import math
+import os
 import re
 import statistics
 import unicodedata
@@ -2933,3 +2935,36 @@ def summarize_guess_eval_window(
             "solo finishes, share opens and post-result taps live in consent-gated analytics."
         ),
     }
+
+
+def _get_entry_rename_secret() -> Optional[str]:
+    """Return HMAC secret derived from an existing server secret, or None to fail closed."""
+    for env_key in ("ADMIN_SECRET", "ADMIN_TOKEN", "EMAIL_HMAC_SECRET"):
+        raw = (os.getenv(env_key) or "").strip()
+        if raw:
+            return hashlib.sha256(f"guess-entry-rename:{raw}".encode("utf-8")).hexdigest()
+    return None
+
+
+def make_entry_rename_key(entry_id: int) -> Optional[str]:
+    """Derive a deterministic per-entry rename key, or None when unconfigured."""
+    if int(entry_id) <= 0:
+        return None
+    secret = _get_entry_rename_secret()
+    if not secret:
+        return None
+    payload = f"guess-entry-rename:v1:{int(entry_id)}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def verify_entry_rename_key(entry_id: int, key: Any) -> bool:
+    """Constant-time check that `key` was issued by this server for `entry_id`."""
+    if not isinstance(key, str) or int(entry_id) <= 0:
+        return False
+    candidate = key.strip()
+    if not candidate:
+        return False
+    expected = make_entry_rename_key(int(entry_id))
+    if not expected:
+        return False
+    return hmac.compare_digest(expected.encode("utf-8"), candidate.encode("utf-8"))

@@ -102,7 +102,7 @@ export default function SignInGate({ game, children }: { game: SignInGateGame; c
           onClick={() => trackGuessSignInGateTap({ game, action: "daily" })}
           data-testid="guess-gate-daily"
         >
-          Play today&apos;s game, no account needed
+          Play today&apos;s Daily game, no account needed
         </Link>
       </p>
     </div>

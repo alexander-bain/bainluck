@@ -54,6 +54,7 @@ from app.utils.guess_rodeo_rules import (
     statement_market_faults,
 )
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
+from app.utils.owner_card_ratings import owner_card_rating_for_statement
 
 logger = logging.getLogger(__name__)
 
@@ -1166,12 +1167,17 @@ async def load_served_rodeo_cards(
         if mid in blocked_daily_market_ids:
             continue
         card_source = str((card.tags or {}).get("source") or DEFAULT_MACHINE_CARD_SOURCE)
-        if (
-            not include_all
-            and not RODEO_MACHINE_CARDS_CLEARED
-            and card_source != DAILY_STOCK_TAG_SOURCE
-        ):
-            continue
+        if not include_all:
+            # Call 189 (#14971): drop any card rated meh/bad; allow machine cards rated good even before global clearance.
+            owner_verdict = owner_card_rating_for_statement(card.prompt)
+            if owner_verdict in ("meh", "bad"):
+                continue
+            if (
+                not RODEO_MACHINE_CARDS_CLEARED
+                and card_source != DAILY_STOCK_TAG_SOURCE
+                and owner_verdict != "good"
+            ):
+                continue
         outcomes = outcomes_by_market.get(mid, [])
         if not outcomes:
             continue

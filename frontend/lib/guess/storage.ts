@@ -13,6 +13,10 @@ export interface SavedGame {
   packId: string;
   groupCode?: string | null;
   joinedGroups?: string[];
+  boardNickname?: string | null;
+  boardEntryId?: number | null;
+  boardEntryKey?: string | null;
+  linkSenderName?: string | null;
   phase: Phase;
   index: number;
   turn: number;
@@ -26,6 +30,7 @@ export interface SavedGame {
 const SLOT = "bainluck_guess_v1";
 const SLOT_PREFIX = `${SLOT}:`;
 const PLAYER_NAME_SLOT = "bainluck_guess_player_name_v1";
+const DEVICE_DEFAULT_PLAYER_SLOT = "bainluck_guess_device_player_v1";
 const BET_CHECK_SLOT = "bainluck_guess_bet_check_v1";
 const PENDING_GROUP_PREFIX = "bainluck_guess_group_v1:";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
@@ -112,6 +117,59 @@ export function saveLastPlayerName(name: string): void {
   } catch {
     // Storage is a convenience. A phone that refuses it still plays.
   }
+}
+
+const DEFAULT_BOARD_NAME_RE = /^Player (\d{4})$/;
+
+function randomFourDigits(): number {
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    return 1000 + (buf[0] % 9000);
+  }
+  return 1000 + Math.floor(Math.random() * 9000);
+}
+
+/** Return this device's stable "Player NNNN" default board name (#15024, Call 184). */
+export function loadOrCreateDeviceDefaultPlayerName(): string {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const existing = window.localStorage.getItem(DEVICE_DEFAULT_PLAYER_SLOT);
+      if (typeof existing === "string" && DEFAULT_BOARD_NAME_RE.test(existing.trim())) {
+        return existing.trim();
+      }
+      const created = `Player ${randomFourDigits()}`;
+      window.localStorage.setItem(DEVICE_DEFAULT_PLAYER_SLOT, created);
+      return created;
+    }
+  } catch {
+    // Restricted browser storage still plays with an in-memory default name.
+  }
+  return `Player ${randomFourDigits()}`;
+}
+
+/** Pick `preferred` ("Player NNNN") unless already present on the board, then step cleanly. */
+export function pickAvailableDefaultBoardName(preferred: string, takenNames: Iterable<string>): string {
+  const taken = new Set<string>();
+  for (const raw of takenNames) {
+    const key = raw.trim().toLowerCase();
+    if (key) taken.add(key);
+  }
+  const cleanPreferred = preferred.trim();
+  const match = DEFAULT_BOARD_NAME_RE.exec(cleanPreferred);
+  if (match && !taken.has(cleanPreferred.toLowerCase())) {
+    return cleanPreferred;
+  }
+  const seedNum = match ? Number(match[1]) : 4821;
+  const startOffset = Number.isInteger(seedNum) && seedNum >= 1000 && seedNum <= 9999 ? seedNum - 1000 : 0;
+  for (let i = 1; i <= 9000; i += 1) {
+    const candidateNum = 1000 + ((startOffset + i) % 9000);
+    const candidate = `Player ${candidateNum}`;
+    if (!taken.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return cleanPreferred || `Player ${randomFourDigits()}`;
 }
 
 export function savePendingGroup(day: string, groupCode: string): void {
@@ -225,7 +283,36 @@ export function loadGame(pack: GamePack): SavedGame | null {
       : phase === "results" && groupCode
         ? [groupCode]
         : [];
-    return { packId: pack.id, groupCode, joinedGroups, phase, index, turn, here, link };
+    const boardNickname =
+      typeof raw.boardNickname === "string" && raw.boardNickname.trim()
+        ? raw.boardNickname.trim().slice(0, 12)
+        : null;
+    const boardEntryId =
+      typeof raw.boardEntryId === "number" && Number.isInteger(raw.boardEntryId) && raw.boardEntryId > 0
+        ? raw.boardEntryId
+        : null;
+    const boardEntryKey =
+      typeof raw.boardEntryKey === "string" && raw.boardEntryKey.trim()
+        ? raw.boardEntryKey.trim()
+        : null;
+    const linkSenderName =
+      typeof raw.linkSenderName === "string" && raw.linkSenderName.trim()
+        ? raw.linkSenderName.trim().slice(0, 12)
+        : null;
+    return {
+      packId: pack.id,
+      groupCode,
+      joinedGroups,
+      boardNickname,
+      boardEntryId,
+      boardEntryKey,
+      linkSenderName,
+      phase,
+      index,
+      turn,
+      here,
+      link,
+    };
   } catch {
     return null;
   }

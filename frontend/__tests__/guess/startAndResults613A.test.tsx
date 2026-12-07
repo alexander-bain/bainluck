@@ -82,12 +82,41 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method || "GET").toUpperCase();
-      if (method === "POST" && url.includes("/api/guess/")) {
+      const patchMatch = /\/api\/guess\/groups\/([^/?#]+)\/entries\/(\d+)$/.exec(url);
+      if (method === "PATCH" && patchMatch) {
         const body = init?.body ? JSON.parse(String(init.body)) : {};
         boardPosts.push({ url, body });
         return mockJsonResponse(200, {
           ok: true,
+          entry_id: Number(patchMatch[2]),
+          entry_key: "test-entry-key-0001",
+          day: DAILY_PACK.id,
+          edition_code: DAILY_PACK.code,
+          group_code: decodeURIComponent(patchMatch[1]),
+          entries: [
+            {
+              entry_id: Number(patchMatch[2]),
+              nickname: String(body.nickname || "Sam"),
+              answers: DAILY_PACK.cards.map((c) => fullGuess(c)),
+              step_times: [3, 3, 3],
+              points: totalPoints(DAILY_PACK, {
+                ...emptyEntry(DAILY_PACK, "Sam", "here"),
+                guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+              }),
+              step_points: [60, 80, 100],
+              total_time_seconds: 9,
+            },
+          ],
+        });
+      }
+      if (method === "POST" && url.includes("/api/guess/")) {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        boardPosts.push({ url, body });
+        return mockJsonResponse(201, {
+          ok: true,
           id: 101,
+          entry_id: 101,
+          entry_key: "test-entry-key-0001",
           day: DAILY_PACK.id,
           edition_code: DAILY_PACK.code,
           entries: [
@@ -96,6 +125,12 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
               nickname: String(body.nickname || "Sam"),
               answers: body.answers || [],
               step_times: body.step_times || [],
+              points: totalPoints(DAILY_PACK, {
+                ...emptyEntry(DAILY_PACK, String(body.nickname || "Sam"), "here"),
+                guesses: body.answers || [],
+              }),
+              step_points: [60, 80, 100],
+              total_time_seconds: 9,
             },
           ],
         });
@@ -208,7 +243,9 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     expect(nameInput.value).toBe("Alex");
   });
 
-  it("defers board submission for unnamed You, places Share above surveys, and submits when player saves a name", async () => {
+  // Rewritten from 613: A's deferred-join rule to Call 184 / #15024: unnamed solo finishers
+  // now join the board immediately as "Player NNNN" and can rename under the board via PATCH.
+  it("Call 184 / #15024 (replacing 613: A deferral): auto-joins unnamed You as Player NNNN, places Share above surveys, and renames via PATCH", async () => {
     const base = emptyEntry(DAILY_PACK, "You", "here");
     const finished = {
       ...base,
@@ -227,58 +264,62 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
     });
-    await flushUi();
+    await flushUi(6);
     // Auto-carry-on happens for saved finished daily game — check results screen directly or click carry-on if shown.
     const carryBtn = host.querySelector('[data-testid="carry-on"]') as HTMLButtonElement | null;
     if (carryBtn) {
       await act(async () => {
         carryBtn.click();
       });
-      await flushUi();
+      await flushUi(6);
     }
 
     expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
-    // No board POST fired for unnamed "You".
-    expect(boardPosts.filter((p) => p.url.includes("/board") || p.url.includes("/group"))).toHaveLength(0);
+    // Auto-joins board immediately as "Player NNNN".
+    const initialPosts = boardPosts.filter((p) => p.url.includes("/groups/"));
+    expect(initialPosts).toHaveLength(1);
+    const autoNick = String(initialPosts[0].body.nickname ?? "");
+    expect(autoNick).toMatch(/^Player \d{4}$/);
 
-    // Winner leads the screen, and Decision 633 challenge card comes immediately before StepTable / PublicBoard / surveys.
+    // Winner leads in "You" voice, Decision 633 challenge card sits before StepTable / unnamed-board-rename / PublicBoard / surveys.
     const winnerEl = host.querySelector('[data-testid="winner"]') as HTMLElement;
     const shareEl = host.querySelector('[data-testid="share"]') as HTMLElement;
     const stepTableEl = host.querySelector('[data-testid="step-table"]') as HTMLElement;
+    const unnamedRenameEl = host.querySelector('[data-testid="unnamed-board-rename"]') as HTMLElement;
     const publicBoardEl = host.querySelector('[data-testid="public-board"]') as HTMLElement;
-    const unnamedSaveEl = host.querySelector('[data-testid="unnamed-board-save"]') as HTMLElement;
     const funVoteEl = host.querySelector('[data-testid="fun-vote"]') as HTMLElement;
     const checkInEl = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
+    expect(winnerEl.textContent ?? "").toBe("You win.");
     expect(winnerEl.textContent ?? "").not.toContain("You wins");
     expect(shareEl.textContent).toMatch(/Which friend could beat \d+\? 🤔/);
     expect(shareEl.textContent).not.toContain("You set the bar. Send it.");
     expect(shareEl.textContent).not.toContain("Send it on.");
-    expect(shareEl.contains(unnamedSaveEl)).toBe(true);
+    expect(unnamedRenameEl.textContent).toContain(`You are on today's board as ${autoNick}`);
     expect(Boolean(winnerEl.compareDocumentPosition(shareEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(shareEl.compareDocumentPosition(stepTableEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(shareEl.compareDocumentPosition(publicBoardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(shareEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(shareEl.compareDocumentPosition(checkInEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(stepTableEl.compareDocumentPosition(unnamedRenameEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(unnamedRenameEl.compareDocumentPosition(publicBoardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(publicBoardEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(funVoteEl.compareDocumentPosition(checkInEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     // Call 136 copy & banned-word cleanup.
-    expect(shareEl.textContent).toContain("Whoever opens this link plays today's cards.");
-    expect(shareEl.textContent).toContain("Add your name and whoever opens the link plays against your score.");
+    expect(shareEl.textContent).toContain("against this group board");
     expect(host.textContent).toContain("Where you did best");
     expect(host.textContent).not.toContain("Where you did best.");
     expect(host.textContent).not.toContain("Where you were sharpest");
 
-    // Plain /guess link before naming: no #g=, no "You" sender, and Copy works without a name.
+    // Share link already carries group, day, n=Player NNNN (never "You"), and Copy works.
     const shareTextarea = host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement;
     expect(shareTextarea.value).toMatch(/\/guess\b/);
     expect(shareTextarea.value).not.toContain("#g=");
-    expect(shareTextarea.value).not.toMatch(/\bYou\b/);
+    expect(shareTextarea.value).toContain(`n=${encodeURIComponent(autoNick).replace(/%20/g, "+")}`);
     const copyBtn = host.querySelector('[data-testid="share-panel-copy"]') as HTMLButtonElement;
     await act(async () => {
       copyBtn.click();
     });
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(shareTextarea.value);
 
-    // Enter a nickname in unnamed-board-save inside Share and save -> remembers name, posts to board, updates link & subtitle.
+    // Enter a nickname in unnamed-board-rename under the board and Save -> remembers name, PATCHes board, updates link.
     const boardInput = host.querySelector('[data-testid="board-name-input"]') as HTMLInputElement;
     const boardSaveBtn = host.querySelector('[data-testid="board-save-button"]') as HTMLButtonElement;
     expect(boardSaveBtn.disabled).toBe(true);
@@ -290,11 +331,11 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     await act(async () => {
       boardSaveBtn.click();
     });
-    await flushUi(5);
+    await flushUi(6);
 
     expect(loadLastPlayerName()).toBe("Sam");
-    expect(boardPosts.some((p) => p.url.includes("/api/guess/"))).toBe(true);
-    expect(host.querySelector('[data-testid="unnamed-board-save"]')).toBeNull();
+    expect(boardPosts.some((p) => p.url.includes("/entries/101") && p.body.nickname === "Sam")).toBe(true);
+    expect(host.querySelector('[data-testid="unnamed-board-rename"]')).toBeNull();
     expect(shareEl.textContent).toContain("against this group board");
     const savedShareValue = (host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement).value;
     const savedUrlMatch = savedShareValue.match(/https?:\/\/\S+/);
@@ -306,7 +347,9 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     expect(savedSentUrl.searchParams.get("s")).toBe(String(totalPoints(DAILY_PACK, finished)));
   });
 
-  it("unnamed finisher link opened in a second browser never prints You as sender on start, cards, or standings", async () => {
+  // Rewritten from 613: A to Call 184 / #15024: an unnamed finisher's share link carries
+  // group, day, s, and n=Player NNNN (never "You") so a second browser never sees "You" as sender.
+  it("Call 184 / #15024 (replacing 613: A deferral): unnamed finisher link uses Player NNNN as sender and never prints You as sender", async () => {
     const base = emptyEntry(DAILY_PACK, "You", "here");
     const finished = {
       ...base,
@@ -325,17 +368,17 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
     });
-    await flushUi();
+    await flushUi(6);
 
     const shareValue = (host.querySelector('[data-testid="share-panel-text"]') as HTMLTextAreaElement).value;
     const urlMatch = shareValue.match(/https?:\/\/\S+/);
     expect(urlMatch).not.toBeNull();
     const sentUrl = new URL(urlMatch![0]);
     expect(sentUrl.pathname).toBe("/guess");
-    expect(sentUrl.searchParams.has("n")).toBe(false);
-    expect(sentUrl.searchParams.has("s")).toBe(false);
-    expect(sentUrl.searchParams.has("group")).toBe(false);
-    expect(sentUrl.searchParams.has("day")).toBe(false);
+    expect(sentUrl.searchParams.get("n")).toMatch(/^Player \d{4}$/);
+    expect(sentUrl.searchParams.get("s")).toBe(String(totalPoints(DAILY_PACK, finished)));
+    expect(sentUrl.searchParams.get("group")).toBeTruthy();
+    expect(sentUrl.searchParams.get("day")).toBe(DAILY_PACK.id);
     expect(sentUrl.searchParams.get("utm_source")).toBe("share");
     expect(sentUrl.searchParams.get("utm_medium")).toBe("web");
     expect(sentUrl.searchParams.get("utm_campaign")).toBe("game");
@@ -353,9 +396,9 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     root = createRoot(host);
 
     await act(async () => {
-      root?.render(<ChanceGame pack={DAILY_PACK} />);
+      root?.render(<ChanceGame pack={DAILY_PACK} initialGroupCode={sentUrl.searchParams.get("group")} />);
     });
-    await flushUi();
+    await flushUi(6);
 
     // Start screen: no earlier sender named "You".
     expect(host.querySelector('[data-testid="earlier-players"]')).toBeNull();

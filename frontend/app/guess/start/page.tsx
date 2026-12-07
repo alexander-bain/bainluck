@@ -19,6 +19,7 @@ import { trackGuessStartDoorTap } from "@/lib/guess/analytics";
 import { hasPlayedTodayGame } from "@/lib/guess/storage";
 
 import { useSignInGateState } from "../SignInGate";
+import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
 
 const PRIMARY =
   "flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white transition-transform active:scale-95";
@@ -39,18 +40,12 @@ interface Way {
 
 const MORE_WAYS: Way[] = [
   {
-    door: "rodeo",
-    href: "/guess/rodeo",
-    title: "Keep going: the Rodeo",
-    line: "Sliders, one after another. Stay within 20 points of the world's number and the run goes on. Your handicap is your average miss: lower is better.",
+    ...RODEO_WAY,
     testId: "start-way-rodeo",
     asksSignIn: true,
   },
   {
-    door: "showdown",
-    href: "/guess/showdown",
-    title: "Play it with someone: Showdown",
-    line: "Ten sliders, one phone, no clock. The lowest average miss wins.",
+    ...SHOWDOWN_WAY,
     testId: "start-way-showdown",
     asksSignIn: true,
   },
@@ -85,9 +80,11 @@ export default function StartPage() {
       <div className="mx-auto max-w-md space-y-5">
         <div className="pt-6 text-center">
           <h1 className="text-4xl font-black text-text-primary">Oddly Fun</h1>
-          <p className="mt-2 text-lg text-text-primary">Guess what the world thinks will happen.</p>
+          <p className="mt-2 text-lg text-text-primary" data-testid="start-tagline">
+            <strong className="font-black">Just for fun</strong>: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.
+          </p>
           <p className="mt-1 text-base font-bold text-text-primary" data-testid="start-not-betting">
-            Nothing to bet, nothing to buy. Just a fun quiz.
+            Nothing to bet, nothing to buy.
           </p>
         </div>
 

@@ -1,0 +1,92 @@
+name: Evals (Off-Prod Public Pool Smoke)
+
+on:
+  schedule:
+    - cron: "0 16 * * 1"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref/SHA to evaluate (defaults to workflow ref)"
+        type: string
+        default: ""
+      day:
+        description: "Optional target YYYY-MM-DD"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-pool:
+    name: Build Public Market Pool (<= 1 req / 9s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned backend dependencies
+        run: python3 -m pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Build saved public market-facts pool
+        env:
+          TARGET_DAY: ${{ inputs.day }}
+        run: |
+          args=(--mode build-pool --min-interval 9.0 --out /tmp/evals-public-pool.json)
+          if [ -n "$TARGET_DAY" ]; then
+            args+=(--day "$TARGET_DAY")
+          fi
+          python3 backend/scripts/evals/guess_daily_eval_runner.py "${args[@]}"
+
+      - name: Upload saved public pool artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-public-pool
+          path: /tmp/evals-public-pool.json
+          if-no-files-found: error
+          retention-days: 7
+
+  stage-smoke:
+    name: Stage Smoke (Real Choose + 1 Step Write, Lesson 524)
+    needs: build-pool
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: evals-public-pool
+          path: /tmp
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned backend dependencies
+        run: python3 -m pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Run real choose + single-step write on saved public pool
+        env:
+          EVALS_ANTHROPIC_API_KEY: ${{ secrets.EVALS_ANTHROPIC_API_KEY }}
+          TARGET_DAY: ${{ inputs.day }}
+        run: |
+          args=(--mode smoke --pool /tmp/evals-public-pool.json)
+          if [ -n "$TARGET_DAY" ]; then
+            args+=(--day "$TARGET_DAY")
+          fi
+          python3 backend/scripts/evals/guess_daily_eval_runner.py "${args[@]}"
