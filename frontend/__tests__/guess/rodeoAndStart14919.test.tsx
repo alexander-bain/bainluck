@@ -347,7 +347,11 @@ describe("what a first visit prints", () => {
     const html = renderToStaticMarkup(<StartPage />);
     const text = visibleTextFromHtml(html);
     expect(text).toContain("Play today's game");
-    expect(text).toContain(NOT_BETTING);
+    expect(text.replace(/\s+:/g, ":")).toContain(
+      "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+    );
+    expect(text).toContain("Nothing to bet, nothing to buy.");
+    expect(text).not.toContain("Just a fun quiz.");
     expect(html).toContain('href="/guess"');
     // 674: A: nothing else is offered to a new visitor, and nothing is tucked behind a control.
     expect(html).not.toContain('data-testid="start-open-more"');
@@ -357,7 +361,7 @@ describe("what a first visit prints", () => {
     expect(text).not.toMatch(/Rodeo|Showdown/);
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
     // The sentence is read before the button: it comes first in the page.
-    expect(html.indexOf(NOT_BETTING)).toBeLessThan(html.indexOf('data-testid="start-today"'));
+    expect(html.indexOf("Nothing to bet, nothing to buy.")).toBeLessThan(html.indexOf('data-testid="start-today"'));
   });
 
   // The card, the slider at 50% and the line about the numbers are held in
