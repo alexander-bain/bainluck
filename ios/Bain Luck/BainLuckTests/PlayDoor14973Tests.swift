@@ -87,7 +87,8 @@ final class PlayDoor14973Tests: XCTestCase {
                 "Showdown",
                 "Sign in to play",
                 "Two more ways to play",
-                "Continue with Apple",
+                "Continue",
+                "with Apple",
             ],
             forbiddenWords: ["across devices"]
         )

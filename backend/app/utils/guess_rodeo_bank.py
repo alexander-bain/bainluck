@@ -12,7 +12,7 @@ Separates:
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 import math
@@ -368,8 +368,14 @@ def _card_tags_from_profile(profile: dict[str, Any]) -> dict[str, Any]:
 
 def _load_daily_stock_chance_cards(
     schedule_path: Path = SCHEDULE_PATH,
+    *,
+    today_pt: Optional[date] = None,
 ) -> list[dict[str, Any]]:
-    """Load unique Daily ``kind == 'chance'`` stock templates from ``daily_schedule.json``."""
+    """Load unique Daily ``kind == 'chance'`` stock templates from ``daily_schedule.json`` (#15001).
+
+    Only schedule days strictly before ``today_pt`` contribute to the Rodeo stock so
+    cards from today or upcoming scheduled days are never surfaced before they finish.
+    """
     if not schedule_path.exists():
         return []
     try:
@@ -382,9 +388,16 @@ def _load_daily_stock_chance_cards(
     if not isinstance(days, Mapping):
         return []
 
+    cutoff_day = today_pt if today_pt is not None else datetime.now(PT_TZ).date()
     seen_keys: set[tuple[int, str]] = set()
     entries: list[dict[str, Any]] = []
-    for _, day_obj in sorted(days.items()):
+    for day_key, day_obj in sorted(days.items()):
+        try:
+            day_date = date.fromisoformat(str(day_key).strip())
+        except ValueError:
+            continue
+        if day_date >= cutoff_day:
+            continue
         if not isinstance(day_obj, Mapping):
             continue
         for bucket in ("step_cards", "spares"):
@@ -447,6 +460,26 @@ def _match_outcome_by_name(
         if str(getattr(out, "name", "") or "").strip().lower() == target_lower:
             return out
     return None
+
+
+def _daily_edition_source_market_ids(
+    edition: Optional[GuessDailyEdition],
+) -> set[int]:
+    """Extract `market_id`s frozen in a non-draft Daily edition (#15001)."""
+    if edition is None or _is_draft_edition(edition):
+        return set()
+    snapshot = getattr(edition, "source_snapshot", None)
+    if not isinstance(snapshot, Sequence) or isinstance(snapshot, (str, bytes)):
+        return set()
+    market_ids: set[int] = set()
+    for item in snapshot:
+        if not isinstance(item, Mapping) or item.get("_writer_meta"):
+            continue
+        mid = item.get("market_id")
+        if isinstance(mid, bool) or not isinstance(mid, int):
+            continue
+        market_ids.add(int(mid))
+    return market_ids
 
 
 def _daily_edition_source_pairs(
@@ -622,6 +655,7 @@ async def refresh_guess_rodeo_cards_bank(
     wall_budget_s: float = RODEO_REFRESH_WALL_BUDGET_S,
     monotonic: Callable[[], float] = time.monotonic,
     stock_cards: Optional[Sequence[Mapping[str, Any]]] = None,
+    schedule_path: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Maintain ``guess_rodeo_cards`` and write up to ``max_new_cards`` via small LLM calls."""
     started_mono = monotonic()
@@ -650,7 +684,10 @@ async def refresh_guess_rodeo_cards_bank(
     resolved_stock_cards = (
         list(stock_cards)
         if stock_cards is not None
-        else _load_daily_stock_chance_cards()
+        else _load_daily_stock_chance_cards(
+            schedule_path=schedule_path or SCHEDULE_PATH,
+            today_pt=now.astimezone(PT_TZ).date(),
+        )
     )
     scanned_market_ids = {int(m.id) for m in markets}
     stock_market_ids = sorted(
@@ -799,12 +836,7 @@ async def refresh_guess_rodeo_cards_bank(
 
         pair = (int(market.id), int(selected.id))
         group_key = (market.group_id or "").strip()
-        canonical_key = (getattr(market, "canonical_market_key", None) or "").strip()
-        if (
-            pair in keep_pairs
-            or (group_key and group_key in seen_groups)
-            or (canonical_key and canonical_key in seen_canonical_keys)
-        ):
+        if pair in keep_pairs or (group_key and group_key in seen_groups):
             continue
 
         outcome_names = [out.name for out in outcomes]
@@ -825,8 +857,6 @@ async def refresh_guess_rodeo_cards_bank(
 
         if group_key:
             seen_groups.add(group_key)
-        if canonical_key:
-            seen_canonical_keys.add(canonical_key)
         keep_pairs.add(pair)
         by_topic[topic] += 1
         stock_cards_synced += 1
@@ -1361,7 +1391,7 @@ async def load_served_rodeo_cards(
     daily_edition = await db.scalar(
         select(GuessDailyEdition).where(GuessDailyEdition.day_pt == today_pt)
     )
-    blocked_daily_pairs = _daily_edition_source_pairs(daily_edition)
+    blocked_daily_market_ids = _daily_edition_source_market_ids(daily_edition)
     cards: list[dict[str, Any]] = []
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
 
@@ -1372,7 +1402,7 @@ async def load_served_rodeo_cards(
             continue
 
         mid = int(market.id)
-        if (mid, int(card.outcome_id)) in blocked_daily_pairs:
+        if mid in blocked_daily_market_ids:
             continue
         card_source = str((card.tags or {}).get("source") or DEFAULT_MACHINE_CARD_SOURCE)
         if (
@@ -1413,6 +1443,7 @@ async def load_served_rodeo_cards(
             outcome_name=str(outcome.name or ""),
             resolution_date=getattr(market, "resolution_date", None),
             event_commence_time=ev_commence,
+            edition_year=_market_edition_year(market, now=now),
             is_cumulative_date_ladder=_is_cumulative_date_ladder(market, outcomes),
         ):
             continue

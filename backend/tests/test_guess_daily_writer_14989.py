@@ -427,8 +427,14 @@ def test_award_year_word_does_not_collide_rookie_vs_person_of_the_year_14989():
     )
 
     r_dup: list[str] = []
-    assert not validate_written_card(
+    # Exact 2+ word proper name ("Taylor Swift") shared with market 960002 is refused by code door.
+    same_person_card = dict(
         person_card_b,
+        prompt="Taylor Swift becomes Person of the Year",
+        short="Taylor Swift honors",
+    )
+    assert not validate_written_card(
+        same_person_card,
         expected_step="easy",
         market_details=details,
         reference_time=now,
@@ -449,10 +455,10 @@ def test_writer_instructions_carry_context_subject_event_name_and_price_rules_14
         candidates=[],
     )
     sys_prompt = msgs[0]["content"]
-    assert "NEVER say which way the answer leans" in sys_prompt
+    assert "A fact about the world, never a report of what people expect." in sys_prompt
     assert "front-runner" in sys_prompt
-    assert "NEVER name one option in `context` without naming all options" in sys_prompt
-    assert "price`/`prices`/`priced`/`pricing" in sys_prompt
-    assert "Super Bowl LXI" in sys_prompt
-    assert "election/nomination" in sys_prompt
-    assert "share a market or a named subject" in sys_prompt
+    assert "never name one choice without naming all of them" in sys_prompt
+    assert 'never the word "price" in any form' in sys_prompt
+    assert "the Super Bowl, not the stadium" in sys_prompt
+    assert "elections, nominations and people who hold political office" in sys_prompt
+    assert "No subject twice anywhere in the day" in sys_prompt

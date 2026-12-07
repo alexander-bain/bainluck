@@ -1973,6 +1973,7 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .factory h1 { font-size: clamp(32px, 9.5vw, 43px); }
   .heading {
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    align-items: center;
     padding: 8px;
     gap: 6px;
   }
@@ -2139,9 +2140,9 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .injurySign strong { font-size: calc(var(--screen-type) * 1.4); }
   .statusBand {
     display: grid;
-    grid-template-columns: minmax(0, 0.83fr) minmax(0, 1.3fr);
     gap: var(--screen-gap);
   }
+  .statusBand > * { min-width: 0; }
   .verdict,
   .foremanNote { margin-bottom: var(--screen-gap); }
   .verdict > .mascot { width: calc(var(--screen-type) * 1.65); }
@@ -2853,26 +2854,12 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 @media (min-width: 1200px) and (min-height: 680px) and (orientation: landscape) {
   .factory:has(> .statusBand) {
     --crew-height: max(46px, calc(var(--screen-type) * 3.6));
-    display: grid;
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-    column-gap: var(--screen-gap);
   }
-  .factory:has(> .statusBand) > * { grid-column: 1 / -1; min-width: 0; }
   .factory:has(> .statusBand) > .heading {
-    grid-area: 1 / 1;
-    grid-template-columns: minmax(0, 1fr) minmax(0, .65fr);
-    gap: 0 var(--screen-gap);
-    align-content: center;
-    min-height: 0;
-    padding-inline-start: clamp(22px, 3vw, 56px);
+    grid-template-columns: minmax(0, 1.17fr) minmax(0, .92fr) minmax(0, .6fr);
   }
-  .factory > .statusBand {
-    grid-area: 1 / 2;
-    grid-template-columns: 1fr;
-    align-content: center;
-  }
-  .titlePlate { grid-row: 1 / 3; }
-  .titlePlate h1 { line-height: 1; }
+  .titlePlate { justify-self: stretch; max-width: calc(var(--screen-type) * 36); }
+  .titlePlate h1 { font-size: calc(var(--screen-type) * 3.15); line-height: 1; }
   .titlePlate, .injurySign, .updated { border-width: 6px; border-image-width: 6px; }
   .injurySign {
     display: grid;
@@ -2880,8 +2867,6 @@ details[open] > .summary > svg { transform: rotate(90deg); }
     column-gap: .3em;
   }
   .injurySign > small { grid-column: 1 / -1; }
-  .heading .updated { grid-column: 2; padding-block: 0; }
-  .heading .updated > div { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .3em; }
   .foremanNote > div { display: block; }
   .foremanNote :is(strong, p, small) { display: inline; }
   .foremanNote :is(p, small)::before { content: " "; white-space: pre; }

@@ -18,7 +18,7 @@ from app.models.models import GuessDailyEdition, GuessGroupEntry
 from app.routes import guess as guess_routes
 from app.services import llm_request
 from app.services.database import get_db_rw
-from app.services.llm_models import CLAUDE_SONNET_MODEL, LEGACY_MODEL, default_model_for_task
+from app.services.llm_models import STRONGEST_MODEL, default_model_for_task
 from app.services.llm_request import MemoryBudgetLedger, set_ledger
 from app.tasks import guess_daily as guess_tasks
 from app.utils import guess_daily as gd_mod
@@ -440,13 +440,17 @@ def test_validation_guards_hold_both_directions():
     )
     assert r_roast == ["roast_ends_on_world_says"]
 
-    # 5. Overly generic roast with no card subject word refused
-    generic_roast = dict(chance_card, roastLow="{n} said {g}%. Way off the mark.")
+    # 5. Roast without keyword overlap now passes code door (specificity checked by second look); missing placeholder fails
+    no_keyword_roast = dict(chance_card, roastLow="{n} said {g}%. Already engraved the trophy.")
+    assert validate_written_card(
+        no_keyword_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=[]
+    )
+    missing_ph_roast = dict(chance_card, roastLow="Way off the mark.")
     r_gen: list[str] = []
     assert not validate_written_card(
-        generic_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r_gen
+        missing_ph_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r_gen
     )
-    assert r_gen == ["roast_too_general"]
+    assert r_gen == ["roast_missing_placeholder"]
 
 
 @pytest.mark.asyncio
@@ -688,8 +692,8 @@ def test_task_verdict_enforces_write_guess_daily_cards():
     assert verdict_for("write_guess_daily_cards", {"terminal": "failed", "reason": "no_cards"}).verdict == FAILED
 
 
-def test_truth_grounding_end_date_and_outcome_words_and_sonnet_default():
-    assert default_model_for_task("guess_daily_writer") == CLAUDE_SONNET_MODEL
+def test_truth_grounding_end_date_and_outcome_words_and_strongest_default():
+    assert default_model_for_task("guess_daily_writer") == STRONGEST_MODEL
     now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
     details = _market_details_for_sample(now)
     details[900001] = _detail_for(
@@ -965,7 +969,7 @@ async def test_chance_roast_logging_emits_roast_high_low_without_percent(caplog)
 
 @pytest.mark.asyncio
 async def test_second_look_grounding_check_budget_and_error_handling(caplog, monkeypatch):
-    assert default_model_for_task("guess_daily_second_look") == LEGACY_MODEL
+    assert default_model_for_task("guess_daily_second_look") == STRONGEST_MODEL
     now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
     details = _market_details_for_sample(now)
     cards = _sample_written_cards()
@@ -984,12 +988,12 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
             ]
         }
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
-            usage=SimpleNamespace(prompt_tokens=200, completion_tokens=50),
+            content=[SimpleNamespace(type="text", text=json.dumps(payload))],
+            usage=SimpleNamespace(input_tokens=200, output_tokens=50),
         )
 
     second_look_client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=_sl_ok_and_reject))
+        messages=SimpleNamespace(create=_sl_ok_and_reject)
     )
     with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
         day_entry, metrics = await write_guess_daily_day(
@@ -1005,8 +1009,8 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
         )
     assert day_entry is None
     assert len(sl_calls) == 1
-    assert sl_calls[0]["model"] == LEGACY_MODEL
-    serialized_messages = json.dumps(sl_calls[0]["messages"])
+    assert sl_calls[0]["model"] == STRONGEST_MODEL
+    serialized_messages = json.dumps({"system": sl_calls[0].get("system", ""), "messages": sl_calls[0]["messages"]})
     assert "%" not in serialized_messages
     assert "0.72" not in serialized_messages and "0.68" not in serialized_messages
     user_payload = json.loads(sl_calls[0]["messages"][-1]["content"])
@@ -1030,10 +1034,10 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
     writer_client_err = _fake_openai_client([cards[0]], p_tok=400, c_tok=600)
 
     def _sl_boom(**kwargs):
-        raise RuntimeError("openai upstream 503")
+        raise RuntimeError("anthropic upstream 503")
 
     failing_sl_client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=_sl_boom))
+        messages=SimpleNamespace(create=_sl_boom)
     )
     with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
         day_entry_err, metrics_err = await write_guess_daily_day(
@@ -1074,7 +1078,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
         "load_candidate_markets_for_writer",
         AsyncMock(return_value=([{"id": 900001, "t": "Sports"}], details)),
     )
-    monkeypatch.setattr("app.services.llm._get_client", lambda: None)
+    monkeypatch.setattr("app.utils.guess_daily_writer.build_writer_anthropic_client", lambda: None)
 
     writer_client_full = _fake_openai_client(cards)
     with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
@@ -1092,7 +1096,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
         for rec in caplog.records
     )
 
-    # 4. run_write_guess_daily_cards builds & forwards second_look_client via _get_client
+    # 4. run_write_guess_daily_cards builds & forwards second_look_client via build_scout_anthropic_client
     captured_kwargs: dict = {}
 
     class _DummyDb:
@@ -1116,7 +1120,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
 
     monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _capture_write)
     sentinel_sl_client = object()
-    monkeypatch.setattr("app.services.llm._get_client", lambda: sentinel_sl_client)
+    monkeypatch.setattr("app.utils.guess_daily_writer.build_writer_anthropic_client", lambda: sentinel_sl_client)
 
     res = await guess_tasks.run_write_guess_daily_cards(
         now_utc=now,
@@ -1161,13 +1165,13 @@ async def test_truncated_answer_reports_answer_cut_off_not_bad_cards(caplog, mon
         )
     assert day_entry is None
     assert metrics["truncated_calls"] == 1
-    assert metrics["stopped_reason"] == "answer cut off"
-    assert metrics["rejections"].get("answer cut off") == 1
+    assert metrics["stopped_reason"] == "cut off between cards"
+    assert metrics["rejections"].get("cut off between cards") == 1
     assert "missing_copy_field" not in metrics["rejections"]
     assert "invalid_kind" not in metrics["rejections"]
     assert any("guess_daily_writer_answer_cut_off" in rec.getMessage() for rec in caplog.records)
 
-    # Truncated OpenAI response with no salvageable complete card also records "answer cut off"
+    # Truncated OpenAI response with no salvageable complete card records "cut off before any card was written"
     monkeypatch.setenv("LLM_MODEL_GUESS_DAILY_WRITER", "gpt-4o-mini")
     truncated_openai_client = SimpleNamespace(
         chat=SimpleNamespace(
@@ -1197,8 +1201,8 @@ async def test_truncated_answer_reports_answer_cut_off_not_bad_cards(caplog, mon
     )
     assert day_entry_oa is None
     assert metrics_oa["truncated_calls"] == 1
-    assert metrics_oa["stopped_reason"] == "answer cut off"
-    assert metrics_oa["rejections"].get("answer cut off") == 1
+    assert metrics_oa["stopped_reason"] == "cut off before any card was written"
+    assert metrics_oa["rejections"].get("cut off before any card was written") == 1
 
 
 def test_writer_prompt_names_all_required_schema_fields():
@@ -1223,8 +1227,8 @@ def test_writer_token_ceiling_matches_ruling_610a_and_call_132():
         MAX_WRITER_TOKENS_PER_NIGHT,
     )
 
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 48_000
-    assert MAX_WRITER_COST_USD_PER_NIGHT == 1.00
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 200_000
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 6.00
     assert MAX_WRITER_CALLS_PER_NIGHT == 5
 
 
@@ -1410,11 +1414,11 @@ async def test_writer_prompt_requests_five_plus_two_spares_and_records_tokens_ap
 
     def _sl_create(**kwargs):
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"verdicts": [{"idx": 0, "ok": True, "reason": "ok"}]})))],
-            usage=SimpleNamespace(prompt_tokens=180, completion_tokens=45),
+            content=[SimpleNamespace(type="text", text=json.dumps({"verdicts": [{"idx": 0, "ok": True, "reason": "ok"}]}))],
+            usage=SimpleNamespace(input_tokens=180, output_tokens=45),
         )
 
-    sl_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_sl_create)))
+    sl_client = SimpleNamespace(messages=SimpleNamespace(create=_sl_create))
     with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
         _entry, metrics = await write_guess_daily_day(
             target_day=date(2026, 12, 6),
