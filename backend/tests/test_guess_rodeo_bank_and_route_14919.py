@@ -123,6 +123,10 @@ def _seed_market(
     no_probability: float | None = None,
     last_updated: datetime,
     volume: float = 1000.0,
+    resolution_date: datetime | None = None,
+    event_id: int | None = None,
+    market_commence_time: datetime | None = None,
+    group_type: str | None = None,
 ) -> FuturesOutcome:
     market = FuturesMarket(
         id=market_id,
@@ -133,6 +137,11 @@ def _seed_market(
         llm_sport_category=sport_cat,
         volume_24h=volume,
         market_metadata=metadata,
+        resolution_date=resolution_date,
+        event_id=event_id,
+        commence_time=market_commence_time,
+        group_type=group_type,
+        mutually_exclusive=True,
     )
     outcome = FuturesOutcome(
         id=market_id * 10 + 1,
@@ -144,14 +153,19 @@ def _seed_market(
     )
     sync_db.add(market)
     sync_db.add(outcome)
-    if no_probability is not None:
+    comp_prob = (
+        no_probability
+        if no_probability is not None
+        else (round(1.0 - float(probability), 6) if outcome_name.strip().lower() == "yes" else None)
+    )
+    if comp_prob is not None:
         sync_db.add(
             FuturesOutcome(
                 id=market_id * 10 + 2,
                 market_id=market_id,
                 external_id=f"out-{market_id}-no",
                 name="No",
-                current_probability=no_probability,
+                current_probability=comp_prob,
                 last_updated=last_updated,
             )
         )
@@ -450,9 +464,13 @@ async def test_route_reads_fresh_live_probability_enforces_band_and_503s_when_em
 
         monkeypatch.setattr(bank_mod, "refresh_guess_rodeo_cards_bank", _forbid_builder)
 
-        # Move out1 live probability AFTER task ran; out2 moves out of 5..95 (0.97 -> 97%).
+        # Move out1 pair live probability AFTER task ran; out2 moves out of 5..95 (0.97 -> 97%).
         out1.current_probability = 0.73
+        out1_no = sync_db.get(FuturesOutcome, 112)
+        out1_no.current_probability = 0.27
         out2.current_probability = 0.97
+        out2_no = sync_db.get(FuturesOutcome, 122)
+        out2_no.current_probability = 0.03
         sync_db.commit()
 
         async def _override_get_db():
@@ -526,7 +544,7 @@ async def test_refresh_stops_at_wall_budget_preserving_saved_cards_as_partial():
             call_idx["n"] += 1
             clock["now"] += 46.0
             return {
-                "prompt": f"Event outcome {call_idx['n']} finishes cleanly this season",
+                "prompt": f"Event outcome {call_idx['n']} finishes cleanly",
                 "sub": "Season outlook",
             }
 
@@ -579,7 +597,7 @@ async def test_refresh_catches_soft_time_limit_outside_llm_errors_and_exits_part
                             message=SimpleNamespace(
                                 content=json.dumps(
                                     {
-                                        "prompt": f"Outcome {self.calls} resolves this season",
+                                        "prompt": f"Outcome {self.calls} resolves cleanly",
                                         "sub": "Season outlook",
                                     }
                                 )
@@ -599,5 +617,196 @@ async def test_refresh_catches_soft_time_limit_outside_llm_errors_and_exits_part
         assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == PARTIAL
         saved = sync_db.scalars(select(GuessRodeoCard)).all()
         assert len(saved) == 1 and saved[0].active is True
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_one_number_matches_market_route_two_outcome_half_scaled_field_and_lone_quote():
+    now = datetime(2026, 3, 15, 22, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        # 1. Two-outcome market at 0.065 / 0.935 -> market route prints Yes = 6 (NOT 7).
+        _seed_market(
+            sync_db,
+            market_id=501,
+            name="Mark Carney named Person of the Year in 2026?",
+            probability=0.065,
+            no_probability=0.935,
+            metadata=_profile("world"),
+            last_updated=now - timedelta(minutes=5),
+            volume=9000,
+        )
+
+        # 2. Scaled field (raw sum > 1.0, e.g. 0.345 / 0.345 / 0.310? Look: 0.345 / (0.345+0.345+0.320) -> 34%).
+        m2 = FuturesMarket(
+            id=502,
+            source="kalshi",
+            external_id="ext-502",
+            name="Person of the Year 2026 theme?",
+            status="open",
+            mutually_exclusive=True,
+            volume_24h=8000,
+            market_metadata=_profile("world"),
+        )
+        sync_db.add(m2)
+        sync_db.add_all(
+            [
+                FuturesOutcome(id=5021, market_id=502, external_id="o1", name="Democrats", current_probability=0.345, last_updated=now),
+                FuturesOutcome(id=5022, market_id=502, external_id="o2", name="Tech", current_probability=0.345, last_updated=now),
+                FuturesOutcome(id=5023, market_id=502, external_id="o3", name="Athletes", current_probability=0.320, last_updated=now),
+            ]
+        )
+
+        # 3. Lone quote on a 3+ outcome board (only 1 fresh priced leg, rest stale/unpriced) -> withheld, NOT served!
+        m3 = FuturesMarket(
+            id=503,
+            source="kalshi",
+            external_id="ext-503",
+            name="Holiday Hot 100 rank on March 20, 2026?",
+            status="open",
+            mutually_exclusive=True,
+            volume_24h=7000,
+            market_metadata=_profile("entertainment"),
+        )
+        sync_db.add(m3)
+        sync_db.add_all(
+            [
+                FuturesOutcome(id=5031, market_id=503, external_id="l1", name="Rank 1 to 2", current_probability=0.90, last_updated=now),
+                FuturesOutcome(id=5032, market_id=503, external_id="l2", name="Rank 3 to 5", current_probability=0.05, last_updated=now - timedelta(days=5)),
+                FuturesOutcome(id=5033, market_id=503, external_id="l3", name="Rank 6 to 10", current_probability=None, last_updated=now),
+            ]
+        )
+        sync_db.commit()
+
+        def _respond(msg: str) -> dict:
+            if "Mark Carney" in msg:
+                return {"prompt": "Mark Carney is named Person of the Year in 2026", "sub": "Annual recognition"}
+            return {"prompt": "Democrats represent the Person of the Year theme in 2026", "sub": "Annual recognition"}
+
+        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=_fake_client(_respond, db))
+        assert summary["cards_written_new"] == 2
+        served = await load_served_rodeo_cards(db, now_utc=now)
+        by_mid = {c["market_id"]: c for c in served["cards"]}
+        assert set(by_mid.keys()) == {501, 502}
+        assert by_mid[501]["answer"] == 6  # matches market route, NOT 7
+        assert by_mid[502]["answer"] == 34  # matches scaled field market route, NOT 35
+        assert 503 not in by_mid  # lone quote withheld
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_refuses_started_game_from_event_clock_and_settling_before_next_run():
+    now = datetime(2026, 3, 15, 22, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        sync_db.add(Sport(id=1, key="americanfootball_nfl", name="NFL", group="Football"))
+        # Event commenced 1h ago even though FuturesMarket.commence_time lags +3h (gotcha #14).
+        sync_db.add(
+            Event(
+                id=701,
+                sport_id=1,
+                external_id="ev-701",
+                home_team_name="Pittsburgh Steelers",
+                away_team_name="Houston Texans",
+                commence_time=now - timedelta(hours=1),
+                status="live",
+            )
+        )
+        _seed_market(
+            sync_db,
+            market_id=701,
+            name="Houston vs Pittsburgh on March 15, 2026",
+            probability=0.60,
+            no_probability=0.40,
+            metadata=_profile("sports"),
+            last_updated=now,
+            event_id=701,
+            market_commence_time=now + timedelta(hours=3),
+            group_type="game",
+        )
+        # Market settling in 90 minutes (< 2h next-run window)
+        _seed_market(
+            sync_db,
+            market_id=702,
+            name="Will it rain in Seattle on March 15, 2026?",
+            probability=0.35,
+            no_probability=0.65,
+            metadata=_profile("weather"),
+            last_updated=now,
+            resolution_date=now + timedelta(minutes=90),
+        )
+        # Healthy future market settling in 10 days -> ONLY this one should build!
+        _seed_market(
+            sync_db,
+            market_id=703,
+            name="Will the Fed cut rates on March 25, 2026?",
+            probability=0.42,
+            no_probability=0.58,
+            metadata=_profile("economics"),
+            last_updated=now,
+            resolution_date=now + timedelta(days=10),
+        )
+        sync_db.commit()
+
+        client = _fake_client(
+            lambda _m: {"prompt": "The Fed cuts rates on March 25, 2026", "sub": "Monetary policy"},
+            db,
+        )
+        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=client)
+        assert summary["cards_written_new"] == 1
+        assert summary["llm_calls"] == 1
+        saved = sync_db.scalars(select(GuessRodeoCard)).all()
+        assert len(saved) == 1 and saved[0].market_id == 703
+
+        # Now expire market 703's resolution_date at serve time -> must stop serving immediately!
+        m3 = sync_db.get(FuturesMarket, 703)
+        m3.resolution_date = now - timedelta(minutes=1)
+        sync_db.commit()
+        with pytest.raises(RodeoBankUnavailableError):
+            await load_served_rodeo_cards(db, now_utc=now)
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_writer_prompt_carries_market_facts_and_post_writer_rejects_invented_year():
+    now = datetime(2026, 3, 15, 22, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        _seed_market(
+            sync_db,
+            market_id=801,
+            name="Oscar Winner: Best Picture",
+            probability=0.48,
+            no_probability=0.52,
+            metadata=_profile("entertainment"),
+            last_updated=now,
+            outcome_name="Yes",
+            resolution_date=datetime(2027, 3, 14, tzinfo=timezone.utc),
+        )
+
+        captured_prompts: list[str] = []
+
+        def _respond(msg: str) -> dict:
+            captured_prompts.append(msg)
+            return {
+                "prompt": "The Odyssey wins the Oscar for Best Picture in 2024.",
+                "sub": "Academy Awards",
+            }
+
+        client = _fake_client(_respond, db)
+        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=client)
+        assert summary["llm_calls"] == 1
+        assert summary["llm_rejected"] == 1
+        assert summary["cards_written_new"] == 0
+        assert len(captured_prompts) == 1
+        assert "Today's date: March 15, 2026" in captured_prompts[0]
+        assert "Resolution date: March 14, 2027" in captured_prompts[0]
+        assert "Apple releases a foldable phone in 2027" not in captured_prompts[0]
+        row = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 801))
+        assert row is not None and row.active is False
+        assert "invented_year" in row.tags.get("rejected_faults", [])
     finally:
         sync_db.close()

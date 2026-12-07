@@ -1,32 +1,33 @@
 """Stage 2 Rodeo bank maintenance and live-serve query logic (#14919, 671: A).
 
 Separates:
-1. ``refresh_guess_rodeo_cards_bank`` — background-only task that retires stale or
-   settled cards and writes new cards (max 40 per run, one small LLM call per new
-   card with the DB transaction closed before each call, up to 50 active cards per
-   topic). No template fallback is ever written.
-2. ``load_served_rodeo_cards`` — read-only route loader that joins active
-   ``guess_rodeo_cards`` rows with open ``futures_markets`` / ``futures_outcomes``
-   to compute fresh live percentages (``5..95``) at serve time.
+1. ``refresh_guess_rodeo_cards_bank`` — background-only task that retires stale,
+   started, settling-soon, or off-contract cards and writes new cards (max 40
+   per run, one small LLM call per new card with the DB transaction closed
+   before each call, up to 50 active cards per topic).
+2. ``load_served_rodeo_cards`` — read-only route loader that reads every served
+   card's integer percent from the SAME market-detail code as ``GET /api/futures/{id}``
+   and enforces event-start / resolution-date retirement at serve time.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import re
 import time
-from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
-from app.models.models import FuturesMarket, FuturesOutcome, GuessRodeoCard
+from app.models.models import Event, FuturesMarket, FuturesOutcome, GuessRodeoCard
 from app.services.llm_request import complete_chat_detailed
 from app.utils.discover_llm_view import get_discover_llm_view
-from app.utils.guess_daily import MAX_OUTCOME_AGE, site_rendered_percent
+from app.utils.guess_daily import MAX_OUTCOME_AGE
 from app.utils.guess_rodeo_rules import (
     RODEO_MAX_NEW_CARDS_PER_RUN,
     RODEO_MAX_PERCENT,
@@ -39,11 +40,16 @@ from app.utils.guess_rodeo_rules import (
     is_dealable,
     rodeo_topic,
     statement_faults,
+    statement_market_faults,
 )
+from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 
 logger = logging.getLogger(__name__)
 
 RODEO_REFRESH_WALL_BUDGET_S: float = 90.0
+RODEO_NEXT_RUN_WINDOW: timedelta = timedelta(hours=2)
+
+_TRAILING_PERIOD_ABBREV_RE = re.compile(r"\b(?:U\.S|U\.K|D\.C|St|Dr|Mr|Ms)\.$", re.I)
 
 
 class RodeoBankUnavailableError(RuntimeError):
@@ -58,59 +64,148 @@ def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
-def _fresh_outcome_percent(
-    outcome: FuturesOutcome,
+def _strip_trailing_period(text: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if cleaned.endswith(".") and not _TRAILING_PERIOD_ABBREV_RE.search(cleaned):
+        return cleaned[:-1].rstrip()
+    return cleaned
+
+
+def _market_is_live_or_settling_soon(
+    market: FuturesMarket,
+    event: Optional[Event],
     *,
     now: datetime,
-) -> Optional[int]:
-    """Convert an outcome's live probability to a fresh dealable integer ``5..95``."""
-    raw_prob = outcome.current_probability
-    if raw_prob is None:
-        return None
-    try:
-        prob = float(raw_prob)
-    except (TypeError, ValueError):
-        return None
-    if not (0.0 < prob < 1.0):
-        return None
+    buffer: timedelta,
+) -> bool:
+    """True when a game is already under way (from Event) or settles within ``buffer``.
 
-    updated = _as_utc(getattr(outcome, "last_updated", None))
-    if updated is None or (now - updated) > MAX_OUTCOME_AGE:
-        return None
+    Always reads ``Event.commence_time`` / ``Event.status`` when ``market.event_id``
+    is set (gotcha #14: ``FuturesMarket.commence_time`` on game props can lag hours
+    past kickoff).
+    """
+    if getattr(market, "event_id", None) is not None:
+        if event is None:
+            return True
+        if str(getattr(event, "status", "") or "").strip().lower() != "scheduled":
+            return True
+        ev_commence = _as_utc(getattr(event, "commence_time", None))
+        if ev_commence is None or ev_commence <= now + buffer:
+            return True
 
-    pct = site_rendered_percent(prob)
-    if not is_dealable(pct):
-        return None
-    return int(pct)
+    res_dt = _as_utc(getattr(market, "resolution_date", None))
+    if res_dt is not None and res_dt <= now + buffer:
+        return True
+
+    if str(getattr(market, "group_type", "") or "").strip().lower() == "game":
+        mk_commence = _as_utc(getattr(market, "commence_time", None))
+        if mk_commence is not None and mk_commence <= now + buffer:
+            return True
+
+    return False
+
+
+def _market_route_outcome_percents(
+    market: FuturesMarket,
+    outcomes: Sequence[FuturesOutcome],
+    *,
+    now: datetime,
+) -> dict[int, int]:
+    """Compute displayed integer percents using the market route's exact code (#14919).
+
+    Withholds stale legs, lone quotes on 3+ outcome boards, scaled/complement ties,
+    and any leg for which ``_format_market_detail`` omits a whole ``rendered_percent``.
+    """
+    if not outcomes:
+        return {}
+
+    from app.routes.futures import _format_market_detail  # noqa: PLC0415
+
+    stale_or_unpriced_ids: set[int] = set()
+    for out in outcomes:
+        updated = _as_utc(getattr(out, "last_updated", None))
+        raw_prob = getattr(out, "current_probability", None)
+        if updated is None or (now - updated) > MAX_OUTCOME_AGE or raw_prob is None:
+            stale_or_unpriced_ids.add(int(out.id))
+
+    set_committed_value(market, "outcomes", list(outcomes))
+    detail = _format_market_detail(
+        market,
+        unsupported_price_outcome_ids=stale_or_unpriced_ids,
+        fleet_newest_observation=now,
+    )
+    lone_id = detail.get("lone_quote_withheld_outcome_id")
+    percents: dict[int, int] = {}
+    for row in detail.get("outcomes") or ():
+        oid = row.get("id")
+        if oid is None or oid == lone_id or int(oid) in stale_or_unpriced_ids:
+            continue
+        rp = row.get("rendered_percent")
+        if isinstance(rp, int) and not isinstance(rp, bool) and is_dealable(rp):
+            percents[int(oid)] = int(rp)
+    return percents
 
 
 def _select_market_outcome(
+    market: FuturesMarket,
     outcomes: list[FuturesOutcome],
     *,
     now: datetime,
-) -> Optional[FuturesOutcome]:
-    """Pick the dealable outcome for one market without inverting Yes/No cards.
-
-    Binary Yes/No markets MUST always deal their ``"Yes"`` statement (even when
-    below 50%) so players do not learn to slide right; if ``"Yes"`` is missing,
-    stale, or outside ``5..95``, return ``None`` rather than flipping to ``"No"``.
-    Multi-outcome markets select the highest-probability fresh dealable leader.
-    """
-    if not outcomes:
+) -> Optional[tuple[FuturesOutcome, int]]:
+    """Pick the dealable outcome and its market-route percent without inverting Yes/No."""
+    percents = _market_route_outcome_percents(market, outcomes, now=now)
+    if not percents:
         return None
+
     by_lower_name = {
         str(out.name or "").strip().lower(): out for out in outcomes
     }
     if "yes" in by_lower_name and "no" in by_lower_name:
         yes_out = by_lower_name["yes"]
-        if _fresh_outcome_percent(yes_out, now=now) is None:
+        pct = percents.get(int(yes_out.id))
+        if pct is None:
             return None
-        return yes_out
+        return yes_out, pct
 
     for out in outcomes:
-        if _fresh_outcome_percent(out, now=now) is not None:
-            return out
+        pct = percents.get(int(out.id))
+        if pct is not None:
+            return out, pct
     return None
+
+
+def _is_cumulative_date_ladder(
+    market: FuturesMarket, outcomes: Sequence[FuturesOutcome]
+) -> bool:
+    return bool(
+        cumulative_outcome_ladder(
+            [{"name": str(o.name or "")} for o in outcomes],
+            dates=True,
+            question=str(market.name or ""),
+        )
+    )
+
+
+def _describe_market_kind(
+    *,
+    market: FuturesMarket,
+    outcome_name: str,
+    event: Optional[Event],
+    is_cum_ladder: bool,
+) -> str:
+    mname = str(market.name or "")
+    combined = f"{mname} {outcome_name}".lower()
+    if re.search(r"\bnominees?\b|\bnominated\b", mname, re.I) and not re.search(
+        r"\bwins?\b|\bwinner\b", mname, re.I
+    ):
+        return "nomination market (state only being nominated, NEVER winning)"
+    if is_cum_ladder:
+        return "cumulative date rung (outcome is a 'by <date>' deadline, NEVER 'on <date>')"
+    if re.search(r"\b(?:at\s+least|before|by)\b|\b\d+\+\b", combined, re.I):
+        return "threshold or deadline rung (preserve exact 'at least', 'before', or 'by' word)"
+    if event is not None or str(getattr(market, "group_type", "") or "").lower() == "game":
+        return "single game on a date (do not add playoff/final/championship unless named)"
+    return "season, award, or dated futures market"
 
 
 def _card_tags_from_profile(profile: dict[str, Any]) -> dict[str, Any]:
@@ -140,33 +235,56 @@ def _parse_writer_json(text: str) -> tuple[str, str]:
         data = json.loads(match.group(0))
     if not isinstance(data, dict):
         raise ValueError("Rodeo card writer must return a JSON object")
-    prompt = re.sub(r"\s+", " ", str(data.get("prompt") or "").strip())
+    prompt = _strip_trailing_period(str(data.get("prompt") or ""))
     sub = re.sub(r"\s+", " ", str(data.get("sub") or "").strip())
     return prompt, sub
 
 
 def _build_writer_prompt(
     *,
-    market_name: str,
+    market: FuturesMarket,
     outcome_name: str,
     topic: str,
     tags: dict[str, Any],
+    now: datetime,
+    event: Optional[Event] = None,
+    is_cum_ladder: bool = False,
 ) -> str:
     context = tags.get("subtopic") or topic
+    market_kind = _describe_market_kind(
+        market=market,
+        outcome_name=outcome_name,
+        event=event,
+        is_cum_ladder=is_cum_ladder,
+    )
+    res_dt = _as_utc(getattr(market, "resolution_date", None))
+    ev_dt = _as_utc(getattr(event, "commence_time", None)) if event is not None else None
+    today_line = now.strftime("%B %-d, %Y")
+    res_line = res_dt.strftime("%B %-d, %Y") if res_dt is not None else "not specified"
+    game_start_line = (
+        ev_dt.strftime("%B %-d, %Y %H:%M UTC") if ev_dt is not None else "none"
+    )
     return (
-        "Write one short, plain, grammatical English sentence stating the event that "
-        "happens if this prediction market resolves for the named outcome, plus a short "
-        "2-to-5-word context line.\n"
+        "Write one short, plain, grammatical English statement of what happens if this "
+        "market resolves for the named outcome, plus a short 2-to-5-word context line.\n"
         "Rules:\n"
         "- Return compact JSON with exact keys `prompt` and `sub`.\n"
-        f"- `prompt` MUST be one grammatical sentence, <= {RODEO_STATEMENT_MAX_CHARS} chars, "
-        "present or near-future tense (e.g. 'Apple releases a foldable phone in 2027', "
-        "'The Kansas City Chiefs win the Super Bowl').\n"
+        f"- `prompt` MUST be one grammatical sentence without a trailing period, <= {RODEO_STATEMENT_MAX_CHARS} chars, "
+        "present or near-future tense (e.g. 'The Kansas City Chiefs win the Super Bowl', "
+        "'Apple releases a foldable phone').\n"
+        "- Add NOTHING that is not in the market name, outcome name, or facts below: "
+        "no invented year, round ('playoffs', 'final', 'championship'), reason, or consequence.\n"
+        "- Keep any date in the market or outcome name, and keep rung words ('at least', 'before', 'by').\n"
+        "- No relative time words ('this season', 'next game', 'tonight', 'this week').\n"
+        "- Never write 'wins' on a nomination market.\n"
         "- No question marks, no percentages or decimals, no em/en dashes, no leading "
-        "'Not:', no 'Name: label' colons, and no prediction-market/betting venue or "
-        "jargon words.\n"
+        "'Not:', no 'Name: label' colons, and no prediction-market/betting venue or jargon words.\n"
+        f"Today's date: {today_line}\n"
+        f"Market kind: {market_kind}\n"
+        f"Resolution date: {res_line}\n"
+        f"Game start: {game_start_line}\n"
         f"Topic: {topic} ({context})\n"
-        f"Market: {market_name}\n"
+        f"Market: {market.name}\n"
         f"Outcome: {outcome_name}\n"
     )
 
@@ -190,7 +308,7 @@ async def refresh_guess_rodeo_cards_bank(
         await db.scalars(
             select(FuturesMarket)
             .where(
-                FuturesMarket.status == "open",
+                FuturesMarket.status.in_(("open",)),
                 or_(
                     FuturesMarket.llm_sport_category.is_(None),
                     FuturesMarket.llm_sport_category != "crypto",
@@ -222,6 +340,16 @@ async def refresh_guess_rodeo_cards_bank(
         for out in all_outcomes:
             outcomes_by_market.setdefault(int(out.market_id), []).append(out)
 
+    event_ids = sorted(
+        {int(m.event_id) for m in markets if getattr(m, "event_id", None) is not None}
+    )
+    events_by_id: dict[int, Event] = {}
+    if event_ids:
+        ev_rows = (
+            await db.scalars(select(Event).where(Event.id.in_(event_ids)))
+        ).all()
+        events_by_id = {int(ev.id): ev for ev in ev_rows}
+
     existing_rows = (await db.scalars(select(GuessRodeoCard))).all()
     existing_by_pair: dict[tuple[int, int], GuessRodeoCard] = {
         (int(row.market_id), int(row.outcome_id)): row for row in existing_rows
@@ -230,6 +358,7 @@ async def refresh_guess_rodeo_cards_bank(
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
     keep_pairs: set[tuple[int, int]] = set()
     seen_groups: set[str] = set()
+    seen_canonical_keys: set[str] = set()
     upserted = 0
     new_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
 
@@ -237,6 +366,16 @@ async def refresh_guess_rodeo_cards_bank(
         outcomes = outcomes_by_market.get(int(market.id), [])
         if not outcomes:
             continue
+        event = (
+            events_by_id.get(int(market.event_id))
+            if getattr(market, "event_id", None) is not None
+            else None
+        )
+        if _market_is_live_or_settling_soon(
+            market, event, now=now, buffer=RODEO_NEXT_RUN_WINDOW
+        ):
+            continue
+
         outcome_names = [out.name for out in outcomes]
         profile = get_discover_llm_view(
             market.market_metadata, outcome_names=outcome_names
@@ -245,27 +384,44 @@ async def refresh_guess_rodeo_cards_bank(
         if topic is None or profile is None:
             continue
 
-        selected = _select_market_outcome(outcomes, now=now)
-        if selected is None:
+        selection = _select_market_outcome(market, outcomes, now=now)
+        if selection is None:
             continue
+        selected, _ = selection
 
         group_key = (market.group_id or "").strip()
-        if group_key and group_key in seen_groups:
+        canonical_key = (getattr(market, "canonical_market_key", None) or "").strip()
+        if (group_key and group_key in seen_groups) or (
+            canonical_key and canonical_key in seen_canonical_keys
+        ):
             continue
 
         pair = (int(market.id), int(selected.id))
         existing = existing_by_pair.get(pair)
         tags = _card_tags_from_profile(profile)
+        is_cum_ladder = _is_cumulative_date_ladder(market, outcomes)
+        ev_commence = getattr(event, "commence_time", None) if event is not None else None
 
         if existing is not None:
-            if (existing.tags or {}).get("rejected_faults") or statement_faults(
-                existing.prompt, existing.sub
+            if (
+                (existing.tags or {}).get("rejected_faults")
+                or statement_faults(existing.prompt, existing.sub)
+                or statement_market_faults(
+                    existing.prompt,
+                    market_name=str(market.name or ""),
+                    outcome_name=str(selected.name or ""),
+                    resolution_date=getattr(market, "resolution_date", None),
+                    event_commence_time=ev_commence,
+                    is_cumulative_date_ladder=is_cum_ladder,
+                )
             ):
                 continue
             if by_topic[topic] >= max_per_topic:
                 continue
             if group_key:
                 seen_groups.add(group_key)
+            if canonical_key:
+                seen_canonical_keys.add(canonical_key)
             keep_pairs.add(pair)
             by_topic[topic] += 1
             if (
@@ -285,8 +441,13 @@ async def refresh_guess_rodeo_cards_bank(
             continue
         if group_key:
             seen_groups.add(group_key)
+        if canonical_key:
+            seen_canonical_keys.add(canonical_key)
         new_by_topic[topic].append(
             {
+                "market": market,
+                "event": event,
+                "is_cum_ladder": is_cum_ladder,
                 "market_id": int(market.id),
                 "outcome_id": int(selected.id),
                 "market_name": str(market.name or ""),
@@ -340,10 +501,13 @@ async def refresh_guess_rodeo_cards_bank(
                 continue
             llm_calls += 1
             prompt_text = _build_writer_prompt(
-                market_name=cand["market_name"],
+                market=cand["market"],
                 outcome_name=cand["outcome_name"],
                 topic=topic,
                 tags=cand["tags"],
+                now=now,
+                event=cand["event"],
+                is_cum_ladder=cand["is_cum_ladder"],
             )
             try:
                 result = complete_chat_detailed(
@@ -381,7 +545,16 @@ async def refresh_guess_rodeo_cards_bank(
                     logger.debug("Rollback after Rodeo card writer error: %s", rb_exc)
                 continue
 
-            faults = statement_faults(card_prompt, card_sub)
+            ev = cand["event"]
+            ev_commence = getattr(ev, "commence_time", None) if ev is not None else None
+            faults = statement_faults(card_prompt, card_sub) + statement_market_faults(
+                card_prompt,
+                market_name=cand["market_name"],
+                outcome_name=cand["outcome_name"],
+                resolution_date=getattr(cand["market"], "resolution_date", None),
+                event_commence_time=ev_commence,
+                is_cumulative_date_ladder=cand["is_cum_ladder"],
+            )
             if faults:
                 llm_rejected += 1
                 # Persist rejected wording as inactive with its fault codes so future runs skip
@@ -470,17 +643,15 @@ async def load_served_rodeo_cards(
     now_utc: Optional[datetime] = None,
     limit: int = 120,
 ) -> dict[str, Any]:
-    """Load active Rodeo cards paired with live market status and fresh percentages."""
+    """Load active Rodeo cards paired with market-route whole percents and live status."""
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
 
     stmt = (
-        select(GuessRodeoCard, FuturesMarket, FuturesOutcome)
+        select(GuessRodeoCard, FuturesMarket)
         .join(FuturesMarket, FuturesMarket.id == GuessRodeoCard.market_id)
-        .join(FuturesOutcome, FuturesOutcome.id == GuessRodeoCard.outcome_id)
         .where(
             GuessRodeoCard.active.is_(True),
-            FuturesMarket.status == "open",
-            FuturesOutcome.market_id == FuturesMarket.id,
+            FuturesMarket.status.in_(("open",)),
         )
         .order_by(
             FuturesMarket.volume_24h.desc().nullslast(),
@@ -489,18 +660,81 @@ async def load_served_rodeo_cards(
         .limit(max(limit * 2, limit))
     )
     rows = (await db.execute(stmt)).all()
+    if not rows:
+        raise RodeoBankUnavailableError("no_live_rodeo_cards")
 
+    market_ids = sorted({int(market.id) for _, market in rows})
+    outcomes_by_market: dict[int, list[FuturesOutcome]] = {}
+    all_outcomes = (
+        await db.scalars(
+            select(FuturesOutcome)
+            .where(FuturesOutcome.market_id.in_(market_ids))
+            .order_by(
+                FuturesOutcome.market_id.asc(),
+                FuturesOutcome.current_probability.desc().nullslast(),
+                FuturesOutcome.id.asc(),
+            )
+        )
+    ).all()
+    for out in all_outcomes:
+        outcomes_by_market.setdefault(int(out.market_id), []).append(out)
+
+    event_ids = sorted(
+        {int(m.event_id) for _, m in rows if getattr(m, "event_id", None) is not None}
+    )
+    events_by_id: dict[int, Event] = {}
+    if event_ids:
+        ev_rows = (
+            await db.scalars(select(Event).where(Event.id.in_(event_ids)))
+        ).all()
+        events_by_id = {int(ev.id): ev for ev in ev_rows}
+
+    route_percents_by_market: dict[int, dict[int, int]] = {}
     cards: list[dict[str, Any]] = []
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
 
-    for card, market, outcome in rows:
+    for card, market in rows:
         if len(cards) >= limit:
             break
         if card.topic not in RODEO_TOPICS:
             continue
-        if statement_faults(card.prompt, card.sub):
+
+        mid = int(market.id)
+        outcomes = outcomes_by_market.get(mid, [])
+        if not outcomes:
             continue
-        pct = _fresh_outcome_percent(outcome, now=now)
+
+        event = (
+            events_by_id.get(int(market.event_id))
+            if getattr(market, "event_id", None) is not None
+            else None
+        )
+        if _market_is_live_or_settling_soon(
+            market, event, now=now, buffer=timedelta(0)
+        ):
+            continue
+
+        out_by_id = {int(o.id): o for o in outcomes}
+        outcome = out_by_id.get(int(card.outcome_id))
+        if outcome is None:
+            continue
+
+        ev_commence = getattr(event, "commence_time", None) if event is not None else None
+        if statement_faults(card.prompt, card.sub) or statement_market_faults(
+            card.prompt,
+            market_name=str(market.name or ""),
+            outcome_name=str(outcome.name or ""),
+            resolution_date=getattr(market, "resolution_date", None),
+            event_commence_time=ev_commence,
+            is_cumulative_date_ladder=_is_cumulative_date_ladder(market, outcomes),
+        ):
+            continue
+
+        if mid not in route_percents_by_market:
+            route_percents_by_market[mid] = _market_route_outcome_percents(
+                market, outcomes, now=now
+            )
+        pct = route_percents_by_market[mid].get(int(outcome.id))
         if pct is None:
             continue
 
@@ -509,7 +743,7 @@ async def load_served_rodeo_cards(
             {
                 "id": f"srv-{int(card.id)}",
                 "card_id": int(card.id),
-                "market_id": int(market.id),
+                "market_id": mid,
                 "outcome_id": int(outcome.id),
                 "topic": card.topic,
                 "prompt": card.prompt,

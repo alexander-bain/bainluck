@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import ast
+from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
+from app.utils import guess_rodeo_rules
 from app.utils.guess_rodeo_rules import (
     RODEO_MAX_NEW_CARDS_PER_RUN,
     RODEO_MAX_PERCENT,
@@ -15,7 +19,20 @@ from app.utils.guess_rodeo_rules import (
     is_dealable,
     rodeo_topic,
     statement_faults,
+    statement_market_faults,
 )
+
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        anchor = datetime(2026, 3, 15, 22, 0, 0, tzinfo=timezone.utc)
+        return anchor.astimezone(tz) if tz is not None else anchor.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_rules_clock(monkeypatch):
+    monkeypatch.setattr(guess_rodeo_rules, "datetime", _FrozenDatetime)
 
 
 def test_guess_rodeo_rules_is_pure_no_db_network_or_llm_imports():
@@ -131,3 +148,114 @@ def test_statement_faults_pins_three_bad_shapes_and_three_good_ones():
 
     # Exempt ordinary compound ("record book") stays clean.
     assert statement_faults("Ohtani breaks the single season record book", "MLB awards") == []
+
+
+def test_statement_market_faults_catches_tonights_eight_statement_failures():
+    # 1. Invented year: "in 2024" on 2027 Best Picture market
+    assert "invented_year" in statement_market_faults(
+        "The Odyssey wins the Oscar for Best Picture in 2024",
+        market_name="Oscar Winner: Best Picture",
+        outcome_name="The Odyssey",
+        resolution_date=datetime(2027, 3, 15, tzinfo=timezone.utc),
+    )
+
+    # 2. Relative time: "this season", "next game", "tonight", "this week"
+    assert "relative_time" in statement_market_faults(
+        "Brock Purdy wins the NFL MVP award this season",
+        market_name="MVP Winner?",
+        outcome_name="Brock Purdy",
+    )
+    assert "relative_time" in statement_market_faults(
+        "The Houston Texans defeat the Pittsburgh Steelers in their next game",
+        market_name="Houston vs Pittsburgh",
+        outcome_name="Houston",
+    )
+    assert "relative_time" in statement_market_faults(
+        "Ducks win tonight",
+        market_name="Ducks vs Jets",
+        outcome_name="Ducks",
+    )
+
+    # 3. Dated market missing its date: Billboard Hot 100 (Dec 19, 2026)
+    assert "missing_market_date" in statement_market_faults(
+        "All I Want for Christmas Is You reaches rank 1 or 2 on the Billboard Hot 100",
+        market_name='"All I Want for Christmas Is You" Billboard Hot 100 rank (Dec 19, 2026)',
+        outcome_name="Rank 1 to 2",
+    )
+    assert (
+        statement_market_faults(
+            "All I Want for Christmas Is You reaches rank 1 or 2 on Dec 19, 2026",
+            market_name='"All I Want for Christmas Is You" Billboard Hot 100 rank (Dec 19, 2026)',
+            outcome_name="Rank 1 to 2",
+        )
+        == []
+    )
+
+    # 4. Rung words & cumulative date-ladder preposition ("on" vs "by")
+    assert "wrong_rung_preposition" in statement_market_faults(
+        "Anthropic announces bankruptcy on December 31, 2029",
+        market_name="Anthropic announces bankruptcy?",
+        outcome_name="December 31, 2029",
+        is_cumulative_date_ladder=True,
+    )
+    assert (
+        statement_market_faults(
+            "Anthropic announces bankruptcy by December 31, 2029",
+            market_name="Anthropic announces bankruptcy?",
+            outcome_name="December 31, 2029",
+            is_cumulative_date_ladder=True,
+        )
+        == []
+    )
+    assert "missing_rung_word" in statement_market_faults(
+        "GTA VI sells 36 million units before 2027",
+        market_name="GTA VI Reported units sold before 2027",
+        outcome_name="At least 36 million",
+    )
+    assert "missing_rung_word" in statement_market_faults(
+        "GTA VI sells at least 36 million units in 2027",
+        market_name="GTA VI Reported units sold before 2027",
+        outcome_name="At least 36 million",
+    )
+
+    # 5. Invented stage ("playoffs", "final", "championship") absent from market
+    assert "invented_stage" in statement_market_faults(
+        "The Los Angeles Lakers defeat the Oklahoma City Thunder in the playoffs",
+        market_name="Lakers vs. Thunder",
+        outcome_name="Lakers",
+    )
+    assert (
+        statement_market_faults(
+            "Illinois wins the 2027 Men's College Basketball Championship",
+            market_name="Men's 2027 College Basketball Champion",
+            outcome_name="Illinois",
+        )
+        == []
+    )
+
+    # 6. Invented clause of reason or consequence
+    assert "added_reason_or_consequence" in statement_market_faults(
+        "TIME names Democrats as Person of the Year for their midterm election success in 2026",
+        market_name="TIME Person of the Year 2026: Which theme?",
+        outcome_name="Democrats / Midterms",
+    )
+    assert "added_reason_or_consequence" in statement_market_faults(
+        "The AI bubble bursts in 2026, leading to significant market corrections",
+        market_name="AI bubble burst in 2026?",
+        outcome_name="Yes",
+    )
+
+    # 7. Nomination market written as "wins"
+    assert "nominee_written_as_winner" in statement_market_faults(
+        "You Can See Everything wins the Oscar for Best Picture",
+        market_name="Oscar nominees: Best Picture",
+        outcome_name="You Can See Everything",
+    )
+    assert (
+        statement_market_faults(
+            "You Can See Everything is nominated for Best Picture",
+            market_name="Oscar nominees: Best Picture",
+            outcome_name="You Can See Everything",
+        )
+        == []
+    )
