@@ -8,10 +8,11 @@
 // chance to win. It is played side by side with today's game (/guess) before
 // one of the two is chosen.
 //
-// Stage one, on purpose: the cards come from the Rodeo's fixed starter bank. The
-// names and the guesses never leave the device; a game started and a game
-// finished are counted (how many players, whether Pure Luck won) and the page
-// says so.
+// The cards are the Rodeo's: the served ones when the server hands them out
+// (the Daily's hand-written slider cards, with numbers read at that moment;
+// #14961), and the page's own starter bank when it does not. The names and the
+// guesses never leave the device; a game started and a game finished are
+// counted (how many players, whether Pure Luck won) and the page says so.
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -19,7 +20,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { oneDecimal, type RodeoCard } from "@/lib/guess/rodeo";
-import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
+import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
 import {
   averageMiss,
@@ -49,8 +50,6 @@ const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 
 type Phase = "setup" | "guess" | "reveal" | "final";
 
-const POOL = luckPool(RODEO_BANK.map((c) => c.answer));
-const BANK_IDS = RODEO_BANK.map((c) => c.id);
 /** The estimate wobbles a point or two between plays of the same game; a change smaller than this is not said. */
 const MIN_CHANGE_SHOWN = 3;
 
@@ -116,10 +115,11 @@ function Board({
   );
 }
 
-export default function ShowdownPage() {
-  usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun Showdown" });
-  useScrollDepth({ pageType: "guess" });
-  useEngagementTime({ pageType: "guess" });
+/** The game itself, on one deck for the whole visit. */
+function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
+  // What saying 50% costs on each card of this deck, and the deck's ids.
+  const pool = useMemo(() => luckPool(bank.map((c) => c.answer)), [bank]);
+  const bankIds = useMemo(() => bank.map((c) => c.id), [bank]);
 
   const [phase, setPhase] = useState<Phase>("setup");
   const [typed, setTyped] = useState<string[]>(["", ""]);
@@ -144,7 +144,7 @@ export default function ShowdownPage() {
   const start = useCallback(() => {
     const names = typed.map((t, i) => seatName(t, i));
     const fresh: Seat[] = [...names.map((name) => ({ name, misses: [], isLuck: false })), { name: PURE_LUCK, misses: [], isLuck: true }];
-    const dealt = dealRound(BANK_IDS, seen).map((i) => RODEO_BANK[i]);
+    const dealt = dealRound(bankIds, seen).map((i) => bank[i]);
     setSeats(fresh);
     setCards(dealt);
     const nextSeen = [...seen, ...dealt.map((c) => c.id)];
@@ -152,11 +152,11 @@ export default function ShowdownPage() {
     saveShowdownSeen(nextSeen);
     setIndex(0);
     setGuesses(names.map(() => PURE_LUCK_GUESS));
-    setHistory([winChances(fresh, SHOWDOWN_CARDS, POOL)]);
+    setHistory([winChances(fresh, SHOWDOWN_CARDS, pool)]);
     setPhase("guess");
     trackGuessShowdownStart({ player_count: typed.length });
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [seen, typed]);
+  }, [bank, bankIds, pool, seen, typed]);
 
   const show = useCallback(() => {
     const next = seats.map((seat, i) => ({
@@ -164,10 +164,10 @@ export default function ShowdownPage() {
       misses: [...seat.misses, Math.abs((seat.isLuck ? PURE_LUCK_GUESS : guesses[i]) - card.answer)],
     }));
     setSeats(next);
-    setHistory((h) => [...h, winChances(next, SHOWDOWN_CARDS - (index + 1), POOL)]);
+    setHistory((h) => [...h, winChances(next, SHOWDOWN_CARDS - (index + 1), pool)]);
     setPhase("reveal");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [card, guesses, index, seats]);
+  }, [card, guesses, index, pool, seats]);
 
   const advance = useCallback(() => {
     if (index + 1 < SHOWDOWN_CARDS) {
@@ -192,15 +192,7 @@ export default function ShowdownPage() {
   const wonAverage = phase === "final" ? standingsByAverage(seats)[0]?.average ?? null : null;
 
   return (
-    <div className="px-1 pb-8">
-      <div className="mx-auto max-w-md space-y-4">
-        <div className="pt-4 text-center">
-          <h1 className="text-3xl font-black text-text-primary">Oddly Fun Showdown</h1>
-          <p className="mt-1 text-base text-text-secondary">Ten sliders. One phone, read aloud. No clock.</p>
-          <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
-        </div>
-
-        <SignInGate game="showdown">
+    <>
         {phase === "setup" && (
           <div className={`${PANEL} space-y-3`} data-testid="showdown-setup">
             <ul className="list-disc space-y-1 pl-5 text-base text-text-primary">
@@ -325,7 +317,7 @@ export default function ShowdownPage() {
               </h2>
               <p className="text-base text-text-primary">The lowest average wins.</p>
               <button type="button" className={PRIMARY} onClick={start} data-testid="showdown-again">
-                {unseenCount(BANK_IDS, seen) >= SHOWDOWN_CARDS ? "Same players, ten new cards" : "Same players, ten more cards"}
+                {unseenCount(bankIds, seen) >= SHOWDOWN_CARDS ? "Same players, ten new cards" : "Same players, ten more cards"}
               </button>
               <button type="button" className={`${QUIET} w-full`} onClick={() => setPhase("setup")} data-testid="showdown-change">
                 Change players
@@ -335,9 +327,45 @@ export default function ShowdownPage() {
           </>
         )}
 
-        <p className="text-sm text-text-secondary">
-          A prototype. The numbers on these cards were read at {RODEO_BANK_READ} and do not update. The names and the guesses stay on this device. Games are counted with no name on them.
+        <p className="text-sm text-text-secondary" data-testid="showdown-footnote">
+          {served
+            ? `The numbers on these cards were read at ${readLabel}.`
+            : `A prototype. The numbers on these cards were read at ${readLabel} and do not update.`}{" "}
+          The names and the guesses stay on this device. Games are counted with no name on them.
         </p>
+    </>
+  );
+}
+
+/** Nothing is dealt until the page knows which cards it deals: the served ones, or its own. */
+function ShowdownTable() {
+  const deck = useRodeoDeck();
+  if (!deck.ready) {
+    return (
+      <p className={`${PANEL} text-center text-base font-bold text-text-primary`} data-testid="guess-deck-opening" role="status">
+        Opening.
+      </p>
+    );
+  }
+  return <ShowdownGame bank={deck.cards} readLabel={deck.readLabel} served={deck.served} />;
+}
+
+export default function ShowdownPage() {
+  usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun Showdown" });
+  useScrollDepth({ pageType: "guess" });
+  useEngagementTime({ pageType: "guess" });
+
+  return (
+    <div className="px-1 pb-8">
+      <div className="mx-auto max-w-md space-y-4">
+        <div className="pt-4 text-center">
+          <h1 className="text-3xl font-black text-text-primary">Oddly Fun Showdown</h1>
+          <p className="mt-1 text-base text-text-secondary">Ten sliders. One phone, read aloud. No clock.</p>
+          <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
+        </div>
+
+        <SignInGate game="showdown">
+          <ShowdownTable />
         </SignInGate>
         <p className="text-center">
           <Link href="/guess/start" className="text-base font-bold text-text-primary underline">
