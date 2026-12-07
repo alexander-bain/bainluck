@@ -414,3 +414,45 @@ async def test_rename_uses_separate_12_per_300s_window_and_never_consumes_games_
     assert g_9.status_code == 429
     assert "Too many games sent from here right now" in g_9.json()["detail"]
 
+
+@pytest.mark.asyncio
+async def test_rename_rejects_non_ascii_entry_key_with_403_not_500(
+    guess_test_env,  # noqa: F811
+    monkeypatch,
+):
+    monkeypatch.setenv("ADMIN_SECRET", "test-guess-rename-secret-15024")
+    client, _db, _details, _sched, _clock = guess_test_env
+
+    today_payload = (await client.get("/api/guess/today")).json()
+    pack = today_payload["pack"]
+    day = today_payload["day"]
+    answers = _winning_answers_for_pack(pack)
+
+    created = await client.post(
+        "/api/guess/groups/ascii12345/entries",
+        json={
+            "day": day,
+            "nickname": "Player 7100",
+            "answers": answers,
+            "step_times": [10, 10, 10],
+        },
+        headers={"X-Forwarded-For": "198.51.100.77"},
+    )
+    assert created.status_code == 201
+    entry_id = created.json()["entry_id"]
+
+    non_ascii_key = "é" * 20
+    assert verify_entry_rename_key(entry_id, non_ascii_key) is False
+
+    res = await client.patch(
+        f"/api/guess/groups/ascii12345/entries/{entry_id}",
+        json={"entry_key": non_ascii_key, "nickname": "Maya"},
+        headers={"X-Forwarded-For": "198.51.100.77"},
+    )
+    assert res.status_code == 403
+
+    board = await client.get(f"/api/guess/groups/ascii12345?day={day}")
+    assert board.status_code == 200
+    assert board.json()["entries"][0]["nickname"] == "Player 7100"
+
+

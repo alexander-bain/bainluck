@@ -2967,4 +2967,4 @@ def verify_entry_rename_key(entry_id: int, key: Any) -> bool:
     expected = make_entry_rename_key(int(entry_id))
     if not expected:
         return False
-    return hmac.compare_digest(expected, candidate)
+    return hmac.compare_digest(expected.encode("utf-8"), candidate.encode("utf-8"))
