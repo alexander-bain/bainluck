@@ -1554,9 +1554,11 @@ struct DailyGameView12619: View {
     private var isCurrentBoardWinner: Bool {
         guard case .loaded(let board) = groupBoardVM.state else { return false }
         let boardNickname = savedBoardNameState ?? groupStore.boardName
+        let hasSubmitted = groupStore.hasSubmitted(groupCode: board.groupCode, dayPT: board.day)
         return DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
             entries: board.entries,
-            playerNickname: boardNickname
+            playerNickname: boardNickname,
+            hasSubmittedOnThisDevice: hasSubmitted
         )
     }
 

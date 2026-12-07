@@ -85,21 +85,62 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
             }
         )
 
+        let sam = DailyGameGroupBoardEntry12619(
+            entryId: 1,
+            nickname: "Sam",
+            points: 145,
+            stepPoints: [45, 50, 50],
+            stepLabels: ["W", "M", "H"],
+            totalTimeSeconds: 95
+        )
+        let quinn = DailyGameGroupBoardEntry12619(
+            entryId: 2,
+            nickname: "Quinn",
+            points: 120,
+            stepPoints: [40, 40, 40],
+            stepLabels: ["W", "M", "H"],
+            totalTimeSeconds: 112
+        )
+
+        // Fable item 1: matching the #1 nickname without this phone having submitted to today's
+        // group board must NOT unlock or offer the crown.
+        let unsubmittedMatch = DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
+            entries: [sam, quinn],
+            playerNickname: "Sam",
+            hasSubmittedOnThisDevice: false
+        )
+        XCTAssertFalse(unsubmittedMatch)
+
+        let unsubmittedStanding = crownSwitch.recordGroupStanding(
+            dayPT: "2026-12-04",
+            isDayGroupWinner: unsubmittedMatch
+        )
+        XCTAssertEqual(unsubmittedStanding, .noChange)
+        XCTAssertFalse(crownSwitch.isCrownEarned)
+        XCTAssertFalse(crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: unsubmittedMatch))
+
+        let submittedMatch = DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
+            entries: [sam, quinn],
+            playerNickname: "Sam",
+            hasSubmittedOnThisDevice: true
+        )
+        XCTAssertTrue(submittedMatch)
+
         // Reaching #1 never silently triggers iOS's icon-change alert; it unlocks and offers.
-        let winStanding = crownSwitch.recordGroupStanding(dayPT: "2026-12-04", isDayGroupWinner: true)
+        let winStanding = crownSwitch.recordGroupStanding(dayPT: "2026-12-04", isDayGroupWinner: submittedMatch)
         XCTAssertEqual(winStanding, .eligibleForOffer(dayPT: "2026-12-04"))
         XCTAssertTrue(calls.isEmpty)
         XCTAssertEqual(current, "AppIconWinter")
         XCTAssertTrue(crownSwitch.isCrownEarned)
         XCTAssertEqual(crownSwitch.earnedDayPT, "2026-12-04")
-        XCTAssertTrue(crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: true))
+        XCTAssertTrue(crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: submittedMatch))
 
         // Only an explicit user tap calls setIconName("AppIconCrownWinner").
         let applied = try await crownSwitch.applyCrownIcon()
         XCTAssertEqual(applied, .appliedCrown)
         XCTAssertEqual(current, "AppIconCrownWinner")
         XCTAssertEqual(calls, ["AppIconCrownWinner"])
-        XCTAssertFalse(crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: true))
+        XCTAssertFalse(crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: submittedMatch))
 
         let idempotent = try await crownSwitch.applyCrownIcon()
         XCTAssertEqual(idempotent, .alreadyWearingCrown)
@@ -113,6 +154,16 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
         XCTAssertTrue(crownSwitch.isCrownEarned)
         XCTAssertTrue(calls.count == 1)
     }
+
+    #if os(iOS)
+    func testSharedSwitchCanApplyCrownWhenArtworkIsBundled() {
+        XCTAssertTrue(DailyGameWinnerCrownIcon640A.isArtworkInstalled())
+        XCTAssertTrue(DailyGameWinnerCrownSwitch640A.shared.canApplyCrown)
+        if !DailyGameWinnerCrownSwitch640A.shared.isWearingCrown {
+            XCTAssertTrue(DailyGameWinnerCrownSwitch640A.shared.shouldOfferCrown(isCurrentDayGroupWinner: true))
+        }
+    }
+    #endif
 
     func testFailureApplyingCrownPreservesPriorIcon() async {
         let (defaults, suiteName) = makeDefaults()
@@ -257,8 +308,8 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
                         groupCode: "samplegroup",
                         day: "2026-12-04",
                         currentPlayerNickname: "Sam",
-                        addScoreTitle: "Add my score",
-                        onAddScore: {}
+                        addScoreTitle: nil,
+                        onAddScore: nil
                     )
                     DailyGameCrownOfferCard640A(
                         isApplying: false,
@@ -284,6 +335,7 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
             )
             let ocr = try Self.recognizeText(in: XCTUnwrap(img.cgImage))
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
+            XCTAssertFalse(flat.localizedCaseInsensitiveContains("Add my score"), "\(v.name) should reflect a submitted winner without 'Add my score': \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Top of the board."), "\(v.name) OCR: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Wear the crown on your Home Screen."), "\(v.name) OCR: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Wear the crown"), "\(v.name) OCR: \(ocr)")
