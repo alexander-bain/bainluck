@@ -1059,3 +1059,197 @@ def test_second_look_receives_desc_rules_and_enforces_edition_rule_684a():
     assert "%" not in user_json
     assert "description" in target and "official box office" in target["description"]
     assert "rules" in target and "2025 Oscars ceremony" in target["rules"]
+
+
+def _anthropic_sse_bytes(text_payload: str = '{"cards":[]}') -> bytes:
+    events = [
+        (
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_test_stream",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": STRONGEST_MODEL,
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 500, "output_tokens": 0},
+                },
+            },
+        ),
+        (
+            "content_block_start",
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+        ),
+        (
+            "content_block_delta",
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Checking pool."}},
+        ),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        (
+            "content_block_start",
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        ),
+        (
+            "content_block_delta",
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": text_payload}},
+        ),
+        ("content_block_stop", {"type": "content_block_stop", "index": 1}),
+        (
+            "message_delta",
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 120}},
+        ),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    return "".join(f"event: {ev}\ndata: {json.dumps(data)}\n\n" for ev, data in events).encode("utf-8")
+
+
+def test_writer_streams_with_real_anthropic_sdk_at_all_sizes_684a():
+    import anthropic
+    import httpx
+    from app.services.llm_request import complete_chat_detailed
+    from app.utils.guess_daily_writer import _extract_response_text
+
+    set_ledger(MemoryBudgetLedger())
+    recorded_bodies: list[dict] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        recorded_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            content=_anthropic_sse_bytes('{"cards":[{"kind":"side","topic":"Sports"}]}'),
+        )
+
+    # Real SDK with NO timeout override (default timeout would reject >21,333 tokens unless streamed).
+    client = anthropic.Anthropic(
+        api_key="test-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
+    )
+    for max_out in (24_000, 28_000, 32_000):
+        res = complete_chat_detailed(
+            "guess_daily_writer",
+            client,
+            messages=[
+                {"role": "system", "content": "Writer brief"},
+                {"role": "user", "content": "Write cards"},
+            ],
+            max_output_tokens=max_out,
+            temperature=0.4,
+            max_retries=0,
+            today=date(2025, 6, 15),
+            stream=True,
+            response_format={"type": "json_object"},
+        )
+        assert _extract_response_text(res.response) == '{"cards":[{"kind":"side","topic":"Sports"}]}'
+        assert res.cost_usd is not None and res.cost_usd > 0
+
+    assert len(recorded_bodies) == 3
+    for expected_max, body in zip((24_000, 28_000, 32_000), recorded_bodies, strict=True):
+        assert body["stream"] is True
+        assert body["model"] == STRONGEST_MODEL
+        assert body["max_tokens"] == expected_max
+        assert body["output_config"] == {"effort": "max"}
+        for forbidden in ("temperature", "top_p", "top_k", "response_format", "thinking"):
+            assert forbidden not in body
+
+
+@pytest.mark.asyncio
+async def test_writer_stream_read_timeout_ends_run_failed_in_one_line_684a(caplog, monkeypatch):
+    from unittest.mock import AsyncMock
+    import anthropic
+    import httpx
+    from app.tasks import guess_daily as guess_tasks
+
+    set_ledger(MemoryBudgetLedger())
+    now = _past_now()
+    details = _past_details()
+
+    class _MemDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _MemDb())
+    monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", AsyncMock(return_value=set()))
+    monkeypatch.setattr(
+        guess_tasks,
+        "load_candidate_markets_for_writer",
+        AsyncMock(return_value=([{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72]]}], details)),
+    )
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_failure", AsyncMock())
+
+    def _timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out reading stream", request=request)
+
+    timeout_client = anthropic.Anthropic(
+        api_key="test-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(_timeout_handler)),
+        max_retries=0,
+    )
+    sl_client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: None))
+
+    with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
+        res = await guess_tasks.run_write_guess_daily_cards(
+            now_utc=now,
+            target_day=date(2025, 6, 16),
+            client=timeout_client,
+            second_look_client=sl_client,
+        )
+
+    assert res["terminal"] == "failed"
+    assert "\n" not in res["reason"]
+    assert "timeout" in res["reason"].lower() or "timed out" in res["reason"].lower()
+    refusal_logs = [
+        rec.getMessage()
+        for rec in caplog.records
+        if rec.levelname == "ERROR" and "guess_daily_writer_refused" in rec.getMessage()
+    ]
+    assert len(refusal_logs) == 1
+    assert "\n" not in refusal_logs[0]
+
+
+def test_write_guess_daily_cards_time_limits_and_client_timeout_684a(monkeypatch):
+    import httpx
+    from app.tasks import write_guess_daily_cards
+    from app.utils.discover_fun_scout import SCOUT_ANTHROPIC_API_KEY_ENV
+    from app.utils.guess_daily_writer import (
+        WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS,
+        WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS,
+        build_writer_anthropic_client,
+    )
+
+    assert write_guess_daily_cards.soft_time_limit == 1800
+    assert write_guess_daily_cards.time_limit == 1860
+
+    monkeypatch.setenv(SCOUT_ANTHROPIC_API_KEY_ENV, "sk-ant-test-key-123")
+    client = build_writer_anthropic_client()
+    assert isinstance(client.timeout, httpx.Timeout)
+    assert client.timeout.read == WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS
+    assert client.timeout.connect == 30.0
+    assert WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS >= 600.0
+    assert client.max_retries == 0
+
+
+def test_writer_brief_has_no_percent_figures_or_leaky_bad_examples_684a():
+    from app.utils.guess_daily_writer import WRITER_BRIEF_PATH, _CONTEXT_LEAN_RE
+
+    text = WRITER_BRIEF_PATH.read_text(encoding="utf-8")
+    assert not re.search(r"\b\d+(?:\.\d+)?\s*(?:%|percent\b)", text, re.IGNORECASE)
+    for forbidden_old in ("Carolina is the slight favorite", "Joe Burrow leads", "rate decision at 97", "game award at 96"):
+        assert forbidden_old not in text
+    for line in text.splitlines():
+        if "Bad:" not in line:
+            continue
+        for quoted in re.findall(r'"([^"]+)"', line):
+            # Ignore the question-stem example ("How likely is it ...?") whose fault is question form, not lean.
+            cleaned_for_lean = re.sub(r"^\s*how\s+likely\b", "", quoted, flags=re.IGNORECASE)
+            if _CONTEXT_LEAN_RE.search(cleaned_for_lean):
+                # Quoted lean phrasing inside a "Bad:" line must be generic/made-up, not a named subject.
+                assert not re.search(r"\b[A-Z][a-z]{2,}\b", cleaned_for_lean), (
+                    f"Leaky named subject in Bad line: {line!r}"
+                )

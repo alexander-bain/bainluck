@@ -51,10 +51,10 @@ async def run_write_guess_daily_cards(
 
         resolved_model = resolve_model("guess_daily_writer", today=now.date())
         if MODELS[resolved_model].provider == "anthropic":
-            from app.utils.discover_fun_scout import build_scout_anthropic_client
+            from app.utils.guess_daily_writer import build_writer_anthropic_client
 
             try:
-                client = build_scout_anthropic_client()
+                client = build_writer_anthropic_client()
             except Exception as exc:
                 logger.warning("Anthropic client unavailable for guess_daily_writer: %s", exc)
                 client = None

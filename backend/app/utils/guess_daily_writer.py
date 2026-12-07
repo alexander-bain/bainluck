@@ -64,6 +64,33 @@ WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS = 32_000
 WRITER_TEMPERATURE = 0.4
 MAX_CANDIDATES_PER_TOPIC = 60
 SECOND_LOOK_MAX_OUTPUT_TOKENS = 8_000
+WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS = 300.0
+WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS = 600.0
+
+
+def build_writer_anthropic_client() -> Any:
+    """Build a streaming-capable Anthropic SDK client for the nightly writer with sized timeouts."""
+    import os
+    import anthropic
+    import httpx
+    from app.utils.discover_fun_scout import FunScoutMissingKeyError, SCOUT_ANTHROPIC_API_KEY_ENV
+
+    api_key = (os.getenv(SCOUT_ANTHROPIC_API_KEY_ENV) or "").strip()
+    if not api_key:
+        raise FunScoutMissingKeyError(
+            f"{SCOUT_ANTHROPIC_API_KEY_ENV} is not set in this environment"
+        )
+    return anthropic.Anthropic(
+        api_key=api_key,
+        timeout=httpx.Timeout(
+            timeout=WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS,
+            connect=30.0,
+            read=WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS,
+            write=60.0,
+            pool=60.0,
+        ),
+        max_retries=0,
+    )
 
 ALLOWED_TOPICS: tuple[str, ...] = ("Sports", "Stars", "Odd stuff")
 ALLOWED_KINDS: frozenset[str] = frozenset({"side", "versus", "four", "leader", "chance"})
@@ -2424,6 +2451,7 @@ def _run_second_look_check(
             max_retries=0,
             job_budget=budget,
             today=call_day,
+            stream=True,
             response_format={"type": "json_object"},
         )
     except LLMCallRefused as exc:
@@ -2637,6 +2665,7 @@ async def write_guess_daily_day(
                 max_retries=0,
                 job_budget=budget,
                 today=call_day,
+                stream=True,
                 response_format={"type": "json_object"},
             )
         except LLMCallRefused as exc:

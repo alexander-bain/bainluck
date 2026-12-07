@@ -408,6 +408,7 @@ def complete_chat_detailed(
     max_retries: int = DEFAULT_MAX_RETRIES,
     job_budget: Optional[JobBudget] = None,
     today: Optional[date] = None,
+    stream: bool = False,
     **extra: Any,
 ) -> ChatResult:
     """Send one Chat Completions request for ``task`` under every bound above.
@@ -447,7 +448,11 @@ def complete_chat_detailed(
             try:
                 if provider == "anthropic":
                     anth_payload = _anthropic_payload(request, messages, extra)
-                    response = client.messages.create(**anth_payload)
+                    if stream and hasattr(client.messages, "stream"):
+                        with client.messages.stream(**anth_payload) as msg_stream:
+                            response = msg_stream.get_final_message()
+                    else:
+                        response = client.messages.create(**anth_payload)
                 else:
                     response = client.chat.completions.create(**request, messages=messages, **extra)
             except status_errors as exc:
