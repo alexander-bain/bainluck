@@ -1481,3 +1481,223 @@ def test_real_daily_schedule_chance_stock_loader():
     assert len(cards) == 46
     assert all(len(c["prompt"]) <= 90 for c in cards)
     assert all(len(c["sub"]) <= 200 for c in cards)
+
+
+@pytest.mark.asyncio
+async def test_frozen_daily_blocks_entire_market_across_outcomes_and_returns_next_day_15001():
+    """Frozen Daily blocks every outcome of its markets for stock & machine cards today (#15001)."""
+    now = datetime(2026, 3, 15, 22, 0, 0, tzinfo=timezone.utc)
+    today_pt = now.astimezone(bank_mod.PT_TZ).date()
+    db, sync_db = _make_session()
+    try:
+        # Two-outcome binary market: Daily freezes "Yes" (73011), Rodeo holds stock card on "No" (73012).
+        _seed_market(
+            sync_db,
+            market_id=7301,
+            name="Will the Senate pass bill alpha in 2026?",
+            probability=0.62,
+            no_probability=0.38,
+            metadata=_profile("politics"),
+            last_updated=now,
+            resolution_date=now + timedelta(days=30),
+        )
+        # Second binary market: Daily freezes "Yes" (73021), Rodeo holds machine card on "No" (73022).
+        _seed_market(
+            sync_db,
+            market_id=7302,
+            name="Will studio beta release sequel gamma in 2026?",
+            probability=0.55,
+            no_probability=0.45,
+            metadata=_profile("entertainment"),
+            last_updated=now,
+            resolution_date=now + timedelta(days=30),
+        )
+        # Unrelated open stock control card so load_served_rodeo_cards still serves today.
+        _seed_market(
+            sync_db,
+            market_id=7303,
+            name="Will comet delta remain visible in 2026?",
+            probability=0.44,
+            no_probability=0.56,
+            metadata=_profile("tech"),
+            last_updated=now,
+            resolution_date=now + timedelta(days=30),
+        )
+        sync_db.add_all(
+            [
+                GuessDailyEdition(
+                    day_pt=today_pt,
+                    edition_code="MKT150",
+                    frozen_at=now,
+                    pack_json={"cards": []},
+                    source_snapshot=[
+                        {"market_id": 7301, "outcome_id": 73011},
+                        {"market_id": 7302, "outcome_id": 73021},
+                    ],
+                ),
+                GuessRodeoCard(
+                    id=73010,
+                    market_id=7301,
+                    outcome_id=73012,  # "No", NOT Daily's "Yes" outcome 73011
+                    topic="World and money",
+                    prompt="Bill alpha fails in the Senate in 2026",
+                    sub="The Senate vote takes place this year.",
+                    tags={"source": bank_mod.DAILY_STOCK_TAG_SOURCE},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=73020,
+                    market_id=7302,
+                    outcome_id=73022,  # "No", NOT Daily's "Yes" outcome 73021
+                    topic="Screen and music",
+                    prompt="Studio beta skips sequel gamma in 2026",
+                    sub="The release slate closes at year end.",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=73030,
+                    market_id=7303,
+                    outcome_id=73031,
+                    topic="Space and tech",
+                    prompt="Comet delta stays visible in 2026",
+                    sub="Skywatchers track its orbit through the year.",
+                    tags={"source": bank_mod.DAILY_STOCK_TAG_SOURCE},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        served_today_all = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
+        assert [c["market_id"] for c in served_today_all["cards"]] == [7303]
+
+        served_today_default = await load_served_rodeo_cards(db, now_utc=now)
+        assert [c["market_id"] for c in served_today_default["cards"]] == [7303]
+
+        # Next day (no frozen edition for tomorrow): both opposite-outcome cards return.
+        next_day = now + timedelta(days=1)
+        for out in sync_db.scalars(select(FuturesOutcome)).all():
+            out.last_updated = next_day
+        sync_db.commit()
+
+        served_tomorrow = await load_served_rodeo_cards(db, now_utc=next_day, include_all=True)
+        assert {c["market_id"]: c["outcome_id"] for c in served_tomorrow["cards"]} == {
+            7301: 73012,
+            7302: 73022,
+            7303: 73031,
+        }
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_future_schedule_days_excluded_from_rodeo_stock_until_next_day_15001(tmp_path):
+    """Future or same-day schedule days give the stock nothing until the day after (#15001)."""
+    day_prev = datetime(2026, 3, 14, 20, 0, 0, tzinfo=timezone.utc)
+    day_curr = datetime(2026, 3, 15, 20, 0, 0, tzinfo=timezone.utc)
+    day_fut = datetime(2026, 3, 16, 20, 0, 0, tzinfo=timezone.utc)
+    day_after = datetime(2026, 3, 17, 20, 0, 0, tzinfo=timezone.utc)
+
+    schedule_file = tmp_path / "daily_schedule.json"
+    schedule_file.write_text(
+        json.dumps(
+            {
+                "days": {
+                    day_prev.astimezone(bank_mod.PT_TZ).date().isoformat(): {
+                        "step_cards": {
+                            "easy": [
+                                {
+                                    "kind": "chance",
+                                    "topic": "World",
+                                    "prompt": "Past schedule market resolves in 2026",
+                                    "context": "This market was already played yesterday.",
+                                    "source": {"market_id": 7401, "outcome_name": "Yes"},
+                                }
+                            ]
+                        }
+                    },
+                    day_fut.astimezone(bank_mod.PT_TZ).date().isoformat(): {
+                        "step_cards": {
+                            "medium": [
+                                {
+                                    "kind": "chance",
+                                    "topic": "Stars",
+                                    "prompt": "Future step market resolves in 2026",
+                                    "context": "This card is scheduled for a future day.",
+                                    "source": {"market_id": 7402, "outcome_name": "Yes"},
+                                }
+                            ]
+                        },
+                        "spares": {
+                            "hard": [
+                                {
+                                    "kind": "chance",
+                                    "topic": "Odd stuff",
+                                    "prompt": "Future spare market resolves in 2026",
+                                    "context": "This spare is scheduled for a future day.",
+                                    "source": {"market_id": 7403, "outcome_name": "Yes"},
+                                }
+                            ]
+                        },
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    db, sync_db = _make_session()
+    try:
+        for mid, name, topic in (
+            (7401, "Will past schedule market resolve in 2026?", "economics"),
+            (7402, "Will future step market resolve in 2026?", "entertainment"),
+            (7403, "Will future spare market resolve in 2026?", "economics"),
+        ):
+            _seed_market(
+                sync_db,
+                market_id=mid,
+                name=name,
+                probability=0.35,
+                no_probability=0.65,
+                metadata=_profile(topic),
+                last_updated=day_curr,
+                resolution_date=day_after + timedelta(days=30),
+            )
+
+        # Day before day_fut: only day_prev (7401) enters the bank and is served.
+        summary_prev = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=day_curr, client=None, schedule_path=schedule_file
+        )
+        assert summary_prev["stock_cards_synced"] == 1
+        assert [c.market_id for c in sync_db.scalars(select(GuessRodeoCard)).all()] == [7401]
+        served_curr = await load_served_rodeo_cards(db, now_utc=day_curr)
+        assert [c["market_id"] for c in served_curr["cards"]] == [7401]
+
+        # On day_fut itself: day_fut's step_cards (7402) and spares (7403) STILL stay out of stock.
+        for out in sync_db.scalars(select(FuturesOutcome)).all():
+            out.last_updated = day_fut
+        sync_db.commit()
+        summary_same_day = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=day_fut, client=None, schedule_path=schedule_file
+        )
+        assert summary_same_day["stock_cards_synced"] == 1
+        assert [c.market_id for c in sync_db.scalars(select(GuessRodeoCard)).all()] == [7401]
+        served_same_day = await load_served_rodeo_cards(db, now_utc=day_fut)
+        assert [c["market_id"] for c in served_same_day["cards"]] == [7401]
+
+        # The day AFTER day_fut: day_fut's step_cards and spares join the stock cleanly.
+        for out in sync_db.scalars(select(FuturesOutcome)).all():
+            out.last_updated = day_after
+        sync_db.commit()
+        summary_after = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=day_after, client=None, schedule_path=schedule_file
+        )
+        assert summary_after["stock_cards_synced"] == 3
+        served_after = await load_served_rodeo_cards(db, now_utc=day_after)
+        assert {c["market_id"] for c in served_after["cards"]} == {7401, 7402, 7403}
+    finally:
+        sync_db.close()
