@@ -63,10 +63,9 @@ async def run_write_guess_daily_cards(
 
             client = _get_client()
     if client is None:
-        return {
-            "terminal": "failed",
-            "reason": "llm_client_unavailable",
-            "target_day": day.isoformat(),
+        reason = "llm_client_unavailable"
+        metrics: dict[str, Any] = {
+            "stopped_reason": reason,
             "cards_written": 0,
             "spares_written": 0,
             "our_cards_count": "not measured",
@@ -84,6 +83,25 @@ async def run_write_guess_daily_cards(
             "completion_tokens": 0,
             "total_tokens": 0,
             "estimated_cost_usd": 0.0,
+        }
+        logger.error(
+            "write_guess_daily_cards FAILED for %s PT: reason=%s",
+            day.isoformat(),
+            reason,
+        )
+        async with get_task_session() as db:
+            await stage_written_daily_failure(
+                db,
+                day,
+                reason=reason,
+                written_at=now,
+                writer_metrics=metrics,
+            )
+        return {
+            "terminal": "failed",
+            "reason": reason,
+            "target_day": day.isoformat(),
+            **metrics,
         }
 
     if second_look_client is None and client is not None:
