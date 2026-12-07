@@ -2,22 +2,34 @@
 
 Reads ``futures_odds_snapshots`` (plus folded snapshot keepers) for any list of
 ``FuturesOutcome.id`` values in a fixed, bounded number of SQL queries (0 when
-empty, at most 5 queries regardless of list or market count), and reconstructs
-each market's historical probabilities on the SAME scale as the market page:
+empty; at most 5 queries when ``withheld_ids_by_market`` is supplied, or at
+most 7 standalone including ``withheld_price_outcome_ids_for_markets`` across
+Kalshi and Polymarket), and reconstructs each market's historical probabilities
+on the SAME scale and against the SAME refused/withheld set as the market page:
 
   1. Field cleanup (dedup external IDs, drop superseded twins, drop unbacked
-     open legs, drop placeholder names) over the full market field.
-  2. Folded keeper expansion (including pre-window straddling keepers).
-  3. Per-point support filtering (empty-book midpoints, book/trade-refuted
+     open legs, drop placeholder names) over a read-only ``_MarketView`` so
+     caller-loaded ``FuturesMarket`` instances in ``db`` are never mutated.
+  2. Full page-refusal parity (``withheld_price_outcome_ids_for_markets``,
+     ``stale_observation_keys``, unpriced legs, ``board_uses_scaled_display``
+     forwarded as ``omit_over_sum_cap``).
+  3. Folded keeper expansion (including pre-window straddling keepers).
+  4. Per-point support filtering (empty-book midpoints, book/trade-refuted
      quotes) without changing the underlying field's exclusion verdicts.
-  4. Write-dedup carry-forward across books (``carry_forward_quotes`` +
+  5. Write-dedup carry-forward across books (``carry_forward_quotes`` +
      ``carried_endpoint``), excluding graded or cleared outcomes.
-  5. Per-book de-vig consensus (``devigged_consensus_by_time``) + #23 display
+  6. Per-book de-vig consensus (``devigged_consensus_by_time``) + #23 display
      normalization with largest-remainder whole-percent allocation
      (``normalize_display_probs(..., allocate_whole=True)``) and half-up
      ``rendered_percent`` fallback when a field is non-exclusive or unscaled.
-  6. Compact reveal chart series (value-change ``compact_series``, zero
+  7. Compact reveal chart series (value-change ``compact_series``, zero
      smoothing) that preserves endpoints and the chosen 30-day anchor point.
+
+Note on open-market scope vs ``routes/futures.py``: Rodeo cards only deal
+open markets, so ``graded_ids`` reads each outcome's own ``resolution_source`` /
+``is_winner`` rather than ``routes/futures._settled_graded_values`` (which
+withholds contradictory multi-winner grades), and post-decision republication
+dropping (``_drop_post_decision_republication``) is not run here.
 
 Zero ``app.routes`` imports so route AST guards stay clean and callers in tasks,
 services, or routes can share one implementation.
@@ -26,13 +38,13 @@ services, or routes can share one implementation.
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from sqlalchemy import bindparam, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.types import Integer
 
 from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
@@ -50,7 +62,10 @@ from app.utils.futures_history_basis import (
     carry_forward_quotes,
     devigged_consensus_by_time,
 )
-from app.utils.futures_price_screen import free_per_leg_withheld_outcome_ids
+from app.utils.futures_price_screen import (
+    free_per_leg_withheld_outcome_ids,
+    withheld_price_outcome_ids_for_markets,
+)
 from app.utils.futures_unsupported_price import (
     market_is_proved_exclusive_field,
     row_carries_a_verdict,
@@ -59,6 +74,7 @@ from app.utils.futures_unsupported_price import (
 from app.utils.graded_card import rendered_percent as whole_rendered_percent
 from app.utils.market_staleness import stale_observation_keys
 from app.utils.outcome_display import (
+    board_uses_scaled_display,
     display_field_is_complete,
     drop_unbacked_legs,
     fresh_kalshi_no_bid_outcome_ids,
@@ -112,6 +128,37 @@ _BUCKETED_SNAPSHOTS_PG_SQL = text(
         id DESC
     """
 ).bindparams(bindparam("all_oids", type_=ARRAY(Integer)))
+
+
+@dataclass(slots=True)
+class _MarketView:
+    """Read-only market projection so caller-held ORM ``FuturesMarket`` rows are never mutated."""
+
+    id: int
+    name: Optional[str]
+    source: Optional[str]
+    external_id: Optional[str]
+    status: Optional[str]
+    mutually_exclusive: Optional[bool]
+    market_type: Optional[str]
+    market_metadata: Any
+    outcomes: list[FuturesOutcome]
+
+
+def _make_market_view(
+    market: FuturesMarket, outcomes: list[FuturesOutcome]
+) -> _MarketView:
+    return _MarketView(
+        id=int(market.id),
+        name=getattr(market, "name", None),
+        source=getattr(market, "source", None),
+        external_id=getattr(market, "external_id", None),
+        status=getattr(market, "status", None),
+        mutually_exclusive=getattr(market, "mutually_exclusive", True),
+        market_type=getattr(market, "market_type", None),
+        market_metadata=getattr(market, "market_metadata", None),
+        outcomes=outcomes,
+    )
 
 
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -313,21 +360,20 @@ def _compact_reveal_points(
 
 
 def _build_market_outcome_series(
-    market: FuturesMarket,
-    raw_outcomes: Sequence[FuturesOutcome],
+    market: _MarketView,
     market_rows: Sequence[Any],
     requested_outcome_ids: Sequence[int],
     *,
+    market_withheld_ids: Collection[int],
     now: datetime,
     window_start: datetime,
     bucket_seconds: int,
 ) -> dict[int, list[tuple[datetime, float, int]]]:
     """Reconstruct chronological ``(ts, prob, rendered_percent)`` for requested legs."""
-    cleaned_outcomes = _clean_market_outcomes(market, raw_outcomes)
+    cleaned_outcomes = market.outcomes
     if not cleaned_outcomes:
         return {}
 
-    set_committed_value(market, "outcomes", list(cleaned_outcomes))
     sorted_rows = sorted(
         market_rows,
         key=lambda r: (_as_utc(r.captured_at) or now, int(getattr(r, "id", 0) or 0)),
@@ -368,15 +414,27 @@ def _build_market_outcome_series(
             (int(o.id), _as_utc(getattr(o, "last_updated", None)))
             for o in cleaned_outcomes
         )
-    free_withheld = free_per_leg_withheld_outcome_ids(market) | stale_outcome_ids
+    unpriced_ids = {
+        int(o.id)
+        for o in cleaned_outcomes
+        if getattr(o, "current_probability", None) is None
+    }
+    withheld_ids = set(market_withheld_ids) | stale_outcome_ids | unpriced_ids
     no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
         market, cleaned_outcomes, stale_outcome_ids=stale_outcome_ids
     )
     field_complete = display_field_is_complete(
         market,
         cleaned_outcomes,
-        withheld_ids=free_withheld,
+        withheld_ids=withheld_ids,
         stale_outcome_ids=stale_outcome_ids,
+    )
+    board_uses_scaled = board_uses_scaled_display(
+        market,
+        cleaned_outcomes,
+        withheld_ids=withheld_ids,
+        stale_outcome_ids=stale_outcome_ids,
+        no_bid_ids=no_bid_ids,
     )
 
     raw_by_time: dict[datetime, dict[str, dict[int, float]]] = defaultdict(
@@ -476,6 +534,7 @@ def _build_market_outcome_series(
         question=getattr(market, "name", None),
         kalshi_no_bid_by_time=carried_no_bid,
         no_bid_outcome_ids=no_bid_ids,
+        omit_over_sum_cap=board_uses_scaled,
     )
     if not devigged:
         return {}
@@ -539,11 +598,14 @@ async def load_rodeo_outcome_history(
     chart_days: int = DEFAULT_CHART_DAYS,
     chart_max_points: int = DEFAULT_CHART_MAX_POINTS,
     bucket_seconds: int = DEFAULT_BUCKET_SECONDS,
+    withheld_ids_by_market: Optional[Mapping[int, Collection[int]]] = None,
 ) -> dict[int, dict[str, Any]]:
     """Load 30-day (25-35d) whole percent + reveal chart points for ``outcome_ids``.
 
-    Uses at most 5 SQL queries regardless of ``len(outcome_ids)`` or number of
-    distinct markets (0 queries when ``outcome_ids`` is empty).
+    Uses at most 5 SQL queries when ``withheld_ids_by_market`` is supplied, or
+    at most 7 queries standalone (0 queries when ``outcome_ids`` is empty),
+    regardless of ``len(outcome_ids)`` or market count. Never mutates loaded
+    ``FuturesMarket`` instances in ``db``.
     """
     requested_ids = list(dict.fromkeys(int(oid) for oid in outcome_ids if oid is not None))
     if not requested_ids:
@@ -597,12 +659,15 @@ async def load_rodeo_outcome_history(
     for outcome in all_outcomes:
         outcomes_by_market[int(outcome.market_id)].append(outcome)
 
+    market_views_by_id: dict[int, _MarketView] = {}
     field_outcome_to_market: dict[int, int] = {}
     for mid in market_ids:
         market = markets_by_id.get(mid)
         if market is None:
             continue
-        for outcome in _clean_market_outcomes(market, outcomes_by_market.get(mid, ())):
+        cleaned = _clean_market_outcomes(market, outcomes_by_market.get(mid, ()))
+        market_views_by_id[mid] = _make_market_view(market, cleaned)
+        for outcome in cleaned:
             field_outcome_to_market[int(outcome.id)] = mid
     for oid, mid in outcome_to_market.items():
         field_outcome_to_market.setdefault(oid, mid)
@@ -610,6 +675,31 @@ async def load_rodeo_outcome_history(
     all_field_oids = sorted(field_outcome_to_market.keys())
     if not all_field_oids:
         return {}
+
+    # Optional Queries 6-7 (0 when caller supplies withheld_ids_by_market, or 0-2
+    # batched trade queries across all candidate markets): page-parity price screen.
+    resolved_withheld_by_market: dict[int, set[int]] = {}
+    missing_views: list[_MarketView] = []
+    for mid, m_view in market_views_by_id.items():
+        if withheld_ids_by_market is not None and mid in withheld_ids_by_market:
+            resolved_withheld_by_market[mid] = {
+                int(oid) for oid in withheld_ids_by_market[mid]
+            }
+        elif m_view.outcomes:
+            missing_views.append(m_view)
+        else:
+            resolved_withheld_by_market[mid] = set()
+    if missing_views:
+        computed_withheld = await withheld_price_outcome_ids_for_markets(
+            db, missing_views
+        )
+        for m_view in missing_views:
+            if m_view.id in computed_withheld:
+                resolved_withheld_by_market[m_view.id] = set(computed_withheld[m_view.id])
+            else:
+                resolved_withheld_by_market[m_view.id] = free_per_leg_withheld_outcome_ids(
+                    m_view
+                )
 
     # Query 4: bounded snapshot fetch across all field outcomes in window.
     snapshot_rows: list[FoldedSnapshotPoint] = []
@@ -691,14 +781,14 @@ async def load_rodeo_outcome_history(
 
     results: dict[int, dict[str, Any]] = {}
     for mid, req_oids in requested_by_market.items():
-        market = markets_by_id.get(mid)
-        if market is None:
+        m_view = market_views_by_id.get(mid)
+        if m_view is None:
             continue
         series_by_oid = _build_market_outcome_series(
-            market,
-            outcomes_by_market.get(mid, ()),
+            m_view,
             rows_by_market.get(mid, ()),
             req_oids,
+            market_withheld_ids=resolved_withheld_by_market.get(mid, ()),
             now=now,
             window_start=window_start,
             bucket_seconds=bucket_seconds,

@@ -2,8 +2,8 @@
 
 Proves against real PostgreSQL:
   1. Empty ``outcome_ids`` runs zero SQL queries.
-  2. Query count is bounded (<= 5 SQL queries) whether 1 outcome/1 market or
-     24 outcomes/12 markets are requested.
+  2. Query count is bounded (<= 7 standalone, <= 5 with ``withheld_ids_by_market``)
+     whether 1 outcome/1 market or 24 outcomes/12 markets are requested.
   3. 30-day (25-35d) window selection picks closest to ``now - 30d`` with
      earlier-timestamp tiebreak, and refuses points outside 25-35d while
      still populating ``chart_points`` inside ``chart_days``.
@@ -18,6 +18,12 @@ Proves against real PostgreSQL:
      preserve endpoints and the 30-day anchor, and feed
      ``guess_rodeo_card_kinds.compute_then_and_now`` directly with identical
      percent and timestamp.
+  7. Boards with a leg refused by a DB-reading arm (``withheld_price_outcome_ids_for_markets``)
+     agree identically between ``load_rodeo_outcome_history`` (both ``then_percent``
+     and ``chart_points[-1]``) and ``_market_route_outcome_percents`` (``omit_over_sum_cap``
+     + un-squeezed ``field_complete=False`` parity).
+  8. Loading a ``FuturesMarket`` into ``db`` beforehand never mutates the
+     caller's loaded ``market.outcomes`` list.
 """
 
 from __future__ import annotations
@@ -225,10 +231,21 @@ async def test_bounded_query_count_independent_of_outcome_and_market_count():
             )
             many_queries = len(sql_log)
 
-        assert 1 <= one_queries <= 5
-        assert 1 <= many_queries <= 5
+            sql_log.clear()
+            precomputed_res = await load_rodeo_outcome_history(
+                db,
+                requested_many,
+                now_utc=_NOW,
+                withheld_ids_by_market={mid: () for mid in mids},
+            )
+            precomputed_queries = len(sql_log)
+
+        assert 1 <= one_queries <= 7
+        assert 1 <= many_queries <= 7
         assert many_queries == one_queries
+        assert 1 <= precomputed_queries <= 5
         assert set(many_res.keys()) == set(requested_many)
+        assert precomputed_res == many_res
         for oid in requested_many:
             assert many_res[oid]["then_percent"] in (30, 40)
             assert len(many_res[oid]["chart_points"]) == 2
@@ -743,4 +760,245 @@ async def test_reveal_chart_compaction_preserves_then_point_and_feeds_compute_th
         assert chosen_dt.isoformat() == entry["then_at"]
     finally:
         await _cleanup_markets(maker, mids)
+        await engine.dispose()
+
+
+async def test_reading_arm_withheld_leg_matches_market_route_and_then_scale():
+    """Fable #14958 Finding 1: a leg withheld by a DB-reading arm keeps both
+    ``then_percent`` and ``chart_points[-1]`` on the market route's un-squeezed
+    scale instead of inventing a false move (e.g. 31% then -> 40% now).
+    """
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+    from app.routes.futures import _format_market_detail
+    from app.utils.futures_price_screen import (
+        free_per_leg_withheld_outcome_ids,
+        withheld_price_outcome_ids_for_markets,
+    )
+    from app.utils.graded_card import rendered_percent as whole_rendered_percent
+    from app.utils.guess_rodeo_history import load_rodeo_outcome_history
+
+    engine = create_async_engine(DB_URL)
+    await _ensure_schema(engine)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    mid = _MID_BASE + 60
+    await _cleanup_markets(maker, [mid])
+
+    try:
+        oid_alpha = _MID_BASE + 6001
+        oid_beta = _MID_BASE + 6002
+        oid_refuted = _MID_BASE + 6003
+        ts_30d = _NOW - timedelta(days=30)
+        ts_now = _NOW - timedelta(minutes=10)
+
+        async with maker() as db:
+            db.add(
+                FuturesMarket(
+                    id=mid,
+                    source="polymarket",
+                    external_id=f"PM-READARM-{mid}",
+                    name="Board with midpoint refuted by latest trade",
+                    mutually_exclusive=True,
+                    status="open",
+                )
+            )
+            await db.flush()
+            db.add_all(
+                [
+                    FuturesOutcome(
+                        id=oid_alpha,
+                        market_id=mid,
+                        external_id="PM-RA-A",
+                        name="Alpha",
+                        current_probability=0.40,
+                        current_yes_bid=0.39,
+                        current_yes_ask=0.41,
+                        last_updated=ts_now,
+                    ),
+                    FuturesOutcome(
+                        id=oid_beta,
+                        market_id=mid,
+                        external_id="PM-RA-B",
+                        name="Beta",
+                        current_probability=0.40,
+                        current_yes_bid=0.39,
+                        current_yes_ask=0.41,
+                        last_updated=ts_now,
+                    ),
+                    # Spread 0.60 (< EMPTY_BOOK_MIN_SPREAD) passes free_per_leg checks,
+                    # so ONLY the DB trade read (last_price=0.02 != 0.50) withholds it.
+                    FuturesOutcome(
+                        id=oid_refuted,
+                        market_id=mid,
+                        external_id="PM-RA-C",
+                        name="Gamma",
+                        current_probability=0.50,
+                        current_yes_bid=0.20,
+                        current_yes_ask=0.80,
+                        last_updated=ts_now,
+                    ),
+                ]
+            )
+            await db.flush()
+
+            # Same probabilities at ts_30d and ts_now (zero movement: 40% then, 40% now).
+            # Note ts_30d carries a tight book for Gamma so per-row point filtering alone
+            # would not withhold ts_30d — only the full page withheld set keeps ts_30d raw.
+            for ts, gamma_bid, gamma_ask, gamma_trade in (
+                (ts_30d, 0.49, 0.51, 0.50),
+                (ts_now, 0.20, 0.80, 0.02),
+            ):
+                db.add_all(
+                    [
+                        FuturesOddsSnapshot(
+                            outcome_id=oid_alpha,
+                            bookmaker="polymarket",
+                            probability=0.40,
+                            yes_bid=0.39,
+                            yes_ask=0.41,
+                            last_price=0.40,
+                            captured_at=ts,
+                        ),
+                        FuturesOddsSnapshot(
+                            outcome_id=oid_beta,
+                            bookmaker="polymarket",
+                            probability=0.40,
+                            yes_bid=0.39,
+                            yes_ask=0.41,
+                            last_price=0.40,
+                            captured_at=ts,
+                        ),
+                        FuturesOddsSnapshot(
+                            outcome_id=oid_refuted,
+                            bookmaker="polymarket",
+                            probability=0.50,
+                            yes_bid=gamma_bid,
+                            yes_ask=gamma_ask,
+                            last_price=gamma_trade,
+                            captured_at=ts,
+                        ),
+                    ]
+                )
+            await db.commit()
+
+        async with maker() as db:
+            loaded_market = await db.scalar(
+                select(FuturesMarket)
+                .options(
+                    selectinload(FuturesMarket.outcomes),
+                    selectinload(FuturesMarket.sport),
+                )
+                .where(FuturesMarket.id == mid)
+            )
+            assert loaded_market is not None
+            # Confirm our fixture truly depends on the DB-reading arm, not free checks.
+            assert oid_refuted not in free_per_leg_withheld_outcome_ids(loaded_market)
+            page_withheld = (
+                await withheld_price_outcome_ids_for_markets(db, [loaded_market])
+            )[mid]
+            assert oid_refuted in page_withheld
+
+            detail = _format_market_detail(
+                loaded_market,
+                unsupported_price_outcome_ids=page_withheld,
+                fleet_newest_observation=_NOW,
+            )
+            detail_by_id = {int(r["id"]): r for r in detail["outcomes"]}
+            assert detail_by_id[oid_refuted]["probability"] is None
+            page_prob = detail_by_id[oid_alpha]["probability"]
+            assert page_prob is not None
+            page_whole_pct = whole_rendered_percent(page_prob)
+            assert page_whole_pct == 40
+
+            hist = await load_rodeo_outcome_history(db, [oid_alpha], now_utc=_NOW)
+
+        entry = hist[oid_alpha]
+        assert entry["chart_points"][-1]["probability"] == round(float(page_prob), 6)
+        assert entry["chart_points"][-1]["rendered_percent"] == page_whole_pct
+        assert entry["then_percent"] == page_whole_pct
+        assert entry["then_percent"] == 40
+    finally:
+        await _cleanup_markets(maker, [mid])
+        await engine.dispose()
+
+
+async def test_caller_loaded_market_outcomes_not_mutated_in_session():
+    """Fable #14958 Finding 2: caller-held ``FuturesMarket.outcomes`` is preserved."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+    from app.utils.guess_rodeo_history import load_rodeo_outcome_history
+
+    engine = create_async_engine(DB_URL)
+    await _ensure_schema(engine)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    mid = _MID_BASE + 70
+    await _cleanup_markets(maker, [mid])
+
+    try:
+        oid_real = _MID_BASE + 7001
+        oid_placeholder = _MID_BASE + 7002
+        async with maker() as db:
+            db.add(
+                FuturesMarket(
+                    id=mid,
+                    source="polymarket",
+                    external_id=f"PM-NOMUT-{mid}",
+                    name="Session immutability test board",
+                    mutually_exclusive=True,
+                    status="open",
+                )
+            )
+            await db.flush()
+            db.add_all(
+                [
+                    FuturesOutcome(
+                        id=oid_real,
+                        market_id=mid,
+                        external_id="PM-NM-1",
+                        name="Contender One",
+                        current_probability=0.55,
+                        last_updated=_NOW - timedelta(minutes=5),
+                    ),
+                    FuturesOutcome(
+                        id=oid_placeholder,
+                        market_id=mid,
+                        external_id="PM-NM-2",
+                        name="Team C",
+                        current_probability=0.45,
+                        last_updated=_NOW - timedelta(minutes=5),
+                    ),
+                ]
+            )
+            await db.flush()
+            db.add(
+                FuturesOddsSnapshot(
+                    outcome_id=oid_real,
+                    bookmaker="polymarket",
+                    probability=0.50,
+                    captured_at=_NOW - timedelta(days=30),
+                )
+            )
+            await db.commit()
+
+        async with maker() as db:
+            caller_market = await db.scalar(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id == mid)
+            )
+            assert caller_market is not None
+            before_ids = [int(o.id) for o in caller_market.outcomes]
+            assert before_ids == [oid_real, oid_placeholder]
+
+            res = await load_rodeo_outcome_history(db, [oid_real], now_utc=_NOW)
+            after_ids = [int(o.id) for o in caller_market.outcomes]
+
+        assert res[oid_real]["then_percent"] == 50
+        assert after_ids == before_ids
+    finally:
+        await _cleanup_markets(maker, [mid])
         await engine.dispose()
