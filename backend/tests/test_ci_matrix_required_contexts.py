@@ -305,7 +305,7 @@ def test_reuse_never_removes_matrix_contexts_and_missing_decision_runs_tests(reu
         f"{NOT_SUPERSEDED_ANY}"
     )
     assert jobs["frontend-build"]["needs"] == ["change-scope", "fast-gate"]
-    assert len(jobs["database-integration"]["strategy"]["matrix"]["group"]) == 9  # + shared-2 (#668)
+    assert len(jobs["database-integration"]["strategy"]["matrix"]["group"]) == 10  # + shared-2 + isolated-2 (#668)
 
 @pytest.mark.parametrize("scope", ["frontend", "native", "full", "", None])
 def test_a_live_candidate_defers_all_full_shard_steps_but_keeps_contexts(scope):
