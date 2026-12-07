@@ -34,6 +34,9 @@ struct DailyGameView12619: View {
     @State private var pendingShareItem: DailyGameShareItem12619?
     @State private var queuedShareItemAfterNameSheet: DailyGameShareItem12619?
     @State private var isPreparingChallenge = false
+    @State private var crownOfferApplying = false
+    @State private var crownOfferAppliedInSession = false
+    @State private var crownOfferError: String?
     @State private var showPrePlayPublicBoard = false
     @State private var showPrePlayBoardSheet = false
 
@@ -1222,6 +1225,18 @@ struct DailyGameView12619: View {
                 .onChange(of: groupBoardVM.state) { _, _ in
                     syncWinnerCrownFromLoadedBoard()
                 }
+
+                if crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: isCurrentBoardWinner)
+                    || crownOfferAppliedInSession {
+                    DailyGameCrownOfferCard640A(
+                        isApplying: crownOfferApplying,
+                        hasApplied: crownOfferAppliedInSession,
+                        errorMessage: crownOfferError,
+                        onWearCrown: {
+                            applyWinnerCrownFromOffer()
+                        }
+                    )
+                }
             }
             Color.clear
                 .frame(height: 0)
@@ -1568,18 +1583,39 @@ struct DailyGameView12619: View {
         syncWinnerCrownFromLoadedBoard()
     }
 
+    private var isCurrentBoardWinner: Bool {
+        guard case .loaded(let board) = groupBoardVM.state else { return false }
+        let boardNickname = activeBoardDisplayNickname(for: board.groupCode)
+        let hasSubmitted = groupStore.hasSubmitted(groupCode: board.groupCode, dayPT: board.day)
+        return DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
+            entries: board.entries,
+            playerNickname: boardNickname,
+            hasSubmittedOnThisDevice: hasSubmitted
+        )
+    }
+
     private func syncWinnerCrownFromLoadedBoard() {
         guard case .loaded(let board) = groupBoardVM.state else { return }
-        let boardNickname = activeBoardDisplayNickname(for: board.groupCode)
-        let isWinner = DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
-            entries: board.entries,
-            playerNickname: boardNickname
+        _ = crownSwitch.recordGroupStanding(
+            dayPT: board.day,
+            isDayGroupWinner: isCurrentBoardWinner
         )
-        Task {
-            _ = try? await crownSwitch.syncForGroupStanding(
-                dayPT: board.day,
-                isDayGroupWinner: isWinner
-            )
+    }
+
+    private func applyWinnerCrownFromOffer() {
+        guard !crownOfferApplying else { return }
+        crownOfferApplying = true
+        crownOfferError = nil
+        Task { @MainActor in
+            do {
+                let outcome = try await crownSwitch.applyCrownIcon()
+                if outcome == .appliedCrown || outcome == .alreadyWearingCrown {
+                    crownOfferAppliedInSession = true
+                }
+            } catch {
+                crownOfferError = DailyGameCopy12619.crownOfferError
+            }
+            crownOfferApplying = false
         }
     }
 

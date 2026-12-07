@@ -237,13 +237,15 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
         }
     }
 
-    /// Decision `640: A`: true only when at least 2 players are on today's group board
-    /// and the current player leads (`rank == 1`).
+    /// Decision `640: A`: true only when this phone has added its score to today's
+    /// group board, at least 2 players are on the board, and the current player leads (`rank == 1`).
     static func isCurrentPlayerDayWinner(
         entries: [DailyGameGroupBoardEntry12619],
-        playerNickname: String?
+        playerNickname: String?,
+        hasSubmittedOnThisDevice: Bool = true
     ) -> Bool {
-        guard entries.count >= 2,
+        guard hasSubmittedOnThisDevice,
+              entries.count >= 2,
               let rawName = playerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawName.isEmpty else {
             return false
