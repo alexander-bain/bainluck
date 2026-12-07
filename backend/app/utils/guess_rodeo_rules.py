@@ -80,6 +80,11 @@ _LEADING_NOT_COLON_RE = re.compile(r"^\s*not\s*:", re.I)
 # Intentionally conservative: also drops real titles carrying a colon (e.g. "Avatar: Fire and Ash wins...")
 # so no `Name: label` card can reach players (#14931).
 _COLON_LABEL_RE = re.compile(r"^[^:]{1,60}:\s+\S")
+_INTERROGATIVE_START_RE = re.compile(
+    r"^\s*(?:will|would|could|should|can|do|does|did|is|are|was|were|has|have|had|"
+    r"who|what|when|where|why|how|which)\b",
+    re.I,
+)
 _SENTENCE_SPLIT_RE = re.compile(
     r"(?<!\bU\.S)(?<!\bU\.K)(?<!\bD\.C)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)"
     r"[.!]\s+[A-Za-z0-9\"'(]"
@@ -336,7 +341,93 @@ def _has_disallowed_percent_or_decimal(text: str) -> bool:
     return bool(_DECIMAL_RE.search(stripped))
 
 
-def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
+_QUOTED_SPAN_RE = re.compile(r'"([^"]+)"|“([^”]+)”')
+
+
+def _source_contains_verbatim_phrase(phrase: str, source_text: str) -> bool:
+    clean = re.sub(r"\s+", " ", phrase.strip()).lower()
+    src = re.sub(r"\s+", " ", (source_text or "").strip()).lower()
+    if not clean or not src or len(clean) < 3:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(clean)}(?!\w)", src))
+
+
+def _title_sources(market_name: str, outcome_name: str) -> tuple[str, ...]:
+    """Return outcome_name plus only quoted spans (straight or curly) from market_name."""
+    sources: list[str] = []
+    if outcome_name:
+        sources.append(outcome_name)
+    if market_name:
+        for straight, curly in _QUOTED_SPAN_RE.findall(market_name):
+            span = (straight or curly).strip()
+            if span:
+                sources.append(span)
+    return tuple(sources)
+
+
+def _colon_belongs_to_source_title(
+    prompt_clean: str, market_name: str, outcome_name: str
+) -> bool:
+    sources = _title_sources(market_name, outcome_name)
+    if not sources or not _COLON_LABEL_RE.match(prompt_clean):
+        return False
+    colon_idx = prompt_clean.find(":")
+    prefix_tokens = prompt_clean[:colon_idx].strip().split()
+    after_tokens = prompt_clean[colon_idx + 1 :].strip().split()
+    if not prefix_tokens or not after_tokens:
+        return False
+    for p_take in range(len(prefix_tokens), 0, -1):
+        prefix = " ".join(prefix_tokens[-p_take:]).lstrip("\"'“‘(")
+        for take in range(1, min(len(after_tokens), 8) + 1):
+            snippet = f"{prefix}: {' '.join(after_tokens[:take])}".rstrip(".,!?;:\"'’”")
+            if any(_source_contains_verbatim_phrase(snippet, src) for src in sources):
+                return True
+    return False
+
+
+def _question_marks_belong_to_source_titles(
+    text: str, market_name: str, outcome_name: str
+) -> bool:
+    if "?" not in text:
+        return False
+    sources = _title_sources(market_name, outcome_name)
+    if not sources or _INTERROGATIVE_START_RE.match(text):
+        return False
+    cursor = 0
+    while True:
+        q_idx = text.find("?", cursor)
+        if q_idx == -1:
+            return True
+        if q_idx == len(text.rstrip()) - 1 and "?" not in text[:-1]:
+            if len(text[:q_idx].strip().split()) < 2:
+                return False
+        segment_start = max(
+            0,
+            max((text.rfind(sep, 0, q_idx) + 1 for sep in (".", "!", "\n", '"', "“")), default=0),
+        )
+        words = text[segment_start:q_idx].strip().split()
+        matched_here = False
+        for take in range(1, min(len(words), 8) + 1):
+            candidate = f"{' '.join(words[-take:])}?".lstrip("\"'“‘(")
+            if _INTERROGATIVE_START_RE.match(candidate) and take == len(words):
+                continue
+            if any(_source_contains_verbatim_phrase(candidate, src) for src in sources):
+                if len(candidate) >= len(text.strip()) - 1:
+                    continue
+                matched_here = True
+                break
+        if not matched_here:
+            return False
+        cursor = q_idx + 1
+
+
+def statement_faults(
+    prompt: Any,
+    sub: Any = "",
+    *,
+    market_name: str = "",
+    outcome_name: str = "",
+) -> list[str]:
     """Return a list of faults for a Rodeo statement, or ``[]`` when publication-safe."""
     faults: list[str] = []
     if not isinstance(prompt, str) or not prompt.strip():
@@ -350,7 +441,9 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
         faults.append("sub_too_long")
 
     combined = f"{prompt_clean} {sub_clean}".strip() if sub_clean else prompt_clean
-    if "?" in combined:
+    if "?" in combined and not _question_marks_belong_to_source_titles(
+        combined, market_name, outcome_name
+    ):
         faults.append("question_mark")
 
     if "\n" in prompt.strip() or _SENTENCE_SPLIT_RE.search(prompt_clean):
@@ -372,7 +465,9 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
     ):
         faults.append("leading_not_colon")
 
-    if _COLON_LABEL_RE.match(prompt_clean):
+    if _COLON_LABEL_RE.match(prompt_clean) and not _colon_belongs_to_source_title(
+        prompt_clean, market_name, outcome_name
+    ):
         faults.append("colon_label")
 
     for rule_id, pattern in _VENUE_PATTERNS:
