@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import subprocess
 from datetime import date
+from pathlib import Path
 
 from app.utils.guess_card_quality import Answer, CardScore, SetScore
 from app.utils.guess_card_quality_reports import (
@@ -10,6 +12,7 @@ from app.utils.guess_card_quality_reports import (
     score_log_lines,
     statement_hash,
 )
+from app.utils.owner_card_ratings import OWNER_CARD_RATINGS_PATH
 from scripts.evals.guess_card_quality import render_score
 from scripts.evals.guess_cards_report import render_dimensions, render_table
 from scripts.evals.owner_card_ratings import (
@@ -21,6 +24,17 @@ from scripts.evals.owner_card_ratings import (
     ratings_by_hash,
     render_owner_agreement,
 )
+
+
+def test_repository_tracks_one_owner_ratings_file():
+    repo = Path(__file__).resolve().parents[3]
+    tracked = subprocess.check_output(
+        ["git", "-C", str(repo), "ls-files", "--", ":(glob)**/owner_card_ratings.json"],
+        text=True,
+    ).splitlines()
+
+    assert tracked == ["backend/data/guess/owner_card_ratings.json"]
+    assert OWNER_CARD_RATINGS_PATH == repo / tracked[0]
 
 
 def _statement(index):

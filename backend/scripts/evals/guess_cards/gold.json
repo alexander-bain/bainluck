@@ -684,7 +684,7 @@
     "source": "https://github.com/alexander-bain/bainluck/issues/14971#issuecomment-7492874019",
     "status": "rated",
     "cases": [],
-    "ratings_file": "owner_card_ratings.json",
+    "ratings_file": "backend/data/guess/owner_card_ratings.json",
     "rodeo_bank": {
       "commit": "39812bdd185540c20a73d3e09feeac8eb719638c",
       "path": "frontend/lib/guess/rodeoBank.ts"

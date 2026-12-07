@@ -32,7 +32,7 @@
           "unit": "copy reviews"
         },
         {
-          "path": "backend/scripts/evals/guess_cards/owner_card_ratings.json",
+          "path": "backend/data/guess/owner_card_ratings.json",
           "selector": ["rows"],
           "unit": "owner ratings"
         }

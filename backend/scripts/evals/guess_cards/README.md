@@ -138,7 +138,8 @@ tie half credit and reports unjudged markets separately.
 
 ## Owner ratings
 
-`owner_card_ratings.json` preserves the 160 hash-only rows from Call 189.
+The eval and the server share `backend/data/guess/owner_card_ratings.json`, which
+preserves the 160 hash-only rows from Call 189.
 `gold.json` records the archived card IDs joined by statement hash. The join
 uses the primary cards from the pinned hand-written days, the Dec 5 and
 retired Dec 7 writer cards, and the Rodeo bank at `39812bdd18`.
