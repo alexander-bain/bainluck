@@ -619,6 +619,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
+.roomRecords { display: contents; }
+.roomRecordsToggle { display: none; }
 .records:has(> details[open]) {
   grid-template-columns: 1fr;
 }
@@ -2971,6 +2973,52 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 
 @media (max-width: 540px) {
   .machines { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (min-width: 1600px) and (min-height: 900px) and (orientation: landscape) {
+  .factory:has(> .roomRecords) {
+    position: relative;
+    height: 100dvh;
+    min-height: 0;
+  }
+  .factory:has(> .roomRecords) > :not(.floorCard, .roomRecords) { flex-shrink: 0; }
+  .factory:has(> .roomRecords) > .floorCard {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .roomRecords { display: none; }
+  .roomRecords[data-open="true"] {
+    position: absolute;
+    z-index: 8;
+    inset-inline: calc(var(--screen-type) * .85);
+    bottom: calc(var(--screen-type) * 2.3);
+    display: block;
+    max-height: 56dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 8px;
+    border: 1px solid var(--workshop-copper);
+    border-radius: 8px;
+    background: var(--paper);
+    box-shadow: 0 3px 12px color-mix(in srgb, var(--ink) 20%, transparent);
+  }
+  .roomRecordsToggle {
+    display: flex;
+    align-items: center;
+    align-self: stretch;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: var(--screen-gap);
+    padding: 4px 10px;
+    border: 1px solid var(--workshop-copper);
+    border-radius: 6px;
+    color: var(--ink);
+    background: var(--paper);
+    cursor: pointer;
+  }
+  .roomRecordsToggle:focus-visible { outline: 2px solid var(--green); outline-offset: -3px; }
+  .roomRecordsToggle[aria-expanded="true"] svg { transform: rotate(-90deg); }
 }
 
 /* A phone with a larger browser font has fewer ems of room for the same words. */

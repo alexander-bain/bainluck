@@ -260,6 +260,8 @@ export default function FactoryFloor(initial: {
   const [selectedCrew, selectCrew] = useState<CrewIdentity | null>(null);
   const [followed, setFollowed] = useState<number[]>([]);
   const [speaker, setSpeaker] = useState<NamedBuilder>();
+  const [roomRecordsOpen, setRoomRecordsOpen] = useState(false);
+  const roomRecordsToggle = useRef<HTMLButtonElement>(null);
   const { names, ...nameEditor } = useBuilderNames();
   const [knownGoodAt, setKnownGoodAt] = useState(readAt ?? lastGoodAt);
   const [lastShown, setLastShown] = useState<FloorCopy>({ data: snapshot, readAt });
@@ -1232,223 +1234,247 @@ export default function FactoryFloor(initial: {
         )}
       </section>
 
-      <aside className={styles.wordLesson} aria-label="Word of the day" data-factory-lesson>
-        <p><strong>Word of the day</strong> <dfn>{lesson.word}</dfn> {lesson.definition}</p>
-        <span>{lesson.count}</span>
-        {checkLesson && <p className={styles.checkLesson} data-check-lesson>{testDefinition} {checkLesson}</p>}
-      </aside>
-      {builderDay && <BuilderDay day={builderDay} names={names} current={canRankDeliveries} leader={dayLeader} />}
-      <LiveToday shipped={shipped} names={names} />
-      {data.test_wait && <TestWaitHistory history={data.test_wait} today={pacificDay(now)} />}
-      <div className={styles.records}>
-        <div className={styles.shelfGroup}>
-          <section className={styles.shelf} aria-label="Side shelves">
-            {shelfKeys.map((shelf) => (
-              <button
-                key={shelf}
-                type="button"
-                aria-haspopup="dialog"
-                onClick={() => selectGroup({ shelf })}
-              >
-                {shelves[shelf].title} <strong>{shelves[shelf].changes.length}</strong>
+      <button
+        ref={roomRecordsToggle}
+        type="button"
+        className={styles.roomRecordsToggle}
+        aria-expanded={roomRecordsOpen}
+        aria-controls="factory-records"
+        onClick={() => setRoomRecordsOpen(open => !open)}
+      >
+        Today’s records <ChevronRight size={17} aria-hidden="true" />
+      </button>
+      <div
+        id="factory-records"
+        className={styles.roomRecords}
+        role="region"
+        aria-label="Today’s records"
+        data-open={roomRecordsOpen}
+        onKeyDown={event => {
+          if (event.key === "Escape" && roomRecordsOpen) {
+            setRoomRecordsOpen(false);
+            roomRecordsToggle.current?.focus();
+          }
+        }}
+      >
+        <aside className={styles.wordLesson} aria-label="Word of the day" data-factory-lesson>
+          <p><strong>Word of the day</strong> <dfn>{lesson.word}</dfn> {lesson.definition}</p>
+          <span>{lesson.count}</span>
+          {checkLesson && <p className={styles.checkLesson} data-check-lesson>{testDefinition} {checkLesson}</p>}
+        </aside>
+        {builderDay && <BuilderDay day={builderDay} names={names} current={canRankDeliveries} leader={dayLeader} />}
+        <LiveToday shipped={shipped} names={names} />
+        {data.test_wait && <TestWaitHistory history={data.test_wait} today={pacificDay(now)} />}
+        <div className={styles.records}>
+          <div className={styles.shelfGroup}>
+            <section className={styles.shelf} aria-label="Side shelves">
+              {shelfKeys.map((shelf) => (
+                <button
+                  key={shelf}
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={() => selectGroup({ shelf })}
+                >
+                  {shelves[shelf].title} <strong>{shelves[shelf].changes.length}</strong>
+                </button>
+              ))}
+            </section>
+            {followed.length > 0 && (
+              <button type="button" className={styles.followedCrates} aria-haspopup="dialog" onClick={() => selectGroup({ following: true })}>
+                <Flag size={14} aria-hidden="true" /> Followed crates <strong>{followed.length}</strong>
               </button>
-            ))}
-          </section>
-          {followed.length > 0 && (
-            <button type="button" className={styles.followedCrates} aria-haspopup="dialog" onClick={() => selectGroup({ following: true })}>
-              <Flag size={14} aria-hidden="true" /> Followed crates <strong>{followed.length}</strong>
-            </button>
-          )}
-        </div>
-        <details className={styles.panel} aria-labelledby="jams-heading">
-          <summary className={styles.summary}>
-            <ChevronRight size={14} aria-hidden="true" />
-            <h2 id="jams-heading">Where it jammed today</h2>
-            <span className={styles.sectionNote}>{jams.length}</span>
-          </summary>
-          {jams.length ? (
-            <div className={styles.jams}>
-              {jams.map((jam) => (
-                <div key={`${jam.key}-${jam.started_at}`} className={styles.jam}>
-                  <span
-                    className={`${styles.jamDot} ${!jam.ended_at ? styles.pulse : ""}`}
-                  />
-                  <div>
-                    <strong>{jamTitle(jam)}</strong>
-                    <span>
-                      {time(jam.started_at)} PT{" "}
-                      {jam.ended_at ? `to ${time(jam.ended_at)} PT` : "to now"} ·{" "}
-                      {duration(
-                        (Date.parse(jam.ended_at || now) -
-                          Date.parse(jam.started_at)) /
-                          1000,
+            )}
+          </div>
+          <details className={styles.panel} aria-labelledby="jams-heading">
+            <summary className={styles.summary}>
+              <ChevronRight size={14} aria-hidden="true" />
+              <h2 id="jams-heading">Where it jammed today</h2>
+              <span className={styles.sectionNote}>{jams.length}</span>
+            </summary>
+            {jams.length ? (
+              <div className={styles.jams}>
+                {jams.map((jam) => (
+                  <div key={`${jam.key}-${jam.started_at}`} className={styles.jam}>
+                    <span
+                      className={`${styles.jamDot} ${!jam.ended_at ? styles.pulse : ""}`}
+                    />
+                    <div>
+                      <strong>{jamTitle(jam)}</strong>
+                      <span>
+                        {time(jam.started_at)} PT{" "}
+                        {jam.ended_at ? `to ${time(jam.ended_at)} PT` : "to now"} ·{" "}
+                        {duration(
+                          (Date.parse(jam.ended_at || now) -
+                            Date.parse(jam.started_at)) /
+                            1000,
+                        )}
+                      </span>
+                    </div>
+                    <span
+                      className={jam.ended_at ? styles.cleared : styles.ongoing}
+                    >
+                      {jam.ended_at ? (
+                        <>
+                          <CheckCheck size={14} /> Cleared
+                        </>
+                      ) : (
+                        "Ongoing"
                       )}
                     </span>
                   </div>
-                  <span
-                    className={jam.ended_at ? styles.cleared : styles.ongoing}
-                  >
-                    {jam.ended_at ? (
-                      <>
-                        <CheckCheck size={14} /> Cleared
-                      </>
-                    ) : (
-                      "Ongoing"
-                    )}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className={styles.noJams}>
-              <CircleCheck size={22} />
-              <div>
-                <strong>No jams recorded today</strong>
-                <span>
-                  Recording began{" "}
-                  {new Intl.DateTimeFormat("en-US", {
-                    timeZone: "America/Los_Angeles",
-                    month: "short",
-                    day: "numeric",
-                  }).format(new Date(data.observed_since))}{" "}
-                  at {time(data.observed_since)} PT.
-                </span>
+                ))}
               </div>
-            </div>
-          )}
-        </details>
-
-        <details className={styles.panel} aria-labelledby="builders-heading">
-          <summary className={styles.summary}>
-            <ChevronRight size={14} aria-hidden="true" />
-            <h2 id="builders-heading">Time clock</h2>
-            <span className={styles.sectionNote}>
-              {clockedIn.size} clocked in
-            </span>
-          </summary>
-          <BuilderNamePanel {...nameEditor} />
-          {data.crew_week && (
-            <p className={styles.crewRecordNote}>Weekly tracking started {pacificPostingTime.format(
-              new Date(data.crew_week.since),
-            )} PT. Busiest hours use recorded commits, deliveries and looks.</p>
-          )}
-          <div className={styles.builders}>
-            {crewIdentities.map(id => crewCard(id))}
-          </div>
-        </details>
-
-        <DailyPictures pictures={data.pictures} artist={names.F} />
-
-        <details className={styles.panel} aria-labelledby="last-step-heading">
-          <summary className={styles.summary}>
-            <ChevronRight size={14} aria-hidden="true" />
-            <h2 id="last-step-heading">Engineer clipboard</h2>
-          </summary>
-          <dl className={styles.clipboard}>
-            <div>
-              <dt>Median from Bench to Live</dt>
-              <dd>{engineeringRecords.benchMedian === null ? "No complete trips timed yet" : duration(engineeringRecords.benchMedian)}</dd>
-            </div>
-            <div>
-              <dt>Longest known wait</dt>
-              <dd>{engineeringRecords.longest
-                ? `#${engineeringRecords.longest.change.number} · ${duration(engineeringRecords.longest.seconds)}`
-                : "No wait time recorded"}</dd>
-            </div>
-            <div>
-              <dt>Merges today</dt>
-              <dd>{mergesToday.size}</dd>
-            </div>
-          </dl>
-          <p className={styles.timingNote}>Bench timing starts when the change is first seen there.</p>
-          <div className={styles.delivery}>
-            {lines.map((line) => {
-              const delivered = shipped.filter(
-                (c) =>
-                  c.line === line &&
-                  c.merged_at &&
-                  c.live_at &&
-                  Date.parse(c.merged_at) >= Date.parse(data.observed_since),
-              );
-              const timings = delivered.map(
-                (c) => (Date.parse(c.live_at!) - Date.parse(c.merged_at!)) / 1000,
-              );
-              const elapsed = median(timings);
-              const upperBound = delivered.some((c) => c.timing === "observed");
-              const last = [...delivered].sort((a, b) =>
-                b.live_at!.localeCompare(a.live_at!),
-              )[0];
-              return (
-                <div key={line}>
-                  <span className={styles.deliveryLabel}>
-                    {line} <ArrowRight size={15} /> Live
-                  </span>
-                  <strong>
-                    {elapsed !== null
-                      ? `${upperBound ? "Within " : ""}${duration(elapsed)}`
-                      : "Not timed yet"}
-                  </strong>
+            ) : (
+              <div className={styles.noJams}>
+                <CircleCheck size={22} />
+                <div>
+                  <strong>No jams recorded today</strong>
                   <span>
-                    {timings.length
-                      ? `Median of ${timings.length} ${timings.length === 1 ? "change" : "changes"}`
-                      : "Timing starts with an observed merge"}
+                    Recording began{" "}
+                    {new Intl.DateTimeFormat("en-US", {
+                      timeZone: "America/Los_Angeles",
+                      month: "short",
+                      day: "numeric",
+                    }).format(new Date(data.observed_since))}{" "}
+                    at {time(data.observed_since)} PT.
                   </span>
-                  {last && (
-                    <span className={styles.lastDelivery}>
-                      Last at {time(last.live_at!)} PT · #{last.number}
-                    </span>
-                  )}
                 </div>
-              );
-            })}
-          </div>
-          <p className={styles.timingNote}>
-            Only changes merged since recording began are timed. “Within” uses the
-            first confirmed sighting.
+              </div>
+            )}
+          </details>
+
+          <details className={styles.panel} aria-labelledby="builders-heading">
+            <summary className={styles.summary}>
+              <ChevronRight size={14} aria-hidden="true" />
+              <h2 id="builders-heading">Time clock</h2>
+              <span className={styles.sectionNote}>
+                {clockedIn.size} clocked in
+              </span>
+            </summary>
+            <BuilderNamePanel {...nameEditor} />
+            {data.crew_week && (
+              <p className={styles.crewRecordNote}>Weekly tracking started {pacificPostingTime.format(
+                new Date(data.crew_week.since),
+              )} PT. Busiest hours use recorded commits, deliveries and looks.</p>
+            )}
+            <div className={styles.builders}>
+              {crewIdentities.map(id => crewCard(id))}
+            </div>
+          </details>
+
+          <DailyPictures pictures={data.pictures} artist={names.F} />
+
+          <details className={styles.panel} aria-labelledby="last-step-heading">
+            <summary className={styles.summary}>
+              <ChevronRight size={14} aria-hidden="true" />
+              <h2 id="last-step-heading">Engineer clipboard</h2>
+            </summary>
+            <dl className={styles.clipboard}>
+              <div>
+                <dt>Median from Bench to Live</dt>
+                <dd>{engineeringRecords.benchMedian === null ? "No complete trips timed yet" : duration(engineeringRecords.benchMedian)}</dd>
+              </div>
+              <div>
+                <dt>Longest known wait</dt>
+                <dd>{engineeringRecords.longest
+                  ? `#${engineeringRecords.longest.change.number} · ${duration(engineeringRecords.longest.seconds)}`
+                  : "No wait time recorded"}</dd>
+              </div>
+              <div>
+                <dt>Merges today</dt>
+                <dd>{mergesToday.size}</dd>
+              </div>
+            </dl>
+            <p className={styles.timingNote}>Bench timing starts when the change is first seen there.</p>
+            <div className={styles.delivery}>
+              {lines.map((line) => {
+                const delivered = shipped.filter(
+                  (c) =>
+                    c.line === line &&
+                    c.merged_at &&
+                    c.live_at &&
+                    Date.parse(c.merged_at) >= Date.parse(data.observed_since),
+                );
+                const timings = delivered.map(
+                  (c) => (Date.parse(c.live_at!) - Date.parse(c.merged_at!)) / 1000,
+                );
+                const elapsed = median(timings);
+                const upperBound = delivered.some((c) => c.timing === "observed");
+                const last = [...delivered].sort((a, b) =>
+                  b.live_at!.localeCompare(a.live_at!),
+                )[0];
+                return (
+                  <div key={line}>
+                    <span className={styles.deliveryLabel}>
+                      {line} <ArrowRight size={15} /> Live
+                    </span>
+                    <strong>
+                      {elapsed !== null
+                        ? `${upperBound ? "Within " : ""}${duration(elapsed)}`
+                        : "Not timed yet"}
+                    </strong>
+                    <span>
+                      {timings.length
+                        ? `Median of ${timings.length} ${timings.length === 1 ? "change" : "changes"}`
+                        : "Timing starts with an observed merge"}
+                    </span>
+                    {last && (
+                      <span className={styles.lastDelivery}>
+                        Last at {time(last.live_at!)} PT · #{last.number}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className={styles.timingNote}>
+              Only changes merged since recording began are timed. “Within” uses the
+              first confirmed sighting.
+            </p>
+          </details>
+          <details className={styles.eventLog}>
+            <summary className={styles.summary}>
+              <ChevronRight size={13} aria-hidden="true" />
+              {livePlaying && !replay.session ? `${livePlaying.event.line} · ${eventText(livePlaying.event, names.Fable)}` : "Events from the last read"}
+              {data.events && <span className={styles.sectionNote}>{data.events.length}</span>}
+            </summary>
+            {data.events?.length ? (
+              <ol>
+                {data.events.map((event) => (
+                  <li key={event.id}>{time(event.at)} PT · {event.line} · {eventText(event, names.Fable)}</li>
+                ))}
+              </ol>
+            ) : <p>{data.events ? "No new events in this read." : "Event details are missing from this read."}</p>}
+          </details>
+        </div>
+        <footer className={styles.notes}>
+          <p>
+            GitHub re-reads the floor after shared tests finish and when the main
+            branch changes. Its timer can run between changes. This page checks for
+            a new floor once a minute while visible. All times are Pacific.
           </p>
-        </details>
-        <details className={styles.eventLog}>
-          <summary className={styles.summary}>
-            <ChevronRight size={13} aria-hidden="true" />
-            {livePlaying && !replay.session ? `${livePlaying.event.line} · ${eventText(livePlaying.event, names.Fable)}` : "Events from the last read"}
-            {data.events && <span className={styles.sectionNote}>{data.events.length}</span>}
-          </summary>
-          {data.events?.length ? (
-            <ol>
-              {data.events.map((event) => (
-                <li key={event.id}>{time(event.at)} PT · {event.line} · {eventText(event, names.Fable)}</li>
-              ))}
-            </ol>
-          ) : <p>{data.events ? "No new events in this read." : "Event details are missing from this read."}</p>}
-        </details>
+          {data.coverage.map((note) => (
+            <p key={note}>{note}</p>
+          ))}
+          <details>
+            <summary>About this floor</summary>
+            <p>
+              {data.model_usage?.day === today
+                ? `${data.model_usage.calls} of 200 model calls made today.`
+                : "Today’s model call count is missing."}
+            </p>
+            <p>
+              Open changes include drafts. A change stays at the earlier station
+              whenever the evidence is incomplete.
+            </p>
+            <p>
+              Jam times begin and end with observed updates. A quiet page can cross
+              a waiting-time threshold between updates.
+            </p>
+            <p>The TestFlight number comes from a build report matched to a successful build on the main branch.</p>
+          </details>
+        </footer>
       </div>
-      <footer className={styles.notes}>
-        <p>
-          GitHub re-reads the floor after shared tests finish and when the main
-          branch changes. Its timer can run between changes. This page checks for
-          a new floor once a minute while visible. All times are Pacific.
-        </p>
-        {data.coverage.map((note) => (
-          <p key={note}>{note}</p>
-        ))}
-        <details>
-          <summary>About this floor</summary>
-          <p>
-            {data.model_usage?.day === today
-              ? `${data.model_usage.calls} of 200 model calls made today.`
-              : "Today’s model call count is missing."}
-          </p>
-          <p>
-            Open changes include drafts. A change stays at the earlier station
-            whenever the evidence is incomplete.
-          </p>
-          <p>
-            Jam times begin and end with observed updates. A quiet page can cross
-            a waiting-time threshold between updates.
-          </p>
-          <p>The TestFlight number comes from a build report matched to a successful build on the main branch.</p>
-        </details>
-      </footer>
     </article>
   );
 }
