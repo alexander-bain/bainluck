@@ -17,10 +17,14 @@ A casual fan. Someone who watches the Super Bowl and the Oscars, knows Taylor Sw
 
 ## What makes a subject good
 
-- **A name the player knows without looking it up.** The Yankees, Zendaya, the Oscars for best picture, SpaceX. Not a tournament only fans of that sport know by name, not a contestant on this season of a talent show, not a company's ticker.
-- **Something a person can reason about.** The player should be able to get somewhere from what they know of the world. "Chicago gets more than four inches of snow in December" can be reasoned about. One slice of a count ("posts between 340 and 359 times this week") cannot, and is never a card. A threshold is fine; a slice is not.
+- **A subject a casual American fan knows without looking it up.** The Yankees, Zendaya, the Oscars for best picture, SpaceX. Not a tournament only fans of that sport know by name, not a company's ticker. Out: reality-show contestants, K-pop groups, foreign politicians and central banks, Eurovision entries, esports and gaming.
+- **A story, not a market read aloud.** "Team X wins the title", by itself, is the most common so-so card. A sports card needs a hook: a star, a record, a first, a comeback, a group of teams taken together, or two markets set against each other.
+- **Soccer:** a global star's story may be a card; team and league results are not.
+- **Something a person can reason about.** The player should be able to get somewhere from what they know of the world. "Chicago gets more than four inches of snow in December" can be reasoned about. One slice of a count ("posts between 340 and 359 times this week") cannot, and is never a card. A threshold is fine; a slice is not. **A card about a count says how many have happened so far.**
+- **No number nobody has a feel for:** stock prices, yields, benchmark scores, usage counts.
+- **Never one rung of a ladder, and never a 2nd or 3rd place finish.** Use "17 or more", or "wins".
 - **A number worth guessing.** The best cards are the ones where a confident hunch is wrong. A card at 97 has nothing to guess.
-- **Left out, always:** wars, ceasefires and attacks; elections, nominations and people who hold political office; criminal charges and trials; deaths, illness and disasters; esports; which place a contestant finishes in; interest-rate decisions and economic releases. If a market is about one of these in other words, it is still left out.
+- **Left out, always:** wars, ceasefires and attacks; elections, nominations and people who hold political office; criminal charges and trials; deaths, illness and disasters; esports, gaming and Eurovision entries; reality-show contestants and K-pop groups; foreign politicians and central banks; which place a contestant finishes in (2nd or 3rd place); interest-rate decisions and economic releases. If a market is about one of these in other words, it is still left out.
 
 ## The statement
 
