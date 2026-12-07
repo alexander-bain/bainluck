@@ -167,6 +167,10 @@ def build_guess_quality_table(
             "roast_good": max(0, int(_row_field(r_row, "roast_good", 0) or 0)),
             "roast_funny": max(0, int(_row_field(r_row, "roast_funny", 0) or 0)),
             "roast_too_good": max(0, int(_row_field(r_row, "roast_too_good", 0) or 0)),
+            "down_unknown_subject": max(0, int(_row_field(r_row, "down_unknown_subject", 0) or 0)),
+            "down_too_obvious": max(0, int(_row_field(r_row, "down_too_obvious", 0) or 0)),
+            "down_confusing": max(0, int(_row_field(r_row, "down_confusing", 0) or 0)),
+            "down_not_interesting": max(0, int(_row_field(r_row, "down_not_interesting", 0) or 0)),
         }
 
     candidate_days = {
@@ -190,6 +194,10 @@ def build_guess_quality_table(
     agg_slider_total = 0
     agg_card_up = 0
     agg_card_down = 0
+    agg_down_unknown_subject = 0
+    agg_down_too_obvious = 0
+    agg_down_confusing = 0
+    agg_down_not_interesting = 0
     agg_roast_no = 0
     agg_roast_okay = 0
     agg_roast_good = 0
@@ -366,6 +374,10 @@ def build_guess_quality_table(
                     "within_10_share": _share(c_within10, c_slider_total),
                     "card_up": int(c_ratings.get("card_up", 0)),
                     "card_down": int(c_ratings.get("card_down", 0)),
+                    "down_unknown_subject": int(c_ratings.get("down_unknown_subject", 0)),
+                    "down_too_obvious": int(c_ratings.get("down_too_obvious", 0)),
+                    "down_confusing": int(c_ratings.get("down_confusing", 0)),
+                    "down_not_interesting": int(c_ratings.get("down_not_interesting", 0)),
                     "roast_no": c_roast_no,
                     "roast_okay": c_roast_okay,
                     "roast_good": c_roast_good,
@@ -386,6 +398,10 @@ def build_guess_quality_table(
 
         day_card_up = sum(c["card_up"] for c in day_ratings.values())
         day_card_down = sum(c["card_down"] for c in day_ratings.values())
+        day_down_unknown_subject = sum(c["down_unknown_subject"] for c in day_ratings.values())
+        day_down_too_obvious = sum(c["down_too_obvious"] for c in day_ratings.values())
+        day_down_confusing = sum(c["down_confusing"] for c in day_ratings.values())
+        day_down_not_interesting = sum(c["down_not_interesting"] for c in day_ratings.values())
         day_roast_no = sum(c["roast_no"] for c in day_ratings.values())
         day_roast_okay = sum(c["roast_okay"] for c in day_ratings.values())
         day_roast_good = sum(c["roast_good"] for c in day_ratings.values())
@@ -406,6 +422,10 @@ def build_guess_quality_table(
         agg_slider_total += day_slider_total
         agg_card_up += day_card_up
         agg_card_down += day_card_down
+        agg_down_unknown_subject += day_down_unknown_subject
+        agg_down_too_obvious += day_down_too_obvious
+        agg_down_confusing += day_down_confusing
+        agg_down_not_interesting += day_down_not_interesting
         agg_roast_no += day_roast_no
         agg_roast_okay += day_roast_okay
         agg_roast_good += day_roast_good
@@ -440,6 +460,10 @@ def build_guess_quality_table(
                     "card_up": day_card_up,
                     "card_down": day_card_down,
                     "card_up_share": _share(day_card_up, day_card_up + day_card_down),
+                    "down_unknown_subject": day_down_unknown_subject,
+                    "down_too_obvious": day_down_too_obvious,
+                    "down_confusing": day_down_confusing,
+                    "down_not_interesting": day_down_not_interesting,
                     "roast_no": day_roast_no,
                     "roast_okay": day_roast_okay,
                     "roast_good": day_roast_good,
@@ -471,6 +495,10 @@ def build_guess_quality_table(
             "card_up": agg_card_up,
             "card_down": agg_card_down,
             "card_up_share": _share(agg_card_up, agg_card_up + agg_card_down),
+            "down_unknown_subject": agg_down_unknown_subject,
+            "down_too_obvious": agg_down_too_obvious,
+            "down_confusing": agg_down_confusing,
+            "down_not_interesting": agg_down_not_interesting,
             "roast_no": agg_roast_no,
             "roast_okay": agg_roast_okay,
             "roast_good": agg_roast_good,
