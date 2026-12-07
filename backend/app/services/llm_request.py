@@ -46,6 +46,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 from app.services.llm_models import (
+    _UNSET,
     MODELS,
     chat_request_kwargs,
     cost_upper_bound_usd,
@@ -418,6 +419,7 @@ def complete_chat_detailed(
     job_budget: Optional[JobBudget] = None,
     today: Optional[date] = None,
     stream: bool = False,
+    effort_override: Any = _UNSET,
     **extra: Any,
 ) -> ChatResult:
     """Send one Chat Completions request for ``task`` under every bound above.
@@ -430,7 +432,13 @@ def complete_chat_detailed(
     # Refuse an unregistered task or unpriced model before waiting for a slot.
     # The request is built again per attempt below, on that attempt's day.
     cost_upper_bound_usd(
-        chat_request_kwargs(task, max_output_tokens=max_output_tokens, temperature=temperature, today=today)["model"],
+        chat_request_kwargs(
+            task,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+            today=today,
+            effort_override=effort_override,
+        )["model"],
         messages, max_output_tokens,
     )
     cap = daily_budget_micros()
@@ -448,7 +456,11 @@ def complete_chat_detailed(
             # keeps the day it booked, so its settlement lands where it was taken.
             day = today or _utc_now().date()
             request = chat_request_kwargs(
-                task, max_output_tokens=max_output_tokens, temperature=temperature, today=day
+                task,
+                max_output_tokens=max_output_tokens,
+                temperature=temperature,
+                today=day,
+                effort_override=effort_override,
             )
             model = request["model"]
             provider = MODELS[model].provider
