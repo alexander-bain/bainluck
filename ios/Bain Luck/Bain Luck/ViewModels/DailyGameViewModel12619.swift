@@ -80,6 +80,7 @@ final class DailyGameViewModel12619: ObservableObject {
     private var backTomorrowTask: Task<Void, Never>?
     private var isLoadingInFlight: Bool = false
     private var lastAttemptedDayPT: String?
+    private let initialTodayDayPT: String
 
     init(
         loader: (@Sendable () async throws -> DailyGameEdition12619)? = nil,
@@ -89,6 +90,7 @@ final class DailyGameViewModel12619: ObservableObject {
         runClockLoop: Bool = true,
         todayDayPT: String = DailyGameBadge625A.pacificDayString()
     ) {
+        self.initialTodayDayPT = todayDayPT
         self.loader = loader ?? { try await APIClient.shared.fetchDailyGameToday12619() }
         self.tracker = tracker
         self.funnel = funnel
@@ -176,7 +178,7 @@ final class DailyGameViewModel12619: ObservableObject {
 
     /// Consecutive Pacific-day streak reported by the device tracker for reminders.
     var currentStreak: Int {
-        let dayPT = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? DailyGameBadge625A.pacificDayString()
+        let dayPT = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? initialTodayDayPT
         return tracker.currentStreak(on: dayPT)
     }
 

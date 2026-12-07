@@ -24,6 +24,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption) private var badgeHorizontalPadding: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var badgeVerticalPadding: CGFloat = 4
 
@@ -265,7 +266,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
             .accessibilityIdentifier(accessibilityId)
         } else {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: reduceMotion) {
                     scrollProxy.scrollTo("playDoorSignIn14973", anchor: .bottom)
                 }
             } label: {
