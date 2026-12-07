@@ -2182,7 +2182,7 @@ jobs:
     - name: "#15024 signed-in game sync idempotency, Rule 2 carry-in, and isolation (real Postgres)"
       id: db_15024_guess_user_games_sync_pg
       if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
-      run: bash ../.github/scripts/run-pg-junit-gate.sh --label guesssync15024 --junit /tmp/guesssync15024-junit.xml --log /tmp/guesssync15024.txt --expected 1 -- tests/integration/test_guess_user_games_sync_15024_pg.py -v -rs -p no:cacheprovider
+      run: bash ../.github/scripts/run-pg-junit-gate.sh --label guesssync15024 --junit /tmp/guesssync15024-junit.xml --log /tmp/guesssync15024.txt --expected 2 -- tests/integration/test_guess_user_games_sync_15024_pg.py -v -rs -p no:cacheprovider
 
     - name: "#12252 shared tail \u2014 upload this attempt's 55-A retries for the flake sentinel"
       id: db_flaky_retries_upload
