@@ -605,3 +605,192 @@ def test_levels_mode_notes_encrypted_advisor_when_no_plaintext_blocks(monkeypatc
     assert report["rows"][0]["advisor_notes"] == []
     assert "encrypted" in str(report["rows"][0]["advisor_notes_note"])
     assert "advisor_notes=encrypted" in output
+    assert "stopped_reason=" in output
+
+
+def test_advisor_hold_bounds_executor_full_output_and_settles_under_hold():
+    from app.services.llm_models import MODELS, prompt_tokens_upper_bound
+    from app.services.llm_request import _call_upper_bound_usd
+
+    msgs = [{"role": "user", "content": "X" * 3000}]
+    max_out = 64_000
+    adv_max_tok = 2_048
+    max_uses = 2
+    tools = [
+        {
+            "type": "advisor_20260301",
+            "name": "advisor",
+            "model": STRONGEST_MODEL,
+            "max_uses": max_uses,
+            "max_tokens": adv_max_tok,
+        }
+    ]
+    extra = {"tools": tools, "extra_headers": {"anthropic-beta": "advisor-tool-2026-03-01"}}
+    hold = _call_upper_bound_usd(CLAUDE_SONNET_MODEL, msgs, max_out, extra)
+
+    p_bound = prompt_tokens_upper_bound(msgs)
+    adv_spec = MODELS[STRONGEST_MODEL]
+    exec_spec = MODELS[CLAUDE_SONNET_MODEL]
+    # Exact stand-in settlement where each advisor call reads prompt + full 64k executor output and writes full adv_max_tok.
+    worst_settled = (
+        (p_bound * exec_spec.input_per_m + max_out * exec_spec.output_per_m) / 1_000_000
+        + max_uses * (((p_bound + max_out) * adv_spec.input_per_m + adv_max_tok * adv_spec.output_per_m) / 1_000_000)
+    )
+    assert hold >= worst_settled - 1e-12
+
+    budget = JobBudget(hold + 1e-6)
+    def _create(**kwargs):
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text='{"plan": {"easy": [], "medium": [], "hard": []}}')],
+            usage=SimpleNamespace(
+                input_tokens=p_bound,
+                output_tokens=max_out,
+                iterations=[
+                    {"type": "advisor_message", "input_tokens": p_bound + max_out, "output_tokens": adv_max_tok}
+                    for _ in range(max_uses)
+                ],
+            ),
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_create))
+    res = complete_chat_detailed(
+        "guess_daily_writer",
+        client,
+        messages=msgs,
+        max_output_tokens=max_out,
+        temperature=0.0,
+        job_budget=budget,
+        today=date(2025, 6, 15),
+        model_override=CLAUDE_SONNET_MODEL,
+        effort_override=None,
+        **extra,
+    )
+    assert res.cost_usd is not None and res.cost_usd <= hold + 1e-9
+
+
+def test_eval_run_ledger_overrides_ambient_env_stops_and_restores(monkeypatch):
+    import os
+    from app.services import llm_request
+
+    monkeypatch.setenv(llm_request.DAILY_BUDGET_ENV, "9999.0")
+    monkeypatch.setenv(llm_request.CARD_WRITER_BUDGET_ENV, "9999.0")
+
+    state = runner._enter_eval_run_ledger(runner.AGREEMENT_RUN_STOP)
+    try:
+        assert os.environ[llm_request.DAILY_BUDGET_ENV] == str(runner.AGREEMENT_RUN_STOP)
+        assert os.environ[llm_request.CARD_WRITER_BUDGET_ENV] == str(runner.AGREEMENT_RUN_STOP)
+        assert llm_request.daily_budget_micros_for_task("guess_daily_second_look") == int(round(runner.AGREEMENT_RUN_STOP * 1_000_000))
+        assert llm_request.daily_budget_micros_for_task("guess_daily_writer") == int(round(runner.AGREEMENT_RUN_STOP * 1_000_000))
+    finally:
+        runner._exit_eval_run_ledger(state)
+
+    assert os.environ[llm_request.DAILY_BUDGET_ENV] == "9999.0"
+    assert os.environ[llm_request.CARD_WRITER_BUDGET_ENV] == "9999.0"
+
+
+def test_agreement_dynamic_sizing_stops_fail_closed_and_preflight_checks(tmp_path):
+    ratings_file = tmp_path / "r2.json"
+    rows_data = [
+        {
+            "h": f"{idx}123456789abcdef"[:16],
+            "v": "good",
+            "why": [],
+            "card": {"kind": "side", "prompt": f"Event {idx} in 2025", "short": f"E{idx}", "context": "Fact 2025."},
+        }
+        for idx in range(3)
+    ]
+    ratings_file.write_text(json.dumps({"rows": rows_data}), encoding="utf-8")
+
+    # 1) Unparseable / truncated first judge answer fails preflight in 1 call and exits 1.
+    calls_preflight = {"n": 0}
+
+    def _trunc_create(**kwargs):
+        calls_preflight["n"] += 1
+        return SimpleNamespace(
+            stop_reason="max_tokens",
+            content=[SimpleNamespace(type="text", text="{broken")],
+            usage=SimpleNamespace(input_tokens=111, output_tokens=2048),
+        )
+
+    rc_pf, rep_pf, out_pf = runner.run_agreement_mode(
+        client=SimpleNamespace(messages=SimpleNamespace(create=_trunc_create)),
+        call_day=date(2025, 6, 15),
+        ratings_path=ratings_file,
+        gold={},
+    )
+    assert rc_pf == 1
+    assert calls_preflight["n"] == 1
+    assert rep_pf["preflight_failed"] is True
+    assert "eval_judge_preflight_failed" in out_pf
+    assert "input_tokens=111" in out_pf and "output_tokens=2048" in out_pf
+
+    # 2) Dynamic sizing prints max_calls & max_tokens; stopping early on call_cap prints stopped=... and exits 1.
+    def _ok_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps({q: {"yes": True, "reason": "ok"} for q in up["questions"]}))],
+            usage=SimpleNamespace(input_tokens=100, output_tokens=20),
+        )
+
+    rc_cap, rep_cap, out_cap = runner.run_agreement_mode(
+        client=SimpleNamespace(messages=SimpleNamespace(create=_ok_create)),
+        call_day=date(2025, 6, 15),
+        ratings_path=ratings_file,
+        gold={},
+        max_calls=2,
+    )
+    assert rc_cap == 1
+    assert rep_cap["stopped"] == "call_cap"
+    assert "max_calls=2" in out_cap and "max_tokens=" in out_cap
+    assert "stopped=call_cap judged=2 of 3" in out_cap
+
+    # 3) Zero rows reaching 80% judged exits 1 (even if not stopped by cap).
+    def _not_judged_except_first(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if "Event 0" in up["card"]["prompt"]:
+            ans = {q: {"yes": True, "reason": "ok"} for q in up["questions"]}
+        else:
+            ans = {q: {"yes": "not_judged", "reason": "unknown"} for q in up["questions"]}
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps(ans))],
+            usage=SimpleNamespace(input_tokens=100, output_tokens=20),
+        )
+
+    rc_low, _, out_low = runner.run_agreement_mode(
+        client=SimpleNamespace(messages=SimpleNamespace(create=_not_judged_except_first)),
+        call_day=date(2025, 6, 15),
+        ratings_path=ratings_file,
+        gold={},
+    )
+    assert rc_low == 1
+    assert "eval_agreement_no_row_reached_80_percent" in out_low
+
+    # 4) Levels mode preflight judge fails before level 1 starts.
+    lvl_calls = {"n": 0}
+
+    def _lvl_trunc_judge(**kwargs):
+        lvl_calls["n"] += 1
+        return SimpleNamespace(
+            stop_reason="max_tokens",
+            content=[SimpleNamespace(type="text", text="")],
+            usage=SimpleNamespace(input_tokens=90, output_tokens=2048),
+        )
+
+    mini_pool = {
+        "target_day": "2025-06-16",
+        "candidates": [
+            {"id": 1, "t": "Sports", "cat": "basketball", "q": "Team A wins 2025 title?", "end": "2025-07-15", "o": [["Yes", 60], ["No", 40]]}
+        ],
+    }
+    rc_lpf, rep_lpf, out_lpf = runner.run_levels_mode(
+        mini_pool,
+        client=SimpleNamespace(messages=SimpleNamespace(create=_lvl_trunc_judge)),
+        call_day=date(2025, 6, 15),
+    )
+    assert rc_lpf == 1
+    assert lvl_calls["n"] == 1
+    assert rep_lpf["preflight_failed"] is True
+    assert "eval_judge_preflight_failed mode=levels" in out_lpf

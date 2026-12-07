@@ -46,6 +46,7 @@ from app.services.llm_models import (  # noqa: E402
     STRONGEST_MODEL,
     _UNSET,
     extract_advisor_iteration_tokens,
+    prompt_tokens_upper_bound,
     resolve_model,
 )
 from app.services.llm_request import (  # noqa: E402
@@ -312,15 +313,13 @@ def _format_writer_call_line(
 
 
 def _enter_eval_run_ledger(run_stop_usd: float) -> tuple[Any, Optional[str], Optional[str]]:
-    """Install an in-memory budget ledger bounded for one eval run (never touches Redis)."""
+    """Install an in-memory budget ledger and force BOTH env caps to ``run_stop_usd`` for this run."""
     prior_ledger = llm_request._ledger
     prior_daily_env = os.environ.get(llm_request.DAILY_BUDGET_ENV)
     prior_writer_env = os.environ.get(llm_request.CARD_WRITER_BUDGET_ENV)
     set_ledger(MemoryBudgetLedger())
-    if prior_daily_env is None:
-        os.environ[llm_request.DAILY_BUDGET_ENV] = str(run_stop_usd)
-    if prior_writer_env is None:
-        os.environ[llm_request.CARD_WRITER_BUDGET_ENV] = str(run_stop_usd)
+    os.environ[llm_request.DAILY_BUDGET_ENV] = str(run_stop_usd)
+    os.environ[llm_request.CARD_WRITER_BUDGET_ENV] = str(run_stop_usd)
     return prior_ledger, prior_daily_env, prior_writer_env
 
 
@@ -328,8 +327,12 @@ def _exit_eval_run_ledger(state: tuple[Any, Optional[str], Optional[str]]) -> No
     prior_ledger, prior_daily_env, prior_writer_env = state
     if prior_daily_env is None:
         os.environ.pop(llm_request.DAILY_BUDGET_ENV, None)
+    else:
+        os.environ[llm_request.DAILY_BUDGET_ENV] = prior_daily_env
     if prior_writer_env is None:
         os.environ.pop(llm_request.CARD_WRITER_BUDGET_ENV, None)
+    else:
+        os.environ[llm_request.CARD_WRITER_BUDGET_ENV] = prior_writer_env
     set_ledger(prior_ledger)
 
 
@@ -697,6 +700,11 @@ class AnthropicCardJudgeClient:
     output_tokens: int = 0
     elapsed_seconds: float = 0.0
     last_model: Optional[str] = None
+    last_stop_reason: str = "unknown"
+    last_truncated: bool = False
+    last_input_tokens: int = 0
+    last_output_tokens: int = 0
+    last_parsed_ok: bool = False
     _budget: JobBudget = field(default_factory=lambda: JobBudget(gw.MAX_WRITER_COST_USD_PER_NIGHT))
 
     @property
@@ -709,6 +717,27 @@ class AnthropicCardJudgeClient:
             today=self.call_day,
             model_override=self.model_override,
         )
+
+    @staticmethod
+    def build_agreement_payload(
+        *,
+        card: Mapping[str, Any],
+        questions: Mapping[str, Mapping[str, str]],
+        markets: Sequence[Mapping[str, Any]] = (),
+        step: str = "side",
+        day: str = "",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "day": day,
+            "step": step,
+            "card": {k: card[k] for k in CARD_FIELDS if k in card},
+            "questions": questions,
+            "markets": list(markets),
+            "facts": [],
+        }
+        if not markets:
+            payload["evidence_note"] = "Card alone; no archived market record is attached."
+        return payload
 
     def _call_raw(self, prompt: str, payload: Mapping[str, Any]) -> object:
         if self.calls >= self.max_calls:
@@ -738,10 +767,15 @@ class AnthropicCardJudgeClient:
         self.calls += 1
         p_tok, c_tok = gw._extract_usage_tokens(res.response)
         adv_in, adv_out = extract_advisor_iteration_tokens(getattr(res.response, "usage", None))
-        self.input_tokens += p_tok + adv_in
-        self.output_tokens += c_tok + adv_out
+        self.last_input_tokens = p_tok + adv_in
+        self.last_output_tokens = c_tok + adv_out
+        self.input_tokens += self.last_input_tokens
+        self.output_tokens += self.last_output_tokens
+        self.last_stop_reason = gw._response_stop_reason(res.response) or "unknown"
+        self.last_truncated = gw._is_response_truncated(res.response)
         text = gw._extract_response_text(res.response)
         parsed = gw._extract_json_payload(text)
+        self.last_parsed_ok = isinstance(parsed, Mapping) and bool(parsed)
         return parsed if isinstance(parsed, Mapping) else {}
 
     def judge(self, prompt: str, payload: Mapping[str, Any]) -> object:
@@ -764,16 +798,13 @@ class AnthropicCardJudgeClient:
         day: str = "",
     ) -> dict[str, Optional[bool]]:
         """Judge one archived card allowing ``True`` / ``False`` / ``None`` (``Not judged``)."""
-        payload: dict[str, Any] = {
-            "day": day,
-            "step": step,
-            "card": {k: card[k] for k in CARD_FIELDS if k in card},
-            "questions": questions,
-            "markets": list(markets),
-            "facts": [],
-        }
-        if not markets:
-            payload["evidence_note"] = "Card alone; no archived market record is attached."
+        payload = self.build_agreement_payload(
+            card=card,
+            questions=questions,
+            markets=markets,
+            step=step,
+            day=day,
+        )
         raw = self._call_raw(rubric_prompt, payload)
         inner = raw.get("answers") if isinstance(raw, Mapping) and isinstance(raw.get("answers"), Mapping) else raw
         parsed: dict[str, Optional[bool]] = {}
@@ -1143,8 +1174,8 @@ def run_agreement_mode(
     gold: Optional[Mapping[str, Any]] = None,
     schedule_path: Optional[Path] = None,
     rodeo_path: Optional[Path] = None,
-    max_calls: int = _DEFAULT_AGREEMENT_MAX_CALLS,
-    max_tokens: int = _DEFAULT_AGREEMENT_MAX_TOKENS,
+    max_calls: Optional[int] = None,
+    max_tokens: Optional[int] = None,
 ) -> tuple[int, dict[str, Any], str]:
     """Judge archived owner-rated cards (0-9 tuning, a-f held out) & Checker cases (Call 195)."""
     anth_client = client if client is not None else _build_anthropic_client()
@@ -1178,115 +1209,214 @@ def run_agreement_mode(
         owner_questions = list(rubric.questions.keys())[:4]
     owner_q_map = {q: rubric.questions[q] for q in owner_questions if q in rubric.questions}
 
+    seen_hashes: set[str] = set()
+    owner_work: list[dict[str, Any]] = []
+    for row in owner_rows:
+        h = str(row.get("h") or "").strip().lower()
+        card_rec: Optional[Mapping[str, Any]] = None
+        if isinstance(row.get("card"), Mapping):
+            card_rec = row["card"]
+            if not h:
+                h = _normalized_statement_hash(str(card_rec.get("prompt") or ""))
+        elif h and h in archived_by_hash:
+            card_rec = archived_by_hash[h]["card"]
+        if not h or card_rec is None or h in seen_hashes:
+            continue
+        seen_hashes.add(h)
+        expected = _owner_row_expected_labels(row, owner_questions)
+        if not expected:
+            continue
+        owner_work.append(
+            {
+                "kind": "owner",
+                "id": h,
+                "h": h,
+                "card": card_rec,
+                "questions": owner_q_map,
+                "markets": (),
+                "day": str(row.get("day") or ""),
+                "expected": expected,
+            }
+        )
+
+    checker_cases = _collect_checker_entries(
+        gold_data,
+        archived_by_hash,
+        rubric.questions,
+        archived_by_day_id=archived_by_day_id,
+    )
+    checker_questions = sorted(
+        {
+            str(q)
+            for c in checker_cases
+            for q in c["expected"].keys()
+            if str(q) in rubric.questions
+        }
+    )
+    checker_work: list[dict[str, Any]] = []
+    for case in checker_cases:
+        c_expected = dict(case["expected"])
+        if not c_expected:
+            continue
+        case_markets = case.get("markets") if isinstance(case.get("markets"), Sequence) else ()
+        q_subset = {q: rubric.questions[q] for q in c_expected if q in rubric.questions}
+        checker_work.append(
+            {
+                "kind": "checker",
+                "id": str(case.get("id") or ""),
+                "card": case["card"],
+                "questions": q_subset,
+                "markets": case_markets,
+                "day": str(case.get("day") or ""),
+                "expected": c_expected,
+            }
+        )
+
+    work_items = owner_work + checker_work
+    cards_planned = len(work_items)
+    if cards_planned == 0:
+        return 1, {"calls": 0, "cards_planned": 0}, "eval_agreement cards_planned=0 (failed closed)"
+
+    judge_output_room = 2048
+    sized_tokens = 0
+    for item in work_items:
+        payload = AnthropicCardJudgeClient.build_agreement_payload(
+            card=item["card"],
+            questions=item["questions"],
+            markets=item["markets"],
+            step=str(item["card"].get("kind") or "side"),
+            day=item["day"],
+        )
+        sized_tokens += (
+            prompt_tokens_upper_bound(
+                [
+                    {"role": "system", "content": rubric.prompt},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=True, separators=(",", ":"))},
+                ]
+            )
+            + judge_output_room
+        )
+
+    effective_max_calls = int(max_calls) if max_calls is not None else cards_planned
+    effective_max_tokens = int(max_tokens) if max_tokens is not None else max(1, sized_tokens)
+
     ledger_state = _enter_eval_run_ledger(AGREEMENT_RUN_STOP)
 
     judge_adapter = AnthropicCardJudgeClient(
         client=anth_client,
         call_day=today_date,
-        max_calls=max_calls,
-        max_tokens=max_tokens,
+        max_calls=effective_max_calls,
+        max_tokens=effective_max_tokens,
+        max_output_tokens=judge_output_room,
         _budget=JobBudget(AGREEMENT_RUN_STOP),
     )
 
     try:
         tuning_pairs: dict[str, list[tuple[bool, Optional[bool]]]] = {q: [] for q in owner_questions}
         held_out_pairs: dict[str, list[tuple[bool, Optional[bool]]]] = {q: [] for q in owner_questions}
-        seen_hashes: set[str] = set()
-        owner_judged_cards = 0
-        owner_attempted = 0
-        owner_errors = 0
-
-        for row in owner_rows:
-            h = str(row.get("h") or "").strip().lower()
-            card_rec: Optional[Mapping[str, Any]] = None
-            if isinstance(row.get("card"), Mapping):
-                card_rec = row["card"]
-                if not h:
-                    h = _normalized_statement_hash(str(card_rec.get("prompt") or ""))
-            elif h and h in archived_by_hash:
-                card_rec = archived_by_hash[h]["card"]
-            if not h or card_rec is None or h in seen_hashes:
-                continue
-            seen_hashes.add(h)
-            expected = _owner_row_expected_labels(row, owner_questions)
-            if not expected:
-                continue
-            owner_attempted += 1
-            try:
-                ans = judge_adapter.judge_agreement(
-                    rubric.prompt,
-                    card=card_rec,
-                    questions=owner_q_map,
-                    markets=(),
-                    card_id=h,
-                    step=str(card_rec.get("kind") or "side"),
-                    day=str(row.get("day") or ""),
-                )
-            except Exception as exc:
-                if "cap_reached" in str(exc) or isinstance(exc, LLMCallRefused):
-                    break
-                owner_errors += 1
-                logger.warning("eval_agreement_owner_error card=%s err=%s", h, type(exc).__name__)
-                continue
-            owner_judged_cards += 1
-            bucket = tuning_pairs if (h[0] in "0123456789") else held_out_pairs
-            for q in owner_questions:
-                if q in expected:
-                    bucket[q].append((expected[q], ans.get(q)))
-
-        checker_cases = _collect_checker_entries(
-            gold_data,
-            archived_by_hash,
-            rubric.questions,
-            archived_by_day_id=archived_by_day_id,
-        )
-        checker_questions = sorted(
-            {
-                str(q)
-                for c in checker_cases
-                for q in c["expected"].keys()
-                if str(q) in rubric.questions
-            }
-        )
         checker_pairs: dict[str, list[tuple[bool, Optional[bool]]]] = {q: [] for q in checker_questions}
+        owner_judged_cards = 0
         checker_judged_cards = 0
+        owner_attempted = 0
         checker_attempted = 0
+        owner_errors = 0
         checker_errors = 0
-        for case in checker_cases:
-            c_expected = dict(case["expected"])
-            if not c_expected:
-                continue
-            checker_attempted += 1
-            case_markets = case.get("markets") if isinstance(case.get("markets"), Sequence) else ()
-            q_subset = {q: rubric.questions[q] for q in c_expected if q in rubric.questions}
+        stopped_which: Optional[str] = None
+        preflight_checked = False
+
+        for item in work_items:
+            if item["kind"] == "owner":
+                owner_attempted += 1
+            else:
+                checker_attempted += 1
             try:
                 ans = judge_adapter.judge_agreement(
                     rubric.prompt,
-                    card=case["card"],
-                    questions=q_subset,
-                    markets=case_markets,
-                    card_id=str(case.get("id") or ""),
-                    step=str(case["card"].get("kind") or "side"),
-                    day=str(case.get("day") or ""),
+                    card=item["card"],
+                    questions=item["questions"],
+                    markets=item["markets"],
+                    card_id=item["id"],
+                    step=str(item["card"].get("kind") or "side"),
+                    day=item["day"],
                 )
             except Exception as exc:
-                if "cap_reached" in str(exc) or isinstance(exc, LLMCallRefused):
+                if not preflight_checked:
+                    fail_line = (
+                        f"eval_judge_preflight_failed mode=agreement "
+                        f"stop_reason={type(exc).__name__} input_tokens=0 output_tokens=0"
+                    )
+                    return 1, {"mode": "agreement", "preflight_failed": True, "calls": judge_adapter.calls}, fail_line
+                err_txt = str(exc)
+                if "call_cap" in err_txt:
+                    stopped_which = "call_cap"
                     break
-                checker_errors += 1
-                logger.warning("eval_agreement_checker_error card=%s err=%s", case.get("id"), type(exc).__name__)
+                if "token_cap" in err_txt or "cap_reached" in err_txt:
+                    stopped_which = "token_cap"
+                    break
+                if isinstance(exc, LLMCallRefused):
+                    stopped_which = exc.__class__.__name__
+                    break
+                if item["kind"] == "owner":
+                    owner_errors += 1
+                else:
+                    checker_errors += 1
+                logger.warning("eval_agreement_error kind=%s id=%s err=%s", item["kind"], item["id"], type(exc).__name__)
                 continue
-            checker_judged_cards += 1
-            for q, exp_val in c_expected.items():
-                checker_pairs[q].append((exp_val, ans.get(q)))
+
+            if not preflight_checked:
+                preflight_checked = True
+                if judge_adapter.last_truncated or not judge_adapter.last_parsed_ok:
+                    fail_line = (
+                        f"eval_judge_preflight_failed mode=agreement "
+                        f"stop_reason={judge_adapter.last_stop_reason} "
+                        f"input_tokens={judge_adapter.last_input_tokens} "
+                        f"output_tokens={judge_adapter.last_output_tokens}"
+                    )
+                    return (
+                        1,
+                        {
+                            "mode": "agreement",
+                            "preflight_failed": True,
+                            "stop_reason": judge_adapter.last_stop_reason,
+                            "input_tokens": judge_adapter.last_input_tokens,
+                            "output_tokens": judge_adapter.last_output_tokens,
+                            "calls": judge_adapter.calls,
+                        },
+                        fail_line,
+                    )
+
+            if item["kind"] == "owner":
+                owner_judged_cards += 1
+                bucket = tuning_pairs if (item["h"][0] in "0123456789") else held_out_pairs
+                for q in owner_questions:
+                    if q in item["expected"]:
+                        bucket[q].append((item["expected"][q], ans.get(q)))
+            else:
+                checker_judged_cards += 1
+                for q, exp_val in item["expected"].items():
+                    checker_pairs[q].append((exp_val, ans.get(q)))
 
         cards_attempted = owner_attempted + checker_attempted
+        judged_done = owner_judged_cards + checker_judged_cards
         judge_errors = owner_errors + checker_errors
         too_many_errors = cards_attempted > 0 and (judge_errors * 10 > cards_attempted)
 
-        if judge_adapter.calls == 0 and judge_errors == 0:
+        if judge_adapter.calls == 0 and judge_errors == 0 and stopped_which is None:
             return 1, {"calls": 0, "judge_errors": 0}, "eval_agreement calls=0 (failed closed)"
 
         judge_model_used = judge_adapter.resolved_model()
+        owner_tuning_report = {q: _tally_question_agreement(tuning_pairs[q]) for q in owner_questions}
+        owner_held_out_report = {q: _tally_question_agreement(held_out_pairs[q]) for q in owner_questions}
+        checker_report = {q: _tally_question_agreement(checker_pairs[q]) for q in checker_questions}
+        all_rows = (
+            list(owner_tuning_report.values())
+            + list(owner_held_out_report.values())
+            + list(checker_report.values())
+        )
+        any_row_reached_80 = any(
+            row["total"] > 0 and row["judged_share"] >= _JUDGED_RATE_THRESHOLD for row in all_rows
+        )
+
         report = {
             "mode": "agreement",
             "rubric_version": rubric.version,
@@ -1294,25 +1424,30 @@ def run_agreement_mode(
             "judge_effort": judge_adapter.effort,
             "rodeo_archive_commit": _PINNED_RODEO_ARCHIVE_COMMIT if rodeo_path is None else "custom",
             "ratings_source": str(ratings_file),
+            "cards_planned": cards_planned,
             "cards_attempted": cards_attempted,
             "owner_cards_judged": owner_judged_cards,
             "checker_cards_judged": checker_judged_cards,
             "judge_errors": judge_errors,
             "owner_errors": owner_errors,
             "checker_errors": checker_errors,
+            "max_calls": effective_max_calls,
+            "max_tokens": effective_max_tokens,
+            "stopped": stopped_which,
             "calls": judge_adapter.calls,
             "input_tokens": judge_adapter.input_tokens,
             "output_tokens": judge_adapter.output_tokens,
             "seconds": round(judge_adapter.elapsed_seconds, 3),
-            "owner_tuning": {q: _tally_question_agreement(tuning_pairs[q]) for q in owner_questions},
-            "owner_held_out": {q: _tally_question_agreement(held_out_pairs[q]) for q in owner_questions},
-            "checker": {q: _tally_question_agreement(checker_pairs[q]) for q in checker_questions},
+            "owner_tuning": owner_tuning_report,
+            "owner_held_out": owner_held_out_report,
+            "checker": checker_report,
         }
         lines = [
             f"guess_eval_agreement rubric={rubric.version} judge={judge_model_used}:{judge_adapter.effort} "
             f"rodeo_commit={_PINNED_RODEO_ARCHIVE_COMMIT[:10] if rodeo_path is None else 'custom'} "
-            f"attempted={cards_attempted} owner_cards={owner_judged_cards} checker_cards={checker_judged_cards} "
-            f"judge_errors={judge_errors} calls={report['calls']} "
+            f"max_calls={effective_max_calls} max_tokens={effective_max_tokens} "
+            f"planned={cards_planned} attempted={cards_attempted} owner_cards={owner_judged_cards} "
+            f"checker_cards={checker_judged_cards} judge_errors={judge_errors} calls={report['calls']} "
             f"input_tokens={report['input_tokens']} output_tokens={report['output_tokens']} seconds={report['seconds']:.3f}"
         ]
         for q in owner_questions:
@@ -1322,6 +1457,12 @@ def run_agreement_mode(
             )
         for q in checker_questions:
             lines.append(f"  checker[{q}]: {_fmt_agreement_cell(report['checker'][q])}")
+        if stopped_which is not None:
+            lines.append(f"stopped={stopped_which} judged={judged_done} of {cards_planned}")
+            return 1, report, "\n".join(lines)
+        if not any_row_reached_80:
+            lines.append("eval_agreement_no_row_reached_80_percent")
+            return 1, report, "\n".join(lines)
         if too_many_errors or judge_adapter.calls == 0:
             lines.append(
                 f"eval_agreement_error_rate_exceeded judge_errors={judge_errors} attempted={cards_attempted}"
@@ -1434,9 +1575,60 @@ def run_levels_mode(
     ledger_state = _enter_eval_run_ledger(LEVELS_RUN_STOP)
 
     try:
+        # Lesson 524: prove one real judge answer parses cleanly within room before running level 1.
+        preflight_judge = AnthropicCardJudgeClient(
+            client=judge_client or anth_client,
+            call_day=today_date,
+            max_calls=1,
+            max_tokens=max_tokens_per_level,
+        )
+        preflight_q = dict(list(rubric.questions.items())[:2])
+        preflight_cand = candidates[0]
+        preflight_card = {
+            "kind": "side",
+            "prompt": str(preflight_cand.get("q") or "Preflight market statement"),
+            "short": str(preflight_cand.get("q") or "Preflight")[:48],
+            "context": str(preflight_cand.get("desc") or preflight_cand.get("q") or "Preflight check."),
+        }
+        try:
+            preflight_judge.judge_agreement(
+                rubric.prompt,
+                card=preflight_card,
+                questions=preflight_q,
+                markets=(),
+                card_id=str(preflight_cand.get("id") or "preflight"),
+                step="side",
+                day=target_day.isoformat(),
+            )
+        except Exception as exc:
+            fail_line = (
+                f"eval_judge_preflight_failed mode=levels "
+                f"stop_reason={type(exc).__name__} input_tokens=0 output_tokens=0"
+            )
+            return 1, {"mode": "levels", "preflight_failed": True, "calls": preflight_judge.calls}, fail_line
+        if preflight_judge.last_truncated or not preflight_judge.last_parsed_ok:
+            fail_line = (
+                f"eval_judge_preflight_failed mode=levels "
+                f"stop_reason={preflight_judge.last_stop_reason} "
+                f"input_tokens={preflight_judge.last_input_tokens} "
+                f"output_tokens={preflight_judge.last_output_tokens}"
+            )
+            return (
+                1,
+                {
+                    "mode": "levels",
+                    "preflight_failed": True,
+                    "stop_reason": preflight_judge.last_stop_reason,
+                    "input_tokens": preflight_judge.last_input_tokens,
+                    "output_tokens": preflight_judge.last_output_tokens,
+                    "calls": preflight_judge.calls,
+                },
+                fail_line,
+            )
+
         rows: list[dict[str, Any]] = []
         lines: list[str] = []
-        total_calls = 0
+        total_calls = preflight_judge.calls
 
         for spec in level_specs:
             label = str(spec["label"])
@@ -1557,6 +1749,7 @@ def run_levels_mode(
                 for qid, qr in question_rates.items()
             )
             adv_notes_part = f" advisor_notes={notes_token}" if notes_token is not None else ""
+            stopped_part = f" stopped_reason={metrics.get('stopped_reason') or 'none'}"
             lines.append(
                 f"guess_eval_level level={label} complete={'yes' if row['complete'] else 'no'} "
                 f"cards={row['cards_written']} calls={row['calls']} "
@@ -1565,6 +1758,7 @@ def run_levels_mode(
                 f"advisor_in={adv_in} advisor_out={adv_out} "
                 f"judge_in={judge_in} judge_out={judge_out} "
                 f"seconds={row_elapsed:.3f} cut_off={'yes' if cut_off else 'no'}"
+                + stopped_part
                 + adv_notes_part
                 + (f" {q_summary}" if q_summary else "")
             )

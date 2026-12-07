@@ -479,7 +479,14 @@ def _call_upper_bound_usd(
     bound = cost_upper_bound_usd(model, messages, max_output_tokens)
     advisor_model, max_uses, adv_max_tokens = _extract_advisor_tool_spec(extra)
     if advisor_model and max_uses > 0:
-        bound += max_uses * cost_upper_bound_usd(advisor_model, messages, adv_max_tokens)
+        adv_spec = MODELS.get(advisor_model)
+        adv_in_per_m = adv_spec.input_per_m if adv_spec is not None else 0.0
+        exec_output_bound = max(0, int(max_output_tokens))
+        # Each advisor invocation reads the prompt plus what the executor writes.
+        bound += max_uses * (
+            cost_upper_bound_usd(advisor_model, messages, adv_max_tokens)
+            + (exec_output_bound * adv_in_per_m) / 1_000_000
+        )
     return bound
 
 
