@@ -20,7 +20,13 @@ const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 const WAY_CARD = "block rounded-2xl border border-surface-border bg-surface-elevated p-3";
 const WAY_LINK = `${WAY_CARD} transition-transform active:scale-95`;
 
-const TWO_WAYS = [RODEO_WAY, SHOWDOWN_WAY] as const;
+const TWO_WAYS = [
+  {
+    ...RODEO_WAY,
+    line: "Sliders, one after another. Stay within 20 points and the run goes on.",
+  },
+  SHOWDOWN_WAY,
+] as const;
 
 export default function ResultsMoreWaysPanel({
   onBeforeSignIn,
@@ -49,12 +55,12 @@ export default function ResultsMoreWaysPanel({
               onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: true })}
             >
               <span className="block text-sm font-black text-text-primary">{way.title}</span>
-              <span className="mt-0.5 block text-sm text-text-secondary">{way.line}</span>
+              <span className="mt-0.5 block text-sm text-text-primary">{way.line}</span>
             </a>
           ) : (
             <div key={way.door} className={WAY_CARD} data-testid={`results-way-${way.door}`}>
               <span className="block text-sm font-black text-text-primary">{way.title}</span>
-              <span className="mt-0.5 block text-sm text-text-secondary">{way.line}</span>
+              <span className="mt-0.5 block text-sm text-text-primary">{way.line}</span>
             </div>
           ),
         )}

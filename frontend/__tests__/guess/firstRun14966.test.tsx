@@ -84,6 +84,7 @@ jest.mock("next/link", () => ({
   ),
 }));
 
+import { RODEO_WAY } from "@/app/guess/waysCopy";
 import ChanceGame from "@/app/guess/ChanceGame";
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
@@ -308,6 +309,9 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     expect(container!.querySelector('[data-testid="start-not-betting"]')?.textContent).toBe(
       "Nothing to bet, nothing to buy.",
     );
+    expect(RODEO_WAY.line).toBe(
+      "Sliders, one after another. Stay within 20 points of the world's number and the run goes on. Your handicap is your average miss: lower is better.",
+    );
     expect(container!.textContent).not.toContain("Just a fun quiz.");
 
     await act(async () => {
@@ -354,9 +358,14 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     const startBtn = container!.querySelector<HTMLButtonElement>('[data-testid="start-button"]');
     const nameLabel = container!.querySelector<HTMLLabelElement>('label[for="guess-name"]');
     const nameInput = container!.querySelector<HTMLInputElement>('[data-testid="name-input"]');
+    const nameNotice = container!.querySelector<HTMLElement>('[data-testid="name-board-notice"]');
     expect(startBtn).not.toBeNull();
     expect(nameLabel?.textContent?.trim()).toBe("Your name on the board (optional)");
     expect(nameInput).not.toBeNull();
+    expect(nameNotice?.textContent?.trim()).toBe("A nickname is fine. Add more names to pass one phone around.");
+    expect(nameNotice?.className).toContain("text-text-primary");
+    expect(nameNotice?.className).not.toContain("text-text-secondary");
+    expect(container!.textContent).not.toContain("No name needed.");
 
     // Start button precedes the optional name label in document order.
     const pos = startBtn!.compareDocumentPosition(nameLabel!);
@@ -401,12 +410,19 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     expect(panel!.textContent).toContain("Two more ways to play");
     expect(panel!.textContent).toContain("Keep going: the Rodeo");
     expect(panel!.textContent).toContain(
-      "Sliders, one after another. Stay within 20 points of the world's number and the run goes on. Your handicap is your average miss: lower is better.",
+      "Sliders, one after another. Stay within 20 points and the run goes on.",
     );
+    expect(panel!.textContent).not.toContain("Your handicap is your average miss: lower is better.");
     expect(panel!.textContent).toContain("Play it with someone: Showdown");
     expect(panel!.textContent).toContain(
       "Ten sliders, one phone, no clock. The lowest average miss wins.",
     );
+    const rodeoDesc = panel!.querySelector('[data-testid="results-way-rodeo"]')?.children[1];
+    const showdownDesc = panel!.querySelector('[data-testid="results-way-showdown"]')?.children[1];
+    expect(rodeoDesc?.className).toContain("text-text-primary");
+    expect(rodeoDesc?.className).not.toContain("text-text-secondary");
+    expect(showdownDesc?.className).toContain("text-text-primary");
+    expect(showdownDesc?.className).not.toContain("text-text-secondary");
     expect(panel!.textContent).not.toMatch(/Discover|teams/i);
 
     // Order: board precedes "Two more ways to play".
