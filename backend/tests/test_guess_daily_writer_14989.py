@@ -20,6 +20,7 @@ from app.utils.guess_daily_writer import (
 from tests.test_guess_daily_writer_14482 import (
     _detail_for,
     _market_details_for_sample,
+    _plan_from_cards,
     _sample_written_cards,
 )
 
@@ -326,6 +327,13 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
 
     def _create(**kwargs):
         payload = json.loads(kwargs["messages"][-1]["content"])
+        if payload.get("stage") == "choose":
+            plan = _plan_from_cards(cards, payload.get("candidates") or ())
+            plan["easy"].insert(0, {"kind": "side", "market_id": base + 99, "outcome_name": "Yes", "reason": "dup test"})
+            return SimpleNamespace(
+                content=[SimpleNamespace(text=json.dumps({"plan": plan}))],
+                usage=SimpleNamespace(input_tokens=400, output_tokens=400),
+            )
         step = payload["step"]
         batch = easy_with_dup if step == "easy" else (cards[5:10] if step == "medium" else cards[10:15])
         return SimpleNamespace(

@@ -28,6 +28,7 @@ from app.utils.guess_daily_writer import (
 from app.utils.guess_quality import build_guess_quality_table
 from tests.test_guess_daily_writer_14482 import (
     _market_details_for_sample,
+    _plan_from_cards,
     _sample_written_cards,
 )
 
@@ -89,6 +90,12 @@ async def test_cutoff_step_gets_10k_tokens_and_retries_only_missing_cards():
 
     def _create(**kwargs):
         user_payload = json.loads(kwargs["messages"][-1]["content"])
+        if user_payload.get("stage") == "choose":
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": _plan_from_cards(sample, user_payload.get("candidates") or ())}))],
+                usage=SimpleNamespace(input_tokens=1500, output_tokens=400),
+            )
         step = user_payload["step"]
         recorded_calls.append(
             {
