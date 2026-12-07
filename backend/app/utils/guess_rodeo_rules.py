@@ -149,6 +149,33 @@ _ON_EXACT_DATE_RE = re.compile(
     re.I,
 )
 
+_UNDER_LINE_CONTEXT_RE = re.compile(
+    r"\b(?:under|below|fewer\s+than|less\s+than|at\s+most)\b", re.I
+)
+_WHOLE_NUMBER_WORDS: dict[int, str] = {
+    0: "zero",
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+    11: "eleven",
+    12: "twelve",
+    13: "thirteen",
+    14: "fourteen",
+    15: "fifteen",
+    16: "sixteen",
+    17: "seventeen",
+    18: "eighteen",
+    19: "nineteen",
+    20: "twenty",
+}
+
 _VENUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("venue-kalshi", re.compile(r"\bKalshi\b", re.I)),
     ("venue-polymarket", re.compile(r"\bPolymarket\b", re.I)),
@@ -468,6 +495,38 @@ def statement_market_faults(
             has_tok = bool(re.search(rf"(?<!\d){re.escape(tok)}(?!\d)", prompt_clean))
         if not has_tok:
             faults.append("missing_version_or_bracketed_number")
+            break
+
+    # 10. Decimal-line markets (#14972): non-version fractional decimals in the market/outcome
+    #     either require their whole-number equal in the statement (half-point count lines like
+    #     Over 3.5 -> 4) or have no whole-number equal at all (e.g. 4.25% rate) and must be refused.
+    stripped_decimal_source = _VERSION_WORD_DECIMAL_RE.sub(" ", source_text)
+    stripped_decimal_source = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped_decimal_source)
+    stripped_decimal_source = _MARKET_MODEL_VERSION_RE.sub(" ", stripped_decimal_source)
+    for dec_match in _DECIMAL_RE.finditer(stripped_decimal_source):
+        int_part, frac_part = dec_match.group(0).split(".", 1)
+        if not frac_part or int(frac_part) == 0:
+            continue
+        if frac_part.rstrip("0") != "5":
+            faults.append("unexpressible_decimal_line")
+            break
+        floor_n = int(int_part)
+        ceil_n = floor_n + 1
+        ctx_window = stripped_decimal_source[max(0, dec_match.start() - 25) : dec_match.end() + 10]
+        allowed_whole = (
+            (floor_n, ceil_n) if _UNDER_LINE_CONTEXT_RE.search(ctx_window) else (ceil_n,)
+        )
+        matched_whole = False
+        for whole_n in allowed_whole:
+            if re.search(rf"(?<!\d){whole_n}(?!\d)", prompt_clean):
+                matched_whole = True
+                break
+            word = _WHOLE_NUMBER_WORDS.get(whole_n)
+            if word and re.search(rf"\b{word}\b", prompt_clean, re.I):
+                matched_whole = True
+                break
+        if not matched_whole:
+            faults.append("missing_decimal_line_whole_number")
             break
 
     return faults
