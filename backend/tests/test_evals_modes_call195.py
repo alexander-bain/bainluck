@@ -1,0 +1,337 @@
+"""Tests for Call 195 (`agreement` & `levels` eval modes) and Call 188 (`advisor_20260301`)."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from app.services.llm_models import (
+    CLAUDE_OPUS_MODEL,
+    CLAUDE_SONNET_MODEL,
+    STRONGEST_MODEL,
+    estimate_cost_usd,
+)
+from app.services.llm_request import MemoryBudgetLedger, complete_chat_detailed, set_ledger
+from app.utils.guess_daily_writer import write_guess_daily_day
+from tests.test_guess_daily_writer_14482 import (
+    _market_details_for_sample,
+    _plan_from_cards,
+    _sample_written_cards,
+)
+from tests.test_guess_daily_writer_683a import _past_now
+
+RUNNER_DIR = Path(__file__).resolve().parents[2] / "backend" / "scripts" / "evals"
+if str(RUNNER_DIR) not in sys.path:
+    sys.path.insert(0, str(RUNNER_DIR))
+import guess_daily_eval_runner as runner  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolated_ledger():
+    set_ledger(MemoryBudgetLedger())
+    yield
+    set_ledger(None)
+
+
+async def test_call188_advisor_iterations_cost_and_tool_result_captured():
+    # Base sonnet usage: 1,000 in ($0.002) + 500 out ($0.005) = $0.007.
+    # Advisor usage in usage.iterations[]: 2,000 in ($0.016) + 1,000 out ($0.040) = $0.056 at STRONGEST_MODEL.
+    usage = SimpleNamespace(
+        input_tokens=1_000,
+        output_tokens=500,
+        iterations=[
+            {"type": "message", "input_tokens": 1_000, "output_tokens": 500},
+            {"type": "advisor_message", "input_tokens": 2_000, "output_tokens": 1_000},
+        ],
+    )
+    total_cost = estimate_cost_usd(CLAUDE_SONNET_MODEL, usage, advisor_model=STRONGEST_MODEL)
+    assert total_cost == pytest.approx(0.063, abs=1e-6)
+
+    now = _past_now()
+    target_day = date(2025, 6, 17)
+    details = _market_details_for_sample(now)
+    sample = _sample_written_cards()
+    cands = [
+        {
+            "id": mid,
+            "t": "Sports" if idx % 3 == 0 else ("Stars" if idx % 3 == 1 else "Odd stuff"),
+            "q": d["name"],
+            "end": None,
+            "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]],
+        }
+        for idx, (mid, d) in enumerate(sorted(details.items()))
+    ]
+    plan = _plan_from_cards(sample, cands)
+    seen_requests: list[dict] = []
+
+    def _msg_create(**kwargs):
+        seen_requests.append(dict(kwargs))
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if up.get("stage") == "choose":
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[
+                    SimpleNamespace(
+                        type="advisor_tool_result",
+                        content=[SimpleNamespace(type="text", text="Choose advice: avoid overlapping NBA futures.")],
+                    ),
+                    SimpleNamespace(type="text", text=json.dumps({"plan": plan})),
+                ],
+                usage=SimpleNamespace(
+                    input_tokens=1_000,
+                    output_tokens=300,
+                    iterations=[{"type": "advisor_message", "input_tokens": 400, "output_tokens": 100}],
+                ),
+            )
+        step = up["step"]
+        batch = sample[:5] if step == "easy" else (sample[5:10] if step == "medium" else sample[10:15])
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[
+                SimpleNamespace(type="advisor_tool_result", content=f"Write advice for {step}: name the edition."),
+                SimpleNamespace(type="text", text=json.dumps({"cards": batch})),
+            ],
+            usage=SimpleNamespace(
+                input_tokens=500,
+                output_tokens=400,
+                iterations=[{"type": "advisor_message", "input_tokens": 200, "output_tokens": 50}],
+            ),
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_msg_create))
+    direct_res = complete_chat_detailed(
+        "guess_daily_writer",
+        client,
+        messages=[{"role": "user", "content": json.dumps({"stage": "choose"})}],
+        max_output_tokens=1000,
+        temperature=0.4,
+        today=date(2025, 6, 15),
+        model_override=CLAUDE_SONNET_MODEL,
+        effort_override=None,
+        tools=[{"type": "advisor_20260301", "name": "advisor", "model": STRONGEST_MODEL, "max_uses": 2, "max_tokens": 2048}],
+        extra_headers={"anthropic-beta": "advisor-tool-2026-03-01"},
+    )
+    assert direct_res.model == CLAUDE_SONNET_MODEL
+    assert direct_res.cost_usd == pytest.approx(0.0122, abs=1e-6)
+
+    seen_requests.clear()
+    entry, metrics = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=client,
+        second_look_enabled=False,
+        today=date(2025, 6, 15),
+        model_override=CLAUDE_SONNET_MODEL,
+        effort_override=None,
+        advisor_config={"model": STRONGEST_MODEL, "max_uses": 2, "max_tokens": 2048},
+    )
+    assert entry is not None
+    assert len(seen_requests) == 4
+    for req in seen_requests:
+        assert req["model"] == CLAUDE_SONNET_MODEL
+        assert "output_config" not in req
+        assert req["extra_headers"] == {"anthropic-beta": "advisor-tool-2026-03-01"}
+        assert req["tools"] == [
+            {
+                "type": "advisor_20260301",
+                "name": "advisor",
+                "model": STRONGEST_MODEL,
+                "max_uses": 2,
+                "max_tokens": 2048,
+            }
+        ]
+    assert metrics["advisor_input_tokens"] == 400 + 3 * 200
+    assert metrics["advisor_output_tokens"] == 100 + 3 * 50
+    notes_txt = [n["text"] for n in metrics["advisor_notes"]]
+    assert "Choose advice: avoid overlapping NBA futures." in notes_txt
+    assert "Write advice for easy: name the edition." in notes_txt
+
+
+def test_agreement_mode_splits_0_9_tuning_a_f_held_out_and_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.delenv(runner.EVALS_ANTHROPIC_API_KEY_ENV, raising=False)
+    rc_missing, _, _ = runner.run_agreement_mode()
+    assert rc_missing == 1
+
+    card_tune_ok = {
+        "kind": "side",
+        "prompt": "Chicago gets more than 4 inches of snow in December 2025",
+        "short": "Chicago snow over 4 in",
+        "context": "Snowfall is measured at O'Hare during December 2025.",
+    }
+    card_tune_fail = {
+        "kind": "side",
+        "prompt": "Zdeno Chara wins the obscure challenger open",
+        "short": "Chara obscure open",
+        "context": "An exhibition event held on grass.",
+    }
+    card_held_fail = {
+        "kind": "side",
+        "prompt": "A niche esports gamer takes map 1",
+        "short": "Niche gamer map 1",
+        "context": "Best of three series.",
+    }
+
+    ratings_file = tmp_path / "ratings.json"
+    ratings_file.write_text(
+        json.dumps(
+            {
+                "rows": [
+                    {"h": "0123456789abcdef", "why": [], "card": card_tune_ok, "day": "2025-06-10"},
+                    {"h": "9876543210fedcba", "why": ["subject", "hard"], "card": card_tune_fail, "day": "2025-06-10"},
+                    {"h": "abcdef0123456789", "why": ["subject", "boring", "confusing"], "card": card_held_fail, "day": "2025-06-10"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    gold_fixture = {
+        "writer_review": {
+            "cases": [
+                {
+                    "id": "w1",
+                    "day": "2025-06-10",
+                    "card": card_tune_ok,
+                    "expected": {"familiar_subject": True, "keeps_the_guess": True},
+                },
+                {
+                    "id": "w2",
+                    "day": "2025-06-10",
+                    "card": card_held_fail,
+                    "expected": {"familiar_subject": False, "keeps_the_guess": True},
+                },
+            ]
+        }
+    }
+
+    def _judge_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        prompt_txt = up["card"]["prompt"]
+        qs = up["questions"]
+        if "obscure" in prompt_txt or "esports" in prompt_txt:
+            ans = {
+                q: (
+                    {"yes": "not_judged", "reason": "No market evidence"}
+                    if q == "can_be_reasoned" and "obscure" in prompt_txt
+                    else {"yes": False, "reason": "Fails check"}
+                )
+                for q in qs
+            }
+        else:
+            ans = {q: {"yes": True, "reason": "Looks good"} for q in qs}
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps(ans))],
+            usage=SimpleNamespace(input_tokens=300, output_tokens=80),
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_judge_create))
+    rc, report, output = runner.run_agreement_mode(
+        client=client,
+        call_day=date(2025, 6, 15),
+        ratings_path=ratings_file,
+        gold=gold_fixture,
+    )
+    assert rc == 0
+    assert "$" not in output and "cost" not in output.lower()
+    assert "$" not in json.dumps(report) and "cost" not in json.dumps(report).lower()
+    assert report["owner_cards_judged"] == 3
+    assert report["checker_cards_judged"] == 2
+    assert report["owner_tuning"]["familiar_subject"]["agreed_fail"] == 1
+    assert report["owner_tuning"]["familiar_subject"]["agreed_pass"] == 1
+    # 1 of 2 tuning rows returned not_judged on can_be_reasoned -> 50% judged < 80% threshold -> suppressed.
+    assert report["owner_tuning"]["can_be_reasoned"]["judged_share"] == pytest.approx(0.5)
+    assert report["owner_tuning"]["can_be_reasoned"]["fail_recall"] is None
+    assert "suppressed" in output
+    assert report["owner_held_out"]["familiar_subject"]["agreed_fail"] == 1
+    assert report["checker"]["familiar_subject"]["agreed_fail"] == 1
+    assert report["checker"]["familiar_subject"]["agreed_pass"] == 1
+
+
+def test_levels_mode_runs_five_levels_without_db_or_cost(monkeypatch):
+    monkeypatch.delenv(runner.EVALS_ANTHROPIC_API_KEY_ENV, raising=False)
+    rc_missing, _, _ = runner.run_levels_mode({"candidates": []})
+    assert rc_missing == 1
+
+    now = _past_now()
+    details = _market_details_for_sample(now)
+    sample = _sample_written_cards()
+    pool = {
+        "target_day": (now.date() + timedelta(days=1)).isoformat(),
+        "candidates": [
+            {
+                "id": mid,
+                "t": "Sports" if idx % 3 == 0 else ("Stars" if idx % 3 == 1 else "Odd stuff"),
+                "cat": "basketball" if idx % 3 == 0 else ("entertainment" if idx % 3 == 1 else "weather"),
+                "q": d["name"],
+                "end": (now.date() + timedelta(days=30)).isoformat(),
+                "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]],
+            }
+            for idx, (mid, d) in enumerate(sorted(details.items()))
+        ],
+    }
+    plan = _plan_from_cards(sample, pool["candidates"])
+    models_seen: list[tuple[str, object, bool]] = []
+
+    def _create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        sys_txt = str(kwargs.get("system") or "")
+        effort = (kwargs.get("output_config") or {}).get("effort")
+        has_tools = bool(kwargs.get("tools"))
+        models_seen.append((kwargs["model"], effort, has_tools))
+        if "duplicate_pairs" in sys_txt:
+            payload = {"duplicate_pairs": []}
+            blocks = [SimpleNamespace(type="text", text=json.dumps(payload))]
+        elif "verdicts" in sys_txt:
+            verdicts = [
+                {
+                    "idx": i,
+                    "ok": True,
+                    "context_leans": False,
+                    "casual_fan_knows": True,
+                    "roast_specific": True,
+                    "reason": "ok",
+                }
+                for i in range(len(up.get("cards") or []))
+            ]
+            blocks = [SimpleNamespace(type="text", text=json.dumps({"verdicts": verdicts}))]
+        elif "questions" in up:
+            ans = {q: {"yes": True, "reason": "Clean card"} for q in up["questions"]}
+            blocks = [SimpleNamespace(type="text", text=json.dumps(ans))]
+        elif up.get("stage") == "choose":
+            blocks = []
+            if has_tools:
+                blocks.append(SimpleNamespace(type="advisor_tool_result", content="Advisor: vary topics."))
+            blocks.append(SimpleNamespace(type="text", text=json.dumps({"plan": plan})))
+        else:
+            step = up["step"]
+            batch = sample[:5] if step == "easy" else (sample[5:10] if step == "medium" else sample[10:15])
+            blocks = [SimpleNamespace(type="text", text=json.dumps({"cards": batch}))]
+        usage_kwargs = {"input_tokens": 400, "output_tokens": 200}
+        if has_tools:
+            usage_kwargs["iterations"] = [{"type": "advisor_message", "input_tokens": 150, "output_tokens": 75}]
+        return SimpleNamespace(stop_reason="end_turn", content=blocks, usage=SimpleNamespace(**usage_kwargs))
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_create))
+    rc, report, output = runner.run_levels_mode(pool, client=client, call_day=date(2025, 6, 15))
+    assert rc == 0
+    assert "$" not in output and "cost" not in output.lower()
+    assert "$" not in json.dumps(report) and "cost" not in json.dumps(report).lower()
+    assert [r["level"] for r in report["rows"]] == [
+        f"{STRONGEST_MODEL}:max",
+        f"{STRONGEST_MODEL}:high",
+        CLAUDE_OPUS_MODEL,
+        CLAUDE_SONNET_MODEL,
+        f"{CLAUDE_SONNET_MODEL}+advisor",
+    ]
+    assert all(r["complete"] and r["cards_written"] == 15 for r in report["rows"])
+    adv_row = report["rows"][-1]
+    assert adv_row["advisor_input_tokens"] > 0 and adv_row["advisor_output_tokens"] > 0
+    assert any("Advisor: vary topics." in n["text"] for n in adv_row["advisor_notes"])

@@ -419,6 +419,7 @@ def complete_chat_detailed(
     job_budget: Optional[JobBudget] = None,
     today: Optional[date] = None,
     stream: bool = False,
+    model_override: Optional[str] = None,
     effort_override: Any = _UNSET,
     **extra: Any,
 ) -> ChatResult:
@@ -437,6 +438,7 @@ def complete_chat_detailed(
             max_output_tokens=max_output_tokens,
             temperature=temperature,
             today=today,
+            model_override=model_override,
             effort_override=effort_override,
         )["model"],
         messages, max_output_tokens,
@@ -460,6 +462,7 @@ def complete_chat_detailed(
                 max_output_tokens=max_output_tokens,
                 temperature=temperature,
                 today=day,
+                model_override=model_override,
                 effort_override=effort_override,
             )
             model = request["model"]
@@ -491,7 +494,16 @@ def complete_chat_detailed(
                 hold.keep()  # cancelled, killed or failed locally: cost unknown
                 raise
             else:
-                cost = estimate_cost_usd(model, getattr(response, "usage", None))
+                advisor_model = None
+                raw_tools = extra.get("tools")
+                if isinstance(raw_tools, (list, tuple)):
+                    for tool in raw_tools:
+                        if isinstance(tool, dict) and tool.get("type") == "advisor_20260301":
+                            advisor_model = tool.get("model") or None
+                            break
+                cost = estimate_cost_usd(
+                    model, getattr(response, "usage", None), advisor_model=advisor_model
+                )
                 if cost is None:
                     hold.keep()
                 else:

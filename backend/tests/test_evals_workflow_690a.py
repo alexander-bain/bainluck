@@ -29,7 +29,9 @@ def test_workflow_yaml_contract_and_gotcha9_safety():
     assert "workflow_dispatch" in on_block
     assert "pull_request" not in on_block
     inputs = on_block["workflow_dispatch"]["inputs"]
-    assert set(inputs.keys()) == {"ref", "day"}
+    assert set(inputs.keys()) == {"mode", "ref", "day"}
+    assert inputs["mode"]["default"] == "smoke"
+    assert inputs["mode"]["options"] == ["smoke", "agreement", "levels"]
 
     # 522: A — never cancel a paid run in progress.
     assert wf["concurrency"]["cancel-in-progress"] is False
@@ -51,9 +53,11 @@ def test_workflow_yaml_contract_and_gotcha9_safety():
         assert forbidden not in text
 
     jobs = wf["jobs"]
-    assert list(jobs.keys()) == ["build-pool", "stage-smoke"]
+    assert list(jobs.keys()) == ["build-pool", "stage-smoke", "eval-mode"]
     assert jobs["stage-smoke"]["needs"] == "build-pool"
+    assert jobs["eval-mode"]["needs"] == "build-pool"
     assert jobs["stage-smoke"]["timeout-minutes"] >= 45
+    assert jobs["eval-mode"]["timeout-minutes"] >= 45
     assert "-r backend/requirements.txt" in text
     assert "EVALS_ANTHROPIC_API_KEY" in text
 
