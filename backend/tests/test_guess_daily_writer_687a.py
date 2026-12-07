@@ -228,7 +228,7 @@ def test_card_writer_budget_pool_routing_and_defaults_687a():
 
 def test_exhausting_shared_budget_does_not_block_card_writers_687a(_clean_budget_env, monkeypatch):
     ledger = _clean_budget_env
-    day = date(2026, 12, 7)
+    day = date(2025, 6, 15)
     monkeypatch.setenv(llm_request.DAILY_BUDGET_ENV, "0")
     shared_client = _FakeOpenAIClient()
     with pytest.raises(LLMBudgetExceeded, match="shared daily budget exhausted"):
@@ -264,7 +264,7 @@ def test_exhausting_shared_budget_does_not_block_card_writers_687a(_clean_budget
 def test_card_writer_safety_stop_isolates_from_shared_tasks_and_validates_env_687a(
     _clean_budget_env, monkeypatch
 ):
-    day = date(2026, 12, 7)
+    day = date(2025, 6, 15)
     monkeypatch.setenv(CARD_WRITER_BUDGET_ENV, "0")
     writer_client = _FakeAnthropicWriterAndJudgeClient({})
     with pytest.raises(LLMBudgetExceeded, match="card-writers daily budget exhausted"):
@@ -295,7 +295,7 @@ def test_card_writer_safety_stop_isolates_from_shared_tasks_and_validates_env_68
 
 
 def test_redis_budget_ledger_partitions_card_writers_key_687a(tmp_path, monkeypatch):
-    day = "2026-12-07"
+    day = "2025-06-15"
     assert RedisBudgetLedger._day_key(day, "hooks") == f"bainluck:llm_budget:{day}"
     assert RedisBudgetLedger._day_key(day, "guess_daily_writer") == f"bainluck:llm_budget:card_writers:{day}"
     assert RedisBudgetLedger._day_key(day, "guess_daily_second_look") == f"bainluck:llm_budget:card_writers:{day}"
@@ -320,7 +320,7 @@ def test_redis_budget_ledger_partitions_card_writers_key_687a(tmp_path, monkeypa
 
 
 def test_chat_request_kwargs_and_complete_chat_support_model_and_effort_overrides_14971(_clean_budget_env):
-    day = date(2026, 12, 7)
+    day = date(2025, 6, 15)
     req_high = chat_request_kwargs(
         "guess_daily_writer",
         max_output_tokens=2000,
