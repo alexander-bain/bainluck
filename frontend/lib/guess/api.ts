@@ -462,12 +462,11 @@ export async function reportGuessBoardName(payload: BoardNameReportPayload): Pro
   const cleanGroup = payload.board === "group" && payload.groupCode && isValidGroupCode(payload.groupCode)
     ? payload.groupCode
     : null;
-  const boardLabel = cleanGroup ? `group ${cleanGroup}` : payload.board;
   const res = await fetch(`${API_URL}/api/feedback/bug-report`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      description: `Reported board name: day ${payload.day}, board ${boardLabel}, entry ${payload.entryId}`,
+      description: "Reported board name",
       app_state: {
         kind: "guess_board_name_report",
         surface: "web",

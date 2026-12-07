@@ -234,6 +234,7 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     expect(capturedReports.length).toBe(1);
     const pubCall = capturedReports[0];
     expect(pubCall.headers).toEqual({ "Content-Type": "application/json" });
+    expect(pubCall.body.description).toBe("Reported board name");
     expect(pubCall.body.app_state).toEqual({
       kind: "guess_board_name_report",
       surface: "web",
@@ -265,6 +266,10 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     await waitForCondition(() => host.querySelector('[data-testid="group-reported-202"]') !== null);
 
     expect(capturedReports.length).toBe(2);
+    expect(capturedReports[1].body.description).toBe("Reported board name");
+    expect(String(capturedReports[1].body.description)).not.toContain(groupCode);
+    expect(String(capturedReports[1].body.description)).not.toContain(DAILY_PACK.id);
+    expect(String(capturedReports[1].body.description)).not.toContain("202");
     expect(capturedReports[1].body.app_state).toEqual({
       kind: "guess_board_name_report",
       surface: "web",
