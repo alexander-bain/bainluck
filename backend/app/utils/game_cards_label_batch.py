@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.models import FuturesOutcome, GuessDailyEdition, GuessRodeoCard
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_daily import PT_TZ, _is_draft_edition
+from app.utils.owner_card_ratings import is_owner_rated_statement
 
 BATCH_GAME_CARDS_TRIAGE = "label-game-cards-v1"
 GAME_CARDS_SURFACE = "label_triage"
@@ -299,7 +300,7 @@ def _items_from_ended_daily_editions(
                     continue
                 cid = str(card.get("id") or "").strip()
                 prompt = str(card.get("prompt") or "").strip()
-                if not cid or not prompt:
+                if not cid or not prompt or is_owner_rated_statement(prompt):
                     continue
                 item_key = _clamp_item_key(f"daily:{day_iso}:{cid}")
                 if item_key in seen_keys:
@@ -327,7 +328,7 @@ def _items_from_ended_daily_editions(
         for draft_card in _edition_draft_candidates(edition):
             cid = str(draft_card.get("id") or "").strip()
             prompt = str(draft_card.get("prompt") or "").strip()
-            if not cid or not prompt:
+            if not cid or not prompt or is_owner_rated_statement(prompt):
                 continue
             item_key = _clamp_item_key(f"daily-draft:{day_iso}:{cid}")
             if item_key in seen_keys:
@@ -369,8 +370,13 @@ def _items_from_rodeo_cards(
     for card, current_prob in rodeo_rows:
         prompt = str(card.prompt or "").strip()
         tags = card.tags if isinstance(card.tags, Mapping) else {}
-        # Sentinel skip rows never represent playable/reviewable cards.
-        if not prompt or prompt == "<skipped>" or tags.get("skip_reason"):
+        # Sentinel skip rows and owner-rated cards (#14971, Call 189) never enter the batch.
+        if (
+            not prompt
+            or prompt == "<skipped>"
+            or tags.get("skip_reason")
+            or is_owner_rated_statement(prompt)
+        ):
             continue
         # Never leak cards belonging to an active or future PT day.
         tag_day = str(tags.get("day_pt") or "").strip()
