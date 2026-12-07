@@ -14,7 +14,9 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import { preloadFirebaseAuth } from "@/lib/firebase";
 import { trackGuessStartDoorTap } from "@/lib/guess/analytics";
 import {
   formatFirstScreenExamplesSentence,
@@ -27,6 +29,10 @@ import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
 
 const PRIMARY =
   "flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white transition-transform active:scale-95";
+const SIGN_IN_PRIMARY =
+  "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95 disabled:opacity-60";
+const SIGN_IN_QUIET =
+  "min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-5 text-base font-black text-text-primary transition-transform active:scale-95 disabled:opacity-60";
 const CHIP =
   "shrink-0 rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary";
 const ROW =
@@ -73,6 +79,9 @@ export default function StartPageClient({
   useEngagementTime({ pageType: "guess" });
 
   const [playedToday, setPlayedToday] = useState(false);
+  const [showSignInOptions, setShowSignInOptions] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const auth = useOptionalAuthContext();
   const gate = useSignInGateState();
 
   // Read after the first paint, so the server's page and the browser's first
@@ -111,6 +120,65 @@ export default function StartPageClient({
           {playedToday ? "See today's game" : "Play today's game"}
         </Link>
         <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
+
+        {gate === "ask" && auth !== null ? (
+          <div className="space-y-3 text-center" data-testid="start-existing-account">
+            <button
+              type="button"
+              className="text-sm text-text-secondary transition-colors hover:text-text-primary"
+              aria-expanded={showSignInOptions}
+              onClick={() => {
+                setShowSignInOptions((open) => !open);
+                void preloadFirebaseAuth();
+              }}
+              data-testid="start-existing-account-sign-in"
+            >
+              Already have an account?{" "}
+              <span className="font-bold text-text-primary underline">Sign in.</span>
+            </button>
+            {showSignInOptions ? (
+              <div className="space-y-2 rounded-3xl border-2 border-surface-border bg-surface-card p-4 text-left" data-testid="start-sign-in-options">
+                <button
+                  type="button"
+                  disabled={signingIn}
+                  className={SIGN_IN_PRIMARY}
+                  onClick={async () => {
+                    setSigningIn(true);
+                    try {
+                      await auth.signInWithApple();
+                    } finally {
+                      setSigningIn(false);
+                    }
+                  }}
+                  data-testid="start-sign-in-apple"
+                >
+                  Continue with Apple
+                </button>
+                <button
+                  type="button"
+                  disabled={signingIn}
+                  className={SIGN_IN_QUIET}
+                  onClick={async () => {
+                    setSigningIn(true);
+                    try {
+                      await auth.signInWithGoogle();
+                    } finally {
+                      setSigningIn(false);
+                    }
+                  }}
+                  data-testid="start-sign-in-google"
+                >
+                  Continue with Google
+                </button>
+                {auth.authError ? (
+                  <p className="text-sm font-bold text-accent-danger" data-testid="start-sign-in-error" role="alert">
+                    That did not work. Try again.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {showMore ? (
           <div className="space-y-3" data-testid="start-more-ways">
