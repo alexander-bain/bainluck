@@ -1301,24 +1301,17 @@ def _build_writer_messages(
         "You write original, witty, plain-English prediction cards for Bain Luck's daily /guess game.\n"
         'Return compact strict JSON ONLY (no markdown fences, no commentary): {"cards":[...]}.\n'
         "Rules:\n"
-        f"1. Step focus: {step_guidance}\n"
-        '2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n'
-        "3. Balance across all 3 topics using candidate field `t`. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market title), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n"
-        "4. TRUTH rules (strictly enforced in code):\n"
-        "   - Every `outcome_name` MUST copy an EXACT verbatim outcome string from that market's `o` list — never paraphrase or invent an outcome name.\n"
-        "   - Use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for versus/leader), or key words from `q` for Yes/No.\n"
-        "   - NEVER invent a month or year deadline; mention a month or year ONLY if `end` is non-null and matches that exact month and year.\n"
-        "5. CONTEXT rules (line under card — strictly enforced in code):\n"
+        f"1. Step focus: {step_guidance}"
+        + '\n2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n3. Balance across all 3 topics using candidate field `t`. Candidates use compact keys: `id` (market_id), `t` (topic), `q` (market title), `end` (YYYY-MM-DD end date or null), `o` ([[outcome_name, pct], ...]).\n4. TRUTH rules (strictly enforced in code):\n   - Every `outcome_name` MUST copy an EXACT verbatim outcome string from that market\'s `o` list — never paraphrase or invent an outcome name.\n   - Use the named `outcome_name`\'s own words in `prompt`/`short` (or option `label`/`short` for versus/leader), or key words from `q` for Yes/No.\n   - NEVER invent a month or year deadline; mention a month or year ONLY if `end` is non-null and matches that exact month and year.\n5. NO jargon (never use: implied probability, american odds, moneyline, vig, juice, parlay, kalshi, polymarket, sportsbook, betting market, prediction market, futures market).\n6. Roast rules for `chance`: BOTH `roastHigh` AND `roastLow` MUST each repeat at least one exact 4+ letter keyword from `prompt`/`short`, include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n7. Include original comparison (`versus` / `leader`) cards; do not repeat `already_accepted_market_ids`.'
+        + "\n8. CONTEXT rules (line under card — strictly enforced in code):\n"
         "   - Give ONE factual clue a person can guess with (who, when, how the rule works) and NEVER say which way the answer leans.\n"
         "   - NEVER use lean words in `context` (favorite, favored, front-runner, frontrunner, likely, unlikely, expected, leads, leading, top pick, long shot, few think, most think, most expect, a lock).\n"
         "   - On `leader` and `versus` cards, NEVER name one option in `context` without naming all options.\n"
-        "6. SUBJECT & NAMING rules (Call 179 — strictly enforced in code):\n"
+        "9. SUBJECT & NAMING rules (Call 179 — strictly enforced in code):\n"
         "   - Choose subjects a casual fan knows by name; use the well-known name people use for an event (e.g., \"Super Bowl LXI\", not a stadium/venue stand-in).\n"
-        "   - NEVER pick markets about who wins an election/nomination, a war or attack, a ceasefire, a death, or a disaster.\n"
+        "   - NEVER select markets about who wins an election/nomination, a war or attack, a ceasefire, a death, or a disaster.\n"
         "   - NEVER write two cards of the same day that share a market or a named subject.\n"
-        "7. NO jargon or banned words anywhere (never use `price`/`prices`/`priced`/`pricing`, implied probability, american odds, moneyline, vig, juice, parlay, kalshi, polymarket, sportsbook, betting market, prediction market, futures market).\n"
-        '8. Roast rules for `chance`: BOTH `roastHigh` AND `roastLow` MUST each repeat at least one exact 4+ letter keyword from `prompt`/`short`, include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n'
-        "9. Include original comparison (`versus` / `leader`) cards; do not repeat `already_accepted_market_ids`."
+        "10. NEVER use the `price` word family (`price`/`prices`/`priced`/`pricing`) anywhere in any card field."
     )
     primaries_remaining = max(0, int(needed_count) - 2) if int(needed_count) > 2 else 0
     spares_remaining = int(needed_count) - primaries_remaining
