@@ -11887,6 +11887,33 @@ _LIVE_POLL_FETCH_BUDGET_SHARE = 0.6
 #: literal is spelled out in eight other modules and unifying them is a refactor
 #: with no reader behind it; what this constant buys is that the rung below
 #: tests the scheme it documents.
+_LIVE_POLYMARKET_PM_KEYS = (
+    "conditionId",
+    "outcomes",
+    "closed",
+    "bestBid",
+    "bestAsk",
+    "lastTradePrice",
+)
+
+
+def _project_live_polymarket_event(event_data: Any) -> Any:
+    """Keep only the fields live polling reads from a Gamma event payload (#14798)."""
+    if not event_data or not isinstance(event_data, dict):
+        return event_data
+    raw_markets = event_data.get("markets")
+    if not isinstance(raw_markets, list):
+        return {"markets": [] if raw_markets is None else raw_markets}
+    return {
+        "markets": [
+            {k: pm[k] for k in _LIVE_POLYMARKET_PM_KEYS if k in pm}
+            if isinstance(pm, dict)
+            else pm
+            for pm in raw_markets
+        ]
+    }
+
+
 _POLYMARKET_GROUP_ID_SCHEME = "polymarket"
 
 
@@ -12186,7 +12213,19 @@ async def _load_live_poll_population(session, now) -> _LivePollPopulation:
         # own code only orders on it in SQL: `_check_and_fix_inversion` calls
         # `session.get(Event, ...)`, which returns THIS identity-mapped row, and
         # reads the attribute off it. A deferred column there would raise.
-        .options(defer(Event.box_score_data, raiseload=True))
+        .options(
+            defer(Event.box_score_data, raiseload=True),
+            # #14798: `FuturesMarket` is distinct per linked row (~8,000+ rows on
+            # a heavy slate). `description`, `hook_description`, `category_tags`,
+            # `market_tags`, and `image_url` are never read on the live-poll path;
+            # defer them with `raiseload=True` while keeping `market_metadata`
+            # (`_polymarket_gamma_event_id`) and all read scalar columns selected.
+            defer(FuturesMarket.description, raiseload=True),
+            defer(FuturesMarket.hook_description, raiseload=True),
+            defer(FuturesMarket.category_tags, raiseload=True),
+            defer(FuturesMarket.market_tags, raiseload=True),
+            defer(FuturesMarket.image_url, raiseload=True),
+        )
     )
     rows = list(result.all())
 
@@ -13003,6 +13042,16 @@ async def _poll_live_prediction_market_prices():
                 #   owns, which is the same waste arriving by the other road.
                 seen_events: dict = {}
                 seen_event_times: dict[str, datetime] = {}
+                remaining_by_poly_event: dict[str, int] = {}
+                for _mid in polymarket_ids:
+                    _mkt = pop.markets_by_id.get(_mid)
+                    if _mkt is None:
+                        continue
+                    _peid = _polymarket_gamma_event_id(_mkt)
+                    if _peid is not None:
+                        remaining_by_poly_event[_peid] = (
+                            remaining_by_poly_event.get(_peid, 0) + 1
+                        )
                 for _seen, market_id in enumerate(polymarket_ids):
                     if _out_of_budget(
                         "polymarket_fetch",
@@ -13026,6 +13075,7 @@ async def _poll_live_prediction_market_prices():
                             )
                             seen_event_times[poly_event_id] = datetime.now(timezone.utc)
                             stats["polymarket_fetched"] += 1
+                            event_data = _project_live_polymarket_event(event_data)
                             seen_events[poly_event_id] = event_data
                         else:
                             event_data = seen_events[poly_event_id]
@@ -13225,8 +13275,22 @@ async def _poll_live_prediction_market_prices():
 
                     except Exception as e:
                         await _recover(f"polymarket_{poly_event_id}", e)
+                    finally:
+                        event_data = None
+                        poly_markets = None
+                        pm = None
+                        _remaining = remaining_by_poly_event.get(poly_event_id, 0) - 1
+                        if _remaining <= 0:
+                            remaining_by_poly_event.pop(poly_event_id, None)
+                            seen_events.pop(poly_event_id, None)
+                            seen_event_times.pop(poly_event_id, None)
+                        else:
+                            remaining_by_poly_event[poly_event_id] = _remaining
 
             finally:
+                seen_events.clear()
+                seen_event_times.clear()
+                remaining_by_poly_event.clear()
                 await poly_service.close()
 
         # ── Write win_prob_snapshots for all live linked markets ───────
