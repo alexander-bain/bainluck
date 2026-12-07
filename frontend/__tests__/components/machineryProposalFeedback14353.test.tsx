@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
 import { MachineryProposalFeedbackBar } from "@/components/discover/MachineryProposalControls";
 import {
+  describeProposalChangesSinceVerdict,
   extractProposedGroupingsFromFeed,
   isProposedMachineryGrouping,
 } from "@/lib/machineryProposals";
@@ -229,5 +230,48 @@ describe("#14353 Proposed machinery grouping controls", () => {
     expect(extracted).toHaveLength(1);
     expect(extracted[0].grouping_id).toBe("roundup:machinery-ai-model-leaderboard-2026");
     expect(extracted[0].member_ids).toEqual([701, 702]);
+  });
+
+  it("remembers an unchanged grouping across days (even with reordered members) and explains title or member changes", () => {
+    const unchanged = describeProposalChangesSinceVerdict(
+      {
+        title: "AI Model Leaderboard 2026",
+        member_ids: [702, 701],
+        member_names: ["Model B shipped first?", "Model A leads benchmarks?"],
+      },
+      {
+        grouping_id: "roundup:machinery-ai-model-leaderboard-2026",
+        label: "keep",
+        review_day: "2026-12-03",
+        title: "AI Model Leaderboard 2026",
+        member_ids: [701, 702],
+        member_names: ["Model A leads benchmarks?", "Model B shipped first?"],
+      }
+    );
+    expect(unchanged.changed).toBe(false);
+    expect(unchanged.summaryText).toBeNull();
+
+    const modified = describeProposalChangesSinceVerdict(
+      {
+        title: "AI Frontier Race 2026",
+        member_ids: [701, 703],
+        member_names: ["Model A leads benchmarks?", "Model C ships open weights?"],
+      },
+      {
+        grouping_id: "roundup:machinery-ai-model-leaderboard-2026",
+        label: "keep",
+        review_day: "2026-12-03",
+        title: "AI Model Leaderboard 2026",
+        member_ids: [701, 702],
+        member_names: ["Model A leads benchmarks?", "Model B shipped first?"],
+      }
+    );
+    expect(modified.changed).toBe(true);
+    expect(modified.titleChanged).toBe(true);
+    expect(modified.addedMembers).toEqual(["Model C ships open weights?"]);
+    expect(modified.removedMembers).toEqual(["Model B shipped first?"]);
+    expect(modified.summaryText).toContain('Title changed from "AI Model Leaderboard 2026" to "AI Frontier Race 2026"');
+    expect(modified.summaryText).toContain("Added: Model C ships open weights?");
+    expect(modified.summaryText).toContain("Removed: Model B shipped first?");
   });
 });
